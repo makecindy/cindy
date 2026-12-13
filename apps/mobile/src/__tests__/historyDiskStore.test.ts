@@ -121,9 +121,47 @@ describe('history disk cache', () => {
     h.io.read = async name => { const value = await original(name); active = false; return value; };
     expect(await h.cache.read('s', () => active)).toBeNull();
   });
-  it('recovers from a corrupt index and removes orphaned bodies', async () => {
+  it('retries a failed index warmup without sweeping valid history or overwriting the index', async () => {
     const h = fixture();
-    h.files.set('index.json', '{'); h.files.set('view-orphan.json', 'discard');
+    await h.cache.write('a', 'first', current);
+    await h.cache.write('b', 'second', current);
+    const restarted = new HistoryDiskStore(h.io, sha256);
+    vi.mocked(h.io.files).mockClear();
+    vi.mocked(h.io.write).mockClear();
+    vi.mocked(h.io.read).mockRejectedValueOnce(Error('temporarily unavailable'));
+    await restarted.warm();
+    expect(h.io.files).not.toHaveBeenCalled();
+    expect(h.io.remove).not.toHaveBeenCalled();
+    expect(h.io.write).not.toHaveBeenCalled();
+    expect(restarted.peek('a')).toBeNull();
+    expect(await restarted.read('a', current)).toBe('first');
+    expect(await restarted.read('b', current)).toBe('second');
+    expect(h.io.files).toHaveBeenCalledTimes(1);
+  });
+  it('preserves unrelated history on a failed scoped clear and allows a full clear without a readable index', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'first', current);
+    await h.cache.write('b', 'second', current);
+    const restarted = new HistoryDiskStore(h.io, sha256);
+    const read = vi.mocked(h.io.read).mockClear();
+    read.mockRejectedValueOnce(Error('busy')).mockRejectedValueOnce(Error('busy'));
+    await expect(restarted.clear(key => key === 'a')).rejects.toThrow('busy');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(h.io.remove).not.toHaveBeenCalled();
+    read.mockRejectedValueOnce(Error('busy'));
+    await restarted.clear(key => key === 'a');
+    expect(await restarted.read('a', current)).toBeNull();
+    expect(await restarted.read('b', current)).toBe('second');
+    read.mockClear().mockRejectedValue(Error('busy'));
+    await new HistoryDiskStore(h.io, sha256).clear();
+    expect(read).not.toHaveBeenCalled();
+    expect([...h.files.keys()]).toEqual(['index.json']);
+    expect(h.files.get('index.json')).toBe('{}');
+  });
+  it.each([null, '{'])('recovers and removes orphaned bodies with index %j', async index => {
+    const h = fixture();
+    if (index !== null) h.files.set('index.json', index);
+    h.files.set('view-orphan.json', 'discard');
     expect(await h.cache.read('s', current)).toBeNull();
     expect(h.files.has('view-orphan.json')).toBe(false);
     expect(await h.cache.write('s', 'new', current)).toBe(true);
@@ -371,6 +409,52 @@ describe('history disk cache', () => {
       expect(await h.cache.read('newer', current)).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+  it('rejects an over-budget UTF-8 body before hashing and preserves the previous file', async () => {
+    const h = fixture();
+    const digest = vi.fn(sha256);
+    const cache = new HistoryDiskStore(h.io, digest, 4);
+    expect(await cache.write('task', '🚀', current)).toBe(true);
+    expect(await cache.write('task', '🚀a', current)).toBe(false);
+    expect(digest).toHaveBeenCalledExactlyOnceWith('🚀');
+    expect(await cache.read('task', current)).toBe('🚀');
+  });
+  it('computes exact UTF-8 byte lengths and deduplicates writes after reads across Unicode and unpaired surrogates', async () => {
+    const encoder = new TextEncoder();
+    const samples = [
+      '',
+      'ascii-only-payload',
+      'éñü café',
+      '中文消息内容',
+      'emoji 🚀🎉👨‍👩‍👧‍👦',
+      '\ud800',
+      '\udc00',
+      '\ud800a',
+      '\ud800\ud800\udc00',
+      '\ud83d\ude00\udc00',
+      '\udc00\ud800',
+    ];
+    const h = fixture();
+    for (const sample of samples) {
+      expect(await h.cache.write('sample', sample, current)).toBe(true);
+      expect(JSON.parse(h.files.get('index.json')!).sample.bytes).toBe(encoder.encode(sample).byteLength);
+    }
+    const payload = JSON.stringify({ text: 'Hello 世界 🚀 \ud800' });
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const firstFile = await h.cache.writeWithFile('s-uni', payload, current);
+      expect(firstFile).not.toBeNull();
+      expect(encodeSpy).not.toHaveBeenCalled();
+      const restarted = new HistoryDiskStore(h.io, sha256);
+      expect(await restarted.read('s-uni', current)).toBe(payload);
+      vi.mocked(h.io.write).mockClear();
+      const secondFile = await restarted.writeWithFile('s-uni', payload, current);
+      expect(secondFile).toBe(firstFile);
+      expect(h.io.write).not.toHaveBeenCalled();
+      expect(encodeSpy).not.toHaveBeenCalled();
+    } finally {
+      encodeSpy.mockRestore();
     }
   });
 });

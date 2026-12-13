@@ -10,7 +10,7 @@ import { getActiveMobileSessionRealm, getOfficialAgentNetApiBaseUrl } from '@/co
 import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
 import { createExpoRemoteMediaDiskCacheIO } from '@/session/remoteMediaDiskCacheExpo';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
-import { currentMobileAgentNetIdentity, ensureMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions, type PreparedMobileAgentNetIdentity } from './agentNetIdentity';
+import { currentMobileAgentNetIdentity, ensureMobileAgentNetIdentity, type MobileAgentNetCryptoLease, type MobileAgentNetEnrollmentOptions, type PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { mobileAgentNetMediaPeer, isMobileAgentNetActive } from './agentNetRuntime';
 import { PEER_FILE_DISK_RESERVE_BYTES } from './peerFileRegistry';
@@ -48,6 +48,60 @@ async function identityFor(enrollment?: MobileAgentNetEnrollmentOptions): Promis
   if (!identity) throw new Error('AGENT_NET_IDENTITY_REQUIRED');
   identity.signer.assertCurrent(); return identity;
 }
+function isBrokenCryptoEngineError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : '';
+  return message === 'AGENT_NET_ENGINE_CLOSED'
+    || message === 'AGENT_NET_COMMAND_FAILED'
+    || message === 'AGENT_NET_NATIVE_COMMAND_FAILED'
+    || message === 'AGENT_NET_OWNER_CHANGED'
+    || message === 'MEDIA_SESSION_LIMIT'
+    || message === 'NATIVE_ENGINE_FAILURE';
+}
+function matchingCurrentIdentity(
+  initial: PreparedMobileAgentNetIdentity,
+  expectedNetworkId = initial.api.certificate.networkId,
+): PreparedMobileAgentNetIdentity {
+  const current = currentMobileAgentNetIdentity();
+  if (
+    current
+    && current !== initial
+    && current.scope === initial.scope
+    && current.api.rootPublicKey === initial.api.rootPublicKey
+    && current.api.certificate.networkId === expectedNetworkId
+  ) {
+    return current;
+  }
+  return initial;
+}
+async function acquireMediaCryptoEngine<
+  T extends Pick<PreparedMobileAgentNetIdentity, 'api' | 'newCryptoEngine'>
+    & Partial<Pick<PreparedMobileAgentNetIdentity, 'acquireCryptoEngine'>>,
+>(
+  identity: T,
+  guard: () => void,
+  refresh?: () => T,
+): Promise<{ identity: T; lease: MobileAgentNetCryptoLease }> {
+  const acquireOnce = async (target: T): Promise<MobileAgentNetCryptoLease> => {
+    if (typeof target.acquireCryptoEngine === 'function') {
+      return target.acquireCryptoEngine(guard);
+    }
+    const engine = await target.newCryptoEngine(guard);
+    return { engine, release: () => engine.destroy() };
+  };
+  const primary = refresh ? refresh() : identity;
+  try {
+    return { identity: primary, lease: await acquireOnce(primary) };
+  } catch (error) {
+    if (refresh && error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') {
+      guard();
+      const next = refresh();
+      if (next !== primary) {
+        return { identity: next, lease: await acquireOnce(next) };
+      }
+    }
+    throw error;
+  }
+}
 export { canUploadMobileAgentNetMedia } from './agentNetRuntime';
 export async function uploadMobileAgentNetMedia(deviceId: string | undefined, size: number, contentType: string,
   read: (offset: number, length: number) => Promise<Uint8Array>, options: { signal?: AbortSignal; assertCurrent?(): void } = {},
@@ -72,13 +126,21 @@ export async function uploadMobileAgentNetMedia(deviceId: string | undefined, si
   }
   const guard = scopeGuard(options.signal, options.assertCurrent); guard();
   const identity = await identityFor(); guard();
-  const engine = await identity.newCryptoEngine(guard);
+  const { identity: activeIdentity, lease } = await acquireMediaCryptoEngine(
+    identity,
+    guard,
+    () => matchingCurrentIdentity(identity),
+  );
+  let broken = false;
   try {
-    const result = await uploadNativeMedia(identity.api, engine, deviceId!, peer.certificate.transportKey, size, read, { ...options, assertCurrent: guard });
+    const result = await uploadNativeMedia(activeIdentity.api, lease.engine, deviceId!, peer.certificate.transportKey, size, read, { ...options, assertCurrent: guard });
     guard();
-    return { key: buildAgentNetMediaKey({ slot: slot(), networkId: identity.api.certificate.networkId,
+    return { key: buildAgentNetMediaKey({ slot: slot(), networkId: activeIdentity.api.certificate.networkId,
       id: result.id, headerSha256: result.headerSha256, contentType }), sha256: result.sha256 };
-  } finally { await engine.destroy(); }
+  } catch (error) {
+    broken = isBrokenCryptoEngineError(error);
+    throw error;
+  } finally { await lease.release(broken); }
 }
 function cacheFor(identity: Pick<PreparedMobileAgentNetIdentity, 'api'>) {
   const key = bytesToHex(sha256(utf8(JSON.stringify([getMobileAuthOwner().accountKey, identity.api.base,
@@ -149,11 +211,16 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     }
   }
   const file = new File(directory, randomUUID());
-  const engine = await identity.newCryptoEngine(guard);
+  const { identity: activeIdentity, lease } = await acquireMediaCryptoEngine(
+    identity,
+    guard,
+    scoped ? undefined : () => matchingCurrentIdentity(identity as PreparedMobileAgentNetIdentity, reference.networkId),
+  );
   let handle: ReturnType<File['open']> | undefined;
+  let broken = false;
   try {
     stagingFiles.add(file.uri); file.create(); handle = file.open();
-    const result = await readNativeMedia(identity.api, engine, reference.id, reference.headerSha256, async (bytes, offset) => {
+    const result = await readNativeMedia(activeIdentity.api, lease.engine, reference.id, reference.headerSha256, async (bytes, offset) => {
       guard();
       if (Paths.availableDiskSpace < bytes.length + PEER_FILE_DISK_RESERVE_BYTES) throw new Error('INSUFFICIENT_STORAGE');
       handle!.offset = offset; handle!.writeBytes(bytes);
@@ -164,7 +231,10 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     const saved = await cache.lookup(key); guard();
     if (!saved || saved.size !== result.size) throw new Error('MEDIA_CACHE_WRITE_FAILED');
     return receipt(saved.uri, saved.size);
-  } finally { handle?.close(); await engine.destroy(); stagingFiles.delete(file.uri); if (file.exists) file.delete(); }
+  } catch (error) {
+    broken = isBrokenCryptoEngineError(error);
+    throw error;
+  } finally { handle?.close(); await lease.release(broken); stagingFiles.delete(file.uri); if (file.exists) file.delete(); }
 }
 export async function deleteMobileAgentNetMedia(key: string, enrollment?: MobileAgentNetEnrollmentOptions): Promise<void> {
   const reference = parseAgentNetMediaKey(key); if (!reference) throw new Error('INVALID_MEDIA_KEY');

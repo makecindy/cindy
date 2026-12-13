@@ -15,7 +15,7 @@ import {
   type BotImConnectionLanesPayload,
   type BotImConnectionListPayload,
 } from '../../../shared/botImConnection.js';
-import { parseRemoteBotModelChain, type BotModelRoute } from '../../../shared/botModelChain.js';
+import { normalizeBotModelChain, parseRemoteBotModelChain, type BotModelRoute } from '../../../shared/botModelChain.js';
 import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { BotLifecycleActionRequest } from '../../../shared/botLifecycle.js';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory.js';
@@ -41,6 +41,7 @@ export interface BotSettingsOpsDeps {
   lifecycle(request: BotLifecycleActionRequest, guard: () => Promise<void>): Promise<unknown>;
   defaultModelChain(): Promise<BotModelRoute[]>;
   defaultModelGroups?(): ModelGroupsConfig;
+  fillModelGroups(chain: readonly BotModelRoute[]): Promise<BotModelRoute[]>;
   setDefaultModelChain(chain: BotModelRoute[], assertCurrent: () => void): Promise<BotModelRoute[]>;
   memory: {
     list(botId: string, query?: string): Promise<unknown>;
@@ -138,6 +139,23 @@ export function readBotSettingsPatch(value: unknown, allowEmpty = false): Record
   return patch;
 }
 
+async function materializeProfileModelGroup(deps: BotSettingsOpsDeps, patch: Record<string, unknown>) {
+  const capabilities = patch.capabilities as Record<string, unknown> | undefined;
+  if (!capabilities || capabilities.modelChainOverride === null) return patch;
+  const chain = normalizeBotModelChain(capabilities.modelChainOverride ?? capabilities.modelChain);
+  if (!chain.some((route) => route.modelGroup)) return patch;
+  const modelChain = await deps.fillModelGroups(chain);
+  const primary = modelChain[0];
+  if (!primary) return patch;
+  const { model, providerId, effort, fastMode } = primary;
+  return { ...patch, capabilities: {
+    ...capabilities,
+    modelChain,
+    ...(Array.isArray(capabilities.modelChainOverride) ? { modelChainOverride: modelChain } : {}),
+    ...(capabilities.modelOverride != null ? { modelOverride: { model, providerId, effort, fastMode } } : {}),
+  } };
+}
+
 const ACTIONS = new Set(['resume', 'restart', 'delete']);
 const LANE_SESSION_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
@@ -180,15 +198,18 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
     'profile.get': async call => ({ profile: projectBotSettingsProfile(await deps.readProfile(botOf(call))) }),
     'profile.update': async call => {
       const botId = botOf(call);
-      const patch = readBotSettingsPatch(call.args.patch);
+      const patch = await materializeProfileModelGroup(deps, readBotSettingsPatch(call.args.patch));
+      call.assertCurrent();
       return { profile: projectBotSettingsProfile(await deps.updateProfile({ id: botId, ...patch })) };
     },
     'profile.acceptModelSelection': async call => {
       const patch = readBotSettingsPatch(call.args.patch, true);
       const version = call.args.expectedVersion;
       if (!Number.isSafeInteger(version) || (version as number) < 1) fail('Invalid profile version');
+      const resolved = await materializeProfileModelGroup(deps, patch);
+      call.assertCurrent();
       return { profile: projectBotSettingsProfile(await deps.updateProfile({
-        id: botOf(call), ...patch, acceptSavedModelSelectionVersion: version,
+        id: botOf(call), ...resolved, acceptSavedModelSelectionVersion: version,
       })) };
     },
     'profile.chooseAvatar': async call => ({
@@ -203,8 +224,10 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       const action = text(call.args.action, 'action', 16);
       if (!ACTIONS.has(action)) fail('Unknown lifecycle action');
       const confirmName = call.args.confirmName === undefined ? undefined : text(call.args.confirmName, 'confirmName', 200);
+      const keepLocalProject = typeof call.args.keepLocalProject === 'boolean' ? call.args.keepLocalProject : undefined;
       const worktreeDisposition = call.args.worktreeDisposition === 'retain' || call.args.worktreeDisposition === 'recycle' ? call.args.worktreeDisposition : undefined;
-      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, worktreeDisposition, keepTaskHistory: call.args.keepTaskHistory === true },
+      const keepTaskHistory = typeof call.args.keepTaskHistory === 'boolean' ? call.args.keepTaskHistory : undefined;
+      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, keepLocalProject, worktreeDisposition, keepTaskHistory },
         async () => call.assertCurrent());
     },
     'models.default': async () => {

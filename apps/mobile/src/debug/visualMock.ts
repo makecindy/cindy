@@ -19,7 +19,7 @@ import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
 import { attachmentPreviewFixture } from "./attachmentPreviewFixture";
 import { AUDIO_ATTACHMENT_FIXTURE, audioAttachmentFixture, audioFixtureTracks } from "./audioAttachmentFixture";
 import { githubPrVisualFixture } from './githubPrVisualFixture';
-import { groupMaskVisualFixture } from './groupMaskVisualFixture';
+import { groupMaskVisualFixture, personalMentionQaVisualFixture, subscribeMentionQaChanges } from './groupMaskVisualFixture';
 import { groupSettingsVisualFixture } from './groupSettingsVisualFixture';
 import { groupMentionVisualFixture } from './groupMentionVisualFixture';
 import { groupLinkVisualFixture } from './groupLinkVisualFixture';
@@ -48,16 +48,19 @@ import {
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
+  parseSharedTaskPeer,
   type DeviceView,
   type LinkAcceptPayload,
   type MachineStatus,
   type ModelFavoriteMutation,
   type OrcaExecutionDeviceView,
+  type OrcaRemoteWorkerModelIdentity,
   type PeerAppUpdateStatus,
   type RemoteModelFavorite,
   type RemoteResource,
   type RemoteResourceRef,
 } from '@cindy/device-link';
+import type { MobileAgentNetSharedTaskTransportBlocker } from '@/device-link/agentNetSharing';
 import type { DeviceConnectionReading } from '@/device-link/deviceManagementConnection';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -340,6 +343,7 @@ interface VisualMockOrcaWorker {
   label: string;
   agentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   status: 'idle' | 'running' | 'done' | 'error';
   executionDevice?: {
     deviceId: string;
@@ -358,6 +362,7 @@ let visualOrcaWorkers: VisualMockOrcaWorker[] = [
     label: 'frontend',
     agentKind: 'codex',
     model: 'gpt-5.5',
+    modelIdentity: { agentKind: 'codex', model: 'gpt-6.2-astra', effort: 'high' },
     status: 'running',
   },
   {
@@ -367,6 +372,7 @@ let visualOrcaWorkers: VisualMockOrcaWorker[] = [
     label: 'win-e2e',
     agentKind: 'claude-code',
     model: 'claude-sonnet-4-6',
+    modelIdentity: { agentKind: 'claude-code', model: 'claude-opus-4-7', effort: 'high' },
     status: 'done',
     executionDevice: {
       deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
@@ -635,6 +641,7 @@ export function seedVisualMockStore(): void {
     name: device.name,
   })));
   remoteSessionStore.setDeviceSessions(VISUAL_MOCK_DEVICE_ID, VISUAL_MOCK_DEVICE_NAME, sessions);
+  remoteSessionStore.setOrcaWorkerActivityHost(VISUAL_MOCK_DEVICE_ID, true);
   for (const session of sessions) {
     remoteSessionStore.setMessages(session.id, visualMockMessages(session.id));
     remoteSessionStore.setInputProjection(session.id, visualMockProjection(session.id));
@@ -645,6 +652,14 @@ export function seedVisualMockStore(): void {
     { sessionId: 'visual-automation-running', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
     { sessionId: 'visual-pending', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
   ]);
+  remoteSessionStore.applyMakerEvent('visual-running', {
+    type: 'status',
+    data: {
+      isRunning: true, status: 'Generating', tokenUsage: 1176,
+      outputTokens: 648, generationDurationMs: 18000, generationReliable: true, generationActive: true,
+      tokenSpeed: { tokens: 648, elapsedMs: 18000, rate: 42, average: 36, streaming: true, totalOutputTokens: 648 },
+    },
+  }, undefined, VISUAL_MOCK_DEVICE_ID);
   void loadVisualRealDataSnapshot().then((snapshot) => {
     seedRealDataStore(snapshot);
   });
@@ -667,6 +682,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     ?? (awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_NAME : VISUAL_MOCK_DEVICE_NAME);
   return {
     status: 'online',
+    sharedTaskAvailable: true,
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
     getDeviceConnections(ids) {
@@ -696,10 +712,21 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     getPresenceAvailability: (candidateDeviceId: string) =>
       candidateDeviceId === deviceId ? true
         : visualMockDevices().find(device => device.deviceId === candidateDeviceId)?.online === true ? true : null,
-    openLink: async (): Promise<LinkAcceptPayload> => ({
-      appVersion: '0.0.0-visual-mock',
-      allowlistHash: 'visual-mock',
-    }),
+    openLink: async (targetDeviceId: string): Promise<LinkAcceptPayload> => {
+      const sharedPeer = parseSharedTaskPeer(targetDeviceId);
+      if (sharedPeer) {
+        if (sharedPeer.deviceId === VISUAL_MOCK_OFFLINE_DEVICE_ID) {
+          throw Object.assign(new Error('DEVICE_OFFLINE'), { code: 'DEVICE_OFFLINE' });
+        }
+        if (visualMockSharedTaskTransportBlocker(sharedPeer.sharedTaskId) !== null) {
+          throw Object.assign(new Error('DEVICE_LINK_NOT_CONNECTED'), { code: 'DEVICE_LINK_NOT_CONNECTED' });
+        }
+      }
+      return {
+        appVersion: '0.0.0-visual-mock',
+        allowlistHash: 'visual-mock',
+      };
+    },
     reopenLink: async (): Promise<LinkAcceptPayload> => ({
       appVersion: '0.0.0-visual-mock',
       allowlistHash: 'visual-mock',
@@ -710,7 +737,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     subscribe: async () => undefined,
     unsubscribe: async () => undefined,
     onAgentsChanged: () => () => undefined,
-    onRemoteResourceChanged: () => () => undefined,
+    onRemoteResourceChanged: subscribeMentionQaChanges,
   };
 }
 
@@ -822,6 +849,8 @@ async function visualMockInvoke<T = unknown>(
   if (execution !== undefined) return execution as T;
   const github = githubPrVisualFixture(channel, args[0]);
   if (github !== undefined) return github as T;
+  const personalMention = personalMentionQaVisualFixture(channel, args[0]);
+  if (personalMention !== undefined) return personalMention as T;
   const mask = groupMaskVisualFixture(channel, args[0]);
   if (mask !== undefined) return mask as T;
   const groupSettings = groupSettingsVisualFixture(channel, args[0]);
@@ -1872,8 +1901,109 @@ async function visualMockInvoke<T = unknown>(
   }
 }
 
+const VISUAL_MOCK_SHARED_AGENT_NET_ID = 'visual-mock-shared-agent-net';
+const VISUAL_MOCK_SHARED_LEGACY_ID = 'visual-mock-shared-legacy';
+const VISUAL_MOCK_SHARED_OFFLINE_ID = 'visual-mock-shared-offline';
+
+let visualMockAgentNetPreferences = { enabled: false, onlyEncrypted: false };
+const visualMockAgentNetListeners = new Set<() => void>();
+const leftVisualMockSharedTaskIds = new Set<string>();
+
+export function getVisualMockAgentNetPreferences(): { enabled: boolean; onlyEncrypted: boolean } {
+  return visualMockAgentNetPreferences;
+}
+
+export function setVisualMockAgentNetPreferences(patch: { enabled?: boolean; onlyEncrypted?: boolean }): void {
+  visualMockAgentNetPreferences = { ...visualMockAgentNetPreferences, ...patch };
+  for (const listener of visualMockAgentNetListeners) listener();
+}
+
+export function subscribeVisualMockAgentNetPreferences(listener: () => void): () => void {
+  visualMockAgentNetListeners.add(listener);
+  return () => { visualMockAgentNetListeners.delete(listener); };
+}
+
+export function visualMockSharedTaskTransportBlocker(
+  sharedTaskId: string,
+  options?: { isOwner?: boolean },
+): MobileAgentNetSharedTaskTransportBlocker | null {
+  if (sharedTaskId === VISUAL_MOCK_SHARED_AGENT_NET_ID) {
+    return visualMockAgentNetPreferences.enabled ? null : 'agent-net-disabled';
+  }
+  if (sharedTaskId === VISUAL_MOCK_SHARED_LEGACY_ID && !options?.isOwner
+    && visualMockAgentNetPreferences.enabled && visualMockAgentNetPreferences.onlyEncrypted) {
+    return 'only-encrypted-blocks-legacy';
+  }
+  return null;
+}
+
+function visualMockSharedTaskSnapshots() {
+  const guests = [{
+    memberId: 'visual-mock-member',
+    accountId: visualMockUser.id,
+    deviceIds: ['visual-mock-phone'],
+    version: 1,
+    displayName: visualMockUser.name,
+    joinedAt: NOW - 600_000,
+  }];
+  const all = [
+    {
+      sharedTaskId: VISUAL_MOCK_SHARED_AGENT_NET_ID,
+      sessionId: VISUAL_MOCK_SESSION_ID,
+      title: 'Agent-Net 共享任务验收',
+      ownerAccountId: 'visual-mock-colleague',
+      hostDeviceId: VISUAL_MOCK_DEVICE_ID,
+      sessionSource: 'desktop',
+      revision: 1,
+      status: 'active',
+      guests,
+    },
+    {
+      sharedTaskId: VISUAL_MOCK_SHARED_LEGACY_ID,
+      sessionId: VISUAL_MOCK_SESSION_ID,
+      title: '旧版通道共享任务验收',
+      ownerAccountId: 'visual-mock-colleague',
+      hostDeviceId: VISUAL_MOCK_DEVICE_ID,
+      sessionSource: 'desktop',
+      revision: 1,
+      status: 'active',
+      guests,
+    },
+    {
+      sharedTaskId: VISUAL_MOCK_SHARED_OFFLINE_ID,
+      sessionId: VISUAL_MOCK_SESSION_ID,
+      title: '房主离线共享任务验收',
+      ownerAccountId: 'visual-mock-colleague',
+      hostDeviceId: VISUAL_MOCK_OFFLINE_DEVICE_ID,
+      sessionSource: 'desktop',
+      revision: 1,
+      status: 'active',
+      guests,
+    },
+  ];
+  return all.filter(item => !leftVisualMockSharedTaskIds.has(item.sharedTaskId));
+}
+
 export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
+  if (process.env.EXPO_PUBLIC_CINDY_THREAD_QUOTE_DEMO === '1' && path.startsWith('/v1/')) {
+    const { groupThreadVisualFixture } = await import('./groupThreadVisualFixture');
+    return groupThreadVisualFixture(path, options?.body) as T;
+  }
   await loadVisualRealDataSnapshot();
+  if (path === '/api/device-link/shared-tasks' && (!options?.method || options.method === 'GET')) {
+    return { sharedTasks: visualMockSharedTaskSnapshots() } as T;
+  }
+  const sharedTaskMatch = /^\/api\/device-link\/shared-tasks\/([^/]+)(\/leave)?$/.exec(path);
+  if (sharedTaskMatch) {
+    const sharedTaskId = decodeURIComponent(sharedTaskMatch[1]);
+    if (sharedTaskMatch[2] === '/leave' && options?.method === 'POST') {
+      leftVisualMockSharedTaskIds.add(sharedTaskId);
+      return { memberId: 'visual-mock-member', status: 'left' } as T;
+    }
+    const detail = visualMockSharedTaskSnapshots().find(task => task.sharedTaskId === sharedTaskId);
+    if (!detail) throw new ApiError('NOT_FOUND', 404, 'Shared task not found');
+    return detail as T;
+  }
   if (path === '/api/device-link/devices') return { devices: visualMockDevices(includeManagementSamples) } as T;
   if (path.startsWith('/api/device-link/devices/')) {
     const device = visualMockDevices(includeManagementSamples).find((item) => path === `/api/device-link/devices/${encodeURIComponent(item.deviceId)}`);

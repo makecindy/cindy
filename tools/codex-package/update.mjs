@@ -488,6 +488,18 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   promoteOnePlatform(version, platform);
 }
 
+export async function unpackCdnDist({ archivePath, destDir, version, platformKey }) {
+  const platform = CODEX_PACKAGE_PLATFORMS.find((candidate) => candidate.key === platformKey);
+  if (!platform) throw new Error(`Unknown platform key for codex-package: ${platformKey}`);
+  fs.mkdirSync(destDir, { recursive: true });
+  await extractArchive(archivePath, destDir);
+  chmodPackageExecutables(validateCodexPackageDirectory(destDir, {
+    version,
+    target: platform.target,
+    entrypoint: platform.entrypoint,
+  }));
+}
+
 function parseArgs(argv) {
   const args = { version: null, force: false, platform: null };
   for (const argument of argv) {

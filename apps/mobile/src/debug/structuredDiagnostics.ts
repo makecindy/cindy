@@ -1,0 +1,545 @@
+import {
+  ANONYMOUS_DIAGNOSTIC_SCOPE,
+  encodeDiagnosticBatchForSls,
+  generateDiagnosticUploadCode,
+  parseSlsUploadTarget,
+  resolveEffectiveAutoDiagnosticsEnabled,
+  sanitizeStructuredDiagnosticEvent,
+  StructuredDiagnosticsReporter,
+  utf8ByteLength,
+  type DiagnosticQueueStorage,
+  type DiagnosticTimerCancel,
+  type DiagnosticUploadPermission,
+  type SlsUploadTarget,
+  type StructuredDiagnosticBatch,
+  type StructuredDiagnosticEventInput,
+  type StructuredDiagnosticFlushResult,
+  type StructuredDiagnosticMetaValue,
+  type StructuredDiagnosticSendResult,
+  type StructuredDiagnosticsStatus,
+} from '@cindy/maker-shared/diagnostic-events';
+import {
+  readAutoDiagnosticsPreference,
+  resolveMobileAutoDiagnosticsDefault,
+  writeAutoDiagnosticsPreference,
+  type AutoDiagnosticsPreferenceStorage,
+  type MobileAutoDiagnosticsChannel,
+} from './autoDiagnosticsSettingsStore';
+import { buildJsStallDiagnostic } from './structuredDiagnosticEvents';
+
+export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
+const MAX_REMEMBERED_UPLOAD_CODES = 8;
+const MAX_SNAPSHOT_FLUSH_ATTEMPTS = 4;
+
+export interface DiagnosticFetchResponse {
+  status: number;
+  headers: { get(name: string): string | null };
+}
+
+export type DiagnosticFetch = (
+  url: string,
+  init: {
+    method: 'POST';
+    headers: Record<string, string>;
+    body: string;
+    signal: AbortSignal;
+    credentials: 'omit';
+    redirect: 'error';
+  },
+) => Promise<DiagnosticFetchResponse>;
+
+export interface SlsDiagnosticTransportDeps {
+  target: SlsUploadTarget;
+  platform: string;
+  appVersion: string;
+  osVersion: string;
+  fetch: DiagnosticFetch;
+  randomBytes(size: number): Uint8Array;
+  scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
+  onUploaded?(batchId: string, uploadCode: string): void;
+  inFlight?: Set<AbortController>;
+}
+
+export function createSlsDiagnosticTransport(
+  deps: SlsDiagnosticTransportDeps,
+): (batch: StructuredDiagnosticBatch) => Promise<StructuredDiagnosticSendResult> {
+  return async (batch) => {
+    const uploadCode = generateDiagnosticUploadCode(deps.randomBytes, deps.target.region);
+    if (!uploadCode) return { ok: false, error: 'upload-code' };
+    const encoded = encodeDiagnosticBatchForSls(batch, {
+      target: deps.target,
+      uploadCode,
+      region: deps.target.region,
+      platform: deps.platform,
+      appVersion: deps.appVersion,
+      osVersion: deps.osVersion,
+    });
+    if (!encoded) return { ok: false, status: 413, error: 'encode' };
+    const controller = new AbortController();
+    deps.inFlight?.add(controller);
+    const cancel = deps.scheduleTimer(() => controller.abort(), STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS);
+    try {
+      const response = await deps.fetch(encoded.url, {
+        method: 'POST',
+        headers: encoded.headers,
+        body: encoded.body,
+        signal: controller.signal,
+        credentials: 'omit',
+        redirect: 'error',
+      });
+      if (response.status >= 200 && response.status < 300) {
+        deps.onUploaded?.(encoded.batchId, uploadCode);
+        return { ok: true };
+      }
+      let retryAfter: string | null = null;
+      try {
+        retryAfter = response.headers.get('retry-after');
+      } catch {
+        retryAfter = null;
+      }
+      return { ok: false, status: response.status, retryAfter };
+    } catch {
+      return { ok: false, error: 'network' };
+    } finally {
+      deps.inFlight?.delete(controller);
+      cancel();
+    }
+  };
+}
+
+export type AutoDiagnosticsAuthScope = string | null | undefined;
+
+export interface AutoDiagnosticsState {
+  ready: boolean;
+  configured: boolean;
+  preferenceReadable: boolean;
+  userOverride: boolean | null;
+  defaultEnabled: boolean;
+  enabled: boolean;
+  online: boolean;
+  pendingCount: number;
+  uploading: boolean;
+  lastUploadedAt: number | null;
+  lastUploadCode: string | null;
+}
+
+export type DiagnosticActionResult =
+  | { kind: 'uploaded'; uploadCode: string | null }
+  | {
+    kind:
+      | 'queued-offline'
+      | 'queued-retry'
+      | 'offline'
+      | 'unconfigured'
+      | 'consent-required'
+      | 'consent-unknown'
+      | 'auth-pending'
+      | 'busy'
+      | 'disabled'
+      | 'failed';
+  };
+
+export interface MobileStructuredDiagnosticsDeps {
+  queueStorage: DiagnosticQueueStorage;
+  preferenceStorage: AutoDiagnosticsPreferenceStorage;
+  rawTarget: string;
+  region: string;
+  platform: string;
+  appVersion: string;
+  osVersion: string;
+  fetch: DiagnosticFetch;
+  randomBytes(size: number): Uint8Array;
+  randomId(): string;
+  now(): number;
+  getAppState(): string;
+  getRoute(): string | null;
+  scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
+  readChannel(): MobileAutoDiagnosticsChannel | null;
+  readUploadPermission(): Promise<DiagnosticUploadPermission>;
+  getLocale(): string | null;
+  readSnapshotCounters(): Record<string, StructuredDiagnosticMetaValue>;
+  startStallMonitor(report: (stalledMs: number) => void): () => void;
+}
+
+function mapFlushResult(
+  result: StructuredDiagnosticFlushResult,
+  uploadCodeFor: (batchId: string) => string | null,
+): DiagnosticActionResult {
+  switch (result.kind) {
+    case 'uploaded':
+      return { kind: 'uploaded', uploadCode: uploadCodeFor(result.batchId) };
+    case 'offline':
+      return { kind: 'queued-offline' };
+    case 'failed':
+    case 'retry-after':
+    case 'backoff':
+      return { kind: 'queued-retry' };
+    case 'denied':
+      return { kind: 'consent-required' };
+    case 'unknown':
+      return { kind: 'consent-unknown' };
+    case 'auth-pending':
+      return { kind: 'auth-pending' };
+    case 'busy':
+      return { kind: 'busy' };
+    case 'disabled':
+      return { kind: 'disabled' };
+    default:
+      return { kind: 'failed' };
+  }
+}
+
+export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnosticsDeps) {
+  const target = parseSlsUploadTarget(deps.rawTarget, deps.region);
+  const uploadCodes = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  let reporter: StructuredDiagnosticsReporter | null = null;
+  let reporterStatus: StructuredDiagnosticsStatus | null = null;
+  let unsubscribeReporter: (() => void) | null = null;
+  let stopStallMonitor: (() => void) | null = null;
+  let authScope: AutoDiagnosticsAuthScope;
+  let activeSinceAt = deps.getAppState() === 'active' ? deps.now() : null;
+  let online = true;
+  let ready = false;
+  let disposed = false;
+  let preferenceReadable = false;
+  let userOverride: boolean | null = null;
+  let defaultEnabled = false;
+  let defaultKnown = false;
+  const inFlight = new Set<AbortController>();
+  let starting: Promise<void> | null = null;
+  let oneShotInFlight = false;
+  let state: AutoDiagnosticsState = snapshotState();
+
+  const rememberUploadCode = (batchId: string, uploadCode: string) => {
+    uploadCodes.set(batchId, uploadCode);
+    while (uploadCodes.size > MAX_REMEMBERED_UPLOAD_CODES) {
+      const oldest = uploadCodes.keys().next().value;
+      if (oldest === undefined) break;
+      uploadCodes.delete(oldest);
+    }
+  };
+
+  const sendBatch = target
+    ? createSlsDiagnosticTransport({
+      target,
+      platform: deps.platform,
+      appVersion: deps.appVersion,
+      osVersion: deps.osVersion,
+      fetch: deps.fetch,
+      randomBytes: deps.randomBytes,
+      scheduleTimer: deps.scheduleTimer,
+      onUploaded: rememberUploadCode,
+      inFlight,
+    })
+    : null;
+
+  function preferenceKnown(): boolean {
+    if (userOverride !== null) return true;
+    return preferenceReadable && defaultKnown;
+  }
+
+  function effectiveEnabled(): boolean {
+    if (!target || !preferenceKnown()) return false;
+    return resolveEffectiveAutoDiagnosticsEnabled({ userOverride, defaultEnabled });
+  }
+
+  function abortInFlight(): void {
+    for (const controller of [...inFlight]) {
+      inFlight.delete(controller);
+      try {
+        controller.abort();
+      } catch {
+      }
+    }
+  }
+
+  function readDefault(): void {
+    let channel: MobileAutoDiagnosticsChannel | null = null;
+    try {
+      channel = deps.readChannel();
+    } catch {
+      channel = null;
+    }
+    if (!channel) return;
+    defaultKnown = true;
+    defaultEnabled = resolveMobileAutoDiagnosticsDefault(channel);
+  }
+
+  function snapshotState(): AutoDiagnosticsState {
+    const status = reporterStatus;
+    const enabled = ready && effectiveEnabled();
+    return {
+      ready,
+      configured: target !== null,
+      preferenceReadable,
+      userOverride,
+      defaultEnabled,
+      enabled,
+      online,
+      pendingCount: enabled ? status?.pendingCount ?? 0 : 0,
+      uploading: enabled ? status?.uploading === true : false,
+      lastUploadedAt: status?.lastUploadedAt ?? null,
+      lastUploadCode: status?.lastBatchId ? uploadCodes.get(status.lastBatchId) ?? null : null,
+    };
+  }
+
+  function emit(): void {
+    state = snapshotState();
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  }
+
+  function platformMeta(): Record<string, unknown> {
+    return { platform: deps.platform, osVersion: deps.osVersion };
+  }
+
+  function ensureReporter(): StructuredDiagnosticsReporter | null {
+    if (reporter || disposed || !target || !sendBatch || !preferenceKnown()) return reporter;
+    const created = new StructuredDiagnosticsReporter({
+      storage: deps.queueStorage,
+      sendBatch,
+      getAuthScope: () => authScope,
+      getOnline: () => online,
+      getBuildVersion: () => deps.appVersion,
+      getRoute: deps.getRoute,
+      getLocale: deps.getLocale,
+      getPlatformMeta: platformMeta,
+      canUpload: deps.readUploadPermission,
+      now: deps.now,
+      randomId: deps.randomId,
+      scheduleTimer: deps.scheduleTimer,
+      enabled: effectiveEnabled(),
+    });
+    reporter = created;
+    unsubscribeReporter = created.subscribeStatus((status) => {
+      reporterStatus = status;
+      emit();
+    });
+    void created.start().catch(() => undefined);
+    return created;
+  }
+
+  function syncStallMonitor(enabled: boolean): void {
+    if (enabled && !stopStallMonitor && !disposed) {
+      try {
+        stopStallMonitor = deps.startStallMonitor((stalledMs) => {
+          reporter?.record(buildJsStallDiagnostic(stalledMs, {
+            route: deps.getRoute(),
+            foregroundElapsedMs: activeSinceAt === null ? undefined : Math.max(0, deps.now() - activeSinceAt),
+          }));
+        });
+      } catch {
+        stopStallMonitor = null;
+      }
+    } else if (!enabled && stopStallMonitor) {
+      const stop = stopStallMonitor;
+      stopStallMonitor = null;
+      try {
+        stop();
+      } catch {
+      }
+    }
+  }
+
+  function applyEffective(): void {
+    if (!ready || disposed) return;
+    const enabled = effectiveEnabled();
+    const current = ensureReporter();
+    if (current && !enabled) abortInFlight();
+    current?.setEnabled(enabled);
+    syncStallMonitor(enabled && current !== null);
+    emit();
+  }
+
+  function snapshotCounters(): Record<string, StructuredDiagnosticMetaValue> {
+    let extra: Record<string, StructuredDiagnosticMetaValue> = {};
+    try {
+      extra = deps.readSnapshotCounters();
+    } catch {
+      extra = {};
+    }
+    return {
+      ...extra,
+      pendingCount: reporter?.getStatus().pendingCount ?? 0,
+      online,
+      source: 'settings',
+    };
+  }
+
+  async function uploadOneShot(): Promise<DiagnosticActionResult> {
+    if (!target || !sendBatch) return { kind: 'unconfigured' };
+    if (oneShotInFlight) return { kind: 'busy' };
+    oneShotInFlight = true;
+    try {
+      let permission: DiagnosticUploadPermission;
+      try {
+        permission = await deps.readUploadPermission();
+      } catch {
+        permission = 'unknown';
+      }
+      if (permission === 'denied') return { kind: 'consent-required' };
+      if (permission !== 'allowed') return { kind: 'consent-unknown' };
+      if (!online) return { kind: 'offline' };
+      const now = deps.now();
+      const event = sanitizeStructuredDiagnosticEvent({
+        ts: now,
+        level: 'info',
+        category: 'manual-snapshot',
+        code: 'MANUAL_SNAPSHOT',
+        message: 'manual snapshot',
+        meta: { ...snapshotCounters(), kind: 'manual' },
+      });
+      if (!event) return { kind: 'failed' };
+      const batchId = String(deps.randomId()).slice(0, 64);
+      const batch: StructuredDiagnosticBatch = {
+        batchId,
+        reason: 'manual',
+        buildVersion: deps.appVersion.trim().slice(0, 80) || 'unknown',
+        clientSessionId: String(deps.randomId()).slice(0, 64),
+        accountScope: ANONYMOUS_DIAGNOSTIC_SCOPE,
+        entryIds: [String(deps.randomId())],
+        events: [event],
+        byteLength: utf8ByteLength(JSON.stringify([event])),
+        context: { locale: deps.getLocale(), platform: null },
+      };
+      const result = await sendBatch(batch);
+      if (!result.ok) return { kind: 'failed' };
+      return { kind: 'uploaded', uploadCode: uploadCodes.get(batchId) ?? null };
+    } finally {
+      oneShotInFlight = false;
+    }
+  }
+
+  function hasPendingSnapshot(current: StructuredDiagnosticsReporter): boolean {
+    return current.peekQueue().some((entry) => entry.event.category === 'manual-snapshot');
+  }
+
+  async function sendSnapshotThroughQueue(current: StructuredDiagnosticsReporter): Promise<DiagnosticActionResult> {
+    if (!current.recordManualSnapshot({ ...snapshotCounters(), kind: 'auto' })) return { kind: 'failed' };
+    let mapped: DiagnosticActionResult = { kind: 'failed' };
+    for (let attempt = 0; attempt < MAX_SNAPSHOT_FLUSH_ATTEMPTS; attempt += 1) {
+      const result = await current.flush({ force: true, reason: 'manual' });
+      if (result.kind === 'denied') abortInFlight();
+      const next = mapFlushResult(result, (batchId) => uploadCodes.get(batchId) ?? null);
+      if (next.kind !== 'uploaded') return mapped.kind === 'uploaded' ? { kind: 'queued-retry' } : next;
+      mapped = next;
+      if (!hasPendingSnapshot(current)) return mapped;
+    }
+    return { kind: 'queued-retry' };
+  }
+
+  return {
+    start(): Promise<void> {
+      if (starting) return starting;
+      starting = (async () => {
+        const preference = await readAutoDiagnosticsPreference(deps.preferenceStorage);
+        if (disposed) return;
+        preferenceReadable = preference.readable;
+        if (userOverride === null) userOverride = preference.override;
+        readDefault();
+        ready = true;
+        applyEffective();
+      })();
+      return starting;
+    },
+
+    getState(): AutoDiagnosticsState {
+      return state;
+    },
+
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    record(input: StructuredDiagnosticEventInput): boolean {
+      if (!ready || disposed || !effectiveEnabled()) return false;
+      return reporter?.record(input) ?? false;
+    },
+
+    refreshDefault(): void {
+      if (!ready || disposed) return;
+      const wasKnown = defaultKnown;
+      const previous = defaultEnabled;
+      readDefault();
+      if (wasKnown === defaultKnown && previous === defaultEnabled) return;
+      applyEffective();
+    },
+
+    async setUserEnabled(enabled: boolean): Promise<boolean> {
+      if (disposed) return false;
+      userOverride = enabled;
+      applyEffective();
+      try {
+        await writeAutoDiagnosticsPreference(deps.preferenceStorage, enabled);
+        preferenceReadable = true;
+        emit();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    setAuthScope(next: AutoDiagnosticsAuthScope): void {
+      const previous = authScope;
+      authScope = next;
+      if (previous === next) return;
+      if (typeof previous === 'string') {
+        abortInFlight();
+        reporter?.clearOnSignOut();
+        return;
+      }
+      if (next !== undefined) reporter?.notifyAuthScopeChanged();
+    },
+
+    setOnline(next: boolean): void {
+      const previous = online;
+      online = next;
+      if (previous === next) return;
+      if (next) reporter?.notifyOnline();
+      emit();
+    },
+
+    handleAppStateChange(next: string): void {
+      if (next === 'active') activeSinceAt ??= deps.now();
+      else activeSinceAt = null;
+      if (next !== 'background' && next !== 'inactive') return;
+      if (!reporter || !effectiveEnabled() || reporter.getStatus().pendingCount === 0) return;
+      void reporter.flush({ reason: 'drain' }).catch(() => undefined);
+    },
+
+    async sendSnapshot(): Promise<DiagnosticActionResult> {
+      if (!target) return { kind: 'unconfigured' };
+      const current = reporter;
+      if (!ready || !current || !effectiveEnabled()) return { kind: 'disabled' };
+      return sendSnapshotThroughQueue(current);
+    },
+
+    async uploadRecord(): Promise<DiagnosticActionResult> {
+      if (!target) return { kind: 'unconfigured' };
+      const current = reporter;
+      if (ready && current && effectiveEnabled()) return sendSnapshotThroughQueue(current);
+      return uploadOneShot();
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      abortInFlight();
+      syncStallMonitor(false);
+      unsubscribeReporter?.();
+      unsubscribeReporter = null;
+      reporter?.dispose();
+      listeners.clear();
+    },
+  };
+}
+
+export type MobileStructuredDiagnostics = ReturnType<typeof createMobileStructuredDiagnostics>;

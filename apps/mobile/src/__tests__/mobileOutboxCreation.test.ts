@@ -93,7 +93,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
     })),
     getSession: vi.fn(async () => null),
     getNewMakerWorktreeBranchPref: vi.fn(async (_baseRepo: string) => ({ baseRepo: '/repo', sourceBranch: 'release', revision: 1 })),
-    patchSessionMeta: vi.fn(async () => ({})),
+    patchSessionMeta: vi.fn(async () => ({ id: 'sess-1', status: 'deleted' })),
     worktree: {
       detectCwd: vi.fn(async () => ({
         isGitRepo: true,
@@ -276,6 +276,29 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.stored.creation?.hostCreateStarted).toBe(true);
   });
 
+  it('does not write to the main directory if a queued isolated task loses its repository', async () => {
+    const harness = makeMockHarness(makeRecord({
+      originalWorkingDir: '/repo',
+      worktree: {
+        workingDir: '/repo',
+        baseRepo: '/repo',
+        onDemand: true,
+        recoveryKey: 'recovery-key-1234567890',
+        worktreeAccountId: 'official:user-1',
+      },
+    }));
+    harness.host.worktree.detectCwd.mockResolvedValueOnce({
+      isGitRepo: false,
+      isInsideWorktree: false,
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      repoRoot: '',
+      currentBranch: '',
+    });
+    await expect(harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).rejects.toThrow();
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
   it('discards an uncertain started worktree, rotates recoveryKey, and rebinds host across persistCreation writes', async () => {
     const record = makeRecord({
       originalWorkingDir: '/repo/app',
@@ -378,6 +401,32 @@ describe('createMobileOutboxCreationHandlers', () => {
       harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'auth');
     expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['belowReserve', { modelName: 'Claude Opus', sourceName: 'Main', why: 'belowReserve' as const, reservePercent: 10 }],
+    ['zero-quota reserved', { modelName: 'Claude Opus', sourceName: 'Main', why: 'limited' as const, reservePercent: 10 }],
+  ])('throws OutboxCreationError(model) instead of falling back when smart route is unavailable due to %s', async (_label, skippedEntry) => {
+    const record = makeRecord({
+      modelRoute: {
+        routeId: 'route-1',
+        isSourceRoute: false,
+        keptModelName: 'gpt-5',
+        resolved: false,
+      },
+    });
+    const harness = makeMockHarness(record);
+    harness.resolveModelGroup.mockResolvedValueOnce({
+      outcome: 'unavailable',
+      groupName: 'Daily',
+      skipped: [skippedEntry],
+    });
+
+    await expect(
+      harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
+    ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'model');
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
   });
 
   it('propagates transient errors from afterHostSessionReady without marking modelRoute.applied or collabApplied', async () => {
@@ -487,6 +536,18 @@ describe('createMobileOutboxCreationHandlers', () => {
       recoveryKey: 'cancel-key-absent-1234',
     });
     expect(absent.forgetPrecreatedWorktree).toHaveBeenCalledTimes(1);
+
+    const unknown = makeMockHarness(absentRecord);
+    unknown.host.getSession.mockResolvedValueOnce({ id: 'different-session', status: 'active' } as never);
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.host.patchSessionMeta).not.toHaveBeenCalled();
+    expect(unknown.host.worktree.cancelPrecreated).not.toHaveBeenCalled();
+    unknown.host.worktree.cancelPrecreated.mockResolvedValueOnce({ discarded: false });
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.forgetPrecreatedWorktree).not.toHaveBeenCalled();
+    expect(unknown.stored.creation?.worktree?.recoveryKey).toBe('cancel-key-absent-1234');
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).resolves.toBe(true);
+    expect(unknown.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
 
     const legacy = makeMockHarness(absentRecord);
     legacy.host.getSession.mockRejectedValueOnce(new DeviceLinkError('NOT_FOUND', 'Session 不存在'));

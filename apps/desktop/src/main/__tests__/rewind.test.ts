@@ -90,12 +90,22 @@ vi.mock('../maker-host/index.js', () => ({
     getSessionMeta: getSessionMetaMock,
     closeSession: closeSessionMock,
   }),
-  withRehydrateCloseSuppressed: (_sessionId: string, fn: () => Promise<unknown>) => fn(),
 }));
 
 const listMessagesForAgentHandoffMock = vi.fn();
-vi.mock('../localDb/ipc/messages.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../localDb/ipc/messages.js')>()),
+const handoffWindow = vi.hoisted(() => ({ calls: [] as unknown[][], next: undefined as number | null | undefined }));
+vi.mock('../maker-host/model-context-settings.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../maker-host/model-context-settings.js')>();
+  return {
+    ...original,
+    resolveDesktopHandoffWindow: async (...args: Parameters<typeof original.resolveDesktopHandoffWindow>) => {
+      handoffWindow.calls.push(args);
+      return handoffWindow.next !== undefined ? handoffWindow.next : original.resolveDesktopHandoffWindow(...args);
+    },
+  };
+});
+vi.mock('../localDb/agentHandoffHistory.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../localDb/agentHandoffHistory.js')>()),
   listMessagesForAgentHandoff: listMessagesForAgentHandoffMock,
 }));
 
@@ -129,7 +139,10 @@ vi.mock('../git-snapshot/gitSnapshotService', () => ({
     pathspecs.length > 0 ? [Array.from(pathspecs)] : [],
 }));
 
-vi.mock('../worktree/gitExec', () => ({ gitExec: gitExecMock }));
+vi.mock('../worktree/gitExec', async importOriginal => ({
+  ...await importOriginal<typeof import('../worktree/gitExec')>(),
+  gitExec: gitExecMock,
+}));
 
 const setLastAssistantTranscriptUuidMock = vi.fn();
 vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
@@ -174,7 +187,9 @@ vi.mock('../localDb/client/current', () => ({
   tryGetDbClient: () => fakeClient,
 }));
 
-const { commitRewindAtMessage, previewRewindAtMessage } = await import('../maker-orchestration/rewind');
+const { commitRewindAtMessage, previewRewindAtMessage } = await import('../maker-orchestration/rewind.desktop');
+const { rehydrateCloseSuppression } = await import('../maker-host/rehydrateCloseSuppression.js');
+const { buildHandoff } = await import('../maker-ipc/agentHandoff.js');
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
 const tempDirs: string[] = [];
 
@@ -1093,6 +1108,57 @@ describe('commitRewindAtMessage', () => {
     expect(txCall?.args).toMatchObject({ nativeContextReset: expect.any(Object) });
   });
 
+  it('closes the native session for a restart inside the rehydrate close suppression', async () => {
+    selectQueue.push([makeUserMessageRow({
+      agentMeta: JSON.stringify({ uuid: 'sdk-msg-uuid-target', sdkSessionId: 'sdk-uuid-old' }),
+    })]);
+    selectQueue.push([]);
+    selectQueue.push([]);
+    selectQueue.push([makeSessionRow({ sdkSessionId: null })]);
+    const suppressedAtClose: boolean[] = [];
+    closeSessionMock.mockImplementationOnce(async () => {
+      suppressedAtClose.push(rehydrateCloseSuppression.isSuppressed('sess-1'));
+      return undefined;
+    });
+
+    await commitRewindAtMessage('sess-1', 'client-id', { allowFileRestore: false });
+
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    expect(suppressedAtClose).toEqual([true]);
+    expect(rehydrateCloseSuppression.isSuppressed('sess-1')).toBe(false);
+  });
+
+  it('sizes the restart handoff with the window resolved for the live session route', async () => {
+    selectQueue.push([makeUserMessageRow({
+      agentMeta: JSON.stringify({ uuid: 'sdk-msg-uuid-target', sdkSessionId: 'sdk-uuid-old' }),
+    })]);
+    selectQueue.push([]);
+    selectQueue.push([]);
+    selectQueue.push([makeSessionRow({ sdkSessionId: null })]);
+    const kept = Array.from({ length: 6 }, (_, index) => ({
+      clientId: `kept-${index}`, role: index % 2 ? 'assistant' : 'user', content: { text: `turn ${index} `.repeat(3000) },
+      createdAt: 1000 + index, agentMeta: null, toolUseId: null,
+    }));
+    listMessagesForAgentHandoffMock.mockResolvedValue(kept);
+    const route = { sdkSessionId: 'sdk-uuid-old', agentKind: 'claude-code', model: 'claude-sonnet-4-6', providerId: null };
+    getSessionMetaMock.mockImplementation(async () => route);
+    handoffWindow.calls = [];
+    handoffWindow.next = 8_000;
+    try {
+      await commitRewindAtMessage('sess-1', 'client-id', { allowFileRestore: false });
+    } finally {
+      handoffWindow.next = undefined;
+    }
+
+    expect(handoffWindow.calls).toEqual([['sess-1', route]]);
+    const reset = (txCalls.find((c) => c.name === 'rewind.commit')?.args as { nativeContextReset?: { markerContent: string } })
+      .nativeContextReset;
+    const options = { fromLabel: 'Claude Code', toLabel: 'Claude Code', sessionId: 'sess-1', reason: 'message-rewind' as const };
+    const sized = buildHandoff(kept, { ...options, targetContextWindow: 8_000 }).handoff;
+    expect(sized).not.toBe(buildHandoff(kept, { ...options, targetContextWindow: null }).handoff);
+    expect(JSON.parse(reset!.markerContent).handoff).toBe(sized);
+  });
+
   it('first message: restarts the native session with an empty handoff', async () => {
     selectQueue.push([makeUserMessageRow({
       agentMeta: JSON.stringify({ uuid: 'sdk-msg-uuid-target', sdkSessionId: 'sdk-uuid-old' }),
@@ -1285,18 +1351,6 @@ describe('commitRewindAtMessage', () => {
 
     const txCall = txCalls.find((c) => c.name === 'rewind.commit');
     expect(txCall?.args).not.toHaveProperty('nativeForkAnchorSessionMap');
-  });
-
-  it('Codex: 目标在 context_rebuild 边界之前 → REWIND_UNSUPPORTED_HISTORY,SDK 与 DB 均未执行 (#4423)', async () => {
-    useFakeSession('codex');
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
-    selectQueue.push([{ rowid: 11 }]);
-
-    await expect(commitRewindAtMessage('sess-1', 'client-id')).rejects.toMatchObject({
-      code: 'REWIND_UNSUPPORTED_HISTORY',
-    });
-    expect(commitRewindFilesMock).not.toHaveBeenCalled();
-    expect(txCalls).toHaveLength(0);
   });
 
   it('Codex: falls back to the last model-output timestamp when no native anchor is persisted (#4421)', async () => {
@@ -1519,6 +1573,23 @@ describe('commitRewindAtMessage', () => {
       sdkSessionId: 'pi-session-rewound',
     });
     expect(result.id).toBe('sess-1');
+  });
+
+  it('drops the preview when the original anchor expires while waiting for Git', async () => {
+    useFakeSession('codex');
+    let current = true;
+    detectCwdMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      current = false;
+      return { gitInstalled: false, isGitRepo: false, isInsideWorktree: false };
+    });
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [],
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    await expect(previewRewindAtMessage('sess-1', 'client-id', () => {
+      if (!current) throw new Error('Preview anchor expired');
+    })).rejects.toThrow('Preview anchor expired');
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(txCalls).toHaveLength(0);
   });
 
   it('Codex: previews file rewind savepoints before commit (legacy numstat 方向对调)', async () => {
@@ -1898,18 +1969,6 @@ describe('commitRewindAtMessage', () => {
 
     expect(executeCodexFileRestorePlanWithThreadRollbackMock).toHaveBeenCalledTimes(1);
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1, rewindsToNativeThreadStart: true });
-    expect(txCalls).toHaveLength(0);
-  });
-
-  it('目标在 agent_switch 边界之前 → REWIND_UNSUPPORTED_HISTORY,SDK 与 DB 均未执行', async () => {
-    selectQueue.push([makeUserMessageRow()]);
-    selectQueue.push([{ rowid: 11 }]);
-
-    await expect(
-      commitRewindAtMessage('sess-1', 'client-id'),
-    ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
-
-    expect(commitRewindFilesMock).not.toHaveBeenCalled();
     expect(txCalls).toHaveLength(0);
   });
 });

@@ -9,6 +9,7 @@ import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations
 import { tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
+import { assertSharedGuestMemoryAllowed } from '../../../desktop/src/main/maker-host/sharedGuestMemoryGuard.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { LOGGER } from './runtime.ts';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
@@ -17,6 +18,8 @@ export interface HostMemoryMcpPortInput {
   readsAccountHistory(sessionId: string | undefined): Promise<boolean>;
   deviceId(): string;
   searchProviders?: MemoryMcpDeps['searchProviders'];
+  beginWrite?: MemoryMcpDeps['beginWrite'];
+  beginRead?: MemoryMcpDeps['beginRead'];
   profileHold?(): ProfileHold | null;
 }
 
@@ -79,7 +82,11 @@ export function hostMemoryMcpPorts(manager: MakerMemoryManager, input: HostMemor
       return manager;
     },
     withAccountDataAccess: (sessionId, operation) => hostAccountDataAccess(sessionId, async assertCurrent => {
-      const result = await memoryCall.run({ admitted: false }, () => operation(assertCurrent));
+      assertSharedGuestMemoryAllowed(sessionId);
+      const result = await memoryCall.run({ admitted: false }, () => operation(async () => {
+        assertSharedGuestMemoryAllowed(sessionId);
+        await assertCurrent();
+      }));
       if (!result || typeof result !== 'object' || !('isError' in result) || result.isError !== true
         || !('content' in result) || !Array.isArray(result.content)) return result;
       const block = result.content[0];
@@ -97,7 +104,8 @@ export function hostMemoryMcpPorts(manager: MakerMemoryManager, input: HostMemor
       return result;
     }),
     searchProviders: input.searchProviders,
-    beginWrite: undefined,
+    beginWrite: input.beginWrite,
+    beginRead: input.beginRead,
     getSessionContext: undefined,
     searchSessions: createHostSessionSearch(input),
     logger: LOGGER.child('mcp/cindy_memory'),

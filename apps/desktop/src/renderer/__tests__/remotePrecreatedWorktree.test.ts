@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __testing,
@@ -24,12 +24,26 @@ import {
   type PendingRemotePrecreatedWorktree,
   type PendingRemotePrecreatedWorktreeTarget,
 } from '../../shared/remotePrecreatedWorktreeLedger';
+import { parseReleasedRemoteWorktreeCreateResult } from '../features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser';
 
 const DEVICE_ID = 'device-1';
 const SESSION_ID = 'session-1';
 const WORKTREE_PATH = '/repo/.cindy-worktrees/session-1';
 const RECOVERY_KEY = 'recovery-key-123456';
 const CREATE_ARGS = { id: SESSION_ID, workingDir: WORKTREE_PATH };
+const KEPT_RECEIPT = {
+  sessionId: SESSION_ID, name: 'quiet-otter', path: WORKTREE_PATH, baseRepo: '/repo', branch: 'cindy/quiet-otter',
+  sourceBranch: 'HEAD', createdAt: '2026-11-25T00:00:00.000Z', generation: 'kept-generation', recoveryKey: RECOVERY_KEY,
+  backgroundCheckoutPending: true, ownerStamp: { dataOwnerId: 'owner-1' },
+};
+const RECOVERABLE_HOST_REPLIES = [
+  ['a failed checkout', { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true, meta: KEPT_RECEIPT }],
+  ['a repeated delivery', { ok: false, error: { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' },
+    recoverable: true, meta: KEPT_RECEIPT }],
+  ['a replay whose source branch was removed', { ok: false,
+    error: { kind: 'unknown', message: '源分支 "topic" 不存在', hint: '请刷新分支列表或选择其他源分支' },
+    recoverable: true, meta: KEPT_RECEIPT }],
+] as const;
 let ledgerRecords: PendingRemotePrecreatedWorktree[] = [];
 let ledgerReadable = true;
 let ledgerWritable = true;
@@ -96,6 +110,17 @@ describe('remote precreated worktree response parsers', () => {
       error: { kind: 'unknown', message: 'failed' },
     });
 
+    expect(parseRemoteWorktreeCreateResult({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+      meta: KEPT_RECEIPT,
+    }, request)).toEqual({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+    });
+
     for (const value of [
       null,
       {},
@@ -103,9 +128,22 @@ describe('remote precreated worktree response parsers', () => {
       { ok: false },
       { ok: true, meta, error: { kind: 'unknown', message: 'also failed' } },
       { ok: false, meta, error: { kind: 'unknown', message: 'failed' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true, meta: { ...KEPT_RECEIPT, sessionId: 'other' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true,
+        meta: { ...KEPT_RECEIPT, recoveryKey: 'other-recovery-key-123456' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: false, meta: KEPT_RECEIPT },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: 'yes', meta: KEPT_RECEIPT },
     ]) {
       expect(parseRemoteWorktreeCreateResult(value, request)).toBeNull();
     }
+  });
+
+  it.each(RECOVERABLE_HOST_REPLIES)('lets a released Desktop read %s that kept a receipt as an unknown result', (_case, reply) => {
+    expect(parseReleasedRemoteWorktreeCreateResult(reply, request)).toBeNull();
+    expect(parseRemoteWorktreeCreateResult(reply, request)).toEqual({ ok: false, error: reply.error, recoverable: true });
+    const { recoverable: _recoverable, meta: _meta, ...terminal } = reply;
+    expect(parseReleasedRemoteWorktreeCreateResult(terminal, request)).toEqual(parseRemoteWorktreeCreateResult(terminal, request));
   });
 
   it.each([
@@ -206,6 +244,46 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
         ok: false, error: { kind: 'not-a-git-repo', message: 'not a repo' },
       });
       expect(ledgerRecords).toEqual([]);
+    });
+
+    afterEach(() => __testing.setCreateResultParser(null));
+
+    describe.each([
+      ['a released Desktop', parseReleasedRemoteWorktreeCreateResult, 'unknown'],
+      ['this Desktop', parseRemoteWorktreeCreateResult, 'preserved'],
+    ] as const)('%s', (_client, parse, lastFailureKind) => {
+      it.each(RECOVERABLE_HOST_REPLIES)('keeps the reservation after %s that kept a receipt', async (_case, reply) => {
+        __testing.setCreateResultParser(parse);
+        const outcome = precreate(vi.fn(async () => reply));
+        if (lastFailureKind === 'unknown') await expect(outcome).rejects.toMatchObject({ failureKind: 'unknown' });
+        else await expect(outcome).resolves.toEqual({ ok: false, error: reply.error });
+        expect(ledgerRecords).toEqual([expect.objectContaining({
+          sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY, phase: 'reserved', lastFailureKind,
+        })]);
+      });
+    });
+
+    it('keeps the obligation for a cancel by recovery key when the computer kept a recoverable receipt', async () => {
+      const failed = vi.fn(async () => RECOVERABLE_HOST_REPLIES[0][1]);
+      await expect(precreate(failed)).resolves.toEqual({
+        ok: false, error: { kind: 'unknown', message: 'checkout failed' },
+      });
+      expect(ledgerRecords).toEqual([expect.objectContaining({
+        sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY, phase: 'reserved', lastFailureKind: 'preserved',
+      })]);
+
+      const retried = vi.fn(async (channel: string, [request]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+        if (channel === 'worktree:discard-precreated') return { discarded: true, branchDeleted: true };
+        if (channel === 'worktree:create') {
+          return { ok: true, meta: { ...(request as object), path: WORKTREE_PATH, branch: 'cindy/quiet-otter',
+            createdAt: '2026-11-25T00:00:00.000Z' } };
+        }
+        throw new Error(`unexpected ${channel}`);
+      });
+      await expect(precreate(retried)).resolves.toMatchObject({ ok: true, path: WORKTREE_PATH });
+      expect(retried).toHaveBeenCalledWith('worktree:discard-precreated', [{ sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY }]);
+      expect(ledgerRecords).toEqual([expect.objectContaining({ path: WORKTREE_PATH, phase: 'precreated' })]);
     });
   });
 

@@ -10,8 +10,8 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import type { FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
-import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
-import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, scheduledFeishuTarget } from '../feishuDelivery';
+import { attachPersonalCards, hasScheduledCardDelivery, runFeishuCard } from '../../im/feishu/personalCards';
+import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 let dir: string;
@@ -64,6 +64,39 @@ const ownerTurn = (owner: boolean) => beginChannelToolScope({ ...host, scope: {
   chatKind: 'group', requesterIsOwner: owner, companion: false,
 } });
 const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, new AbortController().signal, async () => schedule, scheduledFeishuTarget(schedule, null)!))!;
+
+it('offers scheduled card guidance only for the registered run and session instance', async () => {
+  expect(hasScheduledCardDelivery(host)).toBe(false);
+  await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'CARD_SCOPE_UNAVAILABLE', cause: 'NO_SCHEDULED_FEISHU_TARGET' });
+  const delivery = await begin();
+  try {
+    expect(hasScheduledCardDelivery(host)).toBe(true);
+    expect(hasScheduledCardDelivery({ ...host, sessionInstanceId: 'stale' })).toBe(false);
+    runId = 'another-run';
+    expect(hasScheduledCardDelivery(host)).toBe(false);
+  } finally { delivery.release(); }
+});
+
+it('reads local Feishu status without issuing a token, updating the grant or delivering', async () => {
+  expect(await localFeishuDeliveryStatus({ ...schedule, targetSessionId: undefined })).toBeNull();
+  expect(await localFeishuDeliveryStatus(schedule)).toBeNull();
+  expect(await fs.readdir(dir)).toEqual([]);
+  await authorizeSavedSchedule(schedule, 'desktop');
+  const file = path.join(dir, 'scheduled-feishu-grants.json');
+  const before = await fs.stat(file, { bigint: true });
+  let canReply: (() => boolean) | undefined;
+  expect(await localFeishuDeliveryStatus(schedule, check => { canReply = check; })).toEqual({ state: 'authorized' });
+  expect(canReply?.()).toBe(true);
+  generation++;
+  expect(canReply).toThrow('CARD_ROUTE_CHANGED');
+  expect(await localFeishuDeliveryStatus(schedule)).toBeNull();
+  expect((await fs.stat(file, { bigint: true })).ctimeNs).toBe(before.ctimeNs);
+  generation--;
+  await fs.unlink(file);
+  expect(canReply?.()).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+});
 
 it('requires confirmation for an old plan, including after detach and rebind to the same conversation', async () => {
   const guest = ownerTurn(false);

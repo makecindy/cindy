@@ -1327,3 +1327,36 @@ describe('V6 interface contract', () => {
     expect(parseModelRegistry({ ...value, recommendedAgents: null } as unknown as ModelRegistry).ok).toBe(false);
   });
 });
+
+it("retains recognized V5 realtime endpoints without accepting host or query overrides", () => {
+  const endpoint = { protocol: "dashscope.realtime", path: "/dashscope/api-ws/v1/realtime", operation: "realtime.session" };
+  const model = { id: "realtime", name: "Realtime fixture", mode: "realtime", agents: [], availability: "available", currency: "CNY" };
+  const parsed = parseListModelsResponse({
+    ...VALID_V5_RESPONSE,
+    models: [
+      {
+        ...model,
+        realtimePurpose: "conversation",
+        realtimeEndpoints: [
+          { ...endpoint, protocol: "future.realtime" },
+          { ...endpoint, path: "//evil.example/realtime" },
+          { ...endpoint, path: "/a/%2e%2e/realtime" },
+          { ...endpoint, path: "/a/../realtime" },
+          { ...endpoint, path: "/realtime?model=other" },
+          { ...endpoint, path: "/realtime\n" },
+          endpoint,
+        ],
+      },
+      { ...model, id: "legacy-realtime" },
+      { ...model, id: "unknown-purpose-realtime", realtimePurpose: "video_stream" },
+      { ...VALID_V5_RESPONSE.models[0], id: "chat-model", realtimePurpose: "conversation", realtimeEndpoints: [endpoint] },
+    ],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(parsed.value.models[0]).toMatchObject({ realtimePurpose: "conversation", realtimeEndpoints: [endpoint] });
+  expect(parsed.value.models[1]).not.toHaveProperty("realtimeEndpoints");
+  expect(parsed.value.models[2]).toMatchObject({ realtimeEndpoints: [] });
+  expect(parsed.value.models[2]).not.toHaveProperty("realtimePurpose");
+  expect(parsed.value.models[3]).not.toHaveProperty("realtimeEndpoints");
+  expect(parsed.value.models[3]).not.toHaveProperty("realtimePurpose");
+});

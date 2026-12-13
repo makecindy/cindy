@@ -1,3 +1,4 @@
+import type { SleepWorkGate } from '../sleepAware.js';
 import type {
   AgentEvent,
   EngineKind,
@@ -70,6 +71,7 @@ export interface GoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface GoalStatusUpdate {
@@ -125,6 +127,8 @@ export type GoalTurnEventObserver = (event: AgentEvent, phase?: 'segment' | 'set
 
 export interface GoalControllerDeps {
   storage: GoalStorageLike;
+  commitEdit?: (edit: import('./goalEditCore.js').GoalEdit, assertCurrent: () => void, noteCommitted: () => void) =>
+    Promise<import('./goalEditCore.js').CommittedGoalEdit>;
   pendingHandoff?: Pick<ReturnType<typeof import('../maker-ipc/agentHandoffPending').createAgentHandoffPending>, 'peek' | 'consume'>;
   onIntervention?: (listener: (sessionId: string) => void) => () => void;
   withGoalTurn?: (
@@ -144,6 +148,9 @@ export interface GoalControllerDeps {
   isSessionInTurn(sessionId: string): boolean;
   ensureInputReady?: (sessionId: string) => Promise<boolean>;
   isInputBlocked?: (sessionId: string) => boolean;
+  sleepGate?: SleepWorkGate;
+  isLocalSleepExecution?(sessionId: string): boolean | Promise<boolean>;
+  shouldAutoResumeDormantGoal?: (sessionId: string) => boolean | Promise<boolean>;
   stopActiveGoalTurn(sessionId: string): void;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
@@ -155,6 +162,7 @@ export interface GoalControllerDeps {
   logger: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
   now?: () => number;
   continuationDebounceMs?: number;
+  waitingRecheckMs?: number;
   persistUserMessage?: (
     sessionId: string,
     content: string,

@@ -18,9 +18,8 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { agentResourceSettingsIpcBindings } from './agent-resource-settings.ts';
-import { subscriptionPoolQuotaIpcBindings } from './subscription-pool-quota.ts';
-import { pluginAuthorIpcBindings } from './plugin-author.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const INSTANCE = 'batch4g5a-fixture';
 const TOKEN = 'batch4g5a-loopback-token';
@@ -110,25 +109,23 @@ async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = asy
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const deps = {
-    agentResourceSettings: { isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
-    subscriptionPoolQuota: { readUsage, isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
+  const families = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
+    subscriptionPoolQuota: { readUsage },
     pluginAuthor: {
       fetch: serverApi,
       pluginBaseUrl: () => upstreamUrl,
       authBaseUrl: () => upstreamUrl,
       clientVersion: () => '9.9.9',
       ownerKey: () => ownerKeyValue,
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => boundaryPending,
     },
     assertWritable,
     profileHoldGeneration: () => holdGeneration,
-  };
+  }));
   const bindings = {
-    ...agentResourceSettingsIpcBindings(deps),
-    ...subscriptionPoolQuotaIpcBindings(deps),
-    ...pluginAuthorIpcBindings(deps),
+    ...families['maker-agent-resource-settings'],
+    ...families['maker-subscription-pool'],
+    ...families['plugin-author'],
   };
   const events = [];
   const route = createHostIpcRoute({

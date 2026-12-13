@@ -24,7 +24,9 @@ function fixture() {
   const disposeDocument = vi.fn();
   const readCard = vi.fn(async () => record);
   const writeCard = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, readCard,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, readCard,
     writeCard, authorizeTool: async () => {}, sendMessage: async () => {},
     connection: () => connection, disposeDocument });
   hosts.push(host);

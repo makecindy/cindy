@@ -111,8 +111,8 @@ export function createProviderGroupHeldRecovery(deps: {
       return continuation !== undefined && continuation.owner === deps.ownerKey();
     },
     discard(sessionId: string, holdId: number): void {
-      deps.errors.discard(sessionId, holdId);
       continuationHolds.set(sessionId, { holdId, owner: deps.ownerKey() });
+      deps.errors.discard(sessionId, holdId);
     },
     release(sessionId: string, holdId: number): void {
       deps.errors.release(sessionId, holdId);

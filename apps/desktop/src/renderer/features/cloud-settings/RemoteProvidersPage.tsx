@@ -1,6 +1,5 @@
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-
-import type { ReactNode } from 'react';
 
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { ModelSettingsSourceContext } from '@/components/settings/modelSettingsSource';
@@ -8,11 +7,12 @@ import { ProvidersSection } from '@/components/settings/ProvidersSection';
 import { ProvidersPageSourceProvider } from '@/components/settings/providersPageSource';
 import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
+import { ModelGroupsTargetContext } from '@/features/model-groups/modelGroupsTarget';
 import { ProviderShareSourceContext } from '@/features/provider-share/providerShareSource';
 import { CloudProviderAuthorization } from './CloudProviderAuthorization';
-import { CloudProvidersSettings } from './CloudProvidersSettings';
 import { useCloudProviderCatalog } from './cloudProviderCatalog';
 import { useCloudProviderSetup } from './cloudProviderSetup';
+import { remoteModelGroupsTarget, useRemoteModelGroupsStore } from './remoteModelGroupsTarget';
 import {
   RemoteProvidersDataProvider,
   remoteProvidersPageReadable,
@@ -22,24 +22,26 @@ import { useCloudAuthorization, type CloudAuthorizationProps } from './useCloudA
 
 type Props = CloudAuthorizationProps & {
   deviceId: string;
-  management?: boolean;
 };
 
-export function RemoteProvidersPage({ management = true, ...props }: Props) {
+export function RemoteProvidersPage(props: Props) {
   const catalog = useCloudProviderCatalog({
     deviceId: props.deviceId,
     online: props.online,
     active: props.active,
     refresh: props.refresh,
   });
-  if (props.trial || !props.deviceId || catalog.status === 'unsupported')
+  if (
+    props.trial ||
+    !props.deviceId ||
+    catalog.status === 'unsupported' ||
+    (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
+  )
     return (
       <div className="h-full overflow-y-auto pb-32">
         <CloudProviderAuthorization {...props} />
       </div>
     );
-  if (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
-    return <CloudProvidersSettings {...props} management={management} />;
   if (catalog.status === 'unavailable')
     return (
       <RemoteProvidersFrame>
@@ -84,6 +86,14 @@ function RemoteProvidersContent({
     send: catalog.send,
     auth,
   });
+  const [routing, setRouting] = useState(false);
+  const { store: modelGroups, supported: smartRouting } = useRemoteModelGroupsStore({
+    deviceId: props.deviceId,
+    online: props.online,
+    active: props.active,
+    refresh: props.refresh,
+  });
+  const modelGroupsTarget = useMemo(() => remoteModelGroupsTarget(props.deviceId, modelGroups), [props.deviceId, modelGroups]);
   const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource({
     deviceId: props.deviceId,
     deviceName: props.name,
@@ -92,6 +102,8 @@ function RemoteProvidersContent({
     catalog,
     auth,
     setup,
+    modelGroups,
+    smartRouting,
   });
   return (
     <RemoteProvidersDataProvider data={data}>
@@ -106,7 +118,9 @@ function RemoteProvidersContent({
                 inert={!props.online || undefined}
                 style={props.online ? undefined : { opacity: 0.5 }}
               >
-                <ProvidersSection />
+                <ModelGroupsTargetContext.Provider value={modelGroupsTarget}>
+                  <ProvidersSection routing={routing && smartRouting} onRoutingChange={setRouting} />
+                </ModelGroupsTargetContext.Provider>
               </section>
             </ProvidersPageSourceProvider>
           </ProviderSetupSourceContext.Provider>

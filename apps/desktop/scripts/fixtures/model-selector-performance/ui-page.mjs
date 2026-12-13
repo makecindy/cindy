@@ -15,17 +15,59 @@ export default {
     large: { about: '200 models across two engines', data: { count: 200 } },
     stress: { about: '600 models across two engines', data: { count: 600 } },
     scale: { about: '2,000 models across two engines', data: { count: 2000 } },
+    'opening-click': { about: 'Click the same visible model coordinates across two opening frames', data: { count: 20 } },
     keyboard: { about: 'A selected model deep in a long list, keyboard traversal and Chinese search', data: { count: 200, keyboard: true } },
     threshold: { about: 'Favoriting from an open configuration keeps the anchor when crossing the virtualization threshold', data: { count: 79 } },
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
     'offline-favorites-readable': { about: 'The field picker (settings width rule) retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
     'offline-favorites-removal': { about: 'Removing a focused favorite leaves focus at the visible list', data: { count: 200, offlineFavorites: true, removeFavorite: true } },
+    'offline-favorites-immediate-removal': { about: 'Removing a favorite before the next scroll event keeps focus in view', data: { count: 200, offlineFavorites: true, removeFavorite: true, immediateRemoval: true } },
     'compaction-switch': { about: 'A model selection waiting for compaction closes the picker and shows progress', data: { compactionSwitch: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.case === 'opening-click') {
+      const point = await trigger.evaluate(button => new Promise((resolve, reject) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => {
+          controller.abort();
+          reject(new Error('Model panel did not start its opening fade'));
+        }, 5000);
+        document.addEventListener('transitionrun', event => {
+          const panel = event.target;
+          if (!panel.matches('[data-morph-side][data-state="open"]') || event.propertyName !== 'opacity') return;
+          controller.abort();
+          clearTimeout(timeout);
+          try {
+            const transitions = panel.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition);
+            if (!transitions.some(a => a.effect.target === panel && a.transitionProperty === 'opacity')) {
+              throw new Error('Expected the opening fade to be active');
+            }
+            for (const animation of transitions) {
+              animation.pause();
+              animation.currentTime = 85;
+            }
+            const row = panel.querySelector('[role="option"][data-unified-anchor="model::openai::openai-model-1"]');
+            const rect = row.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row is outside the visible menu');
+            for (const animation of transitions) animation.currentTime = 145;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row moved away from the click');
+            resolve({ x, y });
+          } catch (error) {
+            reject(error);
+          }
+        }, { signal: controller.signal });
+        button.click();
+      }));
+      await page.mouse.click(point.x, point.y);
+      await trigger.getByText('GPT Model 1 Coding', { exact: true }).waitFor();
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.data.compactionSwitch) {
       const list = page.getByRole('listbox');
       const progress = ui.role === 'before' ? null
@@ -71,9 +113,22 @@ export default {
       if (ui.data.removeFavorite) {
         assert.ok(first?.startsWith('fav::'), 'Tab did not focus the available favorite');
         const favorite = list.locator(`[data-unified-anchor="${first}"]`);
-        await scroller.evaluate(el => { el.scrollTop = 0; });
-        await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
-        await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true }).evaluate(button => button.click());
+        const remove = favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true });
+        if (ui.data.immediateRemoval) {
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          const offset = await remove.evaluate(button => {
+            const scroll = button.closest('[data-model-list-scroll]');
+            const previous = scroll.scrollTop;
+            scroll.scrollTop = 0;
+            button.click();
+            return previous;
+          });
+          assert.ok(offset > 0, 'Tab did not scroll to the focused favorite');
+        } else {
+          await scroller.evaluate(el => { el.scrollTop = 0; });
+          await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
+          await remove.evaluate(button => button.click());
+        }
         await favorite.waitFor({ state: 'detached' });
         assert.equal(await list.evaluate(el => el === document.activeElement), true, 'Focus moved to an offscreen model after removal');
         await page.keyboard.press('Tab');
@@ -269,9 +324,7 @@ export default {
         allShape = await readShape();
         assert.ok(Math.abs(timing.openingWidth - allShape.width) <= 1,
           `Opening targeted ${timing.openingWidth}px but the list settled at ${allShape.width}px`);
-        if (ui.data.count >= 80) {
-          assert.equal(timing.openingWidthInFlight, false, 'Large catalog mounted during the opening width transition');
-        }
+        assert.equal(timing.openingWidthInFlight, false, 'Selectable models moved during the opening transition');
         const filterBefore = await metrics();
         const filterFrameMs = await page.getByRole('button', { name: 'OpenAI', exact: true }).evaluate(async el => {
           const start = performance.now();
@@ -346,9 +399,9 @@ export default {
         await new Promise((resolve, reject) => {
           const tick = () => {
             if (document.querySelector('[data-morph-side]')?.getAnimations()
-              .some(animation => animation.transitionProperty === 'width'
+              .some(animation => animation.transitionProperty === 'opacity'
                 && animation.playState === 'running')) { resolve(); return; }
-            if (performance.now() - start > 5000) { reject(new Error('No opening width transition')); return; }
+            if (performance.now() - start > 5000) { reject(new Error('No opening opacity transition')); return; }
             requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -360,7 +413,7 @@ export default {
       await trigger.click();
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       assert.equal(await page.locator('[data-morph-side]').evaluate(el => el.getAnimations()
-        .some(animation => animation.transitionProperty === 'width')), false);
+        .some(animation => animation.transitionProperty === 'opacity' || animation.transitionProperty === 'width')), false);
       await page.keyboard.press('Escape');
       await page.locator('[data-morph-side]').waitFor({ state: 'detached' });
     } finally { await session.detach(); }

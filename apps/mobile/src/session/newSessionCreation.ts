@@ -311,7 +311,7 @@ export function startNewSessionCreation(params: NewSessionCreationParams): void 
     params.draft.firstMessage,
     new Date(),
     firstMessageClientId,
-    { attachments: [...params.attachments] },
+    { attachments: [...params.attachments], voiceDictation: params.draft.voiceDictation === true },
   ), firstMessageSessionRefs);
   noteLocalSend(firstMessageClientId);
   remoteSessionStore.setInputProjectionOptimistically(params.sessionId, buildOptimisticProjection(params.sessionId, queued));
@@ -365,7 +365,7 @@ export function retryNewSessionCreation(sessionId: string): void {
     task.draft.firstMessage,
     new Date(),
     task.firstMessageClientId,
-    { attachments: [...task.attachments] },
+    { attachments: [...task.attachments], voiceDictation: task.draft.voiceDictation === true },
   ), task.firstMessageSessionRefs);
   remoteSessionStore.setInputProjectionOptimistically(sessionId, buildOptimisticProjection(sessionId, queued));
   emit();
@@ -1265,7 +1265,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         const session = synthesizeSession(prepared);
         const queued = attachFirstMessageSessionReferences(buildQueuedTextMessage(
           session, prepared.draft.firstMessage, new Date(task.startedAt), task.firstMessageClientId,
-          { attachments: [...prepared.attachments] },
+          { attachments: [...prepared.attachments], voiceDictation: prepared.draft.voiceDictation === true },
         ), task.firstMessageSessionRefs);
         remoteSessionStore.setInputProjectionOptimistically(sessionId, buildOptimisticProjection(sessionId, queued));
       }
@@ -1469,7 +1469,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       effectiveFinalDraft.firstMessage,
       new Date(),
       task.firstMessageClientId,
-      { attachments: [...params.attachments] },
+      { attachments: [...params.attachments], voiceDictation: effectiveFinalDraft.voiceDictation === true },
     ), task.firstMessageSessionRefs);
     if (params.transport.handoffFirstMessage) {
       try {

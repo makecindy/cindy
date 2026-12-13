@@ -206,6 +206,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       internalOptions.applyingUserSelectionOnSend === true;
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
     let wireModelId: string | undefined;
+    let verifiedCurrentWindow: number | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       const catalog = await readUsableAgentDeviceCatalog(
@@ -227,6 +228,12 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         targetFastMode = axes.fastMode;
       }
       targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
+      verifiedCurrentWindow =
+        runtimeStatus.model === model && (currentProviderId === targetProviderId || currentProviderId === null) && targetContextWindow !== undefined
+          ? targetContextWindow
+          : runtimeStatus.model
+            ? (resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, runtimeStatus.model, currentProviderId) ?? undefined)
+            : undefined;
     }
     let live = maker.getSession(sessionId);
     if (ownerWindowRebuild && agentKind !== 'codex') {
@@ -247,6 +254,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     if ((live || verifyWindowOnSend) && targetContextWindow && contextOverflowRolloverHolder) {
       const prepared = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
         contextWindow: targetContextWindow,
+        ...(verifiedCurrentWindow !== undefined ? { verifiedCurrentWindow } : {}),
         verifiedHandoffWindow: recheckExecutor
           ? targetContextWindow
           : await resolveHandoffWindow(sessionId, {
@@ -361,6 +369,21 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       const current = internalOptions.modelChoiceCommit && maker.getSession(sessionId);
       if (current) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(current, 'runtime-refresh'));
       throw error;
+    }
+    if (targetProviderId !== currentProviderId) {
+      const keepLocalBinding =
+        currentProviderId === null && typeof targetProviderId === 'string'
+          ? { agentDeviceId: runtimeStatus.agentDeviceId ?? null, providerId: targetProviderId }
+          : undefined;
+      try {
+        if (keepLocalBinding) await agentSwitchDeps.clearProviderGroupBinding?.(sessionId, { keepLocalBinding });
+        else await agentSwitchDeps.clearProviderGroupBinding?.(sessionId);
+      } catch (error) {
+        log.warn('agent-device-selection: provider group binding clear failed after selection committed', {
+          sessionId,
+          err: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);

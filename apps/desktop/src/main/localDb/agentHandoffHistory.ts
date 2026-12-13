@@ -1,7 +1,7 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { getDbClient } from './client/current.js';
-import { messages, sessions } from './schema.js';
+import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
 
@@ -27,29 +27,86 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
   );
 }
 
+export interface AgentHandoffHistoryRow {
+  rowid?: number;
+  clientId: string;
+  role: (typeof messages.$inferSelect)['role'];
+  content: unknown;
+  createdAt: number;
+  agentMeta: Record<string, unknown> | null;
+  toolUseId: string | null;
+}
+
 export async function listMessagesForAgentHandoff(
   sessionId: string,
   limit: number | null = 400,
   after?: HistoryCursor,
   role?: HistoryRole,
   before?: HistoryCursor,
-) {
+): Promise<AgentHandoffHistoryRow[]> {
   return (await readHistoryPage(sessionId, { limit, role, after, before })).messages;
 }
 
-type HistoryCursor = { createdAt: number; rowid: number };
-type HistoryRole = 'user' | 'authorization' | 'replay' | 'visible-progress';
+export type HistoryCursor = { createdAt: number; rowid: number };
+export type HistoryRole = 'user' | 'authorization' | 'replay';
 
-export function readAutoReviewHistoryPage(sessionId: string) {
+export function readAgentHandoffHistoryPage(
+  sessionId: string,
+  options: {
+    limit: number | null;
+    role?: HistoryRole;
+    after?: HistoryCursor;
+    before?: HistoryCursor;
+    detectTruncation?: boolean;
+  },
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
+  return readHistoryPage(sessionId, options);
+}
+
+export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
   return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
+}
+
+function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
+  if (row.role === 'ask_user' || row.role === 'plan_review') {
+    const receipt = row.agentMeta?.autoReviewUserText;
+    if (
+      receipt &&
+      typeof receipt === 'object' &&
+      !Array.isArray(receipt) &&
+      typeof (receipt as Record<string, unknown>).text === 'string' &&
+      typeof (receipt as Record<string, unknown>).acceptedAt === 'number' &&
+      Number.isFinite((receipt as Record<string, unknown>).acceptedAt)
+    ) {
+      return (receipt as Record<string, unknown>).acceptedAt as number;
+    }
+  }
+  return row.createdAt;
+}
+
+async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  try {
+    const [row] = await db
+      .select({ leadSessionId: orcaTeams.leadSessionId })
+      .from(orcaWorkers)
+      .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+      .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active')))
+      .limit(1);
+    return row?.leadSessionId && row.leadSessionId !== sessionId ? row.leadSessionId : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return null;
+    throw error;
+  }
 }
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation }: {
-    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean;
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
+    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
   },
-) {
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
@@ -78,40 +135,62 @@ async function readHistoryPage(
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
-  const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'thinking', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review']);
+  const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review']);
   const answeredDelivery = and(eq(messages.role, 'user'),
     sql`${messages.clientId} GLOB ${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX + '*'}`);
-  const decisionWindow = role === 'visible-progress' && limit !== null
-    ? or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery,
-      inArray(messageRowid, db.select({ rowid: messageRowid }).from(messages)
-        .where(and(scope, replayRoleFilter))
-        .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(limit)))
-    : undefined;
+  const selectColumns = {
+    rowid: messageRowid,
+    clientId: messages.clientId,
+    role: messages.role,
+    content: messages.content,
+    createdAt: messages.createdAt,
+    agentMeta: messages.agentMeta,
+    toolUseId: messages.toolUseId,
+  };
   const query = db
-    .select({
-      rowid: messageRowid,
-      clientId: messages.clientId,
-      role: messages.role,
-      content: role === 'visible-progress' ? sql<string>`CASE WHEN ${answeredDelivery} THEN '' ELSE ${messages.content} END` : messages.content,
-      createdAt: messages.createdAt,
-      agentMeta: messages.agentMeta,
-      toolUseId: messages.toolUseId,
-    })
+    .select(selectColumns)
     .from(messages)
     .where(
-      and(scope, decisionWindow,
+      and(
+        scope,
         role === 'authorization' && sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
-        role === 'authorization' ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
-          : role === 'visible-progress'
-            ? inArray(messages.role, ['user', 'assistant', 'error', 'ask_user', 'plan_review'])
-            : role === 'replay' ? replayRoleFilter
-              : role ? eq(messages.role, role) : undefined),
+        role === 'authorization'
+          ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
+          : role === 'replay'
+            ? replayRoleFilter
+            : role
+              ? eq(messages.role, role)
+              : undefined,
+      ),
     )
     .orderBy(desc(role === 'authorization' ? authorityTime : messages.createdAt), desc(messageRowid));
-  const rows = await (limit === null || decisionWindow ? query : query.limit(detectTruncation ? limit + 1 : limit));
-  const complete = !detectTruncation || limit === null || rows.length <= limit;
-  if (!complete) rows.pop();
-  const page = rows.reverse()
+  const checkOverflow = (detectTruncation === true || role === 'replay') && limit !== null;
+  const rows = await (limit === null ? query : query.limit(checkOverflow ? limit + 1 : limit));
+  const complete = !checkOverflow || limit === null || rows.length <= limit;
+  const overflow = complete ? undefined : rows.pop();
+  let orderedRows = rows.reverse();
+  if (!complete && role === 'replay' && orderedRows.length > 0) {
+    const earliest = orderedRows[0]!;
+    const earlierDecisions = await db
+      .select(selectColumns)
+      .from(messages)
+      .where(
+        and(
+          scope,
+          or(
+            lt(messages.createdAt, earliest.createdAt),
+            and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)),
+          ),
+          or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery),
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(200);
+    if (earlierDecisions.length > 0) {
+      orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
+    }
+  }
+  const page = orderedRows
     .map((r) => {
       let agentMeta: Record<string, unknown> | null = null;
       if (r.agentMeta) {
@@ -153,7 +232,7 @@ async function readHistoryPage(
         }
       }
       return {
-        ...(role === 'visible-progress' ? { rowid: r.rowid } : {}),
+        rowid: r.rowid,
         clientId: r.clientId,
         role: r.role,
         content,
@@ -163,5 +242,34 @@ async function readHistoryPage(
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
-  return { messages: page, complete };
+  if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
+    const leadSessionId = await readActiveOrcaLeadSessionId(sessionId);
+    if (leadSessionId) {
+      const leadPage = await readHistoryPage(leadSessionId, {
+        limit,
+        role: 'authorization',
+        detectTruncation,
+        allowOrcaLeadInheritance: false,
+      });
+      if (leadPage.messages.length > 0 || !leadPage.complete) {
+        const merged = [
+          ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),
+          ...page.map((row, index) => ({ row, sourceOrder: 1, index, at: authorizationAuthorityTime(row) })),
+        ]
+          .sort((a, b) => a.at - b.at || a.sourceOrder - b.sourceOrder || a.index - b.index)
+          .map((entry) => entry.row);
+        const truncatedMerged = limit !== null && merged.length > limit;
+        const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
+        return {
+          messages: finalMessages,
+          complete: leadPage.complete && complete && !truncatedMerged,
+        };
+      }
+    }
+  }
+  return {
+    messages: page,
+    complete,
+    ...(overflow ? { overflowCursor: { createdAt: overflow.createdAt, rowid: overflow.rowid } } : {}),
+  };
 }

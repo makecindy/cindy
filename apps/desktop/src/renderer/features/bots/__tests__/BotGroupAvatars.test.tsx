@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotGroupSidebarAvatar } from '../BotGroupAvatars';
+import { BotGroupAvatarStack, BotGroupSidebarAvatar } from '../BotGroupAvatars';
 import { BotGroupPlanCard, BotGroupPlanFollowUpRow } from '../BotGroupPlan';
 import type { BotGroupMemberView, BotGroupPlanView } from '../../../../shared/botGroupChat';
 
@@ -31,6 +31,25 @@ it('shows the member artwork in plan steps and next-step prompts, with a removed
   expect(container.querySelector('img')).toBeNull();
   expect(container.querySelector('[data-testid="bot-group-plan-step"]')?.textContent).toContain('Filo');
   expect(container.querySelector('[data-testid="bot-group-plan-follow-up"]')?.textContent).toContain('Filo');
+});
+
+it('shows the group picture in place of the member collage everywhere it is set', async () => {
+  const group = { name: 'Design crew', avatarUrl: 'https://cdn.example.com/group.png' };
+  const avatarMembers = [
+    { botId: 'a', name: 'Alpha', avatar: '', avatarColor: 'violet' },
+    { botId: 'b', name: 'Bravo', avatar: '', avatarColor: 'violet' },
+  ];
+  const { container, rerender } = render(<>
+    <BotGroupSidebarAvatar members={avatarMembers} group={group} />
+    <BotGroupAvatarStack members={avatarMembers} group={group} />
+  </>);
+  await waitFor(() => expect(Array.from(container.querySelectorAll('img'), img => img.getAttribute('src'))).toEqual([group.avatarUrl, group.avatarUrl]));
+  rerender(<>
+    <BotGroupSidebarAvatar members={avatarMembers} group={{ ...group, avatarUrl: null }} />
+    <BotGroupAvatarStack members={avatarMembers} group={{ ...group, avatarUrl: null }} />
+  </>);
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.textContent).toBe('BAAB');
 });
 
 const members = ['Zulu', 'Alpha', 'Mike', 'Quebec', 'Bravo', 'Echo', 'Charlie', 'Delta'].map(

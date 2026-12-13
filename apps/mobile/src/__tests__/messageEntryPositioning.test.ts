@@ -32,6 +32,7 @@ function fixture(focused: string | null = null, saved?: object) {
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
@@ -61,6 +62,19 @@ describe('message entry lifecycle', () => {
     h.bindings.historyPositioning = true;
     h.layout(); h.layout();
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
+  });
+
+  it('relinquishes top-anchor ownership when restoring an eligible saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+    h.layout();
+    expect(h.bindings.anchoredTurnTopKeyRef.current).toBeNull();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 24,
+      animated: false,
+    });
   });
 
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {

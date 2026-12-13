@@ -19,13 +19,13 @@ describe('WeCom UI text', () => {
 describe('WeCom UI text follows the interface language', () => {
   it('reads each leaf at send time, so a language switch applies to the next message', () => {
     setMainLocale('en');
-    expect(ui.slash.new).toBe('🌱 New task started. The previous context has been cleared.');
+    expect(ui.slash.new).toBe('🌱 New session started. The previous context has been cleared.');
     expect(ui.slash.unknownCommand('/bogus')).toBe(
       'Unknown command `/bogus`. Available: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help',
     );
     expect(ui.agent.queuedNotice(3)).toContain('#3 in the queue');
-    expect(ui.agent.stopDone(1)).toBe('⏹ Stopped the current task and removed 1 queued message.');
-    expect(ui.agent.stopDone(2)).toBe('⏹ Stopped the current task and removed 2 queued messages.');
+    expect(ui.agent.stopDone(1)).toBe('⏹ Stopped the current session and removed 1 queued message.');
+    expect(ui.agent.stopDone(2)).toBe('⏹ Stopped the current session and removed 2 queued messages.');
     expect(
       ui.agent.authMissing?.({
         agentKind: 'claude-code',
@@ -36,7 +36,7 @@ describe('WeCom UI text follows the interface language', () => {
       }),
     ).toBe(
       '⚠️ This WeCom chat uses “Cindy AI” (opus): set up a Cindy AI Key first.\n' +
-        'Update “New Conversation Configuration”, then just keep sending messages. If this chat has its own model selected, send `/new` to start a new task.',
+        'Update “New Conversation Configuration”, then just keep sending messages. If this chat has its own model selected, send `/new` to start a new session.',
     );
     setMainLocale('zh-CN');
     expect(ui.slash.new).toBe('🌱 新任务已开始，之前的上下文已清空。');

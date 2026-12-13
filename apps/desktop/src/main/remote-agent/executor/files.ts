@@ -503,7 +503,7 @@ export interface FileWriteHooks {
 
 export async function ccWrite(
   absPath: string,
-  content: string,
+  content: string | Uint8Array,
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   displayPath = absPath,
@@ -516,7 +516,8 @@ export async function ccWrite(
   }
   await hooks.beforeWrite(absPath);
   await fsp.mkdir(path.dirname(absPath), { recursive: true });
-  await fsp.writeFile(absPath, content, 'utf8');
+  if (typeof content === 'string') await fsp.writeFile(absPath, content, 'utf8');
+  else await fsp.writeFile(absPath, content);
   const after = await fsp.stat(absPath);
   readState.record(absPath, after.mtimeMs);
   return textResult(stat ? `The file ${displayPath} has been updated successfully.` : `File created successfully at: ${displayPath}`);

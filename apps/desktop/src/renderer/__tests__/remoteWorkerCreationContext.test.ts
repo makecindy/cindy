@@ -30,7 +30,7 @@ describe('remote Orca Worker creation context', () => {
     expect(end).toBeGreaterThan(start);
     expect(draft.slice(start, end)).toContain("effort: sshEffort ?? '',");
   });
-  it('scopes capabilities, providers, and the nested model selector to the controlled device', () => {
+  it('scopes capabilities and providers to the controlled device', () => {
     const popover = read('features/cc-agent/CreateWorkerPopover.tsx');
 
     expect(popover).toContain(
@@ -44,7 +44,6 @@ describe('remote Orca Worker creation context', () => {
       'providersUnsupported: deviceId ? remoteProviders.unsupported : false',
     );
     expect(popover).toContain('!remoteModelListBlocked');
-    expect(popover).toContain('deviceId={catalogDeviceId}');
   });
 
   it('blocks existing remote session sends while the model catalog is loading or failed', () => {

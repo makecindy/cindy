@@ -11,6 +11,7 @@ import { remoteControlSettings } from '@/components/settings/RemoteControlSectio
 import { extractIpcError } from '@/utils/ipcError';
 
 import type { useRemoteConnectionV2 } from './useRemoteConnectionV2';
+import { AgentNetCredentialsRecoveryDialog } from './AgentNetCredentialsRecoveryDialog';
 
 type NetworkProtocolValue = 'agent-net' | 'device-link';
 type NetworkProtocolControlState = Pick<
@@ -20,7 +21,11 @@ type NetworkProtocolControlState = Pick<
   Partial<
     Pick<
       ReturnType<typeof useRemoteConnectionV2>,
-      'identityRefused' | 'identityRefusedReason'
+      | 'onlyEncrypted'
+      | 'identityRefused'
+      | 'identityRefusedReason'
+      | 'localCredentialsUnreadable'
+      | 'resetUnreadableCredentials'
     >
   >;
 
@@ -86,8 +91,24 @@ export function NetworkProtocolCard({
 }) {
   const { t } = useTranslation();
   const [rejoining, setRejoining] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const value: NetworkProtocolValue = v2.enabled ? 'agent-net' : 'device-link';
-  const showIdentityRefused = v2.enabled && v2.identityRefused === true;
+  const showCredentialsUnreadable =
+    Boolean(v2.localCredentialsUnreadable) ||
+    (v2.enabled &&
+      v2.identityRefused === true &&
+      v2.identityRefusedReason === 'identity-unreadable');
+  const showIdentityRefused =
+    !showCredentialsUnreadable && v2.enabled && v2.identityRefused === true;
+  const handleConfirmReset = async () => {
+    if (v2.resetUnreadableCredentials) {
+      return v2.resetUnreadableCredentials();
+    }
+    const api = window.electronAPI?.selfHostedRelay;
+    if (!api) return;
+    const result = await api.command({ type: 'reset-unreadable-agent-net-credentials' });
+    return result.credentialReset ?? 'reconnecting';
+  };
 
   const handleRejoinAgentNet = async () => {
     if (rejoining) return;
@@ -117,8 +138,32 @@ export function NetworkProtocolCard({
     }
   };
 
-  const hint =
-    showIdentityRefused ? (
+  const hint = showCredentialsUnreadable ? (
+    <>
+      {t(remoteControlSettings.v2.descriptionKey)}
+      <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
+        <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
+        <span className="min-w-0 leading-[1.5]">
+          {t(
+            v2.onlyEncrypted
+              ? 'settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'
+              : 'settings.remoteControl.v2.unreadableCredentials.cardHint',
+          )}
+        </span>
+      </span>
+      <span className="mt-2 block">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          compact
+          onClick={() => setRecoveryOpen(true)}
+        >
+          {t('settings.remoteControl.v2.unreadableCredentials.cardAction')}
+        </Button>
+      </span>
+    </>
+  ) : showIdentityRefused ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
         <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
@@ -212,6 +257,12 @@ export function NetworkProtocolCard({
           }
         />
       </SettingsCard>
+      <AgentNetCredentialsRecoveryDialog
+        open={recoveryOpen}
+        onOpenChange={setRecoveryOpen}
+        onlyEncrypted={v2.onlyEncrypted === true}
+        onConfirmReset={handleConfirmReset}
+      />
     </SettingsSection>
   );
 }

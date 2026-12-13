@@ -1,4 +1,4 @@
-import type { ImContextSnapshot } from '../../../shared/imMessageSource';
+import type { ImContextSnapshot, ImMessageSource } from '../../../shared/imMessageSource';
 import type { ImDefaultAgentKind, ImDefaultEffort } from '../../../shared/imDefaultSettings';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ResolvedImSessionDefaults } from '../defaultSessionSettings';
@@ -26,10 +26,15 @@ export type ImChannelName =
   | 'wecom'
   | 'imessage';
 
+export interface ImDefaultResolutionOptions {
+  dryRun?: boolean;
+  newTask?: true;
+}
+
 export interface ImLaneProjectDefaults {
   fingerprint: string;
   permissionMode: PermissionMode | null;
-  resolve(providerSnapshot?: ProviderView[] | null, options?: { dryRun?: boolean }): Promise<ResolvedImSessionDefaults>;
+  resolve(providerSnapshot?: ProviderView[] | null, options?: ImDefaultResolutionOptions): Promise<ResolvedImSessionDefaults>;
 }
 
 export interface ImLaneRouteOverride {
@@ -55,7 +60,7 @@ export interface ImSessionNamespace {
   defaultTitle(userId: string): string;
   workspaceKind?: 'project' | 'dialogue';
   ensureWorkingDir(botContextId: string, userId?: string): string;
-  extraInsertColumns(botContextId: string, userId: string): Record<string, unknown>;
+  extraInsertColumns(botContextId: string, userId: string, scopeKey?: string): Record<string, unknown>;
   permissionModeFor?(
     userId: string,
     projectPermissionMode?: PermissionMode | null,
@@ -78,10 +83,11 @@ export interface ImSessionNamespace {
 export type ImCompanionLane =
   | { kind: 'owner-dm' }
   | { kind: 'group'; chatId: string; threadId: string }
-  | { kind: 'guest-dm'; userId: string };
+  | { kind: 'guest-dm'; userId: string }
+  | { kind: 'direct-topic'; userId: string; scopeKey: string };
 
 export interface ImChannelAdapter {
-  companionLane?: (userId: string) => ImCompanionLane;
+  companionLane?: (userId: string, scopeKey?: string) => ImCompanionLane;
   steerWhileBusy?(botId: string, chatId: string): boolean;
   requiresCompanionLane?(userId: string): boolean;
   blocksLocalTaskAccess?: (userId: string) => boolean;
@@ -94,6 +100,7 @@ export interface ImChannelAdapter {
   getBotContextId?(): string;
   getBotDisplayName?(): string;
   output: ImOutputDriver;
+  connectedOwnerChatForInput?(botId: string, input: ImMessageSource): string | undefined;
   connectedChatForLane?(botId: string, routeKey: string): string | undefined;
   scheduledNotificationText?(text: string): string | null | undefined;
   config: ImOrchestratorConfig;
@@ -138,6 +145,10 @@ export interface ImChannelAdapter {
   groupHistoryAccessFor?(event: IMMessageEvent): GroupHistoryAccessScope | undefined;
   channelToolScopeFor?(event: IMMessageEvent): ChannelToolScope | undefined;
   replyMediaScopeFor?(userId: string): TelegramReplyMediaScope;
+  startFileRecovery?(authorize: (payload: import('@cindy/im').FileDeliveryPayload) => Promise<boolean>): () => void;
+  reportDeliveryFailure?(sessionId: string): Promise<void>;
+  replyFileTransport?(): Pick<import('@cindy/im').FeishuIM, 'getBotAppId' | 'getOwnerOpenId' | 'sendReplyFile'>;
+  resolveReplyInput?(sessionId: string, input: ImMessageSource): Promise<{ userId: string; scopeKey: string } | null>;
   channelNoteSourceFor?(
     event: IMMessageEvent,
   ): ImChannelNoteSource | null | Promise<ImChannelNoteSource | null>;

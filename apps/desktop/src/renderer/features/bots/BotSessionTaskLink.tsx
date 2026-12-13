@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -7,17 +8,24 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { projectSidebarSessionActivity } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import * as sessionService from '@/lib/sessionService';
 import type { Session } from '@/lib/ccAgent.types';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
 import type { BotDelegationView } from '../../../shared/botDelegation';
 import { useBotDelegationRecord } from './botDelegationHistory';
+import { canonicalBotSession, pickRemoteBotForSession } from './botSessionOwners';
+import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
+import { useCompanionCloud } from './companionCloudStore';
+import { useBotProfiles } from './botStore';
+import { useRemoteBots } from './useRemoteBots';
 
 export interface BotTaskSessionRef {
   row: BotDelegationView | null;
@@ -49,14 +57,16 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
   const rows = useMemo(() => (session ? [session] : []), [session]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(rows, running);
   const attention = useSessionAttentionKind(targetId ?? '');
+  const parentSessionId = sessionId ?? card.parentSessionId ?? null;
+  const sourceDevice = useRemoteSessionDeviceId(parentSessionId ?? undefined);
+  const targetDevice = useRemoteSessionDeviceId(targetId ?? undefined);
+  const originConflict = Boolean(targetDevice && targetDevice !== sourceDevice);
   useEffect(() => {
     setSession(null);
     if (!targetId) return;
     let alive = true;
     const owner = getDataOwnerGeneration();
-    const sourceDeviceId = remoteProjectsStore.getSessionDeviceId(
-      sessionId ?? card.parentSessionId ?? '',
-    );
+    const sourceDeviceId = remoteProjectsStore.getSessionDeviceId(parentSessionId ?? '');
     const existingOrigin = remoteProjectsStore.getSessionDeviceId(targetId);
     if (existingOrigin && existingOrigin !== sourceDeviceId) return;
     if (sourceDeviceId) remoteProjectsStore.pinSessionOrigin(sourceDeviceId, targetId);
@@ -110,7 +120,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       offRemote();
       offReset();
     };
-  }, [targetId, sessionId, card.parentSessionId]);
+  }, [targetId, parentSessionId]);
   const currentActivity = session
     ? projectSidebarSessionActivity({
         interruption: session,
@@ -126,16 +136,73 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         hasAttentionNotification: Boolean(attention),
       })
     : null;
-  const sourceDevice = remoteProjectsStore.getSessionDeviceId(
-    sessionId ?? card.parentSessionId ?? '',
-  );
-  const targetDevice = targetId ? remoteProjectsStore.getSessionDeviceId(targetId) : undefined;
-  const originConflict = Boolean(targetDevice && targetDevice !== sourceDevice);
   const live = session?.deviceLinkDeviceId ? remoteActivity : activity;
+  const rightSidebarHost = useRightSidebarHost();
+  const navigationMode = useSessionNavigationMode();
+  const localBots = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const remoteBots = useRemoteBots();
+  const parentPartner = useMemo(() => {
+    if (!parentSessionId) return null;
+    const localMatch = withoutShadowedBots(localBots, cloud).find((b) => canonicalBotSession(b)?.id === parentSessionId);
+    if (localMatch) {
+      return {
+        id: localMatch.id,
+        name: localMatch.name,
+        templateId: localMatch.templateId,
+        avatar: localMatch.avatar,
+        avatarColor: localMatch.avatarColor,
+      };
+    }
+    const remoteMatch = pickRemoteBotForSession(
+      cloudRemoteBots(cloud, remoteBots),
+      parentSessionId,
+      sourceDevice,
+    );
+    if (remoteMatch) {
+      return {
+        id: remoteMatch.id,
+        name: remoteMatch.name,
+        templateId: remoteMatch.templateId,
+        deviceId: remoteMatch.deviceId,
+        deviceName: remoteMatch.deviceName,
+        avatar: remoteMatch.avatar,
+        avatarColor: remoteMatch.avatarColor,
+      };
+    }
+    return null;
+  }, [cloud, localBots, parentSessionId, remoteBots, sourceDevice]);
+
   const open = useCallback(() => {
     if (!targetId || originConflict) return;
+    const rawRoute =
+      typeof window !== 'undefined'
+        ? (window.location.hash.replace(/^#/, '') || window.location.pathname)
+        : '';
+    const routePath = rawRoute.split('?')[0] ?? '';
+    const onPartnerOwnRoute =
+      !routePath.startsWith('/bots/groups/') &&
+      (/^\/bots\/[^/]+(\/session\/[^/]+)?$/.test(routePath) ||
+        /^\/bots\/remote\/[^/]+\/[^/]+(\/session\/[^/]+)?$/.test(routePath));
+    if (
+      navigationMode === 'route-owner' &&
+      onPartnerOwnRoute &&
+      rightSidebarHost &&
+      !rightSidebarHost.isDetached?.() &&
+      parentSessionId &&
+      parentPartner
+    ) {
+      void openBotGlanceTab({
+        sessionId: parentSessionId,
+        bot: parentPartner,
+        selectedTaskId: targetId,
+        selectedTaskDeviceId: session ? session.deviceLinkDeviceId ?? null : sourceDevice ?? null,
+        userInitiated: true,
+      });
+      return;
+    }
     void resolveSessionRoute(targetId, session ?? undefined).then((route) => navigate(route));
-  }, [navigate, originConflict, session, targetId]);
+  }, [navigate, navigationMode, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId]);
   return {
     row: row ?? null,
     resolved: resolved === true,

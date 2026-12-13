@@ -20,6 +20,8 @@ export interface ImMessageSource {
   threadContext?: Array<{ author: string; text: string; isBot?: boolean }>;
   contextSnapshot?: ImContextSnapshot;
   origin?: ImMessageOrigin;
+  wecomDirectReply?: { botContextId: string; companionId: string; userId: string };
+  feishuReply?: { botContextId: string; ownerId: string; scopeKey: string; parentMessageId?: string };
 }
 
 const IM_CHANNEL_DISPLAY_NAMES: Record<string, string> = {

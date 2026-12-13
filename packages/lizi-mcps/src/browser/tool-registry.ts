@@ -18,13 +18,15 @@ export type BrowserToolHandler<T = Record<string, unknown>> = (
   args: T,
 ) => Promise<BrowserToolResult>;
 
+type BrowserArgsNormalizer = (raw: Record<string, unknown>, issues: z.ZodIssue[]) => Record<string, unknown>;
+
 export interface BrowserToolDef {
   name: string;
   category: BrowserToolCategory;
   description: string;
   rules?: string[];
   inputShape: z.ZodRawShape;
-  normalizeArgs?: (raw: Record<string, unknown>) => Record<string, unknown>;
+  normalizeArgs?: BrowserArgsNormalizer;
   handler: BrowserToolHandler;
 }
 
@@ -50,13 +52,25 @@ export class BrowserToolRegistry {
     return schema;
   }
 
+  private parseArgs(def: BrowserToolDef, rawArgs: unknown) {
+    ensureZodDefaultLocale();
+    const issues: z.ZodIssue[] = [];
+    const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs
+      ? def.normalizeArgs(rawArgs as Record<string, unknown>, issues)
+      : rawArgs;
+    const parsed = issues.length
+      ? { success: false as const, error: new z.ZodError(issues) }
+      : this.schemaFor(def).safeParse(input ?? {});
+    return { input, parsed };
+  }
+
   register<T extends z.ZodRawShape>(def: {
     name: string;
     category: BrowserToolCategory;
     description: string;
     rules?: string[];
     inputShape: T;
-    normalizeArgs?: (raw: Record<string, unknown>) => Record<string, unknown>;
+    normalizeArgs?: BrowserArgsNormalizer;
     handler: BrowserToolHandler<{ [K in keyof T]: z.infer<T[K]> }>;
   }): void {
     if (this.tools.has(def.name)) {
@@ -98,9 +112,7 @@ export class BrowserToolRegistry {
   check(name: string, rawArgs: unknown): { ok: true; data: Record<string, unknown> } | { ok: false; issues: string[] } {
     const def = this.tools.get(name);
     if (!def) return { ok: false, issues: [`unknown tool: ${name}`] };
-    const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
-    ensureZodDefaultLocale();
-    const parsed = this.schemaFor(def).safeParse(input ?? {});
+    const { parsed } = this.parseArgs(def, rawArgs);
     if (parsed.success) return { ok: true, data: parsed.data as Record<string, unknown> };
     return { ok: false, issues: parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`) };
   }
@@ -127,10 +139,7 @@ export class BrowserToolRegistry {
       };
     }
 
-    ensureZodDefaultLocale();
-    const objSchema = this.schemaFor(def);
-    const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
-    const parsed = objSchema.safeParse(input ?? {});
+    const { input, parsed } = this.parseArgs(def, rawArgs);
     if (!parsed.success) {
       const issues = parsed.error.issues;
       const named = new Set<string>();
@@ -142,7 +151,7 @@ export class BrowserToolRegistry {
         else if (issue.code === 'unrecognized_keys' && issue.path.length === 0) unknownKeys = true;
         else whole = true;
       }
-      const schema = whole ? objSchema
+      const schema = whole ? this.schemaFor(def)
         : z.object(Object.fromEntries([...named].map((key) => [key, def.inputShape[key]!])));
       const projection = whole ? undefined : {
         fields: [...named], hint: '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)',

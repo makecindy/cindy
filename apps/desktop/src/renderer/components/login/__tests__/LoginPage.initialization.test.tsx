@@ -50,11 +50,13 @@ let epoch: number;
 function Harness({
   addAccount = false,
   credentialStoreUnavailable = false,
+  recoveringSession = false,
   hostUnavailableReason,
   initialState = null,
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
+  recoveringSession?: boolean;
   hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
 }) {
@@ -63,6 +65,7 @@ function Harness({
   auth.value = {
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
     ...(hostUnavailableReason !== undefined
       ? { hostUnavailableReason }
       : {}),
@@ -266,6 +269,81 @@ describe('login initialization ownership', () => {
       'login.errors.AUTH_SERVICE_UNAVAILABLE',
     );
     expect(auth.loadLoginState).not.toHaveBeenCalled();
+  });
+
+  it('holds the recovering screen without auto-loading providers until recovery ends or user switches to manual sign-in', async () => {
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+    expect(auth.loadLoginState).toHaveBeenCalledOnce();
+  });
+
+  it('switches from recovering screen to ordinary sign-in when user chooses Sign in another way', async () => {
+    auth.dispatchLoginAction.mockImplementationOnce(async () => ({
+      success: true,
+      state: { step: 'entry' },
+    }));
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('login-recovering-manual'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'back' }),
+    );
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalledOnce());
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+  });
+
+  it('allows switching to another account while a recovery retry is pending and ignores its late failure', async () => {
+    let settleRetry!: (result: DesktopLoginActionResult) => void;
+    auth.dispatchLoginAction.mockImplementation(async (action) => {
+      if (action.type === 'reset') {
+        return new Promise<DesktopLoginActionResult>((resolve) => {
+          settleRetry = resolve;
+        });
+      }
+      if (action.type === 'back') {
+        return { success: true, state: { step: 'entry' } };
+      }
+      return { success: true, state: identifierState };
+    });
+
+    const { rerender } = render(<Harness recoveringSession />);
+    fireEvent.click(screen.getByTestId('login-recovering-retry'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'reset' }),
+    );
+    expect((screen.getByTestId('login-recovering-retry') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('login-recovering-manual') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId('login-recovering-manual'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'back' }),
+    );
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalledOnce());
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+
+    await act(async () => {
+      settleRetry({
+        success: false,
+        code: 'AUTH_SERVICE_UNAVAILABLE',
+        state: { step: 'error', code: 'AUTH_SERVICE_UNAVAILABLE', recoverTo: 'identifier' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('login-panel-identifier')).toBeTruthy();
+    expect(screen.queryByTestId('login-error-text')).toBeNull();
   });
 });
 

@@ -5,7 +5,12 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountPreferences } from '../../account-preferences/accountPreferencesCore.js';
 import { createProviderSync } from '../providerSyncCore.js';
-import { createProviderSyncFileStorage, providerSyncFileName } from '../providerSyncStorage.js';
+import {
+  createProviderSyncFileStorage,
+  createProviderUseRecordFileStorage,
+  providerSyncFileName,
+  providerUseRecordFileName,
+} from '../providerSyncStorage.js';
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-sync-storage-test-'));
 let dir = fixtureRoot;
@@ -151,6 +156,50 @@ describe('provider sync file storage', () => {
     await expect(storage.load('alice')).resolves.toMatchObject({ queue: [{ id: 'x' }] });
   });
 
+  it('keeps what this computer recorded in a file of its own, by the same rules', async () => {
+    const session: { account: string | null } = { account: 'alice' };
+    const recordOf = (account: string) => path.join(dir, account, 'provider-sync', providerUseRecordFileName('https://chat.example'));
+    const record = () => createProviderUseRecordFileStorage({
+      account: () => session.account,
+      filePath: () => recordOf(session.account ?? 'nobody'),
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    expect(providerUseRecordFileName('https://chat.example/')).toBe(`record-${providerSyncFileName('https://chat.example')}`);
+    expect(recordOf('alice')).not.toBe(fileOf('alice'));
+
+    const none = { v: 1, devices: {} };
+    await expect(record().load('alice')).resolves.toEqual(none);
+    await record().update('alice', (current) => {
+      expect(current).toEqual(none);
+      return { v: 1, devices: { 'studio-1': { entries: { 'builtin:anthropic': { key: 'anthropic' } } } } };
+    });
+    await record().update('alice', (current) => {
+      const stored = current as { devices: Record<string, unknown> };
+      return { v: 1, devices: { ...stored.devices, 'host-2': { entries: {} } } };
+    });
+    const kept = { v: 1, devices: { 'studio-1': { entries: { 'builtin:anthropic': { key: 'anthropic' } } }, 'host-2': { entries: {} } } };
+    await expect(record().load('alice')).resolves.toEqual(kept);
+    await expect(open(session).load('alice')).resolves.toEqual(EMPTY);
+
+    const storage = record();
+    session.account = 'bob';
+    await expect(storage.load('alice')).rejects.toThrow('account changed');
+    await expect(storage.update('alice', () => none)).rejects.toThrow('account changed');
+    await expect(storage.load('bob')).resolves.toEqual(none);
+    session.account = 'alice';
+
+    const overwrite = vi.fn(() => none);
+    const denied = denyReading(recordOf('alice'));
+    try {
+      await expect(record().load('alice')).rejects.toThrow('unavailable');
+      await expect(record().update('alice', overwrite)).rejects.toThrow('unreadable');
+    } finally {
+      denied.mockRestore();
+    }
+    expect(overwrite).not.toHaveBeenCalled();
+    await expect(record().load('alice')).resolves.toEqual(kept);
+  });
+
   it('still has the changes that were waiting once a file it could not read can be read again', async () => {
     const session = { account: 'alice' };
     const file = fileOf('alice');
@@ -162,6 +211,7 @@ describe('provider sync file storage', () => {
       storage: open(session),
       account: () => session.account,
       deviceId: () => 'laptop-1',
+      appVersion: () => '1.0.0',
       now: () => Date.now(),
       log: { info: () => undefined, warn: () => undefined },
     });

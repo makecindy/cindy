@@ -1,4 +1,5 @@
 import type { FilterStatus } from '../hooks/useSidebarFilter';
+import type { OrcaRole } from '@/lib/ccAgent.types';
 
 export type ProjectBulkArchiveAction = 'archive' | 'unarchive';
 
@@ -6,6 +7,7 @@ export interface ProjectBulkArchiveSession {
   id: string;
   status: 'active' | 'archived' | 'deleted';
   pinnedAt: string | null;
+  orcaRole?: OrcaRole | null;
 }
 
 export interface ProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSession> {
@@ -31,7 +33,7 @@ export function selectProjectBulkArchiveCandidates<T extends ProjectBulkArchiveS
 
   if (action === 'unarchive') {
     return {
-      candidates: inProject,
+      candidates: inProject.filter((session) => session.orcaRole !== 'worker'),
       skippedPinned: 0,
       skippedRunning: 0,
     };

@@ -1,3 +1,5 @@
+import type { TurnPermissionPolicy } from '@cindy/maker-core';
+
 import {
   checkDestructiveToolCall,
   type GuardResult,
@@ -175,4 +177,76 @@ export function channelForceConfirmMutatingToolCall(toolName: string, input: unk
     return inners.some((inner) => !isReadOnlyChannelToolName(inner.name));
   }
   return !isReadOnlyChannelToolName(toolName);
+}
+
+const MEMORY_ACTION_NAME_RE = /^memory_[a-z_]+$/;
+
+export function isCindyMemoryToolCall(toolName: string, input: unknown): boolean {
+  const normalized = toolName.toLowerCase();
+  if (normalized.startsWith('mcp__cindy_memory__')) {
+    return normalized !== 'mcp__cindy_memory__list_tools';
+  }
+  if (normalized === 'mcp:cindy_memory') {
+    const inner = record(record(input)?.toolParams)?.name;
+    return !(typeof inner === 'string' && inner.toLowerCase() === 'list_tools');
+  }
+  if (normalized.startsWith('mcp:cindy_memory:')) {
+    return normalized !== 'mcp:cindy_memory:list_tools';
+  }
+  if (normalized.startsWith('cindy_memory___')) {
+    return normalized !== 'cindy_memory___list_tools';
+  }
+  if (normalized.startsWith('mcp_cindy_memory_')) {
+    return normalized !== 'mcp_cindy_memory_list_tools';
+  }
+  if (MEMORY_ACTION_NAME_RE.test(toolLeafName(toolName))) return true;
+  for (const inner of unwrapInnerCalls(toolName, input)) {
+    if (MEMORY_ACTION_NAME_RE.test(inner.name.toLowerCase())) return true;
+  }
+  return false;
+}
+
+export function isGuestTurnAuthority(
+  context: TurnPermissionPolicy['autoReviewContext'] | undefined,
+): boolean {
+  if (!context) return false;
+  return context.requesterAuthority === 'guest'
+    || (context.requesterAuthority === 'unknown' && context.source === 'group');
+}
+
+export function channelGuestForceConfirmToolCall(toolName: string, input: unknown): boolean {
+  return channelForceConfirmToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
+}
+
+export function channelGuestForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
+  return channelForceConfirmMutatingToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
+}
+
+export function sharedTaskGuestForceConfirmToolCall(toolName: string, input: unknown): boolean {
+  return isCindyMemoryToolCall(toolName, input);
+}
+
+export function createSharedTaskGuestMemoryTurnPolicy(): TurnPermissionPolicy {
+  return {
+    origin: { kind: 'desktop' },
+    confirmationSurface: 'desktop',
+    autoReviewContext: { source: 'group', requesterAuthority: 'guest' },
+    forceConfirmToolCall: sharedTaskGuestForceConfirmToolCall,
+  };
+}
+
+export function withGuestMemoryConfirmation(policy: TurnPermissionPolicy): TurnPermissionPolicy {
+  if (!isGuestTurnAuthority(policy.autoReviewContext)) return policy;
+  const current = policy.forceConfirmToolCall;
+  if (current === channelGuestForceConfirmToolCall || current === channelGuestForceConfirmMutatingToolCall) {
+    return policy;
+  }
+  const next: TurnPermissionPolicy['forceConfirmToolCall'] =
+    current === channelForceConfirmToolCall
+      ? channelGuestForceConfirmToolCall
+      : current === channelForceConfirmMutatingToolCall
+        ? channelGuestForceConfirmMutatingToolCall
+        : (toolName, input) =>
+            current.call(policy, toolName, input) || isCindyMemoryToolCall(toolName, input);
+  return { ...policy, forceConfirmToolCall: next };
 }

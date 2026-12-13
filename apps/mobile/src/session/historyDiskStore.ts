@@ -1,3 +1,5 @@
+import { utf8ByteLength } from './utf8ByteLength';
+
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
 export const HISTORY_DISK_DOCUMENT_BUDGET_BYTES = 512 * 1024 * 1024;
 export const HISTORY_DISK_ITEM_BYTES = 8 * 1024 * 1024;
@@ -130,10 +132,18 @@ export class HistoryDiskStore {
     const pending = this.pendingWrites.get(key);
     return pending ? pending.then(() => this.run(operation)) : this.run(operation);
   }
-  private async init(): Promise<void> {
+  private async init(mode: 'load' | 'clear-matching' | 'clear-all' = 'load'): Promise<void> {
     if (this.entries) return;
+    let text: string | null = null;
+    if (mode !== 'clear-all') {
+      try { text = await this.io.read('index.json'); }
+      catch (error) {
+        if (mode !== 'clear-matching') throw error;
+        text = await this.io.read('index.json');
+      }
+    }
     let parsed: unknown;
-    try { parsed = JSON.parse(await this.io.read('index.json') ?? '{}'); } catch { parsed = {}; }
+    try { parsed = JSON.parse(text ?? '{}'); } catch { parsed = {}; }
     const files = new Set(await this.io.files());
     this.entries = Object.create(null) as Record<string, Entry>;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -211,7 +221,7 @@ export class HistoryDiskStore {
   }
   writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
-    const bytes = new TextEncoder().encode(text).byteLength;
+    const bytes = utf8ByteLength(text);
     if (bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return Promise.resolve(null);
     const guard = this.enterKey(key);
     const authorized = () => guard.isCurrent() && current();
@@ -287,7 +297,7 @@ export class HistoryDiskStore {
     this.pendingClearPredicates.push(predicate);
     return this.run(async () => {
       try {
-        await this.init();
+        await this.init(matches ? 'clear-matching' : 'clear-all');
         for (const [key, entry] of Object.entries(this.entries!)) {
           if (!predicate(key)) continue;
           await this.io.remove(entry.file);

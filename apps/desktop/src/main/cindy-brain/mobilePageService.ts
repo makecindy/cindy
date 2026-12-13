@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -57,6 +58,7 @@ interface Page {
     {
       value: PluginPagePoll['confirms'][number];
       answer(value: boolean): void;
+      invalidate(): void;
       timer: ReturnType<typeof setTimeout>;
     }
   >;
@@ -197,6 +199,16 @@ export class MobilePluginPages {
     }
     page.confirms.clear();
     void this.deps.disconnect(page.plugin, page.id).catch(() => {});
+  }
+  invalidateConfirmations(instanceId: string) {
+    for (const page of this.pages.values()) {
+      if (page.plugin !== instanceId) continue;
+      for (const pending of page.confirms.values()) {
+        clearTimeout(pending.timer);
+        pending.invalidate();
+      }
+      page.confirms.clear();
+    }
   }
   invalidate() {
     for (const page of this.pages.values()) {
@@ -595,7 +607,7 @@ export class MobilePluginPages {
     this.check(page);
     if (this.now() - page.touchedAt > 120_000 || page.confirms.size) return fail();
     const id = randomUUID();
-    return new Promise<boolean>((resolve) => {
+    return new Promise<boolean>((resolve, reject) => {
       const timer = setTimeout(() => {
         page.confirms.delete(id);
         resolve(false);
@@ -603,6 +615,7 @@ export class MobilePluginPages {
       page.confirms.set(id, {
         timer,
         answer: resolve,
+        invalidate: () => reject(new PluginLifecycleInvalidated()),
         value: {
           id,
           pluginId: params.ghostId,

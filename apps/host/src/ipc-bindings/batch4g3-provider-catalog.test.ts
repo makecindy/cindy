@@ -18,7 +18,8 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { LocalCliDetection } from '../../../desktop/src/shared/localCliDetect.ts';
-import { providerCatalogIpcBindings } from './provider-catalog.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostCindyCodexHome, scanHostLocalCli } from '../agent/local-cli-scan.ts';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from '../agent/codex-system-login.ts';
 import { CODEX_USER_DISCONNECT_REASON, writeInvalidatedSystemCodexAuthMarker } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.ts';
@@ -64,16 +65,15 @@ async function fixture(context: TestContext, {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const bindings = providerCatalogIpcBindings({
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
     providerCatalog: {
       listPresets: () => PRESETS,
       getModelRegistry: () => REGISTRY,
       scanLocalCli,
       getPendingClaudeStartupProbe: () => held ? undefined : getPendingClaudeStartupProbe(),
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => false,
     },
-  });
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => false },
+  }))['provider-catalog'];
   const events: RouteEvent[] = [];
   const route = createHostIpcRoute({
     instanceId: INSTANCE,

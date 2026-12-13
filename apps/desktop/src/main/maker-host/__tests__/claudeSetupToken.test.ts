@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ spawn: vi.fn() }));
+const h = vi.hoisted(() => ({ spawn: vi.fn(), warn: vi.fn() }));
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp/cindy-test-user-data' } }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
 }));
 vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: vi.fn() }));
 vi.mock('@cindy/maker-core', () => ({ cleanProcessEnv: () => ({ PATH: '/usr/bin' }) }));
@@ -55,7 +55,10 @@ function successScreen(token: string): string[] {
   ];
 }
 
-beforeEach(() => { vi.useFakeTimers(); });
+beforeEach(() => {
+  h.warn.mockClear();
+  vi.useFakeTimers();
+});
 afterEach(() => { vi.useRealTimers(); });
 
 describe('reading the terminal screen', () => {
@@ -89,6 +92,24 @@ describe('creating a long-lived token through the official command', () => {
   });
 
   it.each([
+    { name: 'a token line alone', title: false, hint: false, tokens: [TOKEN], count: 1 },
+    { name: 'a token and hint without a title', title: false, hint: true, tokens: [TOKEN], count: 1 },
+    { name: 'no storage hint', title: true, hint: false, tokens: [TOKEN], count: 1 },
+    { name: 'two valid token lines', title: true, hint: true, tokens: [TOKEN, TOKEN], count: 2 },
+    { name: 'a malformed token line', title: true, hint: true, tokens: [TOKEN.slice(0, 24)], count: 0 },
+  ])('rejects $name without logging CLI text', async ({ title, hint, tokens, count }) => {
+    const run = start();
+    if (title) run.emit('Long-lived authentication token created\r\n');
+    for (const token of tokens) run.emit(`${token}\r\n`);
+    if (hint) run.emit('Store this token securely.\r\n');
+    run.exit(0);
+    await expect(run.result).resolves.toEqual({ ok: false, reason: 'login_failed' });
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('claude setup-token exited without a recognized token', {
+      exitCode: 0, sawSuccessTitle: title, sawStorageHint: hint, tokenLineCount: count,
+    });
+  });
+
+  it.each([
     ['the user cancels', (run: ReturnType<typeof start>, abort: AbortController) => abort.abort(), 'login_cancelled'],
     ['the command exits without a token', (run: ReturnType<typeof start>) => run.exit(1), 'login_failed'],
     ['an organization policy forbids subscription tokens', (run: ReturnType<typeof start>) => {
@@ -102,6 +123,7 @@ describe('creating a long-lived token through the official command', () => {
     await act(run, abort);
     await expect(run.result).resolves.toEqual({ ok: false, reason });
     expect(run.terminal.kill).toHaveBeenCalled();
+    if (reason !== 'login_failed') expect(h.warn).not.toHaveBeenCalled();
   });
 });
 

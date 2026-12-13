@@ -1,3 +1,4 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { selectCodexUsageForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import { isCodexGatewayWireModel } from "@cindy/model-providers/classification";
@@ -191,11 +192,17 @@ export async function readSessionMenuAccountUsage(
       : await reader.getPluginEngineUsage?.(key, session.id);
     if (!usage) return result;
     result.updatedAt = usage.updatedAt;
+    const knownMultiPool = isAntigravityProviderId(provider);
+    const hasConcreteModel = Boolean(session.model.trim() && session.model.trim() !== 'default');
     const selected = selectPluginWindowsForModel(
       usage.windows,
       { id: session.model, displayName: modelLabel },
       Date.now(),
-      { strictModelMatch: false, includeExpired: true },
+      {
+        strictModelMatch: knownMultiPool && hasConcreteModel,
+        includeExpired: true,
+        ...(knownMultiPool ? { knownMultiPool: true } : {}),
+      },
     );
     result.windows = selected.windows.map((row, index) => {
       const minutes = effectivePluginWindowMinutes(row);

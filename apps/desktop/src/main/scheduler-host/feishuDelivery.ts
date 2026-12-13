@@ -75,6 +75,31 @@ const log = createLogger('scheduled-feishu-delivery');
 function confirmationToken(fingerprint: string) {
   return createHash('sha256').update(JSON.stringify([activeOwnerScopeKey(), fingerprint])).digest('hex');
 }
+export async function localFeishuDeliveryStatus(schedule: Schedule, registerReplyCheck?: (check: () => boolean) => void) {
+  const unavailable = { state: 'unavailable' } as const;
+  if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) {
+    return grantForTarget(schedule) ? unavailable : null;
+  }
+  const account = currentAccount();
+  try {
+    const target = await officialTarget(schedule, account);
+    const channel = target.channel();
+    if (!channel) return unavailable;
+    channel.assertCurrent();
+    const grant = grantForTarget(schedule);
+    if (grant?.fingerprint !== deliveryFingerprint(schedule, channel.route, channel.bindingGeneration)) return null;
+    registerReplyCheck?.(() => {
+      account.check();
+      channel.assertCurrent();
+      return grantForTarget(schedule)?.generation === grant.generation;
+    });
+    return { state: 'authorized' } as const;
+  } catch {
+    account.check();
+    return unavailable;
+  }
+}
+
 export async function feishuDeliveryPreview(schedule: Schedule) {
   const grant = grantForTarget(schedule);
   if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) return grant ? { state: 'unavailable' as const } : null;

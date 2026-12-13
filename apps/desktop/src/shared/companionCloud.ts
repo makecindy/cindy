@@ -29,6 +29,17 @@ export interface CompanionCloudSnapshot {
   humanActorId: string | null;
   actors: CompanionCloudActor[];
   demotedBotIds: string[];
+  localOnly?: CompanionLocalOnly[];
+}
+
+export interface CompanionLocalOnly {
+  botId: string;
+  clearing?: true;
+  cleared?: true;
+}
+
+export interface CompanionCloudSyncOptions {
+  clearCloud?: boolean;
 }
 
 export const SHADOWED_COMPANION_INPUT_MESSAGE =
@@ -50,13 +61,14 @@ export const EMPTY_COMPANION_CLOUD_SNAPSHOT: CompanionCloudSnapshot = Object.fre
 }) as CompanionCloudSnapshot;
 
 export type CompanionCloudFailureCode =
-  | 'HOME_CONFLICT' | 'OFFLINE' | 'NOT_ENABLED' | 'FAILED' | 'TARGET_UNAVAILABLE' | 'BUSY'
+  | 'HOME_CONFLICT' | 'OFFLINE' | 'NOT_ENABLED' | 'FAILED' | 'TARGET_UNAVAILABLE' | 'BUSY' | 'REMOTE_RESULT_UNKNOWN'
   | 'LOCAL_CINDY_CONFLICT'
   | 'HOME_OUTDATED'
   | 'PAUSED'
   | 'TARGET_OUTDATED'
   | 'SKILL_TARGET_OUTDATED'
-  | 'PROFILE_SNAPSHOT_MISSING';
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'MODEL_UNAVAILABLE';
 
 export type CompanionCloudActionResult =
   | { ok: true }
@@ -73,6 +85,12 @@ export type CompanionProfileRepairRequest = { action: 'read' }
   | { action: 'save'; token: string; values: Partial<Record<BotProfileSourceFailure['field'], string>> };
 export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
   | Extract<CompanionCloudActionResult, { ok: false }>;
+
+export type CompanionDeletionDisposition = 'purge' | 'keep_project';
+
+export interface CompanionDeleteOptions {
+  keepLocalProject?: boolean;
+}
 
 export interface CompanionTakeOverOptions {
   allowMissingProfile?: boolean;
@@ -102,10 +120,6 @@ export interface CompanionCindyCopy {
   name: string;
   homeDeviceId: string | null;
 }
-
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
 
 export interface CompanionTransferTarget {
   deviceId: string;

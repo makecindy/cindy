@@ -1,5 +1,6 @@
-import { isSettingsTab, TAB_IDS } from '@/lib/tabLabels';
+import { isSettingsTab, TAB_IDS, type VisibleSettingsTab } from '@/lib/tabLabels';
 import type { SettingsSearchEntry } from '@/components/settings/settingsSearchTypes';
+import { cloudSearchEntryHomeTab } from './search';
 import {
   CLOUD_SETTINGS_GROUPS,
   type CloudSettingsDomain,
@@ -11,7 +12,6 @@ export interface CloudSettingsVisibility {
   domains: Partial<Record<CloudSettingsTab, readonly CloudSettingsDomain[]>>;
   instance: boolean;
   more: boolean;
-  providerManagement: boolean;
   memoryAgentRows: boolean;
 }
 
@@ -20,7 +20,6 @@ export const CLOUD_SETTINGS_VISIBILITY: CloudSettingsVisibility = {
   domains: {},
   instance: false,
   more: true,
-  providerManagement: true,
   memoryAgentRows: true,
 };
 
@@ -29,7 +28,6 @@ export const CLOUD_SETTINGS_ALL_SECTIONS: CloudSettingsVisibility = {
   domains: {},
   instance: true,
   more: false,
-  providerManagement: true,
   memoryAgentRows: true,
 };
 
@@ -64,7 +62,17 @@ export function cloudSearchEntryTab(
   visibility: CloudSettingsVisibility,
   entry: SettingsSearchEntry,
 ): CloudSettingsTab | null {
-  if ((visibility.tabs as readonly string[]).includes(entry.tab))
-    return entry.tab as CloudSettingsTab;
-  return null;
+  const tab = cloudSearchEntryHomeTab(entry);
+  return tab && visibility.tabs.includes(tab) ? tab : null;
+}
+
+export function cloudSearchTabIds(
+  tabs: readonly CloudSettingsTab[],
+  visibility: CloudSettingsVisibility,
+): VisibleSettingsTab[] {
+  return [
+    ...tabs,
+    ...(visibility.tabs.includes('general') ? [] : (['general'] as const)),
+    ...(tabs.includes('personalization') ? (['model-groups'] as const) : []),
+  ];
 }

@@ -5,6 +5,7 @@ import type { NativeEnginePort } from './nativeTransport.js';
 export interface NativeMediaApi {
   request<T>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T>;
   createMedia?(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }>;
+  directUploadChunkLimit?(id: string, chunkBytes: number, totalSize: number, written: number): number;
   putMediaChunk(id: string, offset: number, bytes: Uint8Array, signal?: AbortSignal, assertCurrent?: () => void): Promise<{ received: number; complete: boolean }>;
   withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T>;
 }
@@ -37,27 +38,59 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
     id = created.id; check(options, engine);
     if (!/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(created.chunkBytes) || created.chunkBytes < BLOCK + 16
       || created.chunkBytes > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('MEDIA_STREAM_UNSUPPORTED');
-    let batch = [fromBase64Url(session.header)], batchBytes = HEADER, written = 0;
-    const flush = async () => {
-      check(options, engine);
-      const response = await api.putMediaChunk(id!, written, concatBytes(batch), options.signal, () => check(options, engine)); check(options, engine);
-      written += batchBytes;
-      if (response.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
-      batch = []; batchBytes = 0;
+    let batch = [fromBase64Url(session.header)], batchBytes = HEADER, queued = 0, written = 0;
+    let inFlight: Promise<void> | null = null;
+    let inFlightError: unknown = null;
+    const drainInFlight = async () => {
+      if (!inFlight) return;
+      const pending = inFlight;
+      inFlight = null;
+      await pending;
+      if (inFlightError !== null) {
+        const error = inFlightError;
+        inFlightError = null;
+        throw error;
+      }
     };
-    for (let offset = 0; offset < size; offset += BLOCK) {
+    const flush = async () => {
+      await drainInFlight();
       check(options, engine);
-      const plain = await read(offset, Math.min(BLOCK, size - offset)); check(options, engine);
-      if (plain.length !== Math.min(BLOCK, size - offset)) throw new Error('MEDIA_SOURCE_CHANGED');
-      const encoded = await engine.command<string>({ op: 'mediaEncrypt', id: session.id, data: toBase64Url(plain) });
-      check(options, engine);
-      const cipher = fromBase64Url(encoded);
-      if (cipher.length !== plain.length + 16) throw new Error('INVALID_MEDIA_CHUNK');
-      if (batchBytes + cipher.length > created.chunkBytes) await flush();
-      batch.push(cipher); batchBytes += cipher.length;
-      options.onProgress?.(Math.min(size, offset + plain.length), size);
+      const body = concatBytes(batch);
+      const offset = queued;
+      queued += batchBytes;
+      batch = []; batchBytes = 0;
+      const pending = (async () => {
+        const response = await api.putMediaChunk(id!, offset, body, options.signal, () => check(options, engine));
+        check(options, engine);
+        written += body.length;
+        if (response.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+      })();
+      inFlight = pending.catch((error) => { inFlightError = error; });
+    };
+    try {
+      for (let offset = 0; offset < size; offset += BLOCK) {
+        check(options, engine);
+        if (inFlightError !== null) await drainInFlight();
+        const plain = await read(offset, Math.min(BLOCK, size - offset)); check(options, engine);
+        if (plain.length !== Math.min(BLOCK, size - offset)) throw new Error('MEDIA_SOURCE_CHANGED');
+        const encoded = await engine.command<string>({ op: 'mediaEncrypt', id: session.id, data: toBase64Url(plain) });
+        check(options, engine);
+        const cipher = fromBase64Url(encoded);
+        if (cipher.length !== plain.length + 16) throw new Error('INVALID_MEDIA_CHUNK');
+        const limit = api.directUploadChunkLimit
+          ? api.directUploadChunkLimit(id, created.chunkBytes, session.encryptedSize, queued)
+          : created.chunkBytes;
+        if (batchBytes + cipher.length > limit) await flush();
+        batch.push(cipher); batchBytes += cipher.length;
+        options.onProgress?.(Math.min(size, offset + plain.length), size);
+      }
+      if (batchBytes) await flush();
+      await drainInFlight();
+    } catch (error) {
+      const pending = inFlight as Promise<void> | null;
+      if (pending) await pending.catch(() => undefined);
+      throw error;
     }
-    if (batchBytes) await flush();
     if (written !== session.encryptedSize) throw new Error('MEDIA_SIZE_MISMATCH');
     const finished = await engine.command<{ sha256: string }>({ op: 'mediaFinish', id: session.id }); check(options, engine);
     if (!/^[a-f0-9]{64}$/.test(finished.sha256)) throw new Error('INVALID_MEDIA_HASH');

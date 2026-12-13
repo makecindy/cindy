@@ -29,7 +29,15 @@ beforeEach(() => {
   markRsbWindowWebContentsId(3);
   boundary.entry = { host: { views: [{ id: 'task', title: 'Task', resourceUri: 'ui://task', scope: 'task' },
     { id: 'global', title: 'Global', resourceUri: 'ui://global' }], capabilities: ['draft'] },
-    config: { id: 'plugin-ui', plugin: { assertCurrent: () => {} } } };
+    config: {
+      id: 'plugin-ui', url: '', transport: 'in-process',
+      plugin: {
+        instance: 'plugin', revision: 'rev', packageSha256: 'fixture', directory: '/fixture',
+        title: 'Plugin', trust: 'unverified', domains: [],
+        assetPage: () => undefined, browserFeatures: () => undefined, assertCurrent() {},
+        createTransport() { throw new Error('Unexpected fixture transport'); },
+      },
+    } satisfies AppServerConfig };
 });
 
 it('keeps legacy appearance writes within the newly approved field list', async () => {
@@ -329,7 +337,9 @@ it.each([
     resource: async () => ({ result: { contents: [{ uri: 'ui://task', mimeType: 'text/html;profile=mcp-app', text: '<html>task</html>' }] } }),
     listen: () => () => {}, close: async () => {},
   } as unknown as AppConnection;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, readCard,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, readCard,
     writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {}, connection: () => connection });
   try {
     const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', item => host.serverRevision(item), assertScope);

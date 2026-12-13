@@ -104,6 +104,7 @@ export interface MailCardData {
   state: 'draft' | 'syncing' | 'sending' | 'sent' | 'error' | 'unconfirmed' | 'deleting' | 'deleted';
   status: string;
   sendLabel: string;
+  sendingLabel?: string;
   fromLabel: string;
   continueLabel?: string;
   deleteLabel?: string;
@@ -130,6 +131,7 @@ export function parseMailCard(value: unknown): MailCardData | null {
       (p.continueLabel !== undefined && (typeof p.continueLabel !== 'string' || p.continueLabel.length > 128)) ||
       (p.addQuoteLabel !== undefined && (typeof p.addQuoteLabel !== 'string' || p.addQuoteLabel.length > 128)) ||
       (p.deleteLabel !== undefined && (typeof p.deleteLabel !== 'string' || p.deleteLabel.length > 128)) ||
+      (p.sendingLabel !== undefined && (typeof p.sendingLabel !== 'string' || p.sendingLabel.length > 128)) ||
       (p.supersededBy !== undefined && (typeof p.supersededBy !== 'string' || p.supersededBy.length > 128))) return null;
   const pending = p.pendingSend as MailCardData['pendingSend'];
   const images = p.images as MailCardData['images'];
@@ -147,6 +149,7 @@ export function parseMailCard(value: unknown): MailCardData | null {
     ...(p.continueLabel ? { continueLabel: p.continueLabel as string } : {}),
     ...(p.addQuoteLabel ? { addQuoteLabel: p.addQuoteLabel as string } : {}),
     ...(p.deleteLabel ? { deleteLabel: p.deleteLabel as string } : {}),
+    ...(p.sendingLabel ? { sendingLabel: p.sendingLabel as string } : {}),
     ...(p.cancelLabel ? { cancelLabel: p.cancelLabel as string } : {}),
     ...(pending ? { pendingSend: { deadline: pending.deadline, label: pending.label, cancelLabel: pending.cancelLabel, sendNowLabel: pending.sendNowLabel } } : {}),
     ...(p.supersededBy ? { supersededBy: p.supersededBy as string } : {}) };
@@ -431,6 +434,24 @@ export function omitGhostCardFormPreview(html: string): string {
   return removed ? serialize(doc) : html;
 }
 
+export const PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE = 'plugin-card-remote-session-links';
+
+export interface GhostCardSessionLink {
+  sessionId: string;
+  deviceId?: string;
+}
+
+const GHOST_CARD_SESSION_LINK_RE = /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})(?:\?device=([A-Za-z0-9_-]{1,128}))?$/;
+
+export function parseGhostCardSessionLink(url: string): GhostCardSessionLink | null {
+  if (typeof url !== 'string') return null;
+  const match = GHOST_CARD_SESSION_LINK_RE.exec(url);
+  if (!match) return null;
+  const [, sessionId, deviceId] = match;
+  if (deviceId === 'local') return null;
+  return deviceId ? { sessionId, deviceId } : { sessionId };
+}
+
 export function ghostCardSessionLinkId(url: string): string | null {
-  return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;
+  return parseGhostCardSessionLink(url)?.sessionId ?? null;
 }

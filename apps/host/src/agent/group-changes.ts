@@ -31,6 +31,7 @@ export function createHostGroupChanges(ports: {
   let disposed = false;
   let actorId: string | null = null;
   let socket: WebSocket | null = null;
+  let lifetime: AbortController | undefined;
   let connecting = false;
   let cursor = '0';
   let retryDelay = RECONNECT_MIN_MS;
@@ -126,6 +127,11 @@ export function createHostGroupChanges(ports: {
       scheduleScopes();
     }, Math.max(0, nextScopeAt - Date.now()));
   }
+  function retireLifetime() {
+    const old = lifetime;
+    lifetime = undefined;
+    old?.abort();
+  }
   function resetConnection() {
     generation++;
     clearTimeout(retry); retry = undefined;
@@ -134,6 +140,7 @@ export function createHostGroupChanges(ports: {
     subscribedRooms.clear();
     pendingRooms.clear(); allChanged = false;
     const old = socket; socket = null; ready = false;
+    retireLifetime();
     old?.terminate();
     retryDelay = RECONNECT_MIN_MS;
     reconnecting = false;
@@ -191,9 +198,13 @@ export function createHostGroupChanges(ports: {
       const url = new URL(`${endpoint}/v1/ws`);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = await ports.openSocket(url);
-      ws.on('error', () => { if (socket === ws) ws.terminate(); });
+      const terminate = () => {
+        if (socket === ws) retireLifetime();
+        ws.terminate();
+      };
+      ws.on('error', () => { if (socket === ws) terminate(); });
       if (!current() || !interested() || generation !== startingGeneration || actorId !== startingActorId) {
-        ws.terminate(); return;
+        terminate(); return;
       }
       socket = ws;
       let authorized = false;
@@ -206,9 +217,9 @@ export function createHostGroupChanges(ports: {
         resetInterests();
       };
       const ping = setInterval(() => {
-        if (!current() || !interested() || socket !== ws) { ws.terminate(); return; }
+        if (!current() || !interested() || socket !== ws) { terminate(); return; }
         if (ws.readyState !== ws.OPEN) return;
-        if (!authorized || awaitingPong) { ws.terminate(); return; }
+        if (!authorized || awaitingPong) { terminate(); return; }
         awaitingPong = true;
         ws.ping();
       }, PING_MS);
@@ -223,12 +234,13 @@ export function createHostGroupChanges(ports: {
           const deadline = /^\d+$/.test(retryAfter) ? Date.now() + 1_000 * Number(retryAfter) : Date.parse(retryAfter);
           if (Number.isFinite(deadline)) retryNotBefore = deadline;
         }
-        ws.terminate();
+        terminate();
       });
       ws.on('close', () => {
         clearInterval(ping);
         if (socket !== ws) return;
         socket = null; ready = false;
+        retireLifetime();
         clearTimeout(reconcile); reconcile = undefined;
         subscribedRooms.clear();
         scheduleRetry();
@@ -240,6 +252,7 @@ export function createHostGroupChanges(ports: {
           if (event.type === 'ready' && !authorized) {
             if (event.actorId !== undefined && event.actorId !== startingActorId) { denyIdentity(); return; }
             authorized = true; ready = true;
+            lifetime = new AbortController();
             if (reconnecting) {
               queueChange();
               executor?.listener.reconcile(null);
@@ -255,7 +268,7 @@ export function createHostGroupChanges(ports: {
           const roomId = typeof event.scope === 'string' && event.scope.startsWith('conversation:')
             ? event.scope.slice('conversation:'.length) : null;
           if (event.scope !== scope && (!roomId || !subscribedRooms.has(roomId))) {
-            if (!roomId && (event.type === 'changes' || event.type === 'scope_error')) ws.terminate();
+            if (!roomId && (event.type === 'changes' || event.type === 'scope_error')) terminate();
             return;
           }
           if (event.type === 'scope_error') {
@@ -281,12 +294,12 @@ export function createHostGroupChanges(ports: {
               queueChange();
               executor?.listener.reconcile(null);
               send(ws, { type: 'subscribe', scope, after: cursor });
-            } else ws.terminate();
+            } else terminate();
             return;
           }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
-            || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
+            || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { terminate(); return; }
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
@@ -314,7 +327,7 @@ export function createHostGroupChanges(ports: {
             }
           }
           send(ws, { type: 'ack', scope: event.scope, cursor: event.cursor });
-        } catch { ws.terminate(); }
+        } catch { terminate(); }
       });
     } catch { if (generation === startingGeneration) scheduleRetry(); }
     finally {
@@ -333,6 +346,19 @@ export function createHostGroupChanges(ports: {
   }
 
   return {
+    captureConnectionLifetime() {
+      const signal = lifetime?.signal;
+      const ws = socket;
+      if (!signal || !ws || !ready || !current() || ws.readyState !== ws.OPEN) return null;
+      return {
+        identity: signal,
+        signal,
+        assertCurrent() {
+          if (signal.aborted || !current() || !ready || socket !== ws || ws.readyState !== ws.OPEN)
+            throw Error('CHAT_CONNECTION_RETIRED');
+        },
+      };
+    },
     watchExecutor(id: string, listener: HostGroupExecutionFeed): () => void {
       if (!watchActor(id)) return () => undefined;
       const subscription = { listener };

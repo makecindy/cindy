@@ -45,6 +45,69 @@ import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostK
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
 import { ghostsIpcBindings } from './ghosts.ts';
+import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.ts';
+
+test('file opener save preserves a Desktop disable after Host resumes with a stale cache', async (t) => {
+  const fx = createFixture(t);
+  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ helper: true, other: true }));
+  assert.equal((await fx.invoke('ghosts:file-opener:get', ['helper'])).body.result.enabled, true);
+  fx.setHeld(true);
+  const desktop = createOverrideSettingsFile({
+    filePath: () => file, defaults: {}, normalize: raw => raw,
+    log: { info() {}, warn() {} }, label: 'desktop-file-openers', preserveUnreadableFile: true,
+  });
+  await desktop.writePatchAtomic({ other: false });
+  fx.setHeld(false);
+  const result = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.result, { declared: true, enabled: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+});
+
+for (const change of ['hold', 'hold-resume', 'owner', 'approval']) {
+  test(`file opener rejects ${change} changes while waiting for its settings lock`, async (t) => {
+    const fx = createFixture(t);
+    const file = ownerScopedUserDataPath('plugin-file-openers.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+    let pending;
+    await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-test' }, async (lock) => {
+      assert.equal(lock.held, true);
+      pending = fx.invoke('ghosts:file-opener:set', ['helper', false]);
+      await flushFocus();
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+      if (change === 'hold') fx.setHeld(true);
+      if (change === 'hold-resume') { fx.setHeld(true); fx.setHeld(false); }
+      if (change === 'owner') fx.switchOwner('owner-b');
+      if (change === 'approval') fx.ghost.approvedFileOpenerExtensions = [];
+    });
+    const result = await pending;
+    assert.notEqual(result.status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+  });
+}
+
+test('file opener cancellation while waiting for its lock leaves preferences unchanged', async (t) => {
+  const entered = Promise.withResolvers();
+  const fx = createFixture(t, { onMutationLease: () => entered.resolve() });
+  const file = ownerScopedUserDataPath('plugin-file-openers.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ helper: true, other: false }));
+  const abort = new AbortController();
+  let pending;
+  await withCrossProcessLock(`${file}.lock`, { label: 'file-opener-cancel-test' }, async (lock) => {
+    assert.equal(lock.held, true);
+    pending = fx.invoke('ghosts:file-opener:set', ['helper', false], abort.signal);
+    await entered.promise;
+    abort.abort();
+  });
+  assert.equal((await pending).status, 499);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: true, other: false });
+  assert.equal((await fx.invoke('ghosts:file-opener:set', ['helper', false])).status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { helper: false, other: false });
+});
 
 function makeGhost(overrides = {}) {
   return {
@@ -213,6 +276,7 @@ function createFixture(t, options = {}) {
       if (expected.dataOwnerId !== active.dataOwnerId || expected.generation !== active.ownerGeneration) {
         throw new Error('PLUGIN_OWNER_CHANGED');
       }
+      options.onMutationLease?.();
       return () => {};
     },
     reload: async () => {
@@ -246,6 +310,7 @@ function createFixture(t, options = {}) {
     instanceId: 'host-4b',
     entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,
     log: (event) => routeLogs.push(event),
@@ -728,28 +793,29 @@ test('session focus can retry discovery for the same session without double disp
 
 test('session focus queued before a profile hold cannot publish after resume', async (t) => {
   const discovery = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  t.after(() => discovery.resolve());
   let discoveries = 0;
   const fx = createFixture(t, {
     prepareSessionPublish: () => {
       discoveries += 1;
-      return discoveries === 1 ? discovery.promise : undefined;
+      if (discoveries === 1) { entered.resolve(); return discovery.promise; }
     },
   });
   installFocusSessionReader(t);
 
-  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
+  const pending = fx.invoke('ghosts:session-focused', ['session-a']);
+  await entered.promise;
   assert.equal(discoveries, 1);
   fx.setHeld(true);
   const held = await fx.invoke('ghosts:session-focused', ['session-b']);
   assert.equal(held.body.error.code, 'PRECONDITION_FAILED');
   fx.setHeld(false);
   discovery.resolve();
-  await flushFocus();
+  await pending;
   assert.deepEqual(fx.publishedEvents, []);
 
   assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
   ]);

@@ -154,6 +154,40 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
+  });
+
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {
     type ConnectionListener = Parameters<NonNullable<typeof window.electronAPI.hostConnection>['onStateChanged']>[0];
     let connection: ConnectionListener | undefined;
@@ -220,6 +254,28 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
+  it.each([
+    ['organization', 'settings.ghosts.perm.networkSecretOrganizationIdentity'],
+    ['public', 'settings.ghosts.perm.networkSecretPublicIdentity'],
+    [undefined, 'settings.ghosts.perm.networkSecretOrganizationIdentity'],
+  ] as const)('shows the identity row without receiving hosts, main\'s enterprise wording unless public (%s)', (identitySource, label) => {
+    const manifest: GhostManifest = { schemaVersion: 3, id: 'identity', name: 'Identity', version: '1', kind: 'chip', entry: 'main.js',
+      network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+        inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
+    const identity = ghostPermissionItems(manifest).find(item => item.key.endsWith(':oidc-token'))!;
+    const before = JSON.stringify(identity);
+    const view = render(<GhostInstallConsentContent identitySource={identitySource}
+      facts={{ kind: 'install', ghostId: 'identity', name: 'Identity', version: '1', permissions: [identity] }} />);
+    openFullPermissions();
+    const text = view.container.textContent ?? '';
+    expect(text).toContain(label);
+    expect(text).not.toContain('api.example.com');
+    expect(text).toContain('settings.ghosts.perm.networkSecretOrganizationIdentityDetail');
+    expect(JSON.stringify(identity)).toBe(before);
+    expect(identity.detail).toBeUndefined();
+    expect(identity.labelArgs).toEqual({ name: 'Cindy identity' });
+  });
+
   it('explains host permissions without exposing or changing approval subjects', () => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
       tools: [], mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'page.html' }], tools: {} },
@@ -273,7 +329,7 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it.each([
-    ['capability:context', 'context', 'Read the current task and selected text'],
+    ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],
     ['capability:appearance', 'appearance', 'Change the declared appearance settings'],
     ['capability:visibility', 'visibility', 'Show or hide the window and declared interface regions'],
@@ -431,7 +487,7 @@ describe('GhostInstallConsentHost', () => {
     const snapshot = structuredClone(permissions);
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
     openFullPermissions();
-    for (const title of ['Device and files', 'Accounts and network', 'Tasks and AI', 'Code and background activity', 'Interface and notifications']) {
+    for (const title of ['Device and files', 'Accounts and network', 'Sessions and AI', 'Code and background activity', 'Interface and notifications']) {
       expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     }
     expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"api.example.test"}')).toBeTruthy();
@@ -530,6 +586,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(false);
     fireEvent.click(details!.querySelector('summary')!);
     expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
   });
 
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {

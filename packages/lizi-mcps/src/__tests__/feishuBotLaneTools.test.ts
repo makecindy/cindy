@@ -53,12 +53,14 @@ function scopeOf(im: FeishuBotLaneTransport, overrides: Partial<FeishuBotLaneSco
   };
 }
 
-async function harness(getLaneScope?: () => FeishuBotLaneScope | null) {
+async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyFileScope?: () => { sendFile(path: string, name?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }> } | null, hasScheduledCardDelivery?: () => boolean) {
   const server = createFeishuBotMcpServer({
     getChatId: () => 'oc_here',
     sendFile: vi.fn(async () => ({ ok: true })),
     sendMessage: vi.fn(async () => ({ ok: true, messageId: 'om_x' })),
+    hasScheduledCardDelivery,
     ...(getLaneScope ? { getLaneScope } : {}),
+    ...(getReplyFileScope ? { getReplyFileScope } : {}),
   });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'feishu-lane-test', version: '0.0.0' });
@@ -74,6 +76,36 @@ async function harness(getLaneScope?: () => FeishuBotLaneScope | null) {
 }
 
 describe('cindy_feishu_bot 轮次内直通工具', () => {
+  it('directs only call_api to interactive_card while scheduled delivery is registered', async () => {
+    let registered = true;
+    const h = await harness(() => null, undefined, () => registered);
+    const args = { method: 'GET', path: '/open-apis/im/v1/messages' };
+    try {
+      const hint = (await h.call('call_api', args)).payload;
+      expect(hint).toMatchObject({
+        errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
+        error: expect.stringContaining('如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。'),
+      });
+      const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
+      expect(ordinary.error).not.toContain('interactive_card');
+      registered = false;
+      expect((await h.call('call_api', args)).payload).toEqual(ordinary);
+    } finally { await h.close(); }
+  });
+  it('background reply sends only files and requires a confirmed receipt', async () => {
+    const sendFile = vi.fn(async (): Promise<{ ok: boolean; messageId?: string }> => ({ ok: true, messageId: 'om_background' }));
+    let active = true;
+    const h = await harness(() => null, () => active ? { sendFile } : null);
+    try {
+      expect((await h.call('send_file', { path: '/report.md' })).payload).toEqual({ ok: true, messageId: 'om_background' });
+      expect((await h.call('send_text', { text: 'no' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+      expect((await h.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/other' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+      sendFile.mockResolvedValueOnce({ ok: true });
+      expect((await h.call('send_file', { path: '/report.md' })).payload.errorCode).toBe('DELIVERY_UNKNOWN');
+      active = false;
+      expect((await h.call('send_file', { path: '/report.md' })).payload.errorCode).toBe('NO_ACTIVE_FEISHU_SCOPE');
+    } finally { await h.close(); }
+  });
   it('未注入作用域读取器时 server 形态不变(只有 list_tools / call_tool)', async () => {
     const h = await harness();
     expect((await h.client.listTools()).tools.map((t) => t.name).sort()).toEqual(['call_tool', 'list_tools']);

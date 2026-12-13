@@ -133,12 +133,12 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       const evidence = await window.electronAPI.prepareCrashDiagnosis();
       if (!alive.current) return;
       if (!evidence) { dismiss(); return; }
-      prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
+      const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
         message: t('crashDiagnosis.title'),
         details: `${evidence.details}\n\n${t('crashDiagnosis.logExcerpt')}\n${evidence.logsUnavailable ? t('crashDiagnosis.logsUnavailable') : evidence.logs}`,
       }));
       dismiss();
-      navigate('/cc-agent/new');
+      navigate('/cc-agent/new', { state });
     } catch {
       if (alive.current) toast.error(t('crashDiagnosis.failed'));
     } finally {

@@ -177,7 +177,7 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
     assertNoLinks(stagingRoot, target);
   };
   const { collectProposalFiles, scanStaging, createStagingDir, cleanupStaging, renameProposalDir,
-    freezeProposal, unfreezeProposal, stagingRoot: currentStagingRoot, stagingDirForRun,
+    freezeProposal, unfreezeProposal, computeTargetDirFingerprint, stagingRoot: currentStagingRoot, stagingDirForRun,
     writeReferenceFiles, sweepOrphans } = createLearnStaging({
     root: () => {
       assertRead();
@@ -224,7 +224,7 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
   });
   const staging = {
     stagingRoot: currentStagingRoot, stagingDirForRun, createStagingDir, cleanupStaging,
-    renameProposalDir, freezeProposal, unfreezeProposal, writeReferenceFiles, sweepOrphans,
+    renameProposalDir, freezeProposal, unfreezeProposal, computeTargetDirFingerprint, writeReferenceFiles, sweepOrphans,
     async scanStaging(runId: string) {
       const result = await scanStaging(runId);
       stagingDirForRun(runId);

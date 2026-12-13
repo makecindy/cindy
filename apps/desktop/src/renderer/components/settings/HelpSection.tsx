@@ -1,7 +1,16 @@
 import { helpSettings } from './HelpSection.settings-search';
+import {
+  officialCommunityGroupAddress,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 import { Button } from '@/components/ui/button';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { toast } from '@/lib/toast';
 import { GitBranch, MessageSquareText, Sparkles, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 
@@ -14,7 +23,25 @@ const sectionDescClass = 'mt-1 text-12 leading-[1.6] text-[var(--text-secondary)
 
 export function HelpSection({ onAskHelp }: HelpSectionProps) {
   const { t } = useTranslation();
+  const authUser = useOptionalAuthUser();
   const isLinux = window.electronAPI?.platform === 'linux';
+
+  const handleOpenCommunityGroup = async () => {
+    if (authUser && !isSecondaryWindow()) {
+      requestPublicGroup(officialCommunityGroupAddress(CURRENT_CINDY_REGION));
+      return;
+    }
+    try {
+      const result = await window.electronAPI.openExternal(
+        officialCommunityGroupShareUrl(CURRENT_CINDY_REGION),
+      );
+      if (!result.success) {
+        toast.error(t('settings.about.social.openFailed'));
+      }
+    } catch {
+      toast.error(t('settings.about.social.openFailed'));
+    }
+  };
 
   return (
     <SettingsSection variant="page" title={t('settings.help.title')} description={t('settings.help.description')}>
@@ -104,6 +131,27 @@ export function HelpSection({ onAskHelp }: HelpSectionProps) {
                 className="shrink-0"
               >
                 {t('settings.help.openAssistant')}
+              </Button>
+            </div>
+          </SettingsBlock>
+        </SettingsCard>
+
+        <SettingsCard>
+          <SettingsBlock>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div id={helpSettings.communityTitle.targetId} className={sectionTitleClass}>{t(helpSettings.communityTitle.titleKey)}</div>
+                <p className={sectionDescClass}>{t('settings.help.communityDescription')}</p>
+              </div>
+              <Button data-setting-id={helpSettings.communityTitle.id}
+                variant="secondary"
+                size="md"
+                compact
+                type="button"
+                onClick={() => void handleOpenCommunityGroup()}
+                className="shrink-0"
+              >
+                {t('settings.help.joinCommunity')}
               </Button>
             </div>
           </SettingsBlock>
