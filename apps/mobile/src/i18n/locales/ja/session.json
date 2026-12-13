@@ -11,6 +11,7 @@
     "all": "すべて",
     "mine": "自分",
     "showAll": "すべての質問を表示",
+    "answeredQuestion": "回答済みの質問",
     "onlyMine": "自分の質問だけ表示"
   },
   "githubPrs": {

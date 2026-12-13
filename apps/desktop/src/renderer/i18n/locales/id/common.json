@@ -18593,6 +18593,7 @@
       "label_other": "{{count}} pesan baru"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pertanyaan dijawab",
       "onlyMine": "Tampilkan hanya pertanyaan saya",
       "showAll": "Tampilkan semua pertanyaan",
       "you": "Kamu",

@@ -18504,6 +18504,7 @@
       "label_other": "新訊 {{count}} 條"
     },
     "messageNavRail": {
+      "answeredQuestion": "已答之問",
       "onlyMine": "但觀吾問",
       "showAll": "盡顯諸問",
       "you": "君",

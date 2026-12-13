@@ -18754,6 +18754,7 @@
       "label_many": "{{count}} nouveaux messages"
     },
     "messageNavRail": {
+      "answeredQuestion": "Question répondue",
       "onlyMine": "Afficher uniquement mes questions",
       "showAll": "Afficher toutes les questions",
       "you": "Vous",
