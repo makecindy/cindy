@@ -95,7 +95,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -112,6 +112,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
   firstMemberValues?: Partial<WorkerMemberDraft['values']>;
   engineName?: (id: string) => string | undefined;
   submitHint?: string;
+  onOpenLimitSettings?: () => void;
   memberStatus?: React.ComponentProps<typeof WorkerTeamView>['memberStatus'];
   memberPermission?: React.ComponentProps<typeof WorkerTeamView>['memberPermission'];
   restoreMember?: React.ComponentProps<typeof WorkerTeamView>['restoreMember'];
@@ -149,6 +150,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         roles={['developer', 'reviewer']}
         companions={[]}
         limits={limits}
+        onOpenLimitSettings={onOpenLimitSettings}
         favoritesContext={favoritesContext}
         autoOpenAddMember={autoOpenAddMember}
         activeCreationDeviceIds={activeCreationDeviceIds}
@@ -165,6 +167,72 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
     </Tooltip.Provider>
   );
 }
+
+it('explains the hard limit on both disabled team actions and offers collaboration settings', async () => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn();
+  const onOpenLimitSettings = vi.fn();
+  render(<Planner onSubmit={onSubmit} onOpenLimitSettings={onOpenLimitSettings}
+    limits={{ activeCount: 7, softLimit: 5, hardLimit: 8 }} existingMembers={[]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const reason = 'orca.teamView.hardLimit 8';
+  const add = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  for (const button of [add, submit]) {
+    expect(button.disabled).toBe(true);
+    const wrapper = button.parentElement!;
+    expect(wrapper.tabIndex).toBe(0);
+    expect(wrapper.getAttribute('aria-description')).toBe(reason);
+    expect(button.getAttribute('aria-description')).toBe(reason);
+    await user.hover(wrapper);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
+    fireEvent.pointerLeave(wrapper);
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  }
+  const settings = screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' });
+  settings.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(submit.parentElement);
+  expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
+  expect(screen.getByRole('status').textContent).toContain('orca.teamView.hardLimitResolution');
+  await user.click(settings);
+  expect(onOpenLimitSettings).toHaveBeenCalledOnce();
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it.each([
+  [false, 'ccAgent.sidebar.deviceGroup.offline'],
+  [true, 'orca.createWorker.deviceNeedsUpdate'],
+])('describes why the remote add and append actions are disabled (online: %s)', async (online, reason) => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[]}
+    firstMemberValues={{ executionDeviceId: 'remote' }}
+    devices={[{ deviceId: 'remote', name: 'Remote', platform: null, online, supported: false }]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const remote = within(screen.getByRole('region', { name: 'Remote' }));
+  const add = remote.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  for (const button of [add, submit]) {
+    expect(button.disabled).toBe(true);
+    await user.hover(button.parentElement!);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
+    fireEvent.pointerLeave(button.parentElement!);
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  }
+});
+
+it('shows permission icons only on existing members with a known effective mode', () => {
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[
+    { id: 'auto', name: 'Automatic', executionDeviceId: null, permissionMode: 'auto' },
+    { id: 'full', name: 'Full access', executionDeviceId: null, permissionMode: 'bypassPermissions' },
+    { id: 'unknown', name: 'Unknown', executionDeviceId: null },
+  ]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = (name: string) => within(screen.getByText(name).closest('[data-existing-team-member]') as HTMLElement);
+  expect(card('Automatic').getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-sparkles')).toBe(true);
+  expect(card('Full access').getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-lock-open')).toBe(true);
+  expect(card('Unknown').queryByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeNull();
+});
 
 function recordForFirstMember() {
   const submit = vi.fn<(members: readonly WorkerMemberDraft[]) => void>();

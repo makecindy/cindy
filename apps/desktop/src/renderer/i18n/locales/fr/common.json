@@ -24662,6 +24662,7 @@
       "limitsUnavailable": "La limite de membres est indisponible.",
       "applyHardLimit": "Cette configuration dépasserait la limite de {{count}} membres. Ajoutez-les un par un s’il reste de la place ou archivez des membres existants.",
       "hardLimit": "Limite de l’équipe atteinte ({{count}}).",
+      "hardLimitResolution": "Archivez un membre ou relevez la limite dans les réglages.",
       "lead": "Lead · {{name}}",
       "changeRole": "Modifier le rôle de {{name}}",
       "start_one": "Démarrer la collaboration · {{count}} membre",

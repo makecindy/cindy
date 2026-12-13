@@ -24379,6 +24379,7 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
+      "hardLimitResolution": "Archive a member or raise the limit in Settings.",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",

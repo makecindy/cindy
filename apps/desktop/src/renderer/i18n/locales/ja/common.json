@@ -24239,6 +24239,7 @@
       "limitsUnavailable": "チームの上限を取得できません。",
       "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
+      "hardLimitResolution": "メンバーをアーカイブするか、設定で上限を引き上げてください。",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",

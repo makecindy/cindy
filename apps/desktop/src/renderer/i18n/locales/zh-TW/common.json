@@ -24239,6 +24239,7 @@
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
+      "hardLimitResolution": "可歸檔成員，或在設定中調高上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",
       "start_one": "開啟協同 · {{count}} 人",

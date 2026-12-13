@@ -24239,6 +24239,7 @@
       "limitsUnavailable": "暫不可知人數之限。",
       "applyHardLimit": "用之將逾 {{count}} 人之限。有餘額則逐一增之，或先歸檔舊員以騰其位。",
       "hardLimit": "已至 {{count}} 員之限。",
+      "hardLimitResolution": "可歸檔一員，或於設定中調高其限。",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之職",
       "start_one": "啟協作 · {{count}} 員",
