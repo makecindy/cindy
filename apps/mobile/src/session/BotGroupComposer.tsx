@@ -332,7 +332,7 @@ export function BotGroupComposer({
     },
   }));
 
-  const send = async () => {
+  const send = async (keepFocus = false) => {
     if (!canSend || sendingRef.current) return;
     const draft = text;
     const draftText = trimmed;
@@ -350,9 +350,11 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    inputRef.current?.blur();
-    setFocused(false);
-    Keyboard.dismiss();
+    if (!keepFocus) {
+      inputRef.current?.blur();
+      setFocused(false);
+      Keyboard.dismiss();
+    }
     updateText('');
     updateTitle('');
     setTopicComposerOpen(false);
@@ -440,7 +442,7 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!textRef.current) {
+      if (!keepFocus && !textRef.current) {
         inputRef.current?.blur();
         setFocused(false);
         Keyboard.dismiss();
@@ -578,6 +580,7 @@ export function BotGroupComposer({
       accessibilityLabel={t('groupChat.composer.label')}
       inputRef={inputRef}
       inputTestID="botGroup.composer.input"
+      onHardwareSubmit={!actionDisabled && !showStop && !pickerOpen ? () => { void send(true); } : undefined}
       value={text}
       editable={online && hasMembers}
       placeholder={placeholder}
