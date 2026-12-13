@@ -43,6 +43,8 @@ import {
   SETUP_TRANSFER_CHANNEL,
   SSH_ACCESS_CHANNEL,
   sshAccessErrorCode,
+  SSH_TUNNEL_CHANNEL,
+  sshTunnelErrorCode,
   TASK_MIGRATION_CHANNEL,
   encodeSessionTagCatalog,
   decodeSessionTagCatalog,
@@ -499,12 +501,19 @@ export interface InboundDispatchPorts {
   projectInteractionRequestForRemote: typeof projectInteractionRequestForRemote;
   remoteWorkingDirRejectionToIpcError: typeof remoteWorkingDirRejectionToIpcError;
   sshAccessTarget?: () => SshAccessDispatchTarget | null;
+  sshTunnel?: () => SshTunnelDispatchTarget | null;
   remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
   remoteTerminal?: () => RemoteTerminalDispatchTarget | null;
 }
 
 export interface SshAccessDispatchTarget {
   handleRemote(controller: string, raw: unknown): Promise<unknown>;
+}
+
+export interface SshTunnelDispatchTarget {
+  handle(controller: string, raw: unknown): Promise<unknown>;
+  controllerGone(controller: string): void;
+  closeAll(): void;
 }
 
 export interface RemoteVoiceCallDispatchTarget {
@@ -597,6 +606,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
+    sshTunnel,
     remoteVoiceCall,
     remoteTerminal,
   } = ports;
@@ -3366,6 +3376,7 @@ function dropAllControllers(
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
   remoteVoiceCall?.()?.endAll();
+  sshTunnel?.()?.closeAll();
   invalidateRemoteTerminalAuthorization();
   remoteTerminal?.()?.closeAll(
     reason === 'shutdown' ? 'host-shutdown' : reason === 'toggle-off' ? 'disabled' : 'closed',
@@ -3448,6 +3459,7 @@ function deactivateControllerState(
     remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
     remoteVoiceCall?.()?.controllerGone(deviceId);
     remoteTerminal?.()?.controllerGone(deviceId);
+    sshTunnel?.()?.controllerGone(deviceId);
   }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
@@ -3532,6 +3544,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);
+  sshTunnel?.()?.controllerGone(deviceId);
   invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
@@ -4712,6 +4725,7 @@ function sendInvokeResultSafe(
   if (
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
+    && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
@@ -6552,6 +6566,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     } catch (error) {
       const code = sshAccessErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_ACCESS_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh access request failed` } };
+    }
+  }
+  if (payload.channel === SSH_TUNNEL_CHANNEL) {
+    if (!isSameAccountController(src) || isMobilePlatform(getControllerPlatform(src))) return channelNotAllowed(payload.channel);
+    const tunnels = sshTunnel?.() ?? null;
+    if (!tunnels) return { ok: false, error: { code: 'IPC_ERROR', message: '[SSH_TUNNEL_UNAVAILABLE] ssh tunnel is not available on this computer' } };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => tunnels.handle(src, payload.args?.[0]),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const code = sshTunnelErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_TUNNEL_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh tunnel request failed` } };
     }
   }
   if (payload.channel === PEER_APP_UPDATE_CHANNEL) {

@@ -15,6 +15,7 @@ import {
   prepareExtractedPiDist,
   requiredDirDistFiles,
   readCachedAssetDigest,
+  resolveTarExecutable,
 } from '../../tools/pi/update.mjs';
 import { isValidDirDist } from '../ensure-agent-binaries.mjs';
 import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
@@ -96,25 +97,65 @@ test('Pi updater extracts tar.gz archives streamed to the system tar', async (t)
   assert.equal(fs.readFileSync(path.join(outputDir, 'pi', 'pi'), 'utf8'), 'pi-fixture');
 });
 
+test('resolveTarExecutable prefers System32 tar.exe on win32 and falls back cleanly', () => {
+  assert.equal(
+    resolveTarExecutable('win32', {}, (candidate) => candidate === 'C:\\Windows\\System32\\tar.exe'),
+    'C:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable(
+      'win32',
+      { SystemRoot: 'D:\\WINNT' },
+      (candidate) => candidate === 'D:\\WINNT\\System32\\tar.exe',
+    ),
+    'D:\\WINNT\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable(
+      'win32',
+      { SYSTEMROOT: 'E:\\Windows' },
+      (candidate) => candidate === 'E:\\Windows\\System32\\tar.exe',
+    ),
+    'E:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarExecutable('win32', { SystemRoot: 'C:\\Windows' }, () => false),
+    'tar',
+  );
+  assert.equal(resolveTarExecutable('darwin', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.equal(resolveTarExecutable('linux', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+});
+
 test('Pi updater extracts Windows ZIP archives without dropping the first entry', async (t) => {
   if (process.platform !== 'win32') return t.skip('Windows tar ZIP behavior');
   const root = tempDir();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const inputDir = path.join(root, 'input');
   const outputDir = path.join(root, 'output');
-  fs.mkdirSync(inputDir);
+  fs.mkdirSync(path.join(inputDir, 'theme'), { recursive: true });
   fs.mkdirSync(outputDir);
   fs.writeFileSync(path.join(inputDir, 'pi.exe'), 'pi-fixture');
+  fs.writeFileSync(path.join(inputDir, 'theme', 'dark.json'), '{"name":"dark"}');
 
-  const created = spawnSync('tar', ['-a', '-cf', 'fixture.zip', '-C', 'input', 'pi.exe'], {
-    cwd: root,
-    encoding: 'utf8',
-  });
+  const created = spawnSync(
+    resolveTarExecutable(),
+    ['-a', '-cf', 'fixture.zip', '-C', 'input', 'pi.exe', 'theme'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+    },
+  );
   assert.equal(created.status, 0, created.stderr || created.error?.message);
+  const zipPath = path.join(root, 'fixture.zip');
+  assert.deepEqual(fs.readFileSync(zipPath).subarray(0, 4), Buffer.from([0x50, 0x4b, 0x03, 0x04]));
 
-  await extractArchive(path.join(root, 'fixture.zip'), outputDir);
+  await extractArchive(zipPath, outputDir);
 
   assert.equal(fs.readFileSync(path.join(outputDir, 'pi.exe'), 'utf8'), 'pi-fixture');
+  assert.equal(
+    fs.readFileSync(path.join(outputDir, 'theme', 'dark.json'), 'utf8'),
+    '{"name":"dark"}',
+  );
 });
 
 test('Pi updater rejects unreadable archives through the returned promise', async (t) => {
