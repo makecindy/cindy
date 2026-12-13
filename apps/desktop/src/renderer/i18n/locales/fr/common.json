@@ -1131,11 +1131,6 @@
       "addedAccounts_many": "{{count}} comptes ajoutés au groupe de fournisseurs {{provider}}"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Installez Node.js et ajoutez le dossier de son exécutable au PATH utilisé pour lancer Cindy. Redémarrez Cindy et générez à nouveau la vérification préalable.",
-    "title": "Ces automatisations nécessitent Node.js",
-    "repair": "Cindy ne trouve pas node dans son PATH. Installez Node.js si nécessaire et exécutez node -p process.execPath dans un terminal. Pour chaque automatisation, remplacez uniquement xdt-node par ce chemin absolu entre guillemets. Conservez les arguments, testez la vérification préalable puis enregistrez."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajuster à la largeur",
@@ -1306,19 +1301,6 @@
   },
   "appBadge": {
     "attentionCount": "Tâches nécessitant votre attention : {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Impossible d'ouvrir le terminal",
-    "ended": "Connexion SSH fermée",
-    "disconnected": "Déconnecté (code de sortie {{code}})",
-    "reconnect": "Se reconnecter",
-    "retry": "Réessayer",
-    "errors": {
-      "SSH_NOT_READY": "Le SSH de cet appareil n'est pas encore prêt",
-      "SSH_NOT_FOUND": "Commande ssh introuvable sur cet ordinateur",
-      "SPAWN_FAILED": "Le terminal n'a pas pu démarrer"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Contrôle de l'écran de verrouillage",
@@ -15014,6 +14996,8 @@
               "resume": "Reprendre"
             }
           },
+          "botReplyInThread": "Réponses des bots dans les fils",
+          "botReplyInThreadHint": "Cindy du groupe et les amis répondent dans le fil du message initial. Les fils existants restent inchangés.",
           "topicModeSection": "Mode sujet",
           "topicMode": "Mode sujet",
           "topicModeHint": "Chaque publication principale crée un sujet et les réponses restent à l’intérieur. Le propriétaire et les administrateurs peuvent changer de mode à tout moment.",
@@ -18341,6 +18325,11 @@
       "oneOffBadge": "Cette fois",
       "oneOffDefaultUnchanged": "Défaut inchangé",
       "setAsDefault": "Définir par défaut",
+      "isolateOnDemand": "À la demande",
+      "isolateNow": "Immédiatement",
+      "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
+      "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
+      "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
       "perProjectScopeHint": "Mémorisé par projet",
       "compareExistingTitle": "worktree existant",
       "compareExistingNote": "Poursuit dans la copie existante avec vos modifications non validées",
@@ -18767,6 +18756,7 @@
       "label_many": "{{count}} nouveaux messages"
     },
     "messageNavRail": {
+      "answeredQuestion": "Question répondue",
       "onlyMine": "Afficher uniquement mes questions",
       "showAll": "Afficher toutes les questions",
       "you": "Vous",
@@ -24885,6 +24875,7 @@
       "budgetLimited": "Limite atteinte",
       "usageLimited": "Consommation limitée",
       "capacityLimited": "Service du modèle saturé",
+      "waiting": "En attente",
       "networkWaiting": "En attente du réseau"
     },
     "turns": "{{used}} tours",
@@ -24912,7 +24903,6 @@
     "capacityRetryAt": "Nouvel essai à {{time}}",
     "usageResumeNotice": "Limite de consommation réinitialisée : reprise de l'objectif",
     "capacityRetryNotice": "Le service du modèle était saturé : nouvel essai de l'objectif",
-    "networkResumeNotice": "Réseau rétabli — reprise de l’objectif",
     "complete": {
       "record": "Objectif atteint · {{turns}} tours · {{duration}}"
     },
@@ -24939,7 +24929,9 @@
       "failed": "Échec de la définition de l'objectif",
       "set": "Objectif défini : travail en cours",
       "cleared": "Objectif effacé"
-    }
+    },
+    "wake": "Réveiller l'objectif",
+    "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
   "review": {
     "sessionTitle": "Revue · {{title}}",
@@ -28252,7 +28244,44 @@
     "mutedToast": "Notifications coupées pour ce projet",
     "unmutedToast": "Notifications autorisées pour ce projet",
     "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
-    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet."
+    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet.",
+    "startingClone": "Démarrage du clonage…",
+    "shallowClone": "Clonage superficiel",
+    "shallowCloneHint": "Télécharge uniquement le dernier commit (--depth 1). Plus rapide pour les grands dépôts.",
+    "importCompletedToast": "Le projet {{name}} est prêt",
+    "importStatus": {
+      "failed": "Échec"
+    },
+    "importActions": {
+      "cancel": "Annuler le clonage",
+      "cancelFailed": "Impossible d’annuler le clonage",
+      "retry": "Réessayer",
+      "dismiss": "Fermer"
+    },
+    "importProgress": {
+      "connecting": "Connexion…",
+      "cancelling": "Annulation…",
+      "phase": {
+        "enumerating": "Énumération",
+        "counting": "Comptage",
+        "compressing": "Compression",
+        "receiving": "Réception",
+        "resolving": "Résolution",
+        "checkout": "Extraction",
+        "filtering": "Téléchargement des fichiers"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Clonage interrompu après 5 minutes sans progression.",
+      "timeout": "Délai dépassé lors du clonage.",
+      "authFailed": "Échec de l’authentification Git. Vérifiez vos identifiants ou clés SSH.",
+      "notFound": "Dépôt introuvable ou accès refusé.",
+      "networkError": "Erreur réseau lors du clonage du dépôt.",
+      "diskFull": "Espace disque insuffisant pour cloner ce dépôt.",
+      "directoryNotEmpty": "Le dossier de destination existe déjà et n’est pas vide.",
+      "tooManyImports": "Trop de clonages sont déjà en cours. Attendez ou annulez-en un.",
+      "unknown": "Impossible de cloner le dépôt. Vérifiez l’URL et l’accès Git."
+    }
   },
   "taskManagement": {
     "scope": "Uniquement pour ce compte sur cet ordinateur.",
@@ -28371,6 +28400,24 @@
       "noAttentionTasks": "Aucune tâche en attente de votre attention",
       "notificationsMuted": "Notifications coupées pour cette tâche",
       "notificationsUnmuted": "Notifications rétablies pour cette tâche"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Installez Node.js et ajoutez le dossier de son exécutable au PATH utilisé pour lancer Cindy. Redémarrez Cindy et générez à nouveau la vérification préalable.",
+    "title": "Ces automatisations nécessitent Node.js",
+    "repair": "Cindy ne trouve pas node dans son PATH. Installez Node.js si nécessaire et exécutez node -p process.execPath dans un terminal. Pour chaque automatisation, remplacez uniquement xdt-node par ce chemin absolu entre guillemets. Conservez les arguments, testez la vérification préalable puis enregistrez."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Impossible d'ouvrir le terminal",
+    "ended": "Connexion SSH fermée",
+    "disconnected": "Déconnecté (code de sortie {{code}})",
+    "reconnect": "Se reconnecter",
+    "retry": "Réessayer",
+    "errors": {
+      "SSH_NOT_READY": "Le SSH de cet appareil n'est pas encore prêt",
+      "SSH_NOT_FOUND": "Commande ssh introuvable sur cet ordinateur",
+      "SPAWN_FAILED": "Le terminal n'a pas pu démarrer"
     }
   },
   "cloudComputer": {

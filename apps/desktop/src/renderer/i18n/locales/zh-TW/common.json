@@ -1101,11 +1101,6 @@
       "deleted": "已刪除 {{provider}} 的電腦組"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "請安裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 時使用的 PATH，然後重新啟動 Cindy 並再次產生執行前檢查。",
-    "title": "以下自動化的執行前檢查需要 Node.js",
-    "repair": "Cindy 的 PATH 中找不到 node。如未安裝，請先安裝 Node.js。在終端機執行 node -p process.execPath 取得絕對路徑。編輯每項自動化，僅將 xdt-node 換成加引號的該路徑，保留後續參數。在執行前檢查中按「測試」，再儲存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適合寬度",
@@ -1276,19 +1271,6 @@
   },
   "appBadge": {
     "attentionCount": "需要關注的任務：{{count}}"
-  },
-  "deviceTerminal": {
-    "title": "終端",
-    "openFailed": "無法開啟終端",
-    "ended": "SSH 連線已結束",
-    "disconnected": "連線已中斷（退出碼 {{code}}）",
-    "reconnect": "重新連線",
-    "retry": "重試",
-    "errors": {
-      "SSH_NOT_READY": "這台裝置的 SSH 尚未就緒",
-      "SSH_NOT_FOUND": "這台電腦上找不到 ssh 指令",
-      "SPAWN_FAILED": "終端無法啟動"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
@@ -14815,6 +14797,8 @@
               "resume": "恢復"
             }
           },
+          "botReplyInThread": "機器人在話題中回覆",
+          "botReplyInThreadHint": "開啟後，群組 Cindy 和夥伴會在原訊息下回覆。既有話題內的對話不變。",
           "topicModeSection": "話題模式",
           "topicMode": "話題模式",
           "topicModeHint": "主時間軸每則訊息作為一個話題，所有討論留在對應話題內。群主和管理員可隨時切換。",
@@ -18075,6 +18059,11 @@
       "oneOffBadge": "僅本次",
       "oneOffDefaultUnchanged": "預設開關未變",
       "setAsDefault": "設為預設",
+      "isolateOnDemand": "按需建立",
+      "isolateNow": "立即建立",
+      "onDemandHint": "先開始對話，需要操作專案時再建立獨立工作區。",
+      "immediateHint": "開始任務前先準備好獨立工作區。",
+      "slowProjectHint": "這個專案準備較慢，建議按需建立。",
       "perProjectScopeHint": "僅對此專案記住",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "進入原目錄接著改，保留未提交改動",
@@ -18525,6 +18514,7 @@
       "label_other": "{{count}} 則新訊息"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答提問",
       "onlyMine": "只看我的提問",
       "showAll": "顯示全部提問",
       "you": "你",
@@ -24463,6 +24453,7 @@
       "budgetLimited": "已達上限",
       "usageLimited": "用量受限",
       "capacityLimited": "模型服務繁忙",
+      "waiting": "等待中",
       "networkWaiting": "等待網路恢復"
     },
     "turns": "{{used}} 輪",
@@ -24490,7 +24481,6 @@
     "capacityRetryAt": "{{time}} 重試",
     "usageResumeNotice": "用量已恢復，繼續目標",
     "capacityRetryNotice": "模型服務繁忙，正在重試目標",
-    "networkResumeNotice": "網路已恢復，繼續推進目標",
     "complete": {
       "record": "目標已達成 · {{turns}} 輪 · 耗時 {{duration}}"
     },
@@ -24517,7 +24507,9 @@
       "failed": "設定目標失敗",
       "set": "目標已設定，開始自動推進",
       "cleared": "目標已清除"
-    }
+    },
+    "wake": "喚醒目標",
+    "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
   "review": {
     "sessionTitle": "審查 · {{title}}",
@@ -27755,7 +27747,44 @@
     "mutedToast": "已開啟專案訊息免打擾",
     "unmutedToast": "已關閉專案訊息免打擾",
     "muteFailed": "無法更新專案免打擾狀態，請重試。",
-    "alreadyMutedByProject": "所屬專案已開啟訊息免打擾，請在專案設定中關閉。"
+    "alreadyMutedByProject": "所屬專案已開啟訊息免打擾，請在專案設定中關閉。",
+    "startingClone": "正在啟動複製…",
+    "shallowClone": "淺層複製",
+    "shallowCloneHint": "僅下載最新一次提交（--depth 1），大型儲存庫複製更快。",
+    "importCompletedToast": "專案「{{name}}」已就緒",
+    "importStatus": {
+      "failed": "失敗"
+    },
+    "importActions": {
+      "cancel": "取消複製",
+      "cancelFailed": "無法取消複製",
+      "retry": "重新複製",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在連線…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "列舉物件",
+        "counting": "計算物件",
+        "compressing": "壓縮物件",
+        "receiving": "接收資料",
+        "resolving": "解析差異",
+        "checkout": "簽出檔案",
+        "filtering": "下載檔案"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "複製超過 5 分鐘無進展，已自動中止。",
+      "timeout": "複製逾時。",
+      "authFailed": "Git 驗證失敗，請檢查憑證或 SSH 金鑰。",
+      "notFound": "找不到儲存庫或無權存取。",
+      "networkError": "複製儲存庫時發生網路錯誤。",
+      "diskFull": "磁碟空間不足，無法複製此儲存庫。",
+      "directoryNotEmpty": "目標資料夾已存在且非空。",
+      "tooManyImports": "同時進行的複製工作過多，請等待完成或取消其中一項。",
+      "unknown": "無法複製儲存庫，請檢查網址與 Git 存取權限。"
+    }
   },
   "taskManagement": {
     "scope": "僅套用於目前帳號在這台電腦上的任務。",
@@ -27873,6 +27902,24 @@
       "noAttentionTasks": "目前沒有待處理的任務",
       "notificationsMuted": "已靜音該任務通知",
       "notificationsUnmuted": "已恢復該任務通知"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "請安裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 時使用的 PATH，然後重新啟動 Cindy 並再次產生執行前檢查。",
+    "title": "以下自動化的執行前檢查需要 Node.js",
+    "repair": "Cindy 的 PATH 中找不到 node。如未安裝，請先安裝 Node.js。在終端機執行 node -p process.execPath 取得絕對路徑。編輯每項自動化，僅將 xdt-node 換成加引號的該路徑，保留後續參數。在執行前檢查中按「測試」，再儲存。"
+  },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "無法開啟終端",
+    "ended": "SSH 連線已結束",
+    "disconnected": "連線已中斷（退出碼 {{code}}）",
+    "reconnect": "重新連線",
+    "retry": "重試",
+    "errors": {
+      "SSH_NOT_READY": "這台裝置的 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "這台電腦上找不到 ssh 指令",
+      "SPAWN_FAILED": "終端無法啟動"
     }
   },
   "cloudComputer": {

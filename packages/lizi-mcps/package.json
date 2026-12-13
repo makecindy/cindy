@@ -10,6 +10,7 @@
     ".": "./src/index.ts",
     "./computer": "./src/computer/index.ts",
     "./inline-images": "./src/shared/inlineImages.ts",
+    "./markdown-docx": "./src/cindy-docs/markdownToDocx.ts",
     "./history-cursor": "./src/xdt-helper/_history_cursor.ts"
   },
   "scripts": {

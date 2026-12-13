@@ -635,7 +635,44 @@
     "unmuteNotifications": "Allow notifications",
     "muteNotificationsHint": "Sessions in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
     "muteFailed": "Could not update project notification setting. Try again.",
-    "mutedBadge": "Muted"
+    "mutedBadge": "Muted",
+    "startingClone": "Starting clone…",
+    "shallowClone": "Shallow clone",
+    "shallowCloneHint": "Download only the latest commit (--depth 1). Faster for large repositories.",
+    "importCompletedToast": "Project {{name}} is ready",
+    "importStatus": {
+      "failed": "Failed"
+    },
+    "importActions": {
+      "cancel": "Cancel clone",
+      "cancelFailed": "Could not cancel clone",
+      "retry": "Retry clone",
+      "dismiss": "Dismiss"
+    },
+    "importProgress": {
+      "connecting": "Connecting…",
+      "cancelling": "Cancelling…",
+      "phase": {
+        "enumerating": "Enumerating",
+        "counting": "Counting",
+        "compressing": "Compressing",
+        "receiving": "Receiving",
+        "resolving": "Resolving",
+        "checkout": "Checking out",
+        "filtering": "Downloading files"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Clone stalled with no progress for 5 minutes.",
+      "timeout": "Clone timed out.",
+      "authFailed": "Git authentication failed. Check credentials or SSH keys.",
+      "notFound": "Repository not found or access denied.",
+      "networkError": "Network error while cloning the repository.",
+      "diskFull": "Not enough disk space to clone this repository.",
+      "directoryNotEmpty": "Destination folder already exists and is not empty.",
+      "tooManyImports": "Too many clones are already running. Wait for one to finish or cancel it.",
+      "unknown": "Could not clone the repository. Check the URL and Git access."
+    }
   },
   "navigation": {
     "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."

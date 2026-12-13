@@ -76,12 +76,25 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
         },
         body: JSON.stringify(body ?? null),
       };
-      const headersTimeout = path === '/api/project-info/desktop-set'
-        ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [(body as { input?: unknown })?.input])
-        : undefined;
+      const projectSetInput =
+        path === '/api/project-info/desktop-set'
+          ? (body as { input?: unknown } | null | undefined)?.input
+          : path === '/api/project-info/set'
+            ? body
+            : undefined;
+      const isAsyncImport =
+        projectSetInput !== null &&
+        typeof projectSetInput === 'object' &&
+        (projectSetInput as { asyncImport?: unknown }).asyncImport === true;
+      const headersTimeout =
+        projectSetInput !== undefined && !isAsyncImport
+          ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [projectSetInput])
+          : undefined;
       const response = headersTimeout
         ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
-            status: statusCode, ok: statusCode >= 200 && statusCode < 300, text: () => body.text(),
+            status: statusCode,
+            ok: statusCode >= 200 && statusCode < 300,
+            text: () => body.text(),
           }))
         : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
