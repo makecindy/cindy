@@ -106,20 +106,24 @@ function createSession(ports: DeviceSetupPorts, initial: Authority, senderId: nu
     };
   }
 
+  function committing<A extends unknown[], R>(effect: (...args: A) => Promise<R>) {
+    return async (...args: A) => {
+      write();
+      const result = await effect(...args);
+      operation().committed();
+      return result;
+    };
+  }
+
   const service = createSetupMigrationService({
     ...inputs,
     apply: {
       ...inputs.apply,
-      installPlugin: guarded(inputs.apply.installPlugin),
-      setPluginEnabled: guarded(inputs.apply.setPluginEnabled),
-      addMarketSource: guarded(inputs.apply.addMarketSource),
-      setSkillEnabled: guarded(inputs.apply.setSkillEnabled),
-      async installSkill(name, catalog) {
-        write();
-        const result = await inputs.apply.installSkill(name, catalog);
-        operation().committed();
-        return result;
-      },
+      installPlugin: committing(inputs.apply.installPlugin),
+      setPluginEnabled: committing(inputs.apply.setPluginEnabled),
+      addMarketSource: committing(inputs.apply.addMarketSource),
+      setSkillEnabled: committing(inputs.apply.setSkillEnabled),
+      installSkill: committing(inputs.apply.installSkill),
     },
     transfer(id) {
       write();

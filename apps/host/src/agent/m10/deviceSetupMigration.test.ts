@@ -21,7 +21,7 @@ function fixture(t: TestContext) {
   const confirms: object[] = [];
   const state = {
     owner: 'one', ownerGeneration: 1, device: 'self', authorization: {}, boundaryPending: false,
-    profileHoldGeneration: 1, profile, valid: true,
+    profileHoldGeneration: 1, profile, valid: true, pluginEnabled: true,
     lease: { profile, assertCurrent() { if (!state.valid) throw Error('released'); } },
     list: async () => {}, discover: async () => {}, install: async () => {}, confirm: async () => {}, afterInstall: () => {},
   };
@@ -51,7 +51,7 @@ function fixture(t: TestContext) {
           if (request.action === 'caps') return { setupSnapshot: 1 };
           await state.discover();
           return snapshot({
-            plugins: [plugin({ ghostId: 'sample' })],
+            plugins: [plugin({ ghostId: 'sample', enabled: state.pluginEnabled })],
             skills: [{ name: 'sample', version: '1', origin: 'installed', enabled: true, catalogScope: 'market' }],
             settings: [{ id: 'memory', values: { maker: id === 'b' } }, { id: 'appShortcuts', values: { unsupported: true } }],
           });
@@ -85,6 +85,7 @@ function fixture(t: TestContext) {
             check();
             fs.mkdirSync(ownerRoot, { recursive: true });
             fs.writeFileSync(installed, id, { flag: 'wx' });
+            state.afterInstall();
             return { instanceKey: id, approval: 'one', enabled: true };
           },
           findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
@@ -291,6 +292,20 @@ test('setup reports the original installation when hold advances after installin
   assert.equal(fs.readFileSync(f.installed, 'utf8'), 'sample');
   assert.equal(fs.existsSync(f.file), false);
   assert.equal(f.first.reply(), true);
+});
+
+test('setup reports the original installation when hold advances before disabling an installed plugin', async t => {
+  const f = fixture(t);
+  f.state.pluginEnabled = false;
+  const request = await f.plan();
+  f.state.afterInstall = () => f.state.profileHoldGeneration++;
+  const answer = await f.migration.apply(f.first, { ...request, keys: ['plugin:_root:sample'] });
+  assert.deepEqual(answer.results.map(r => [r.key, r.outcome]), [['plugin:_root:sample', 'failed']]);
+  assert.equal(fs.readFileSync(f.installed, 'utf8'), 'plg_sample');
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(f.first.reply(), true);
+  assert.deepEqual(f.progress.filter(([, event]) => event.phase !== 'running').map(([doc, event]) => [doc === f.first.document, event.phase]),
+    [[true, 'failed']]);
 });
 
 test('setup never reports a committed migration to a successor account', async t => {
