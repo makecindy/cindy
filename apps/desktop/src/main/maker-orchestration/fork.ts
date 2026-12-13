@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, claimSideChat } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomUUID } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
@@ -21,6 +21,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { ForkSessionArgs } from '../localDb/client/tx/types.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
+import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
@@ -28,6 +29,7 @@ import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-se
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
 import { createBusinessSessionId } from '../sessionIds.js';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
@@ -55,16 +57,7 @@ export interface ForkOrchestrationPorts {
   };
 }
 
-export type ForkErrorCode =
-  | 'SOURCE_NOT_FOUND'
-  | 'MESSAGE_NOT_FOUND'
-  | 'NOT_USER_MESSAGE'
-  | 'NOT_CODEX_SESSION'
-  | 'REMOTE_NOT_SUPPORTED'
-  | 'SOURCE_NEVER_RAN'
-  | 'NO_PRIOR_ASSISTANT'
-  | 'CODEX_FORK_STATE_UNAVAILABLE'
-  | 'UNSUPPORTED_HISTORY';
+export type { ForkErrorCode };
 
 const STRIP_FORK_TITLE_PREFIX = '[Fork·已剥离]';
 
@@ -160,10 +153,46 @@ function isRemoteNativeForkFailure(error: unknown): boolean {
     || (error as { code?: unknown }).code === 'REMOTE_AGENT_FORK_FAILED';
 }
 
-function forkError(code: ForkErrorCode, message: string): Error {
-  const err = new Error(message);
-  (err as { code?: string }).code = code;
-  return err;
+async function isCodexThreadArchivedInDb(
+  dbClient: DbClient,
+  sdkSessionId: string,
+  remoteHostId: string | null,
+  sourceSessionId: string,
+  assertCurrent?: () => void | Promise<void>,
+): Promise<boolean> {
+  await assertCurrent?.();
+  const rows = await dbClient.drizzle
+    .select({ status: sessions.status, agentDeviceId: sessions.agentDeviceId })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.agentKind, 'codex'),
+        eq(sessions.sdkSessionId, sdkSessionId),
+        remoteHostId === null ? isNull(sessions.remoteHostId) : eq(sessions.remoteHostId, remoteHostId),
+        or(eq(sessions.status, 'active'), eq(sessions.status, 'archived')),
+      ),
+    );
+  await assertCurrent?.();
+  const localRows = rows.filter((row) => !row.agentDeviceId || row.agentDeviceId.trim() === '');
+  if (localRows.length > 0) {
+    return localRows.every((row) => row.status === 'archived');
+  }
+  const [sourceRow] = await dbClient.drizzle
+    .select({ status: sessions.status, agentDeviceId: sessions.agentDeviceId })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.id, sourceSessionId),
+        or(eq(sessions.status, 'active'), eq(sessions.status, 'archived')),
+      ),
+    )
+    .limit(1);
+  await assertCurrent?.();
+  return Boolean(
+    sourceRow
+    && (!sourceRow.agentDeviceId || sourceRow.agentDeviceId.trim() === '')
+    && sourceRow.status === 'archived',
+  );
 }
 
 function codexForkFailureDetail(err: unknown): string {
@@ -1256,34 +1285,40 @@ async function forkSessionAtMessage(
         throw error;
       }
     };
-    const forkResult = await (forkSource.agentDeviceId
-      ? forkRemote()
-      : (async () => {
-          await options.beforeNativeWrite?.('local');
-          await options.assertCurrent?.();
-          options.beforeEffect?.();
-          const maker = ports.getMaker();
-          options.setSideChatRetryable?.(false);
-          try { return await maker.forkSdkSession(agentKind, forkOptions); }
-          catch (error) {
-            if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
-                (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
-              options.setSideChatRetryable?.(true);
-            throw error;
-          }
-        })())
-      .catch((err: unknown) => {
-        if (forkSource.agentDeviceId && forkSource.agentKind === 'cc' && isRemoteNativeForkFailure(err)) {
-          claudeHistoryHandoff = true;
-          return {
-            newSdkSessionId: null,
-            uuidMap: new Map<string, string>(),
-            initialContextTokens: undefined,
-            usedNativeForkAnchor: false,
-          };
+    const localCodexFork = isCodex && !forkSource.agentDeviceId;
+    const preserveArchivedCodexSource = localCodexFork && source.status === 'archived';
+    const localForkOptions = localCodexFork
+      ? {
+          ...forkOptions,
+          shouldRestoreArchivedSource: () => isCodexThreadArchivedInDb(
+            dbClient,
+            sourceSdkSessionId,
+            source.remoteHostId ?? null,
+            sourceSessionId,
+            async () => {
+              await assertTaskActionCurrent();
+              await options.assertCurrent?.();
+            },
+          ),
         }
-        if (!isCodex || forkSource.agentDeviceId) throw err;
-        if (isCodexHistoryRecoveryRequired(err) && (sourceMessages.length > 0 || target.role === 'user')) {
+      : forkOptions;
+    const runLocalFork = async () => {
+      await options.beforeNativeWrite?.('local');
+      await options.assertCurrent?.();
+      options.beforeEffect?.();
+      const maker = ports.getMaker();
+      options.setSideChatRetryable?.(false);
+      try {
+        return await maker.forkSdkSession(agentKind, localForkOptions);
+      } catch (error) {
+        if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
+            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
+          options.setSideChatRetryable?.(true);
+        if (!isCodex) throw error;
+        await assertTaskActionCurrent();
+        await options.assertCurrent?.();
+        if (isIpcError(error)) throw error;
+        if (isCodexHistoryRecoveryRequired(error) && (sourceMessages.length > 0 || target.role === 'user')) {
           needsHistoryRecovery = true;
           return {
             newSdkSessionId: null,
@@ -1292,9 +1327,26 @@ async function forkSessionAtMessage(
             usedNativeForkAnchor: false,
           };
         }
-        const detail = codexForkFailureDetail(err);
+        const detail = codexForkFailureDetail(error);
         throw forkError('CODEX_FORK_STATE_UNAVAILABLE', detail);
-      });
+      }
+    };
+    const forkResult = await (forkSource.agentDeviceId
+      ? forkRemote().catch((err: unknown) => {
+          if (forkSource.agentKind === 'cc' && isRemoteNativeForkFailure(err)) {
+            claudeHistoryHandoff = true;
+            return {
+              newSdkSessionId: null,
+              uuidMap: new Map<string, string>(),
+              initialContextTokens: undefined,
+              usedNativeForkAnchor: false,
+            };
+          }
+          throw err;
+        })
+      : preserveArchivedCodexSource
+        ? withSessionRouteLock(sourceSessionId, runLocalFork)
+        : runLocalFork());
     ({ newSdkSessionId, uuidMap, initialContextTokens, usedNativeForkAnchor = false } = forkResult);
   }
   const canCopyFrozenPrefix = !newSdkSessionId || !usesTailTurnFork || usedNativeForkAnchor;
@@ -1535,28 +1587,42 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   const newTitle = source.title.startsWith(STRIP_FORK_TITLE_PREFIX)
     ? source.title
     : `${STRIP_FORK_TITLE_PREFIX} ${source.title}`;
-  writer?.assertCurrent();
-  const { newSdkSessionId, uuidMap } = await ports.getMaker()
-    .forkSdkSession('codex', {
-      sourceSdkSessionId: source.sdkSessionId,
-      model: source.model,
-      providerId: source.providerId,
-      upToMessageId: undefined,
-      title: newTitle,
-      workingDir: source.workingDir ?? undefined,
-      stripEncryptedReasoning: true,
-      ...(writer && { localStripWriter: writer }),
-      remoteHostId: source.remoteHostId ?? null,
-    })
-    .catch((err: unknown) => {
+  const preserveArchivedCodexSource = source.status === 'archived';
+  const runStripFork = async () => {
+    writer?.assertCurrent();
+    try {
+      return await ports.getMaker().forkSdkSession('codex', {
+        sourceSdkSessionId: source.sdkSessionId!,
+        model: source.model,
+        providerId: source.providerId,
+        upToMessageId: undefined,
+        title: newTitle,
+        workingDir: source.workingDir ?? undefined,
+        stripEncryptedReasoning: true,
+        ...(writer && { localStripWriter: writer }),
+        remoteHostId: source.remoteHostId ?? null,
+        shouldRestoreArchivedSource: () => isCodexThreadArchivedInDb(
+          dbClient,
+          source.sdkSessionId!,
+          source.remoteHostId ?? null,
+          sourceSessionId,
+          () => writer?.assertCurrent(),
+        ),
+      });
+    } catch (err) {
       writer?.assertCurrent();
+      if (isIpcError(err)) throw err;
       if (isCodexHistoryRecoveryRequired(err) && (sourceMessages.length > 0 || source.contextTokens === 0)) {
         writer?.discard();
         return { newSdkSessionId: null, uuidMap: new Map<string, string>() };
       }
       const detail = codexForkFailureDetail(err);
       throw forkError('CODEX_FORK_STATE_UNAVAILABLE', detail);
-    });
+    }
+  };
+  const { newSdkSessionId, uuidMap } = await (preserveArchivedCodexSource
+    ? withSessionRouteLock(sourceSessionId, runStripFork)
+    : runStripFork());
 
   if (newSdkSessionId) writer?.assertBound();
   const now = Date.now();

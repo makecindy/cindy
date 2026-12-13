@@ -645,9 +645,11 @@ async function recover() {
     const view = parsed.view;
     const abandoned = Array.isArray(parsed.abandoned) ? parsed.abandoned.filter((id): id is string => typeof id === 'string') : [];
     await abortAbandoned(view.requestId, abandoned);
+    request.preSend();
     if (view.status !== 'running') {
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
-        await fsp.rm(file, { force: true }).catch(() => undefined);
+        const expiredFile = importPath(path.join(dir, name));
+        await fsp.rm(expiredFile, { force: true }).catch(() => undefined);
         continue;
       }
       const job = newJob(view, parsed.keys, runtime);
