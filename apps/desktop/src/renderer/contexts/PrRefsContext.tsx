@@ -54,10 +54,24 @@ import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 const log = createLogger('PrRefsContext');
 const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
 const MAX_LOCAL_REF_READS = 8;
+const LOCAL_LIST_ALL_RETRY_BASE_MS = 2_000;
+const LOCAL_LIST_ALL_RETRY_MAX_MS = 60_000;
+const LOCAL_OVERLOAD_BACKOFF_BASE_MS = 2_000;
+const LOCAL_OVERLOAD_BACKOFF_MAX_MS = 60_000;
 const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_REMOTE_BACKOFF_ENTRIES = 256;
 type RemotePeriodicOp = 'refs' | 'statuses';
 const REMOTE_PERIODIC_OPS: readonly RemotePeriodicOp[] = ['refs', 'statuses'];
+
+function isDbWorkerQueueOverloadedError(error: unknown): boolean {
+  const text = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+  return (
+    text.includes('db worker rpc queue overloaded') ||
+    text.includes('db_transport_not_sent') ||
+    text.includes('rpc queue overloaded') ||
+    text.includes('queue overloaded')
+  );
+}
 
 function remoteBackoffKey(scopeId: string, op: RemotePeriodicOp): string {
   return `${scopeId}\0${op}`;
@@ -436,6 +450,15 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const localRefsInFlight = useRef(new Set<string>());
   const pendingLocalRefs = useRef(new Map<string, boolean>());
   const localRefsFetchedAt = useRef(new Map<string, number>());
+  const localOverloadBackoff = useRef<{ failures: number; retryAt: number; epoch: number }>({
+    failures: 0,
+    retryAt: 0,
+    epoch: 0,
+  });
+  const localOverloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localSessionPeriodicBackoff = useRef(
+    new Map<string, { failures: number; retryAt: number }>(),
+  );
   const hoverStatusInFlight = useRef(new Map<string, number>());
   const hoverStatusFetchedAt = useRef(new Map<string, number>());
   const hoverWatchers = useRef(new Map<string, number>());
@@ -465,12 +488,46 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const [remoteLanes] = useState(createDeviceLanes);
   const prConsumers = useRef(new Map<string, { deviceId?: string; count: number }>());
 
+  const clearLocalOverloadTimer = useRef(() => {
+    if (localOverloadTimerRef.current !== null) {
+      clearTimeout(localOverloadTimerRef.current);
+      localOverloadTimerRef.current = null;
+    }
+  }).current;
+
+  const resetLocalOverloadBackoff = useRef(() => {
+    localOverloadBackoff.current = {
+      failures: 0,
+      retryAt: 0,
+      epoch: localOverloadBackoff.current.epoch + 1,
+    };
+    clearLocalOverloadTimer();
+  }).current;
+
+  const recordLocalOverloadFailure = useRef(() => {
+    const now = Date.now();
+    const current = localOverloadBackoff.current;
+    if (now < current.retryAt) return;
+    const failures = current.failures + 1;
+    const delayMs = Math.min(
+      LOCAL_OVERLOAD_BACKOFF_MAX_MS,
+      LOCAL_OVERLOAD_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 5),
+    );
+    localOverloadBackoff.current = {
+      failures,
+      retryAt: now + delayMs,
+      epoch: current.epoch + 1,
+    };
+  }).current;
+
   useEffect(() => {
     isProviderMountedRef.current = true;
     return () => {
       isProviderMountedRef.current = false;
+      pendingLocalRefs.current.clear();
+      clearLocalOverloadTimer();
     };
-  }, []);
+  }, [clearLocalOverloadTimer]);
 
   const isWindowCurrentlyHidden = useRef(() => {
     if (
@@ -573,6 +630,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remotePeriodicProbeCursor.current.clear();
       pendingLocalRefs.current.clear();
       localRefsFetchedAt.current.clear();
+      localSessionPeriodicBackoff.current.clear();
+      resetLocalOverloadBackoff();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
@@ -584,10 +643,15 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    const RETRY_MS = 2_000;
+    let loadFailures = 0;
     const scheduleRetry = () => {
       if (cancelled) return;
-      retryTimer = setTimeout(() => void load(), RETRY_MS);
+      loadFailures += 1;
+      const delayMs = Math.min(
+        LOCAL_LIST_ALL_RETRY_MAX_MS,
+        LOCAL_LIST_ALL_RETRY_BASE_MS * 2 ** Math.min(loadFailures - 1, 5),
+      );
+      retryTimer = setTimeout(() => void load(), delayMs);
     };
     const load = async () => {
       try {
@@ -597,6 +661,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           scheduleRetry();
           return;
         }
+        if (loadFailures > 0) {
+          loadFailures = 0;
+          resetLocalOverloadBackoff();
+        }
         const grouped = groupBySession(rows);
         store.mergeLocalRefs(
           grouped,
@@ -604,6 +672,9 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             remoteDeviceBySession.current.has(sid) ||
             (prConsumers.current.has(sid) && !grouped.has(sid)),
         );
+        for (const sid of grouped.keys()) {
+          pendingLocalRefs.current.delete(sid);
+        }
         for (const [sid, entry] of prConsumers.current) {
           const refs = grouped.get(sid);
           if (refs) {
@@ -612,7 +683,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           }
           if (!entry.deviceId) fetchRefsForLocalSession(sid);
         }
+        drainPendingLocalRefs();
       } catch (err) {
+        if (isDbWorkerQueueOverloadedError(err)) {
+          recordLocalOverloadFailure();
+        }
         log.warn('pr refs load failed, will retry', String(err));
         scheduleRetry();
       }
@@ -624,13 +699,25 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         try {
           const refs = await window.electronAPI.gitContext.listPrRefs(data.sessionId);
           if (cancelled) return;
+          localRefsFetchedAt.current.set(data.sessionId, Date.now());
+          localSessionPeriodicBackoff.current.delete(data.sessionId);
           store.setSessionRefs(data.sessionId, refs);
           store.setRefreshError(data.sessionId, 'refs', false);
           if (refs.length > 0 && prConsumers.current.has(data.sessionId)) {
             fetchStatusesForRefs(data.sessionId, refs);
           }
         } catch (err) {
-          if (!cancelled) store.setRefreshError(data.sessionId, 'refs', true);
+          if (!cancelled) {
+            store.setRefreshError(data.sessionId, 'refs', true);
+            if (isDbWorkerQueueOverloadedError(err)) {
+              recordLocalOverloadFailure();
+              const consumer = prConsumers.current.get(data.sessionId);
+              if (consumer && !consumer.deviceId) {
+                pendingLocalRefs.current.set(data.sessionId, false);
+                drainPendingLocalRefs();
+              }
+            }
+          }
           log.warn('pr refs refresh failed', String(err));
         }
       })();
@@ -1123,31 +1210,109 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
 
+  const scheduleLocalOverloadDrain = useRef((delayMs: number) => {
+    if (
+      !isProviderMountedRef.current ||
+      waitingForAssignmentRef.current ||
+      isWindowCurrentlyHidden()
+    ) {
+      clearLocalOverloadTimer();
+      return;
+    }
+    if (localOverloadTimerRef.current !== null) return;
+    localOverloadTimerRef.current = setTimeout(() => {
+      localOverloadTimerRef.current = null;
+      drainPendingLocalRefs();
+    }, Math.max(1, delayMs));
+  }).current;
+
+  const drainPendingLocalRefs = useRef(() => {
+    const pending = pendingLocalRefs.current;
+    if (!isProviderMountedRef.current || waitingForAssignmentRef.current) {
+      pending.clear();
+      clearLocalOverloadTimer();
+      return;
+    }
+    if (isWindowCurrentlyHidden()) {
+      clearLocalOverloadTimer();
+      return;
+    }
+    const active = localRefsInFlight.current;
+    for (const [nextId, nextPeriodic] of [...pending.entries()]) {
+      const consumer = prConsumers.current.get(nextId);
+      if (!consumer || consumer.deviceId) {
+        pending.delete(nextId);
+        continue;
+      }
+      if (nextPeriodic && typeof document !== 'undefined' && !document.hasFocus()) {
+        continue;
+      }
+      const now = Date.now();
+      const backoff = localOverloadBackoff.current;
+      if (backoff.retryAt > now) {
+        scheduleLocalOverloadDrain(backoff.retryAt - now);
+        return;
+      }
+      const maxConcurrency = backoff.failures > 0 ? 1 : MAX_LOCAL_REF_READS;
+      if (active.size >= maxConcurrency) {
+        return;
+      }
+      pending.delete(nextId);
+      fetchRefsForLocalSession(nextId, nextPeriodic);
+    }
+    if (pending.size === 0) {
+      clearLocalOverloadTimer();
+    }
+  }).current;
+
   const fetchRefsForLocalSession = useRef(function fetchLocalRefs(sessionId: string, periodic = false) {
+    if (!isProviderMountedRef.current || waitingForAssignmentRef.current) return;
     const refsFailed = store.hasRefreshError(sessionId, 'refs');
     if (store.getRefs(sessionId).length > 0 && !refsFailed) return;
     const gen = ownerGenRef.current;
     const key = `${gen}\0${sessionId}`;
     const active = localRefsInFlight.current;
     if (active.has(key)) return;
-    const fetchedAt = localRefsFetchedAt.current.get(sessionId);
-    if (
-      !refsFailed &&
-      fetchedAt !== undefined &&
-      Date.now() - fetchedAt < PR_STATUS_REFRESH_INTERVAL_MS - 5_000
-    ) {
+    if (!refsFailed && localRefsFetchedAt.current.has(sessionId)) {
       return;
     }
+    const now = Date.now();
+    if (periodic && refsFailed) {
+      const sessionBackoff = localSessionPeriodicBackoff.current.get(sessionId);
+      if (sessionBackoff !== undefined && now < sessionBackoff.retryAt) return;
+    }
     const pending = pendingLocalRefs.current;
-    if (active.size >= MAX_LOCAL_REF_READS) {
+    if (isWindowCurrentlyHidden()) {
+      pending.set(sessionId, periodic && pending.get(sessionId) !== false);
+      clearLocalOverloadTimer();
+      return;
+    }
+    if (periodic && typeof document !== 'undefined' && !document.hasFocus()) {
+      return;
+    }
+    const backoff = localOverloadBackoff.current;
+    if (backoff.retryAt > now) {
+      pending.set(sessionId, periodic && pending.get(sessionId) !== false);
+      scheduleLocalOverloadDrain(backoff.retryAt - now);
+      return;
+    }
+    const isOverloadProbe = backoff.failures > 0;
+    const dispatchedOverloadEpoch = backoff.epoch;
+    const maxConcurrency = isOverloadProbe ? 1 : MAX_LOCAL_REF_READS;
+    if (active.size >= maxConcurrency) {
       pending.set(sessionId, periodic && pending.get(sessionId) !== false);
       return;
     }
+    pending.delete(sessionId);
     active.add(key);
     void (async () => {
       try {
         const refs = await window.electronAPI.gitContext.listPrRefs(sessionId);
-        if (gen !== ownerGenRef.current) return;
+        if (gen !== ownerGenRef.current || !isProviderMountedRef.current) return;
+        if (isOverloadProbe && localOverloadBackoff.current.epoch === dispatchedOverloadEpoch) {
+          resetLocalOverloadBackoff();
+        }
+        localSessionPeriodicBackoff.current.delete(sessionId);
         localRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         store.setSessionRefs(sessionId, refs);
@@ -1155,23 +1320,32 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           fetchStatusesForRefs(sessionId, refs, periodic);
         }
       } catch (err) {
-        if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'refs', true);
+        if (gen === ownerGenRef.current && isProviderMountedRef.current) {
+          store.setRefreshError(sessionId, 'refs', true);
+          if (isDbWorkerQueueOverloadedError(err)) {
+            recordLocalOverloadFailure();
+            const consumer = prConsumers.current.get(sessionId);
+            if (consumer && !consumer.deviceId && !pending.has(sessionId)) {
+              pending.set(sessionId, periodic);
+            }
+          } else {
+            const prev = localSessionPeriodicBackoff.current.get(sessionId);
+            const failures = (prev?.failures ?? 0) + 1;
+            const delayMs = Math.min(
+              PR_REMOTE_FAILURE_BACKOFF_MAX_MS,
+              PR_STATUS_REFRESH_INTERVAL_MS * 2 ** Math.min(failures, 4),
+            );
+            setBoundedMapEntry(localSessionPeriodicBackoff.current, sessionId, {
+              failures,
+              retryAt: Date.now() + delayMs,
+            });
+          }
+        }
         log.warn('local pr refs fetch failed', String(err));
       }
     })().finally(() => {
       active.delete(key);
-      if (!isProviderMountedRef.current || waitingForAssignmentRef.current) {
-        pending.clear();
-        return;
-      }
-      for (const [nextId, nextPeriodic] of pending) {
-        if (active.size >= MAX_LOCAL_REF_READS) break;
-        pending.delete(nextId);
-        const consumer = prConsumers.current.get(nextId);
-        if (!consumer || consumer.deviceId) continue;
-        if (nextPeriodic && (isWindowCurrentlyHidden() || !document.hasFocus())) continue;
-        fetchLocalRefs(nextId, nextPeriodic);
-      }
+      drainPendingLocalRefs();
     });
   }).current;
 
@@ -1307,6 +1481,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         const releasedDeviceId = cur.deviceId;
         map.delete(sessionId);
         pendingLocalRefs.current.delete(sessionId);
+        localSessionPeriodicBackoff.current.delete(sessionId);
+        if (pendingLocalRefs.current.size === 0) {
+          clearLocalOverloadTimer();
+        }
         clearRemotePeriodicBackoffForSession(sessionId);
         if (releasedDeviceId) {
           let deviceStillUsed = false;
@@ -1339,6 +1517,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
       ownerGenRef.current += 1;
       pendingLocalRefs.current.clear();
+      localSessionPeriodicBackoff.current.clear();
+      resetLocalOverloadBackoff();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
@@ -1409,13 +1589,28 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         if (entry.deviceId) refreshConsumer(sessionId, entry.deviceId);
       }
     };
-    const onFocus = () => refreshAll();
+    const onFocus = () => {
+      refreshAll();
+      drainPendingLocalRefs();
+    };
     const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) refreshAll();
+      if (typeof document !== 'undefined' && document.hidden) {
+        clearLocalOverloadTimer();
+        return;
+      }
+      if (typeof document !== 'undefined' && !document.hidden) {
+        refreshAll();
+        drainPendingLocalRefs();
+      }
     };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
       nativeWindowHiddenRef.current = hidden;
-      if (!hidden) refreshAll();
+      if (hidden) {
+        clearLocalOverloadTimer();
+        return;
+      }
+      refreshAll();
+      drainPendingLocalRefs();
     });
     const link = window.electronAPI?.deviceLink;
     const offPresence = link?.onPresenceChanged?.((snapshot) => {
@@ -1470,7 +1665,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshConsumer, waitingForAssignment]);
+  }, [clearLocalOverloadTimer, drainPendingLocalRefs, refreshConsumer, resetLocalOverloadBackoff, waitingForAssignment]);
 
   const actionsValue = useMemo(
     () => ({ registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs }),

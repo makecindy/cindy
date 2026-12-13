@@ -2344,3 +2344,412 @@ it('applies a remote push whose observedAt is older than a poll-cached status an
     dataOwnerGenerationTesting.reset();
   }
 });
+
+describe('local pr-refs empty cache, overload backoff, and single-probe recovery', () => {
+  afterEach(cleanup);
+
+  it('does not repoll already-fetched empty local sessions on periodic intervals or focus until push arrives', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.dataOwnerId = 'local-empty-cache-owner';
+    mocks.listAllPrRefs.mockResolvedValue([]);
+    let onChanged: ((data: { sessionId: string }) => void) | undefined;
+    const pushedRef = {
+      id: 'pushed-1',
+      sessionId: 'empty-0',
+      owner: 'octo',
+      repo: 'repo',
+      prNumber: 77,
+      url: 'https://github.com/octo/repo/pull/77',
+      firstSeenAt: 1,
+      lastSeenAt: 2,
+    };
+    let returnPushed = false;
+    const listPrRefs = vi.fn(async (sessionId: string) =>
+      returnPushed && sessionId === 'empty-0' ? [pushedRef] : [],
+    );
+    window.electronAPI = {
+      gitContext: {
+        listAllPrRefs: mocks.listAllPrRefs,
+        listPrRefs,
+        getPrStatuses: vi.fn().mockResolvedValue([]),
+        onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => {
+          onChanged = cb;
+          return () => {};
+        },
+      },
+    } as unknown as typeof window.electronAPI;
+
+    const ids = ['empty-0', 'empty-1', 'empty-2'];
+    function Consumers() {
+      const { registerPrConsumer } = usePrActions();
+      const refs = usePrRefsForSession('empty-0');
+      useEffect(() => {
+        const stops = ids.map((id) => registerPrConsumer(id));
+        return () => stops.forEach((stop) => stop());
+      }, [registerPrConsumer]);
+      return <span data-testid="empty-0-count">{refs.length}</span>;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Consumers />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(3);
+
+      returnPushed = true;
+      await act(async () => {
+        onChanged?.({ sessionId: 'empty-0' });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(4);
+      expect(screen.getByTestId('empty-0-count').textContent).toBe('1');
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off on DB worker queue overload, probes one session at a time, and resumes full concurrency after recovery', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.dataOwnerId = 'local-overload-backoff-owner';
+    mocks.listAllPrRefs.mockResolvedValue([]);
+    let mode: 'overload' | 'hold-probe' | 'ok' = 'overload';
+    let resolveProbe: ((refs: unknown[]) => void) | null = null;
+    let rejectProbe: ((err: Error) => void) | null = null;
+    const listPrRefs = vi.fn((sessionId: string) => {
+      if (mode === 'overload') {
+        return Promise.reject(
+          new Error(`db worker RPC queue overloaded: op="rawAll" session=${sessionId} inFlight=128 queued=512`),
+        );
+      }
+      if (mode === 'hold-probe') {
+        return new Promise<unknown[]>((resolve, reject) => {
+          resolveProbe = resolve;
+          rejectProbe = reject;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    window.electronAPI = {
+      gitContext: {
+        listAllPrRefs: mocks.listAllPrRefs,
+        listPrRefs,
+        getPrStatuses: vi.fn().mockResolvedValue([]),
+        onPrRefsChanged: mocks.onPrRefsChanged,
+      },
+    } as unknown as typeof window.electronAPI;
+
+    const ids = Array.from({ length: 12 }, (_, i) => `ov-${i}`);
+    function Probe() {
+      const { registerPrConsumer } = usePrActions();
+      const s0 = usePrStatuses('ov-0');
+      const s11 = usePrStatuses('ov-11');
+      useEffect(() => {
+        const stops = ids.map((id) => registerPrConsumer(id));
+        return () => stops.forEach((stop) => stop());
+      }, [registerPrConsumer]);
+      return <span data-testid="ov-errors">{String(s0.refreshError)}:{String(s11.refreshError)}</span>;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Probe />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(8);
+      expect(screen.getByTestId('ov-errors').textContent).toBe('true:false');
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(1_999);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(8);
+
+      mode = 'hold-probe';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(9);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(9);
+
+      await act(async () => {
+        rejectProbe?.(new Error('db worker RPC queue overloaded: inFlight=128 queued=512'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_999);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(9);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(10);
+
+      mode = 'ok';
+      await act(async () => {
+        resolveProbe?.([]);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(21);
+      expect(screen.getByTestId('ov-errors').textContent).toBe('false:false');
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses exponential backoff when listAllPrRefs fails and resets overload state once it recovers', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.dataOwnerId = 'local-list-all-backoff-owner';
+    let attempts = 0;
+    const listAllPrRefs = vi.fn(async () => {
+      attempts += 1;
+      if (attempts <= 2) {
+        throw new Error('db worker RPC queue overloaded: op="rawAll" inFlight=128 queued=512');
+      }
+      return [
+        {
+          id: 'recovered-1',
+          sessionId: 'list-all-0',
+          owner: 'octo',
+          repo: 'repo',
+          prNumber: 91,
+          url: 'https://github.com/octo/repo/pull/91',
+          firstSeenAt: 1,
+          lastSeenAt: 2,
+        },
+      ];
+    });
+    const listPrRefs = vi.fn().mockResolvedValue([]);
+    window.electronAPI = {
+      gitContext: {
+        listAllPrRefs,
+        listPrRefs,
+        getPrStatuses: vi.fn().mockResolvedValue([]),
+        onPrRefsChanged: mocks.onPrRefsChanged,
+      },
+    } as unknown as typeof window.electronAPI;
+
+    function Consumer() {
+      const { registerPrConsumer } = usePrActions();
+      const refs = usePrRefsForSession('list-all-0');
+      useEffect(() => registerPrConsumer('list-all-0'), [registerPrConsumer]);
+      return <span data-testid="list-all-count">{refs.length}</span>;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Consumer />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listAllPrRefs).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_999);
+      });
+      expect(listAllPrRefs).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(listAllPrRefs).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_999);
+      });
+      expect(listAllPrRefs).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(listAllPrRefs).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('list-all-count').textContent).toBe('1');
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses pending local pr-refs draining while hidden and resumes when window becomes visible', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.dataOwnerId = 'local-hidden-pause-owner';
+    mocks.listAllPrRefs.mockResolvedValue([]);
+    let emitWindowHidden: ((value: boolean) => void) | undefined;
+    const resolvers = new Map<string, () => void>();
+    const called: string[] = [];
+    const listPrRefs = vi.fn(
+      (sessionId: string) =>
+        new Promise<unknown[]>((resolve) => {
+          called.push(sessionId);
+          resolvers.set(sessionId, () => resolve([]));
+        }),
+    );
+    window.electronAPI = {
+      gitContext: {
+        listAllPrRefs: mocks.listAllPrRefs,
+        listPrRefs,
+        getPrStatuses: vi.fn().mockResolvedValue([]),
+        onPrRefsChanged: mocks.onPrRefsChanged,
+      },
+      onWindowHiddenChange: (cb: (value: boolean) => void) => {
+        emitWindowHidden = cb;
+        return () => {
+          emitWindowHidden = undefined;
+        };
+      },
+    } as unknown as typeof window.electronAPI;
+
+    const ids = Array.from({ length: 10 }, (_, i) => `vis-${i}`);
+    function Consumers() {
+      const { registerPrConsumer } = usePrActions();
+      useEffect(() => {
+        const stops = ids.map((id) => registerPrConsumer(id));
+        return () => stops.forEach((stop) => stop());
+      }, [registerPrConsumer]);
+      return null;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Consumers />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(called).toEqual(ids.slice(0, 8));
+
+      await act(async () => {
+        emitWindowHidden?.(true);
+      });
+      const initialBatch = [...resolvers.entries()];
+      resolvers.clear();
+      await act(async () => {
+        for (const [, done] of initialBatch) done();
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(called).toEqual(ids.slice(0, 8));
+
+      await act(async () => {
+        emitWindowHidden?.(false);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      while (resolvers.size > 0) {
+        const batch = [...resolvers.entries()];
+        resolvers.clear();
+        await act(async () => {
+          for (const [, done] of batch) done();
+        });
+      }
+      expect(called).toContain('vis-8');
+      expect(called).toContain('vis-9');
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off periodic retries for non-overload local listPrRefs failures while allowing explicit focus recovery', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.dataOwnerId = 'local-periodic-failure-backoff-owner';
+    mocks.listAllPrRefs.mockResolvedValue([]);
+    let fail = true;
+    const listPrRefs = vi.fn(async () => {
+      if (fail) {
+        throw new Error('sqlite busy');
+      }
+      return [];
+    });
+    window.electronAPI = {
+      gitContext: {
+        listAllPrRefs: mocks.listAllPrRefs,
+        listPrRefs,
+        getPrStatuses: vi.fn().mockResolvedValue([]),
+        onPrRefsChanged: mocks.onPrRefsChanged,
+      },
+    } as unknown as typeof window.electronAPI;
+
+    function Consumer() {
+      const { registerPrConsumer } = usePrActions();
+      const status = usePrStatuses('err-0');
+      useEffect(() => registerPrConsumer('err-0'), [registerPrConsumer]);
+      return <span data-testid="err-0-flag">{String(status.refreshError)}</span>;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Consumer />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('err-0-flag').textContent).toBe('true');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(1);
+
+      fail = false;
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listPrRefs).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('err-0-flag').textContent).toBe('false');
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
