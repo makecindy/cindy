@@ -36,6 +36,9 @@ import { markSessionTurnStartedDurable, markSessionTurnEnded, markSessionTurnEnd
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
 import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
+import { createUsageLimitRecoveryStore } from '../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts';
+import { createStartupResumeCore } from './startupResumeCore.ts';
 import { createStartupResumeDispatcher, startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
@@ -6470,6 +6473,41 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
 
+for (const readiness of ['ready', 'gone']) {
+  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+    signInUnitOwner();
+    const id = 'resume-archived-' + readiness;
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const worktree = path.join(repo, '.cindy-worktrees', id);
+    let status = 'archived';
+    const restored = [];
+    const h = createHarness({
+      statDirectory: undefined,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+        worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+      restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
+      restoreManagedWorktree: async (sessionId, directory) => {
+        restored.push({ sessionId, directory, status });
+        if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
+        return readiness;
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
+    await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+    assert.deepEqual(restored[0], { sessionId: id, directory: worktree, status: 'active' });
+    if (readiness === 'ready') {
+      assert.equal(h.maker.getSession(id)?.workDir, worktree);
+      assert.equal(h.maker.getSession(id)?.sent.length, 1);
+    } else {
+      assert.equal(h.maker.getSession(id) ?? null, null);
+      assert.equal(existsSync(worktree), false);
+      assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
+    }
+  });
+}
+
 test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -10008,6 +10046,32 @@ test('list activity: a dispatched or steered input moves the task\'s activity ti
     patch: { lastActivityAt: new Date(row.last_activity_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() } });
 });
 
+test('a silent group final stays out of the task history and list activity', async t => {
+  const { beginScheduledGroupOutput } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
+  const db = await recoveryDatabase(t);
+  const { createHostSessionActivity } = await import('./session-activity.ts');
+  const write = createHostSessionActivity({ getOwner: getCurrentDbClientSnapshot, publish: () => {} });
+  const { h } = assembledRuntime(t, db, { touchSessionActivity: write });
+  const sessionId = 'group-check';
+  await db.createTask(sessionId);
+  db.db.prepare('UPDATE sessions SET last_activity_at = 1000 WHERE id = ?').run(sessionId);
+  const turnOrigin = { kind: 'scheduler', scheduleId: 'check', scheduleName: 'Check', runId: 'quiet' };
+  t.after(beginScheduledGroupOutput(turnOrigin.scheduleId, turnOrigin.runId));
+  await h.queue.schedulerQueue().enqueuePrompt({
+    sessionId, text: 'check', persistedContent: 'check', origin: turnOrigin, onAccepted: () => {},
+  });
+  await waitFor(() => h.maker.sessions.get(sessionId)?.sent.length === 1);
+  const session = h.maker.sessions.get(sessionId);
+  session.emit({ type: 'status', data: { isRunning: true }, turnOrigin });
+  session.emit({ type: 'text', data: { text: 'NO_REPLY', isFinal: true }, turnOrigin });
+  session.emit({ type: 'status', data: { isRunning: false }, turnOrigin });
+  session.emit({ type: 'done', data: { result: 'NO_REPLY' }, turnOrigin });
+  await waitFor(() => !h.queue.isTurnRunning(sessionId));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(db.db.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get(sessionId).last_activity_at, 1000);
+  assert.deepEqual(db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'").all(sessionId), []);
+});
+
 test('list activity: a silenced scheduler turn leaves last_activity_at unchanged while notified and failed turns advance it', { timeout: 30_000 }, async t => {
   const { setSilencedRunProbe } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
   const silencedRuns = new Set(['run-silent']);
@@ -12195,4 +12259,201 @@ test('session writer controls refuse every input operation when the writer is un
   const after = h.queue.projection(id);
   assert.deepEqual(after.queueInteractionLocks, initial.queueInteractionLocks);
   assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('session controls dispatch one ordinary Claude compact without input provenance', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'compact-no-provenance';
+  await h.queue.sessionControls().compactInput(id, { agentKind: 'claude-code', workingDir: unitProfile, model: 'stored-model' });
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], ['/compact']);
+});
+
+test('session controls clear the goal and boundary atomically and preserve a newer goal on replay', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const ownerStamp = { dataOwnerId: 'owner-clear-goal', ownerGeneration: 1 };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    readOwnerStamp: () => ownerStamp,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
+  t.after(() => h.queue.dispose());
+  const id = 'clear-goal-with-queue';
+  const at = '2025-02-02T03:04:05.000Z';
+  const later = '2025-02-02T03:04:06.000Z';
+  const latest = '2025-02-02T03:04:07.000Z';
+  const goalClears = () => h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:goal:status-changed');
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const addGoal = objective => unitDatabase.exec(
+    "INSERT INTO session_goals(session_id,objective,agent_kind,started_at,updated_at) VALUES (?,?,'claude-code',1,1)", [id, objective]);
+  const state = () => unitDatabase.queryOne(`SELECT cleared_at,
+    (SELECT objective FROM session_goals WHERE session_id = sessions.id) AS goal
+    FROM sessions WHERE id = ?`, [id]);
+  await addGoal('original');
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'before-clear', text: 'before clear' });
+  await unitDatabase.exec(`CREATE TEMP TRIGGER reject_goal_clear BEFORE DELETE ON session_goals
+    WHEN OLD.session_id = 'clear-goal-with-queue' BEGIN SELECT RAISE(ABORT, 'goal is busy'); END`);
+  const clear = (timestamp = at) => h.queue.sessionControls().clearSession(id, timestamp);
+  try {
+    await assert.rejects(clear(), /goal is busy/);
+    assert.deepEqual(await state(), { cleared_at: null, goal: 'original' });
+    assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(row => row.clientId), ['before-clear']);
+    assert.deepEqual(goalClears(), []);
+  } finally { await unitDatabase.exec('DROP TRIGGER reject_goal_clear'); }
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: null });
+  assert.deepEqual(goalClears(), [
+    { type: 'plugin_push', channel: 'maker:goal:status-changed', payload: { sessionId: id, goal: null }, ownerStamp },
+  ]);
+  const reopened = new Database(unitDatabase.withMemberDatabase(db => db.name), { readonly: true });
+  try {
+    assert.equal(reopened.prepare('SELECT cleared_at FROM sessions WHERE id = ?').pluck().get(id), Date.parse(at));
+    assert.equal(reopened.prepare('SELECT count(*) FROM session_goals WHERE session_id = ?').pluck().get(id), 0);
+  } finally { reopened.close(); }
+  assert.deepEqual(await loadAgentInputQueueSnapshot(id), []);
+  await addGoal('new goal');
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: 'new goal' });
+  assert.equal(goalClears().length, 1);
+  await clear(later);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(later), goal: null });
+  assert.equal(goalClears().length, 2);
+  await clear(latest);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(latest), goal: null });
+  assert.equal(goalClears().length, 2);
+});
+
+for (const timing of ['scheduled', 'in-flight']) {
+  test(`session controls cancel a ${timing} startup dispatch and its saved waits without cancelling its neighbour`, async t => {
+    const id = 'cancel-startup-wait';
+    const other = 'keep-startup-wait';
+    const lease = { profile: 'test', assertCurrent() {} };
+    const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+    t.after(() => h.queue.dispose());
+    const settings = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+    const usage = createUsageLimitRecoveryStore(settings('cancel-usage.json'));
+    const network = createNetworkRecoveryStore(settings('cancel-network.json'));
+    const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+    const dispatchEntered = Promise.withResolvers();
+    const dispatchRelease = Promise.withResolvers();
+    const dispatcher = createStartupResumeDispatcher({
+      ...startupResumeQueuePorts(h.queue),
+      async resumeScheduled(sessionId) {
+        if (timing === 'in-flight' && sessionId === id) {
+          dispatchEntered.resolve();
+          await dispatchRelease.promise;
+        }
+        return null;
+      },
+      networkWaits: () => network, usageLimitWaits: () => usage,
+      scope: () => 'test', isBoundaryPending: () => false, readRow: async () => row, readQueue: async () => [],
+      isSharedTaskActive: () => false, goalOwnsProbe: async () => false, probeUrl: () => null, log() {},
+    });
+    const timers = new Map();
+    const resume = createStartupResumeCore({
+      dispatcher, scope: () => 'test', db: () => unitDatabase, isHeld: () => false, holdGeneration: () => 0,
+      isEnabled: () => true, isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
+      listStartupCandidates: async group => group === 'ordinary'
+        ? [id, other].map((sessionId, index) => ({ sessionId, interruptedAt: 10 - index, activity: null })) : [],
+      readInterruption: async () => 10, publishPatch() {}, log() {},
+      setTimer(fn, ms) { timers.set(fn, ms); return fn; }, clearTimer(fn) { timers.delete(fn); },
+    });
+    t.after(() => resume.cancel());
+    resume.start();
+    assert.deepEqual(await resume.summary(), { mode: 'resumed', count: 2 });
+    if (timing === 'in-flight') {
+      const [fn] = [...timers].find(([, ms]) => ms === 0);
+      timers.delete(fn);
+      fn();
+      await dispatchEntered.promise;
+    }
+    const wait = { id: 'one', sessionId: id, kind: 'queue-head', item: startupContinueQueuedItem(row, 'retry'),
+      error: 'hold', route: 'local', savedAt: 20 };
+    await usage.save({ ...wait, resumeAt: 30, attempts: 0 });
+    await network.save({ ...wait, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0 });
+    const coordinator = h.queue.orcaCoordinator();
+    if (timing === 'scheduled') {
+      const token = coordinator.restoreUsageLimitRecovery(id, wait, coordinator.getGeneration(id));
+      assert.equal(coordinator.armUsageLimitWait(id, token, Date.now() + 60_000), true);
+      assert.ok(h.queue.projection(id).usageLimitWait);
+    }
+    try {
+      const cancelled = h.queue.sessionControls().cancelUsageLimitWait(id);
+      assert.equal(h.queue.projection(id).usageLimitWait, null);
+      await cancelled;
+    }
+    finally { dispatchRelease.resolve(); }
+    assert.deepEqual([...timers.values()].filter(ms => ms === 0), [], 'original startup dispatch timer removed');
+    assert.deepEqual(usage.readAllStrict(), []);
+    assert.deepEqual(network.readAllStrict(), []);
+    for (const [fn, ms] of [...timers]) if (ms < 60_000) fn();
+    await resume.settled();
+    await waitFor(() => h.maker.getSession(other)?.sent.length === 1);
+    assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+  });
+}
+
+test('session controls cancel saved waits only for the captured writer and record', async t => {
+  const id = 'cancel-saved-wait';
+  const writer = { profile: 'test', assertCurrent() {} };
+  let current = writer;
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => current } });
+  t.after(() => h.queue.dispose());
+  const options = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+  const usage = createUsageLimitRecoveryStore(options('usage-replacement.json'));
+  const net = createNetworkRecoveryStore(options('network-replacement.json'));
+  const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+  let reading = () => Promise.resolve(row);
+  const dispatcher = createStartupResumeDispatcher({ ...startupResumeQueuePorts(h.queue),
+    usageLimitWaits: () => usage, networkWaits: () => net, readRow: () => reading() });
+  dispatcher.bindSessionCancellation(() => {});
+  const item = startupContinueQueuedItem(row, 'wait');
+  const base = { id: 'original', sessionId: id, kind: 'queue-head', item, error: 'offline', route: 'local', savedAt: 20 };
+  const networkWait = { ...base, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0, startupInterruptedAt: 10 };
+  await usage.save({ ...base, resumeAt: 30, attempts: 0 });
+  await net.save(networkWait);
+  const coordinator = h.queue.orcaCoordinator();
+  const token = coordinator.restoreNetworkRecovery(id, networkWait, coordinator.getGeneration(id));
+  assert.equal(coordinator.armNetworkRecoveryWait(id, token, Date.now() + 60_000, 'network'), true);
+  assert.ok(h.queue.projection(id).networkRecoveryWait);
+  const controls = h.queue.sessionControls();
+  await withCrossProcessLock(options('usage-replacement.json.lock').filePath(), { label: 'hold-wait-write' }, async lock => {
+    assert.ok(lock.held);
+    const entered = Promise.withResolvers();
+    const take = usage.take.bind(usage);
+    const hook = t.mock.method(usage, 'take', (...args) => { const pending = take(...args); entered.resolve(); return pending; });
+    try {
+      const cancelled = controls.cancelUsageLimitWait(id);
+      await entered.promise;
+      assert.equal(h.queue.projection(id).networkRecoveryWait, null);
+      current = null;
+      await assert.rejects(cancelled, /admission changed/);
+    } finally { hook.mock.restore(); current = writer; }
+  });
+  assert.deepEqual(usage.readAllStrict().map(record => record.id), ['original']);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  const read = Promise.withResolvers();
+  reading = () => read.promise;
+  const late = controls.cancelUsageLimitWait(id);
+  await net.save({ ...networkWait, id: 'replacement' });
+  read.resolve(row);
+  await late;
+  assert.deepEqual(usage.readAllStrict(), []);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  await controls.cancelUsageLimitWait(id);
+  assert.equal(await dispatcher.isStopped(id), true);
+  assert.equal(net.readAllStrict()[0].id, 'replacement');
+});
+
+test('session controls dispatch one ordinary compact only under its original account', async t => {
+  const original = {};
+  let owner = original;
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ getOwner: () => owner, sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(async () => { owner = original; await h.queue.dispose(); });
+  const id = 'compact-queued-account';
+  const rejected = assert.rejects(h.queue.sessionControls().compactInput(id, startupRow), /owner changed/);
+  owner = {};
+  await rejected;
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });

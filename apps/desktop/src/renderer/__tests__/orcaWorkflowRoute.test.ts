@@ -426,8 +426,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('shows the Lead identity bar only in the plain Orca Lead route', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('const collabEnabled = isOrcaLeadSessionView;');
     expect(sessionViewSource).toContain('const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;');
     expect(sessionViewSource).toContain("t('orca.split.leadLabel', {");

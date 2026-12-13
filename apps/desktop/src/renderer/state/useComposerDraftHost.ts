@@ -82,7 +82,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
       if (!isDataOwnerGenerationCurrent(ownerAtDispatch)) return false;
       if (remoteCollab.ok) {
         deferredUiAssignment = remoteCollab.deferredUiAssignment;
-        void sessionsStore.forceRefresh('active').catch(() => undefined);
+        sessionsStore.refreshInBackground('active', 'resumed-remote-outbox-collab');
       }
     }
   }

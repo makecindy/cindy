@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 interface WindowsPins {
+  profileWindow(profile: string, pid: number): bigint;
   open(directory: string, leaf: boolean, parent?: object): object;
   verify(pin: object, device: bigint, inode: bigint): void;
   replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
@@ -24,6 +25,10 @@ function nativePins(): WindowsPins {
     windowsPins = createRequire(moduleFile)(filename) as WindowsPins;
   }
   return windowsPins;
+}
+
+export function windowsProfileWindow(profile: string, pid: number): bigint {
+  return nativePins().profileWindow(profile, pid);
 }
 
 export function replacePinnedSibling(source: string, destination: string, inode: bigint, synchronous: boolean): void | Promise<void> {
@@ -52,7 +57,7 @@ function sameFile(a: fs.BigIntStats, b: fs.BigIntStats) {
   return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
 }
 
-function pinWindowsDirectory(directory: string) {
+function pinWindowsDirectory(directory: string, allowChildChanges: boolean) {
   const volume = path.parse(directory).root;
   const segments = path.relative(volume, directory).split(path.sep).filter(Boolean);
   const pins = nativePins();
@@ -63,7 +68,7 @@ function pinWindowsDirectory(directory: string) {
     for (const [index, segment] of segments.entries()) {
       current = path.join(current, segment);
       const parent = chain.at(-1);
-      const leaf = index === segments.length - 1;
+      const leaf = !allowChildChanges && index === segments.length - 1;
       const pin = parent ? pins.open(segment, leaf, parent.pin) : pins.open(path.toNamespacedPath(current), leaf);
       chain.push({ name: current, pin });
     }
@@ -81,10 +86,10 @@ function pinWindowsDirectory(directory: string) {
   }
 }
 
-export function pinDirectory(root: string, directory: string) {
+export function pinDirectory(root: string, directory: string, options?: { allowChildChanges?: boolean }) {
   const relative = path.relative(root, directory);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) changed();
-  if (process.platform === 'win32') return pinWindowsDirectory(directory);
+  if (process.platform === 'win32') return pinWindowsDirectory(directory, options?.allowChildChanges === true);
   if (process.platform !== 'linux' && process.platform !== 'darwin') changed();
   const descriptors: number[] = [];
   const close = () => { while (descriptors.length) fs.closeSync(descriptors.pop()!); };
