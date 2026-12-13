@@ -1,6 +1,10 @@
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
+mod audio_mute;
 mod deep_link;
+pub use audio_mute::{
+    get_system_output_muted, mute_system_output_and_read_previous, set_system_output_muted,
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -80,7 +84,16 @@ pub fn read_browser_manifest(key: String) -> napi::Result<Option<String>> {
     }
 }
 
-struct Apartment(bool);
+pub(crate) struct Apartment(bool);
+impl Apartment {
+    pub(crate) fn enter() -> windows::core::Result<Self> {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
+            return Err(windows::core::Error::from(initialized));
+        }
+        Ok(Self(initialized.is_ok()))
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
         if self.0 {
@@ -221,11 +234,7 @@ pub fn set_overlay_icon(
     };
     let description: Vec<u16> = description.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
-            return Err(failure(initialized));
-        }
-        let _apartment = Apartment(initialized.is_ok());
+        let _apartment = Apartment::enter().map_err(failure)?;
         let taskbar: ITaskbarList3 =
             CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).map_err(failure)?;
         taskbar.HrInit().map_err(failure)?;

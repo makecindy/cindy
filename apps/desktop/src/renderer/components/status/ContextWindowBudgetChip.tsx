@@ -739,9 +739,7 @@ export function useSessionContextWindowBounds(
         if (!cancelled && activeKeyRef.current === key) setBoundsState({ key, value: resolved, fetchedAt });
       } catch {
         if (cancelled) return;
-        const fetchedAt = Date.now();
-        boundsCache.set(key, { value: null, fetchedAt });
-        if (!cancelled && activeKeyRef.current === key) setBoundsState({ key, value: null, fetchedAt });
+        if (!cancelled && activeKeyRef.current === key) setBoundsState({ key, value: null, fetchedAt: 0 });
       }
     })();
     return () => {

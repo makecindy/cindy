@@ -16,6 +16,8 @@ import {
   type RefreshLocalModelsOptions,
 } from '@cindy/maker-core';
 import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
+import type { ProviderGroupBinding } from '../provider-group/bindings.js';
+import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import {
@@ -58,6 +60,7 @@ interface SubscriptionRouteOptions {
   model?: string;
 }
 interface SubscriptionAccountRouting extends Pick<AuthAdapter, 'getState'> {
+  readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   resolveCodexHistoryHome?(threadId: string): Promise<string | undefined>;
   resolveDefaultProvider?(model?: string): string | null | Promise<string | null>;
   preparePool?(providerId: string): Promise<void>;
@@ -552,6 +555,15 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           }
           if (!provider) return startLegacy();
           const poolProvider = provider;
+          const group = options.sessionId && !options.deviceHosted ? auth?.readProviderGroupBinding?.(options.sessionId) : null;
+          const reservePercent = options.deviceHosted
+            ? (!options.deviceHosted.guest ? options.subscriptionReservePercent : undefined)
+            : options.sessionId && options.model
+              ? await readModelGroupReserveForDispatch(
+                options.sessionId, group?.providerId ?? (options.providerId?.trim() || poolProvider), options.model,
+                group?.groupDeviceId ?? undefined,
+              )
+              : undefined;
           const tried = new Set<string>();
           let lastFailure: unknown;
           for (;;) {
@@ -564,6 +576,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               lease = await acquireSubscriptionAccount(poolProvider, options.model, keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
                 accountId: imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount, includeApiKeys: true,
+                ...(reservePercent ? { reservePercent } : {}),
                 ...(target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? { agent: target.kind } : {}),
                 ...(tried.size ? { exclude: tried } : {}),
                 ...(target.kind === 'claude-code' && (options.reviewMode || options.deviceHosted
@@ -651,7 +664,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 stopped = true;
               } else if (error instanceof AgentStartupCleanupPendingError)
                 void error.whenStopped.then(release, () => {});
-              if (!stopped || !switchable || current.pinned || options.resumeSessionId) throw failure;
+              if (!stopped || !switchable || options.resumeSessionId || (current.pinned && imported !== undefined)) throw failure;
               tried.add(current.accountId);
               lastFailure = failure;
             }

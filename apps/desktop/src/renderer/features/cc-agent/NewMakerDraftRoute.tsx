@@ -35,7 +35,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -6617,12 +6617,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             modelGroupAtSend && !pluginModelAtSend
               ? resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 }).then(
                   (value) => ({ ok: true as const, value }),
@@ -6667,12 +6667,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             : modelGroupAtSend
               ? await resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 })
               : null;
@@ -6687,6 +6687,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const routedTo: GhostModelRoute | ModelGroupResolvedRoute | null = pluginRoute?.outcome === 'routed'
             ? pluginRoute.route
             : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : keptPluginRoute;
+          if (modelGroupAtSend && pluginRoute?.outcome !== 'routed' && isBelowReserveUnavailable(modelGroupRoute)) {
+            toast.error(t('modelGroups.why.belowReserve'));
+            return;
+          }
           if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute))
@@ -6856,9 +6860,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            const remoteSeedMatchesDraftCatalog =
+              (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
+            const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
+              ? modelCatalogKey(routeAgentDeviceId ?? deviceId, controlledModelRoute.catalogHostDeviceId)
+              : undefined;
+            const remoteSeedProvider =
+              !isRoutedPluginEngine && remoteSeedMatchesDraftCatalog && createArgs.providerId
+                ? agentCatalogProviders.find((provider) => provider.id === createArgs.providerId)
+                : undefined;
+            const remoteSeedModelName = !isRoutedPluginEngine && createArgs.model
+              ? (modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.modelName : undefined) ??
+                (remoteSeedProvider ? getModel(remoteSeedProvider, createArgs.model, capabilityAgentKind)?.name : undefined) ??
+                (remoteSeedMatchesDraftCatalog && !createArgs.providerId
+                  ? agentCatalogProviders
+                      .map((provider) => getModel(provider, createArgs.model, capabilityAgentKind)?.name)
+                      .find((name): name is string => typeof name === 'string' && name.length > 0)
+                  : undefined)
+              : undefined;
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
+              ...(remoteSeedCatalogDeviceId ? { catalogDeviceId: remoteSeedCatalogDeviceId } : {}),
+              ...(modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed'
+                ? {
+                    modelGroupPreview: {
+                      selection: modelGroupAtSend,
+                      config: modelGroupsConfig,
+                      routeResult: modelGroupRoute,
+                      taskEffortLevel: routeTaskEffortAtSend,
+                    },
+                  }
+                : {}),
               ...(mentions?.length ? { mentions } : {}),
               ...(remoteCollabOptions ? { collabOptions: remoteCollabOptions } : {}),
               ...(usesWorktree
@@ -7398,7 +7432,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
                 let deferredUiAssignment: DeferredUiAssignment | undefined;
                 if (shouldEnableCollab && effectiveCollab.team) {
-                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity });
+                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity, leadTitle: newSession.title });
                   if (!isCurrentDataOwner()) return;
                   if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
                     void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -7943,7 +7977,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               handOffDraftToSession();
               navigateToSession();
               navigatedWithTeam = true;
-              const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity });
+              const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity, leadTitle: newSession.title });
               if (!isCurrentDataOwner()) return;
               if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
                 void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -8304,13 +8338,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
               draftDeviceId: goalModelGroupDraftDeviceId,
+              draftFastMode: goalBaseRoute.effectiveFastMode,
               ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
               context: {
                 hasImages: false,
                 ...(goalRouteTaskEffort
                   ? { effort: goalRouteTaskEffort, taskEffort: true as const }
                   : goalBaseRoute.effort ? { effort: goalBaseRoute.effort } : {}),
-                ...(goalBaseRoute.effectiveFastMode ? { fastMode: goalBaseRoute.effectiveFastMode } : {}),
               },
             })
           : null;
@@ -8319,6 +8353,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ? pluginRoute.route
           : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : null;
         if (goalModelGroup && !routedTo) assertDraftCatalogReady();
+        if (goalModelGroup && !routedTo && isBelowReserveUnavailable(modelGroupRoute)) {
+          throw new Error(t('modelGroups.why.belowReserve'));
+        }
         if (goalModelGroup && !routedTo && !effectiveRemoteHostId && (
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute))
@@ -8846,7 +8883,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
             submittedDraftSnapshot = readSourceDraftSnapshot();
-            const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now() });
+            const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
               void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -9877,7 +9914,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setCreateWorkerOpen(false);
           }}
           teamEnable={teamDraftAvailable ? {
-            leadName: t('orca.newTaskTeam.lead'),
+            leadName: deriveOptimisticSessionTitle({ text: composerDocPlainText(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text) }) || t('ccAgent.common.newSession'),
             newTask: {
               draftKey: NEW_MAKER_DRAFT_KEY,
               seedDraft: readLegacyTeamMember(collab),
@@ -9886,12 +9923,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
             },
             editDraft: collab.team?.draft,
-            onSubmit: (members, teamDraft) => {
+            onSubmit: (members, teamDraft, canvas) => {
               patchCollab({
                 enabled: true,
                 worker: 'codex',
                 workerConfig: undefined,
-                team: { version: 1, hostDeviceId: teamHostDeviceId, draft: teamDraft, members },
+                team: { version: 1, hostDeviceId: teamHostDeviceId, draft: teamDraft, members, canvas },
               });
               setCreateWorkerOpen(false);
               setTeamComposerFocus(previous => previous + 1);

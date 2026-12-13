@@ -30,7 +30,7 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/ma
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
-import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { applyQueueHold } from '../queueHoldHandler.js';
@@ -124,7 +124,8 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
+import { manualQueueEditApproval } from '../../../shared/manualQueueEdit.js';
+import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices, buildMakerUserMessage, updateQueuedMessageText } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -3225,6 +3226,9 @@ function createHarness(opts?: {
   const onRejectedUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['onRejectedUserTurn']>>(
     () => {},
   );
+  const onUndispatchedInputFailure = vi.fn<NonNullable<AgentInputCoordinatorDeps['onUndispatchedInputFailure']>>(
+    () => {},
+  );
   const onQueueEmptied = vi.fn<NonNullable<AgentInputCoordinatorDeps['onQueueEmptied']>>(
     () => {},
   );
@@ -3255,6 +3259,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onUndispatchedInputFailure,
     onQueueEmptied,
     persistTerminalSendError,
     onPersistedSendRejected: opts?.onPersistedSendRejected,
@@ -3375,6 +3380,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onUndispatchedInputFailure,
     onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
@@ -8297,6 +8303,123 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('retries a local Orca Worker task on subscription-account-unavailable without durableDelivery and exposes STARTUP_FAILED after exhaustion', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'local-worker';
+      const failure = {
+        kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+        message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+        startupAdmission: 'subscription-account-unavailable',
+      } as const;
+      h.sendToAgent.mockResolvedValueOnce(failure).mockResolvedValueOnce(failure);
+      const item = makeItem('local-1', 'run eval', {
+        origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run eval' },
+      });
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+      expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.onRejectedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'local-1' }));
+      expect(h.onUndispatchedInputFailure).toHaveBeenCalledExactlyOnceWith(
+        sid,
+        expect.objectContaining({ clientId: 'local-1' }),
+        'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+        'queue-head',
+      );
+      expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
+        code: 'STARTUP_FAILED',
+        queuedMessageId: 'local-1',
+        nextAction: 'list_session_queue',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not trigger onUndispatchedInputFailure when Orca input is skipped by plugin or dropped by startup revocation', async () => {
+    const h = createHarness();
+    const skippedSid = 'local-worker-skipped';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('PLUGIN_TURN_SKIPPED', 'Skipped'));
+    h.coordinator.enqueue(skippedSid, makeItem('skip-1', 'skip me', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'skip me' },
+    }));
+    await flush();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(skippedSid, expect.objectContaining({ clientId: 'skip-1' }));
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    expect(h.coordinator.getVisibleQueueBlock(skippedSid)).toBeUndefined();
+
+    const revokedSid = 'local-worker-revoked';
+    const revokedFailure = {
+      ...hostSendFailure('LAZY_CREATE_FAILED', 'binding removed'),
+      [HOST_STARTUP_ERROR_REASON]: 'acp-byok-plugin-binding-removed' as const,
+    };
+    h.sendToAgent.mockResolvedValueOnce(revokedFailure);
+    h.coordinator.enqueue(revokedSid, makeItem('revoked-1', 'run revoked', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run revoked' },
+    }));
+    await flush();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(revokedSid, expect.objectContaining({ clientId: 'revoked-1' }));
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    expect(h.coordinator.getQueueControlSnapshot(revokedSid).pendingQueue).toEqual([]);
+  });
+
+  it('triggers onUndispatchedInputFailure across persisted startup failures and thrown send preparation errors', async () => {
+    const h = createHarness();
+    const persistedNotDispatchedSid = 'worker-persisted-not-dispatched';
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      await sendOpts.persistUserMessage?.onPersisted?.();
+      return hostSendFailure('LAZY_CREATE_FAILED', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] account paused');
+    });
+    h.coordinator.enqueue(persistedNotDispatchedSid, makeItem('persisted-1', 'run persisted', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run persisted' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      persistedNotDispatchedSid,
+      expect.objectContaining({ clientId: 'persisted-1' }),
+      'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] account paused',
+      'active-turn',
+    );
+
+    const thrownQueueHeadSid = 'worker-thrown-queue-head';
+    h.sendToAgent.mockRejectedValueOnce(new Error('preparation exploded before persist'));
+    h.coordinator.enqueue(thrownQueueHeadSid, makeItem('thrown-qh-1', 'run thrown qh', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run thrown qh' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      thrownQueueHeadSid,
+      expect.objectContaining({ clientId: 'thrown-qh-1' }),
+      'preparation exploded before persist',
+      'queue-head',
+    );
+
+    const thrownPersistedSid = 'worker-thrown-persisted';
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      await sendOpts.persistUserMessage?.onPersisted?.();
+      throw new Error('startup exploded after persist');
+    });
+    h.coordinator.enqueue(thrownPersistedSid, makeItem('thrown-at-1', 'run thrown persisted', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run thrown persisted' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      thrownPersistedSid,
+      expect.objectContaining({ clientId: 'thrown-at-1' }),
+      'startup exploded after persist',
+      'active-turn',
+    );
+    expect(h.onUndispatchedInputFailure).toHaveBeenCalledTimes(3);
   });
 
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
@@ -25691,5 +25814,109 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
       retryClientId: continuationClientId,
       refusedTurnClientId: continuationClientId,
     });
+  });
+});
+
+describe('AgentInputCoordinator manual queue merge', () => {
+  it.each(['a', 'b'])('keeps inputs separate when %s has a path mention', async id => {
+    const h = createHarness();
+    h.setRunning(true);
+    const sid = 'manual-merge-mention-' + id;
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const client of ['a', 'b']) {
+      h.coordinator.enqueue(sid, makeItem(client, client, client === id
+        ? { mentions: [{ type: id === 'a' ? 'dir' : 'file', name: 'source', path: '/source' }] }
+        : {}));
+    }
+    const before = h.coordinator.getProjection(sid).pendingQueue;
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('refuses a path mention added while editing a manually merged input', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    const sid = 'manual-merge-edit-mention';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    const before = h.coordinator.mergeManualQueue(sid, ['a', 'b']).pendingQueue;
+    const next = { ...before[0]!, mentions: [{ type: 'file' as const, path: '/source', name: 'source' }] };
+    expect(() => h.coordinator.updateContent(sid, 'a', next)).toThrow('QUEUE_MERGED_MENTIONS_UNSUPPORTED');
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('merges consecutive ordinary inputs behind a held row without moving or consuming the hold', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const id of ['h', 'a', 'b']) h.coordinator.enqueue(sid, makeItem(id, id, { autoReviewUserText: id }));
+    h.coordinator.hold(sid, 'h');
+    expect(() => h.coordinator.mergeManualQueue(sid, ['h', 'a'])).toThrow();
+    h.coordinator.setEditLock(sid, 'b', true);
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    h.coordinator.setEditLock(sid, 'b', false);
+    const result = h.coordinator.mergeManualQueue(sid, ['a', 'b']);
+    expect(result.pendingQueue.map(item => [item.clientId, item.text, item.held])).toEqual([
+      ['h', 'h', true], ['a', 'a\n\nb', undefined],
+    ]);
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(result.pendingQueue);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('dispatches each part with its own attachment after editing or adding another message', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge-attachments';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const [id, category] of [['a', 'image'], ['b', 'file']] as const) {
+      const file = { id, name: 'same', path: '/' + id, ext: category === 'image' ? 'png' : 'txt',
+        mimeType: category === 'image' ? 'image/png' : 'text/plain', size: 1, category };
+      h.coordinator.enqueue(sid, makeItem(id, id, { files: [file] }));
+    }
+    h.coordinator.mergeManualQueue(sid, ['a', 'b']);
+    h.coordinator.enqueue(sid, makeItem('c', 'last'));
+    const merged = h.coordinator.mergeManualQueue(sid, ['a', 'c']).pendingQueue[0]!;
+    expect(merged.text).toBe('a\n\nb\n\nlast');
+    const withMention = { ...merged, mentions: [{ type: 'dir' as const, name: 'docs', path: '/docs' }] };
+    const approval = manualQueueEditApproval(merged, withMention, null);
+    expect(() => h.coordinator.updateContentWithResult(sid, 'a', withMention, undefined, approval))
+      .toThrow('QUEUE_MERGED_MENTIONS_UNSUPPORTED');
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]).toEqual(merged);
+    expect(() => updateQueuedMessageText(merged, 'first paragraph\n\nsecond paragraph\n\nthird'))
+      .toThrow('QUEUE_ATTACHMENT_ASSOCIATION_CONFIRMATION_REQUIRED');
+    const updated = updateQueuedMessageText(merged, merged.text.replace('b\n', 'edited b\n'));
+    expect(buildMakerUserMessage(updated)).toEqual({ type: 'user', content: [
+      { type: 'text', text: 'a' }, { type: 'image', path: '/a', mimeType: 'image/png' },
+      { type: 'text', text: '\n\nedited b' }, { type: 'file', path: '/b', mimeType: 'text/plain', manualMergeAttachment: true },
+      { type: 'text', text: '\n\nlast' },
+    ] });
+    h.coordinator.clearSession(sid);
+  });
+
+  it('rejects a full-queue gap, mixed origins and changed dispatch settings without partial edits', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge-incompatible';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('report', 'worker', { origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'worker' } }));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    h.coordinator.enqueue(sid, makeItem('c', 'third', { model: 'another-model' }));
+    const before = h.coordinator.getProjection(sid).pendingQueue;
+    const missingMiddle = ['a', 'report', 'b'];
+    delete missingMiddle[1];
+    for (const ids of [missingMiddle, ['a', 'a'], ['a', 'b'], ['a', 'report'], ['b', 'c']]) {
+      expect(() => h.coordinator.mergeManualQueue(sid, ids)).toThrow();
+    }
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
   });
 });

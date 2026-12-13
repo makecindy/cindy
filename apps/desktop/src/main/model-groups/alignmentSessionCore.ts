@@ -140,7 +140,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
         const key = route.sourceKey(candidate);
         if (key === nextKey || !sourceKeys.has(key)) continue;
         if (!canMoveBetween(row, candidate)) blocked.push({ source: key, reason: 'engine' });
-        else if (!modelGroupCandidateHasQuota(candidate, facts[index], now)) blocked.push({ source: key, reason: 'unavailable' });
+        else if (!modelGroupCandidateHasQuota(candidate, facts[index], now, effective)) blocked.push({ source: key, reason: 'unavailable' });
         else if (!modelGroupAlignmentFitsContext(contextTokens, currentWindow, facts[index]?.contextWindow, candidate.agentKind === 'acp')) blocked.push({ source: key, reason: 'context' });
         else targets.push({
           source: key, key: modelGroupCandidateKey(candidate),

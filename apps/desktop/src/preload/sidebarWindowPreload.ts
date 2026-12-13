@@ -903,6 +903,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (sessionId: string, lockId: string, locked: boolean, opts?: unknown): Promise<unknown> =>

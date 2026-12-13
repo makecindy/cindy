@@ -77,6 +77,18 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
+function wholeTurnStaysBelowFirstBand(
+  deltas: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number },
+  quote: { inputTokenPriceBands?: readonly { minInputTokens: number }[] } | undefined,
+): boolean {
+  const bands = quote?.inputTokenPriceBands;
+  if (!bands?.length) return true;
+  const upperTiers = bands.map(band => band.minInputTokens).filter(min => min > 0);
+  if (upperTiers.length === 0) return true;
+  const lowestTier = Math.min(...upperTiers);
+  return deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheCreateTokens < lowestTier;
+}
+
 export function recordSessionClaudeTurnUsage(
   deps: RecordSessionClaudeTurnUsageDeps,
   session: Session,
@@ -339,13 +351,22 @@ export function recordSessionClaudeTurnUsage(
                 ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
                 : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
             : undefined;
+          const hasNonStandardObservedSegment = claudeUsageSegments?.some(segment =>
+            normalizeModelIdForPricing(segment.model) === m.model &&
+            (segment.ambiguousPriceVariant || (segment.priceVariant && segment.priceVariant !== 'standard') || Boolean(segment.cacheCreate1hTokens)),
+          ) === true;
           const subscriptionEstimate =
             isSubscriptionValueRow
-              ? computePriceQuoteTurnMoney(
-                  m.deltas,
-                  subscriptionQuote,
-                  m.segments,
-                )
+              ? m.segments && m.segments.length > 0
+                ? computePriceQuoteTurnMoney(m.deltas, subscriptionQuote, m.segments)
+                : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegment
+                  ? computePriceQuoteTurnMoney(
+                      wholeTurnStaysBelowFirstBand(m.deltas, subscriptionQuote)
+                        ? m.deltas
+                        : { ...m.deltas, requestBoundaryUnknown: true },
+                      subscriptionQuote,
+                    )
+                  : null
               : null;
           if (subscriptionEstimate?.amount) {
             m.money = subscriptionEstimate;

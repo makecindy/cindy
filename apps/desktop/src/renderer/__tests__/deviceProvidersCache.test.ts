@@ -1062,3 +1062,47 @@ describe('provider visibility readiness retry', () => {
     expect(mod.getCachedDeviceProviders('healthy')).toEqual(result('healthy'));
   });
 });
+
+describe('requestRemoteDeviceProviderModelsAutoRefresh', () => {
+  beforeEach(async () => {
+    const mod = await import('@/hooks/useDeviceProviders');
+    mod.evictAllDeviceProviders();
+  });
+
+  it('throttles repeated opens, skips scoped peers, and caches unsupported hosts until evicted', async () => {
+    let now = 10_000;
+    const invoke = stubDeviceLink();
+    const { providerShareHostPeer, sharedTaskHostPeer } = await import('@cindy/device-link');
+    const providersMod = await import('@/hooks/useDeviceProviders');
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('share:team', () => now)).resolves.toBe(false);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh(providerShareHostPeer('s1', 'host'), () => now)).resolves.toBe(false);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh(sharedTaskHostPeer('t1', 'host'), () => now)).resolves.toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+
+    invoke.mockResolvedValueOnce({ ok: true } as never);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini', () => now)).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:provider:models-auto-refresh', ['model-selector-open']);
+
+    now += mod.REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS - 1;
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini', () => now)).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    invoke.mockResolvedValueOnce({ ok: true } as never);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini', () => now)).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] unsupported'));
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac', () => now)).resolves.toBe(false);
+    now += mod.REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS * 2;
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac', () => now)).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    providersMod.evictDeviceProviders('old-mac');
+    invoke.mockResolvedValueOnce({ ok: true } as never);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac', () => now)).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+});

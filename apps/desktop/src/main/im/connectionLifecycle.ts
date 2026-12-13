@@ -33,10 +33,10 @@ export function createSerializedConnectionLifecycle(
     start(): void {
       if (started) return;
       started = true;
-      needsStop = true;
       const requestedGeneration = ++generation;
       const operation = enqueue(async () => {
         if (!started || generation !== requestedGeneration) return;
+        needsStop = true;
         await deps.startConnection();
       });
       void operation.catch((error) => {
@@ -46,16 +46,16 @@ export function createSerializedConnectionLifecycle(
     },
 
     async stop(reason?: string): Promise<void> {
-      const shouldStopConnection = needsStop;
+      if (started) needsStop = true;
       started = false;
-      needsStop = false;
       generation += 1;
       await enqueue(async () => {
-        if (!shouldStopConnection) return;
+        if (!needsStop && reason !== 'profile-handover') return;
         try {
           await deps.beforeStopConnection?.();
         } finally {
           await deps.stopConnection(reason);
+          needsStop = false;
         }
       });
     },

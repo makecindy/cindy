@@ -440,6 +440,8 @@ import {
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
+  collectDeferredRunningMobileToolLines,
+  projectRunningMobileToolActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -5771,12 +5773,14 @@ function WorkGroupCard({
     ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
     ? { ...actions, companionAvatar: undefined } : actions, [actions]);
+  const hasRunningTools = item.hasRunningTools === true;
+  const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
     () =>
       expanded
-      ? projectMobileWorkActivities(item.children, isStreaming)
+      ? projectMobileWorkActivities(item.children, showRunningInDetails)
       : null,
-    [expanded, isStreaming, item.children],
+    [expanded, showRunningInDetails, item.children],
   );
   const toolActions = useMemo((): ListedToolDetailActions & Pick<MessageActions, 'isSessionStreaming'> => ({
     onLoadToolInput: actions.onLoadToolInput,
@@ -5817,9 +5821,19 @@ function WorkGroupCard({
   }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
-  const previewSteps = lines ?? liveActivities;
+  const foldedChildren = useMemo(
+    () => (tailCount > 0 ? item.children.slice(0, item.children.length - tailCount) : item.children),
+    [item.children, tailCount],
+  );
+  const runningToolSteps = useMemo(() => {
+    if (expanded || liveHeadless || !hasRunningTools || lines?.length || liveActivities.length) return [];
+    const projected = projectRunningMobileToolActivities(foldedChildren);
+    if (projected.length > 0) return projected;
+    return collectDeferredRunningMobileToolLines(foldedChildren, summary ? undefined : item.deferred);
+  }, [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren, summary, item.deferred]);
+  const previewSteps = lines?.length ? lines : (liveActivities.length ? liveActivities : runningToolSteps);
   const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
   const lineRows = (!expanded || holdLines) && previewSteps.length ? (
     <View style={styles.workActivityStack}>
       {previewSteps.map(step => {
@@ -5848,6 +5862,12 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
+  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+    <>
+      {lineRows}
+      {tailRows}
+    </>
+  ) : (tailRows ?? lineRows);
   return (
     <>
       {pluginHeader}
@@ -5855,7 +5875,7 @@ function WorkGroupCard({
         chevronPosition={header.chevronPosition}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
-        collapsedBody={tailRows ?? lineRows}
+        collapsedBody={collapsedBody}
         onControlledToggle={onToggle}
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
@@ -6863,9 +6883,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6915,11 +6932,17 @@ function MarkdownBodyBase({
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
   const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
     && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
