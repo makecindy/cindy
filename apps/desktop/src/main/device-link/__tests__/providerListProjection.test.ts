@@ -869,6 +869,7 @@ describe('schedule sidebar index tunnel cap', () => {
       finishedAt: 1_050,
       failureKind: 'precheck',
       preRunBlocked: true,
+      preRunTransientQuiet: true,
       errorMsg: 'E'.repeat(512),
       precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 404' },
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },

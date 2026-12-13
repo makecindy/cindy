@@ -1,6 +1,8 @@
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import {
+  isBelowReserveUnavailable,
   isCreditsExcludedFallback,
+  isExpandedModelGroupId,
   type ModelGroupAgentKind,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
@@ -23,6 +25,7 @@ export function isExcludedDraftFallback(
 ): boolean {
   if (providers.some(view => view.id === fallback.providerId && view.subscriptionPoolAlias)) return true;
   if (result?.outcome !== 'unavailable') return false;
+  if (isBelowReserveUnavailable(result)) return true;
   if (result.trace.some(entry =>
     !entry.agentDeviceId && entry.providerId === fallback.providerId && entry.model === fallback.model
     && entry.agentKind === fallback.persistedAgentKind && (entry.accountId !== undefined || entry.why === 'off'))) return true;
@@ -34,9 +37,17 @@ export function isExcludedDraftFallback(
 
 export async function resolveDraftModelGroup(
   selection: ModelGroupSelection,
-  options: { draftDeviceId?: string | null; context?: ModelGroupResolveRequest['context']; sshHostId?: string },
+  options: {
+    draftDeviceId?: string | null;
+    draftFastMode?: boolean | 'ultrafast';
+    context?: ModelGroupResolveRequest['context'];
+    sshHostId?: string;
+  },
 ): Promise<ModelGroupResolveResult | null> {
-  const { draftDeviceId, context, sshHostId } = options;
+  const { draftDeviceId, draftFastMode, sshHostId } = options;
+  const context = draftFastMode && isExpandedModelGroupId(selection.id) && !options.context?.fastMode
+    ? { ...options.context, fastMode: draftFastMode }
+    : options.context;
   if (draftDeviceId) return resolveDeviceModelGroup(draftDeviceId, selection, context, undefined, sshHostId ? { sshHostId } : undefined);
   if (!selection.deviceId) return resolveModelGroup(selection, context, undefined, sshHostId ? { sshHostId } : undefined);
   const owner = selection.deviceId;

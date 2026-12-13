@@ -1171,6 +1171,17 @@ export function createHostOrca(ports: HostOrcaPorts) {
       if (item.orcaReportDelivery && item.origin?.kind === 'orca' && item.origin.senderSessionId)
         team.forgetWorkerQueuedReports(item.origin.senderSessionId, [item.clientId]);
     },
+    handleRejectedInput(
+      sessionId: string,
+      clientId: string,
+      error: string | null,
+      location?: 'queue-head' | 'active-turn',
+    ) {
+      if (!current()) return;
+      void team.handleWorkerRejectedInput({ sessionId, clientId, error, location }).catch(() => {
+        log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId });
+      });
+    },
     noteUserMessageQueryable: historyGate.notifyUserMessagePersisted,
     maintenanceConfirmationCount: () => confirm.pendingSnapshots().length,
     pendingConfirmations(id?: string) {

@@ -583,3 +583,53 @@ describe('Codex audio input capability discovery', () => {
     expect(live[1]?.discoveredMetadata?.supportsAudioInput).toBeUndefined();
   });
 });
+
+describe('Codex persistent reasoning effort discovery', () => {
+  it('retains persistent effort from both models_cache and live app-server discovery without defaulting to it', () => {
+    const cache = mapCodexModelsToCatalog({
+      models: [
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3 Astra',
+          visibility: 'list',
+          supported_in_api: true,
+          context_window: 272_000,
+          default_reasoning_level: 'high',
+          supported_reasoning_levels: [
+            { effort: 'low' },
+            { effort: 'medium' },
+            { effort: 'high' },
+            { effort: 'xhigh' },
+            { effort: 'ultra' },
+            { effort: 'persistent' },
+            { effort: 'unknown-tier' },
+          ],
+        },
+      ],
+    });
+    expect(cache[0]?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent']);
+    expect(cache[0]?.defaultEffort).toBe('high');
+
+    const live = mapCodexAppServerModelsToCatalog([
+      {
+        id: 'gpt-6.3-astra',
+        model: 'gpt-6.3-astra',
+        displayName: 'GPT-6.3 Astra',
+        description: '',
+        hidden: false,
+        supportedReasoningEfforts: [
+          { reasoningEffort: 'low', description: '' },
+          { reasoningEffort: 'high', description: '' },
+          { reasoningEffort: 'ultra', description: '' },
+          { reasoningEffort: 'persistent', description: '' },
+        ],
+        defaultReasoningEffort: 'high',
+        additionalSpeedTiers: [],
+        serviceTiers: [],
+        isDefault: true,
+      },
+    ]);
+    expect(live[0]?.efforts).toEqual(['low', 'high', 'ultra', 'persistent']);
+    expect(live[0]?.defaultEffort).toBe('high');
+  });
+});
