@@ -4823,6 +4823,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
       previews={attachmentPreviews}
+      sending={creating}
       removeDisabled={creating}
       testIDPrefix="newSession"
     />
@@ -6709,7 +6710,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         style={[styles.keyboard, wallpaperUnderHeader && { marginTop: headerHeight }]}
       >
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
-          {Platform.OS !== 'ios' || paneHeader || buildLabel || creating ? (
+          {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
             {paneHeader ? (
                 <NativeChromeBackButton
@@ -6726,9 +6727,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
-            {creating ? (
-                <ActivityIndicator color={colors.textSecondary} style={readingSurface} />
-              ) : null}
           </View>
           ) : null}
 
@@ -7237,6 +7235,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 draftContent={draftContent}
                 creationPending={creationPending}
                 creating={creating}
+                showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
                 worktreeCreateBlocked={worktreeCreateBlocked}
                 worktreeBranchPreferenceSaving={worktreeBranchPreferenceSaving}
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
@@ -8229,6 +8228,7 @@ interface NewSessionComposerInputProps {
   draftContent: { attachmentCount: number };
   creationPending: boolean;
   creating: boolean;
+  showCreateProgress: boolean;
   worktreeCreateBlocked: boolean;
   worktreeBranchPreferenceSaving: boolean;
   worktreeControlCaptionKey: string | null;
@@ -8289,6 +8289,7 @@ function NewSessionComposerInput({
   draftContent,
   creationPending,
   creating,
+  showCreateProgress,
   worktreeCreateBlocked,
   worktreeBranchPreferenceSaving,
   worktreeControlCaptionKey,
@@ -8372,7 +8373,8 @@ function NewSessionComposerInput({
     [selectedDraftWithText, draftContent],
   );
   const composerHasMessage = firstMessage.trim().length > 0;
-  const composerShowCreateButton = composerHasMessage
+  const composerShowCreateButton = showCreateProgress
+    || composerHasMessage
     || attachmentsCount > 0
     || pendingUploadsCount > 0
     || voiceStartPending
@@ -8385,7 +8387,7 @@ function NewSessionComposerInput({
     && !voiceIsProcessing
     && !worktreeCreateBlocked
     && !mainCheckoutBusy;
-  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState);
+  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState, { sending: creating });
   const voiceRecordingTimer = useMobileVoiceRecordingTimer({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
@@ -8522,7 +8524,7 @@ function NewSessionComposerInput({
 
   const renderCreateButton = () => (
     <Pressable
-      accessibilityLabel={creating ? t('session.new.creatingSession') : t('session.new.createAndSend')}
+      accessibilityLabel={showCreateProgress ? t('session.new.creatingSession') : t('session.new.createAndSend')}
       accessibilityHint={createValidation
         ?? (worktreeBranchPreferenceSaving
             ? t('session.new.worktreeBranchSaving')
@@ -8531,10 +8533,7 @@ function NewSessionComposerInput({
               : undefined)}
       accessibilityRole="button"
       accessibilityState={{
-        busy: creating
-          || voiceIsProcessing
-          || worktreeBranchPreferenceSaving
-          || undefined,
+        busy: showCreateProgress || worktreeBranchPreferenceSaving || undefined,
         disabled: !canCreate || undefined,
       }}
       disabled={!canCreate}
@@ -8542,13 +8541,13 @@ function NewSessionComposerInput({
       onPress={() => { playHaptic('commit'); void create(); }}
       style={({ pressed }) => [
         styles.sendButton,
-        !canCreate && styles.sendButtonDisabled,
+        !canCreate && !showCreateProgress && styles.sendButtonDisabled,
         pressed && canCreate && styles.sendButtonPressed,
       ]}
       testID="newSession.createButton"
     >
-      {creating ? (
-        <ActivityIndicator color={colors.textSecondary} size="small" />
+      {showCreateProgress ? (
+        <ActivityIndicator color={colors.ctaText} size="small" />
       ) : (
         <PaperPlaneIcon
           color={canCreate ? colors.ctaText : colors.textSecondary}
@@ -8613,7 +8612,10 @@ function NewSessionComposerInput({
       <Pressable
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.new.voiceInput')}
         accessibilityRole="button"
-        accessibilityState={{ busy: voiceIsProcessing || undefined, disabled: creating || undefined }}
+        accessibilityState={{
+          busy: (!creating && voiceIsProcessing) || undefined,
+          disabled: creating || voiceIsProcessing || undefined,
+        }}
         disabled={creating || voiceIsProcessing}
         hitSlop={10}
         onPress={() => {
