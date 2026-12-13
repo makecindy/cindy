@@ -107,7 +107,7 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
       previous.request.target.version === entry.summary.version;
     if (!samePackage) {
       if (terminal(operation)) clearPendingCommit(entry.owner, previous.operationId);
-      throwIpcError('INTERNAL', 'Previous submission belongs to another package');
+      throwIpcError('CONTRIBUTION_PENDING_OTHER_PACKAGE', 'Previous submission belongs to another package');
     }
     value.request = previous.request;
     value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
@@ -168,7 +168,7 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
     if (terminal(value.operation!)) return;
     await delay(Math.min(1000 * (attempt + 1), 5000), undefined, { signal: controller.signal });
   }
-  throwIpcError('INTERNAL', 'Submission result is not confirmed');
+  throwIpcError('CONTRIBUTION_RESULT_UNCONFIRMED', 'Submission result is not confirmed');
 }
 
 export function submissionView(value: Submission): ContributionTransferView {
