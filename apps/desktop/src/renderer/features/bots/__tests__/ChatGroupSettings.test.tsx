@@ -284,6 +284,25 @@ it('orders group members by role and AI identity in the Members tab and keeps th
   expect(visibleNames()).toEqual(expected);
 });
 
+it.each(['owner', 'admin'] as const)('lets a %s move bot replies to threads and restore without changing who replies', async role => {
+  const initial = { ...group(), supportsBotReplyInThread: true,
+    members: group().members.map(member => member.actorId === 'me' ? { ...member, role } : member) };
+  const view = renderAt(initial, 'manage');
+  const toggle = () => screen.getByTestId('bot-group-reply-in-thread');
+  for (const [revision, botReplyInThread] of [[1, true], [2, false]] as const) {
+    expect(toggle().getAttribute('aria-checked')).toBe(String(!botReplyInThread));
+    fireEvent.click(toggle());
+    await waitFor(() => expect(mocks.manage).toHaveBeenLastCalledWith({ groupId: 'room', action: {
+      type: 'update', name: initial.name, topic: '', description: '', expectedRevision: revision, botReplyInThread,
+    } }));
+    view.update({ ...initial, revision: revision + 1, botReplyInThread });
+  }
+  view.update({ ...initial, chatMode: 'topic' });
+  expect(screen.queryByTestId('bot-group-reply-in-thread')).toBeNull();
+  view.update({ ...initial, supportsBotReplyInThread: false });
+  expect(screen.queryByTestId('bot-group-reply-in-thread')).toBeNull();
+});
+
 it.each(['owner', 'admin'] as const)('lets a %s change member invitations without changing other group rules', async role => {
   const initial = { ...group(), supportsMemberInvites: true, allowMemberInvites: false,
     members: group().members.map(member => member.actorId === 'me' ? { ...member, role } : member) };

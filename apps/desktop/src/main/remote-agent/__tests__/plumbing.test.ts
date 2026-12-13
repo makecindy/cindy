@@ -105,6 +105,15 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
+});
+
 describe('event log', () => {
   it('serves bytes by cursor, re-reads idempotently and drops acknowledged data', async () => {
     const log = new EventLog(1024);

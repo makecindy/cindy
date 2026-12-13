@@ -18,6 +18,7 @@ import {
   useImChannelSettingsSummary,
 } from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
+import { PersonalFeishuReplySection } from './FeishuReplySettings';
 import { FeishuBotNotificationSection } from './FeishuBotNotificationSection';
 import {
   ImBotBlockCard,
@@ -627,6 +628,7 @@ export function FeishuBotSettings({
     case 'notifications':
       return (
         <ImBotSubPage title={t('settings.imBot.rows.notifications')} description={name}>
+          <PersonalFeishuReplySection />
           <FeishuBotNotificationSection />
         </ImBotSubPage>
       );

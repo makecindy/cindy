@@ -11,6 +11,7 @@
     "all": "Alle",
     "mine": "Meine",
     "showAll": "Alle Fragen anzeigen",
+    "answeredQuestion": "Beantwortete Frage",
     "onlyMine": "Nur meine Fragen anzeigen"
   },
   "githubPrs": {
@@ -185,6 +186,7 @@
     "modelHiddenReselect": "{{model}} ist deaktiviert. Wähle vor dem Senden ein aktiviertes Modell.",
     "modelUnavailableReselect": "{{model}} ist auf diesem Computer nicht mehr verfügbar. Wähle vor dem Senden ein anderes Modell.",
     "cancel": "Abbrechen",
+    "stopRun": "Stopp",
     "dismissRecommendation": "Empfehlung schließen",
     "delete": "Löschen",
     "openContextPanel": "Kontextbereich öffnen",
@@ -581,6 +583,11 @@
     "previewNotReadyTitle": "Noch nicht bereit zum Erstellen",
     "previewReadySubtitle": "Mit der Bestätigung wird die Aufgabe auf dem Remote-Gerät erstellt und die erste Nachricht in die Warteschlange gestellt.",
     "useWorktree": "Worktree verwenden",
+    "isolateOnDemand": "Bei Bedarf",
+    "isolateNow": "Sofort",
+    "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+    "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
+    "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
     "worktreeShortLabel": "worktree",
     "worktreeSourceBranch": "Quellbranch",
     "selectWorktreeBranchA11y": "Wähle den Quellbranch für den Worktree. Aktuell: {{branch}}",

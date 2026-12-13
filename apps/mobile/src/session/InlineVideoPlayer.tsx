@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Play } from 'lucide-react-native';
@@ -11,6 +11,7 @@ import { NativeVideoPlayer } from './NativeVideoPlayer';
 import { ChatMediaTint } from './ChatMediaTint';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
+import { videoCompatForPlatform } from './videoCompat';
 
 export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen }: {
   url: string;
@@ -56,8 +57,17 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       let protectLocalFile: (() => () => void) | undefined;
       if (!isDirectPreviewableMediaUrl(url)) {
         if (!resolve) throw new Error('No media resolver');
-        const media = await resolve({ kind: 'video', url, previewable: false },
-          { front: false, signal: controller.signal });
+        let platform = '';
+        try {
+          platform = Platform.OS;
+        } catch {
+          platform = '';
+        }
+        const videoCompat = videoCompatForPlatform(url, platform) ?? videoCompatForPlatform(label, platform);
+        const media = await resolve(
+          { kind: 'video', url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+          { front: false, signal: controller.signal },
+        );
         if (!media.previewable || !media.mimeType.startsWith('video/')) throw new Error('Not video');
         next = media.url;
         nextMime = media.mimeType;
@@ -74,7 +84,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     } finally {
       if (pending.current === controller) { pending.current = null; setLoading(false); }
     }
-  }, [resolve, url]);
+  }, [label, resolve, url]);
   const canPreparePreview = isDirectPreviewableMediaUrl(url) || /^(?:cindy-(?:remote-)?media|xdt-video):\/\//i.test(url);
   useEffect(() => {
     if (active && canPreparePreview && !source && !failed) void prepare();

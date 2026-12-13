@@ -18,10 +18,12 @@ import {
   clearPluginEngineCache,
   normalizePluginEngines,
   setMobileAppForegroundForPluginEngines,
+  useControlledRemotePluginEngines,
   usePluginEngines,
   type MobilePluginEngine,
   type PluginEngineReader,
 } from '@/session/pluginEngines';
+import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   shouldRefreshSessionCapabilities,
   useSessionCapabilitiesRefreshNonce,
@@ -333,5 +335,64 @@ describe('catalog hooks reconnect recovery', () => {
     });
     expect(listModelGroups).toHaveBeenCalledTimes(3);
     expect(latestName).toBe('Updated');
+  });
+
+  it('tracks controlled remote plugin engine settled across non-empty locations, remount, and cache clear', async () => {
+    let resolveEngines!: (value: unknown) => void;
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'maker:controlled-model-catalog:list-locations') {
+        return Promise.resolve({
+          locations: [{ agentDeviceId: 'studio', name: 'Mac Studio' }],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveEngines = resolve;
+      });
+    }) as unknown as RemoteInvoke;
+    const settledFrames: boolean[] = [];
+    function Probe() {
+      const state = useControlledRemotePluginEngines({
+        controlledDeviceId: 'dev-host',
+        enabled: true,
+        pushRefreshActive: true,
+        discoverAll: true,
+        invoke,
+        connectionEpoch: 1,
+      });
+      settledFrames.push(state.settled);
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(createElement(Probe));
+      await Promise.resolve();
+    });
+    expect(settledFrames.at(-1)).toBe(false);
+
+    await act(async () => {
+      resolveEngines({
+        agentDeviceId: 'studio',
+        deviceName: 'Mac Studio',
+        engines: [],
+      });
+      await Promise.resolve();
+    });
+    expect(settledFrames.at(-1)).toBe(true);
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = createRoot(container!);
+    settledFrames.length = 0;
+
+    await act(async () => {
+      root!.render(createElement(Probe));
+    });
+    expect(settledFrames[0]).toBe(true);
+
+    await act(async () => {
+      clearPluginEngineCache();
+    });
+    expect(settledFrames.at(-1)).toBe(false);
   });
 });

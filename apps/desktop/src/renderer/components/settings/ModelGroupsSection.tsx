@@ -1,3 +1,4 @@
+import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
 import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -71,8 +72,8 @@ import {
 } from './ModelGroupsAutoRoutes';
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
-import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
+import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -200,6 +201,7 @@ function routeTypeRedirects(config: ModelGroupsConfig, id: string) {
 }
 
 export function ModelGroupsSection(props: {
+  hideAccounts?: boolean;
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
@@ -208,14 +210,15 @@ export function ModelGroupsSection(props: {
   taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
-    <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+    <ProviderOpenerContext.Provider value={props.hideAccounts ? null : props.providerOpener ?? null}>
+      <ModelGroupsSectionBody hideAccounts={props.hideAccounts} scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
         focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
+function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
+  hideAccounts?: boolean;
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
@@ -291,7 +294,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
     };
   }, [config, route, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
-  const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
+  const subpageOpen = !!(route ?? sourceRoute) || (view.kind === 'buddies' && !hideAccounts);
+  const overview = useModelGroupsOverviewData(config, live, !subpageOpen);
+  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config, overview.graph.pools, overview.graph.remotePools);
   const shownView = useRef<string | null>(null);
   const viewKey = view.kind === 'list' ? null : `${view.kind}:${view.id}`;
   useEffect(() => {
@@ -402,7 +407,8 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         ? t(`effortLevels.${uniform}`, { defaultValue: uniform })
         : t('modelGroups.picker.customEffort');
     })(),
-    route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
+    route.reservePercent ? t('modelGroups.settings.reservePercent.summary', { percent: route.reservePercent }) : '',
+    !privacy && route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -465,6 +471,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
             name: current.name,
             strategy: current.strategy,
             ...(current.autoSwitch === false ? { autoSwitch: false as const } : {}),
+            ...(current.reservePercent !== undefined ? { reservePercent: current.reservePercent } : {}),
             ...(current.exceptions?.length ? { exceptions: current.exceptions } : {}),
           };
           if (model) {
@@ -522,7 +529,32 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
   useSettingsSubpageBack(subpageOpen ? back : null);
 
   let detail: ReactNode = null;
-  if (view.kind === 'buddies') {
+  if (privacy && (sourceRoute || route)) {
+    const current = (sourceRoute ?? route)!;
+    const models = sourceRoute ? config.routes.filter(item => item.parent?.id === sourceRoute.id) : [];
+    detail = (
+      <div className="flex flex-col gap-6" data-testid="private-route">
+        <SettingsPageHeader title={privacy.route(current.id)} description={t(`modelGroups.strategy.${current.strategy}.title`)}
+          onBack={back} backLabel={t('modelGroups.title')} />
+        <SettingsCard>
+          {sourceRoute?.sources.map((source, index) => (
+            <SettingsRow key={index} title={privacy.source(source)}
+              lead={<span className="tabular-nums">{index + 1}</span>}
+              hint={source.off ? t('modelGroups.why.off') : availability.source(source)} />
+          ))}
+          {route?.candidates.map((candidate, index) => (
+            <SettingsRow key={modelGroupCandidateKey(candidate)} title={privacy.model(namesOf(candidate).modelName)}
+              lead={<span className="tabular-nums">{index + 1}</span>}
+              hint={[candidate.merged ? privacy.route(candidate.merged.id) : privacy.source(candidate),
+                candidate.off ? t('modelGroups.why.off') : availability.candidate(route, candidate)].filter(Boolean).join(' · ')} />
+          ))}
+        </SettingsCard>
+        {models.length > 0 && <SettingsCard>
+          {models.map(model => <SettingsRow key={model.id} title={privacy.model(model.name)} tag={model.hidden ? t('modelGroups.auto.hiddenTag') : undefined} />)}
+        </SettingsCard>}
+      </div>
+    );
+  } else if (view.kind === 'buddies' && !privacy) {
     detail = (
       <Suspense fallback={null}>
         <RemoteBuddyModelsPage deviceId={view.id} onBack={back} />
@@ -765,6 +797,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                     />
                   }
                 />
+                <ReservePercentRow
+                  value={route.reservePercent}
+                  onChange={(next) => void updateRoute(route.id, (current) => {
+                    const { reservePercent: _was, ...rest } = current;
+                    void _was;
+                    return next !== undefined ? { ...rest, reservePercent: next } : rest;
+                  })}
+                />
               </SettingsCard>
             </SettingsSection>
 
@@ -985,7 +1025,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
 
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} sharedLive={live} availability={availability}
+      <ModelGroupsOverview config={config} data={overview} availability={availability}
         onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
         onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
       <SettingsSection
@@ -993,13 +1033,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         titleId={modelGroupsSettings.routes.targetId}
         description={t('modelGroups.routesDescription')}
         caption={t('modelGroups.settings.scopeNote')}
-        action={
+        action={!privacy && (
           <Button variant="secondary" size="md" onClick={() => void addRoute()} disabled={!loaded || userRoutes.length >= MODEL_GROUP_LIMITS.routes}
             data-settings-search-action="Creates a route and opens it">
             <Plus size={14} aria-hidden />
             {t('modelGroups.settings.newRoute')}
           </Button>
-        }
+        )}
       >
         <div className="flex flex-col gap-4">
           {userRoutes.length > 0 && (
@@ -1013,7 +1053,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                     data-model-group-route={item.id}
                     data-settings-search-action="Opens one route"
                     lead={<SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
-                    title={item.name}
+                    title={privacy?.route(item.id) ?? item.name}
                     hint={routeSummary(item)}
                     chevron
                     onClick={() => openRoute(item.id)}
@@ -1043,13 +1083,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
           )}
         </div>
       </SettingsSection>
-      {!target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
+      {!privacy && !target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
     </SettingsSection>
   );
   return (
-    <>
+    <RoutingPrivacy.Provider value={privacy}>
       {detail}
       <Activity mode={detail ? 'hidden' : 'visible'}>{list}</Activity>
-    </>
+    </RoutingPrivacy.Provider>
   );
 }
