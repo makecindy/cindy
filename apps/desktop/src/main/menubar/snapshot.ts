@@ -1,4 +1,5 @@
 import type { AgentKind } from '@cindy/model-providers';
+import type { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -112,6 +113,7 @@ export interface MenubarSubscriptionInput {
   providerId: string;
   family: MenubarFamily;
   routingAgent?: AgentKind;
+  [PROVIDER_QUOTA_REF]?: string;
   logoSvg: string;
   brand: string;
   label?: string | null;

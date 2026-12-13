@@ -5,6 +5,7 @@ import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
 import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
@@ -24,12 +25,12 @@ export interface AccountReading {
   updated?: number | null;
   balances?: readonly { currency: string; amount: number }[];
   payg?: boolean;
-  scope?: string;
+  modelBucket?: string;
   credits?: CodexCreditReading;
   creditsUpdatedAt?: number | null;
   limitResetAtMs?: number | null;
   unlimited?: boolean;
-  standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'updatedAtMs'>;
+  standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'updatedAtMs' | 'routingAgent' | typeof PROVIDER_QUOTA_REF>;
 }
 
 export function findLocalCatalogSubscription(source: Source, routing?: readonly MenubarSubscriptionInput[],
@@ -46,11 +47,11 @@ export function findLocalCatalogSubscription(source: Source, routing?: readonly 
   return routing?.find(matches) ?? display?.find(matches);
 }
 
-function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs' | 'routingAgent'>,
-  model: string, now: number): Pick<AccountReading, 'windows' | 'updated' | 'scope'> {
+function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs'>,
+  model: string, now: number): Pick<AccountReading, 'windows' | 'updated' | 'modelBucket'> {
   const bucket = matchCodexBucketEntryForModel(source.codexBuckets, model, now);
   const windows = source.codexBuckets && !bucket ? [] : bucket?.[1].windows ?? source.windows;
-  return { windows, updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, scope: bucket?.[0] ?? source.routingAgent };
+  return { windows, updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, modelBucket: bucket?.[0] };
 }
 
 export function catalogStandaloneAccount(source: MenubarSubscriptionInput, model: string, now: number): AccountReading {
@@ -112,8 +113,10 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     const shared_out = local ? cache.sharedOut?.(s.provider) : undefined;
     const result = (billing: string, reason?: string) => ({ origin, shared_out, billing, pools,
       reason: reason ?? (pools.size ? undefined : 'not_cached') });
-    const add = (account: string, key: unknown, updated: number | null, facts: Facts) => {
-      const account_ref = catalogRef('account', s.device, s.provider, account);
+    const accountRef = (account: string, routingAgent?: AgentKind) =>
+      routingAgent ? catalogRef('account', s.device, s.provider, account, routingAgent)
+        : catalogRef('account', s.device, s.provider, account);
+    const add = (account_ref: string, key: unknown, updated: number | null, facts: Facts) => {
       const reset = facts.reset_at;
       const stale = typeof reset === 'number' && reset <= now || typeof facts.expires_at === 'number' && facts.expires_at <= now;
       const status = stale ? 'expired' : !updated ? 'age_unknown' : now - updated > 300_000 ? 'stale' : 'cached';
@@ -126,20 +129,20 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       const quota = cache.enterprise;
       if (quota && 'quotaState' in quota) {
         if (quota.quotaState === 'invalidated') return result('enterprise_budget', 'quota_invalidated');
-        add('enterprise', 'budget', null, { basis: 'server', unlimited: true });
+        add(accountRef('enterprise'), 'budget', null, { basis: 'server', unlimited: true });
         return result('enterprise_budget');
       }
       if (quota) {
-        add('enterprise', 'budget', quota.fetchedAt, { unit: quota.currency, period: 'month', basis: 'server', limit: quota.maxBudget,
+        add(accountRef('enterprise'), 'budget', quota.fetchedAt, { unit: quota.currency, period: 'month', basis: 'server', limit: quota.maxBudget,
           used: quota.spend, remaining: Math.max(0, quota.maxBudget - quota.spend),
           reset_at: quota.budgetResetAt ? Date.parse(quota.budgetResetAt) : null });
-        if (quota.dailyLimitEnabled) add('enterprise', 'daily', quota.fetchedAt, { unit: quota.currency, period: 'day',
+        if (quota.dailyLimitEnabled) add(accountRef('enterprise'), 'daily', quota.fetchedAt, { unit: quota.currency, period: 'day',
           used: quota.todaySpend, suggested_limit: quota.maxBudget / 30 * DAILY_SOFT_LIMIT_FACTOR, limit: null, remaining: null, reason: 'limit_not_reported' });
         return result('enterprise_budget');
       }
       const wallet = cache.wallet;
       if (wallet && !wallet.quota) {
-        add('personal', 'wallet', wallet.observedAtMs, { unit: wallet.currency, remaining: wallet.available,
+        add(accountRef('personal'), 'wallet', wallet.observedAtMs, { unit: wallet.currency, remaining: wallet.available,
           promo_expires_at: wallet.promoExpiry?.expiresAtMs, reset_at: null });
         return result('personal_wallet');
       }
@@ -147,14 +150,17 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     }
     const windows = (account: AccountReading, sourceName = s.sourceName) => {
       const { id, updated = null } = account;
+      const plan = account.standalone;
+      const confirmedRef = plan?.[PROVIDER_QUOTA_REF];
+      const ref = confirmedRef ? catalogRef('quota-account', s.device, confirmedRef) : accountRef(id, plan?.routingAgent);
       const usage = account.usage;
       const claude = usage?.claude;
       const liveLimit = claude ? claudeAccountUsageLimit(claude, s.model, now) : null;
       const reset = liveLimit ? liveLimit.limited ? liveLimit.resetAtMs : undefined : account.limitResetAtMs;
       const blocked = reset === null || (reset !== undefined && reset > now);
-      const state = blocked ? 'limited' : account.state;
+      const { state } = account;
       if (account.payg) {
-        add(id, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
+        add(ref, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
         return;
       }
       const bucket = matchCodexBucketEntryForModel(usage?.codex?.buckets, s.model, now);
@@ -167,10 +173,10 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         const accountLimit = claude && claudeAccountUsageLimit(claude, undefined, now);
         const scope = liveLimit?.limited && (!accountLimit?.limited || accountLimit.resetAtMs !== liveLimit.resetAtMs)
           ? claudeModelFamily(s.model) : null;
-        add(id, scope ? ['account_limit', scope] : 'account_limit', at,
-          { state, blocked: true, reset_at: reset, reason: 'account_usage_limited' });
+        add(ref, scope ? ['account_limit', scope] : 'account_limit', at,
+          { state: 'limited', blocked: true, reset_at: reset, reason: 'account_usage_limited' });
       }
-      const plan = account.standalone;
+      const modelBucket = bucket?.[0] ?? account.modelBucket;
       for (const w of rows) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
         if (s.agent === 'acp') {
@@ -180,30 +186,30 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
         const unit = w.allowance?.unit ?? 'percent';
         const key = w.bucketRef === undefined
-          ? [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
+          ? [modelBucket, w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
           : [plan?.family, w.bucketRef];
-        add(id, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
+        add(ref, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
           remaining: w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent), limit: w.allowance?.total ?? 100,
           reset_at: w.resetsAtMs, expires_at: w.expiresAtMs });
       }
       for (const b of account.balances ?? []) {
-        if (Number.isFinite(b.amount)) add(id, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
+        if (Number.isFinite(b.amount)) add(ref, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
       }
       const credits = account.credits ?? codexCreditReading(usage?.codex?.credits);
       if (credits) {
         const observed = account.creditsUpdatedAt === undefined ? at : account.creditsUpdatedAt;
-        if (credits.unlimited) add(id, 'credits', observed, { state, unit: 'credits', unlimited: true });
-        else if (credits.remaining !== null) add(id, 'credits', observed, { state, unit: 'credits', remaining: credits.remaining });
+        if (credits.unlimited) add(ref, 'credits', observed, { state, unit: 'credits', unlimited: true });
+        else if (credits.remaining !== null) add(ref, 'credits', observed, { state, unit: 'credits', remaining: credits.remaining });
       }
-      if (account.unlimited) add(id, 'unlimited_plan', at, { state, unlimited: true });
+      if (account.unlimited) add(ref, 'unlimited_plan', at, { state, unlimited: true });
       if (plan) {
-        if (plan.prepaidUsd !== null) add(id, 'prepaid', plan.updatedAtMs, { state, unit: 'USD', remaining: plan.prepaidUsd });
+        if (plan.prepaidUsd !== null) add(ref, 'prepaid', plan.updatedAtMs, { state, unit: 'USD', remaining: plan.prepaidUsd });
         for (const b of plan.quotaFacts?.balances ?? []) {
-          add(id, [plan.family, b.currency, b.resetsAt], plan.updatedAtMs,
+          add(ref, [plan.family, b.currency, b.resetsAt], plan.updatedAtMs,
             { state, unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: b.resetsAt });
         }
       }
-      if (pools.size === before) add(id, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });
+      if (pools.size === before) add(ref, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });
     };
     if (shared) {
       const received = cache.received?.(s.device, s.provider);
@@ -212,7 +218,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       if (budget?.enabled) {
         for (const rule of budget.rules) {
           if (!rule.models.some(model => unifiedModelKeyId(model) === unifiedModelKeyId(s.model))) continue;
-          add('member', ['member', rule.id], null, { state: budget.state, unit: 'percent_of_member_tokens',
+          add(accountRef('member'), ['member', rule.id], null, { state: budget.state, unit: 'percent_of_member_tokens',
             limit: rule.limitPercent, used: rule.usedPercent, blocked: rule.blocked,
             window_start: budget.windowStart, window_end: budget.windowEnd, next_window_at: budget.nextWindowAt });
         }
@@ -227,10 +233,10 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
           return;
         }
         if (row.state !== 'ready') {
-          add(id, 'state', row.updatedAt, { state: row.state });
+          add(accountRef(id), 'state', row.updatedAt, { state: row.state });
           return;
         }
-        if (row.balance) add(id, 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
+        if (row.balance) add(accountRef(id), 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
           limit: row.balance.total, reset_at: row.balance.resetsAt });
         if (row.windows.length || !row.balance) {
           windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({

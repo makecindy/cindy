@@ -65,7 +65,11 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
     const facts = context?.quota(s);
     sources.set(ref, { provider_id: safeProviderId(s.provider), provider_device_id: s.device, origin: facts?.origin ?? 'unknown',
       shared_out: facts?.shared_out ?? null });
-    for (const [key, pool] of facts?.pools ?? []) pools.set(key, pool);
+    for (const [key, pool] of facts?.pools ?? []) {
+      const previous = pools.get(key);
+      if (!previous || (typeof pool.updated_at === 'number'
+        && (typeof previous.updated_at !== 'number' || pool.updated_at > previous.updated_at))) pools.set(key, pool);
+    }
     members.set(id, { source: ref, agent_kind: s.agent, model: s.model, available: available ?? null,
       membership_source: evidence, billing: facts?.billing, pools: facts ? [...facts.pools.keys()] : [],
       quota_unknown: facts ? facts.reason : 'details_unavailable' });

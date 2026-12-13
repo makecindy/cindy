@@ -7,7 +7,7 @@ import { isDisplayOnlyQuota } from './snapshot.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
 import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
-import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, PROVIDER_QUOTA_REF, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
@@ -191,7 +191,8 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders[family](provider, agent))
         .map(async agent => {
           const result = await safe([family, provider.id, agent].join(':'), async () => await read?.(provider.id, agent) ?? null, null);
-          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent };
+          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent,
+            [PROVIDER_QUOTA_REF]: result?.[PROVIDER_QUOTA_REF] };
           const copilot = family === 'copilot' && result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota'
             ? currentCopilotUsage(result.snapshot, deps.nowMs) : null;
           localPlanReadings.push(copilot?.state === 'shared' && copilot.hasQuota === false
