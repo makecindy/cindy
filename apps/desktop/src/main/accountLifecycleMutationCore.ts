@@ -115,6 +115,7 @@ class FlowError extends Error {
 
 export function createAccountContactChangeHandlers(
   deps: AccountContactChangeDeps,
+  assertDelivery = assertLifecycleWriteCurrent,
 ): AccountContactChangeHandlers {
   const flows = new Map<number, FlowState>();
   const inFlight = new Map<number, Promise<unknown>>();
@@ -175,7 +176,7 @@ export function createAccountContactChangeHandlers(
     if (!isActive(state)) {
       throw new FlowError('AUTH_FLOW_SUPERSEDED');
     }
-    assertLifecycleWriteCurrent();
+    assertDelivery();
     return result;
   }
 
@@ -306,7 +307,7 @@ export function createAccountContactChangeHandlers(
           }
         }
         if (!deps.isSessionCurrent(state)) throw new FlowError('AUTH_FLOW_SUPERSEDED');
-        assertLifecycleWriteCurrent();
+        assertDelivery();
         return { type: state.type, maskedValue: contact.value };
       });
     },
@@ -353,6 +354,7 @@ export function createLifecycleFlight<T>() {
 export async function reconcileQrDecision(
   approve: boolean, decide: () => Promise<void>,
   state: () => Promise<{ status: string }>, isCurrent: () => boolean,
+  assertDelivery = assertLifecycleWriteCurrent,
 ): Promise<void> {
   assertLifecycleWriteCurrent();
   try {
@@ -364,7 +366,7 @@ export async function reconcileQrDecision(
     if (observed?.status !== (approve ? 'approved' : 'denied')) throw error;
   }
   if (!isCurrent()) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth session changed');
-  assertLifecycleWriteCurrent();
+  assertDelivery();
 }
 
 export interface AccountLifecycleDocument {
@@ -500,7 +502,7 @@ export async function commitLifecycleMutation<T>(prepare: () => T | Promise<T>, 
   return result;
 }
 
-export function createLifecycleQrDecisions() {
+export function createLifecycleQrDecisions(assertDelivery = assertLifecycleWriteCurrent) {
   let currentEpoch: number | undefined;
   let decisions = new Map<string, { approve: boolean; running?: Promise<void>; settled: boolean }>();
   return (epoch: number, id: string, approve: boolean, decide: () => Promise<void>,
@@ -522,7 +524,7 @@ export function createLifecycleQrDecisions() {
             throw new AuthApiError('INVALID_RESPONSE', 409, 'Decision unconfirmed');
           }
         }
-      : () => reconcileQrDecision(approve, decide, state, isCurrent);
+      : () => reconcileQrDecision(approve, decide, state, isCurrent, assertDelivery);
     ledger.set(id, entry);
     entry.running = operation().then(() => { entry.settled = true; }).catch(error => {
       if (!previous && error instanceof AuthApiError && !['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(error.code)) ledger.delete(id);

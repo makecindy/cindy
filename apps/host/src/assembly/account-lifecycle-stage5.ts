@@ -11,6 +11,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admi
 interface AccountLifecyclePorts {
   profileDir: string;
   currentLease(): DomainAdmissionLease | null;
+  assertDelivery?(signedOut: boolean): void;
   owner(): { id: string | null; epoch: number; realm: string };
   document(): AccountLifecycleDocument;
   deletion: Omit<AccountDeletionIpcDeps, 'scopeKey'>;
@@ -35,7 +36,8 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
     }
   };
   const deletion = createLifecycleDeletionHandlers({ ...ports.deletion, scopeKey: () => String(owner.epoch), logWarn: message => ports.deletion.logWarn(message) });
-  const contact = createAccountContactChangeHandlers(ports.contact);
+  const contact = createAccountContactChangeHandlers(ports.contact,
+    ports.assertDelivery ? () => { check(); ports.assertDelivery!(false); } : undefined);
   const handoffs = new Set<string>();
   const slot = document.generation;
   const teardown = () => { contact.cancel(slot); handoffs.clear(); };
@@ -46,8 +48,10 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
       const lease = write ? captureDomainAdmission(ports.profileDir, ports.currentLease()) : undefined;
       const assertCurrent = () => { check(); lease?.(); };
       const value = await (write ? withLifecycleWriteCheck(assertCurrent, operation) : withLifecycleRead(operation));
-      check(localSessionCleared?.(value));
-      lease?.();
+      const signedOut = localSessionCleared?.(value) === true;
+      check(signedOut);
+      if (ports.assertDelivery) ports.assertDelivery(signedOut);
+      else lease?.();
       return value;
     };
   }
