@@ -570,6 +570,13 @@ test("collectClosure throws when a locked optional dependency for a supported ta
     assert.throws(() => collectClosure([mobileDir], arm64, opts), missingArm64);
     const mobileFromLink = path.join(linkedRoot, "apps", "mobile");
     assert.throws(() => collectClosure([mobileFromLink], arm64, opts), missingArm64);
+    const aliasRoot = path.join(outerRoot, "Repo");
+    if (!fs.existsSync(aliasRoot)) fs.symlinkSync(fixtureRoot, aliasRoot, "junction");
+    const mobileFromAlias = path.join(aliasRoot, "apps", "mobile");
+    assert.throws(
+      () => collectClosure([mobileFromAlias], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
+    );
     const mobileFromRealRoot = path.join(fs.realpathSync(fixtureRoot), "apps", "mobile");
     assert.throws(
       () => collectClosure([mobileFromRealRoot], arm64, { ...opts, repoRoot: linkedRoot }),

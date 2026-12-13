@@ -176,13 +176,13 @@ function isSameOrInside(candidate, root) {
 
 function rootForPackage(root, pkgDir) {
   if (!root || isSameOrInside(pkgDir, root) || !fs.existsSync(root)) return root;
-  const realRoot = fs.realpathSync(root);
+  const realRoot = fs.realpathSync.native(root);
   if (isSameOrInside(pkgDir, realRoot)) return realRoot;
 
   let dir = path.resolve(pkgDir);
   const normalizedRoot = normalizePathForCompare(realRoot);
   for (;;) {
-    if (normalizePathForCompare(fs.realpathSync(dir)) === normalizedRoot) return dir;
+    if (normalizePathForCompare(fs.realpathSync.native(dir)) === normalizedRoot) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) return root;
     dir = parent;
