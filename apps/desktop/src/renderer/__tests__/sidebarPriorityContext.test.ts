@@ -29,3 +29,19 @@ it.each([
   advanceViewedPriorityHold(state, 'other', afterRead, 2000);
   expect(sessionPriorityRank(session, { ...afterRead, ...state })).toBe(LIVE_TASK_PRIORITY.rest);
 });
+
+it('isolates manually unread remote rows by device row key', () => {
+  const deviceA = { id: 'shared-id', deviceLinkDeviceId: 'dev-a' } as Session;
+  const deviceB = { id: 'shared-id', deviceLinkDeviceId: 'dev-b' } as Session;
+  const context = sidebarPriorityContext(
+    {
+      runningSessionIds: new Set<string>(),
+      attentionSessionIds: new Set<string>(['shared-id']),
+    },
+    [deviceA, deviceB],
+    (session) => (session.deviceLinkDeviceId === 'dev-a' ? 'completed' : undefined),
+    { projectRemotePhasesById: false },
+  );
+  expect(sessionPriorityRank(deviceA, context)).toBe(LIVE_TASK_PRIORITY.unread);
+  expect(sessionPriorityRank(deviceB, context)).toBe(LIVE_TASK_PRIORITY.rest);
+});

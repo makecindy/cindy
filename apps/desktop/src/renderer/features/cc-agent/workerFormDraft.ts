@@ -47,6 +47,7 @@ export interface WorkerDraftValues {
   project: WorkerProjectDraft;
   selectedWorkerPermissionMode: OrcaWorkerPermissionMode;
   permissionChosen: boolean;
+  restorePermissionDefault?: boolean;
   agent: 'claude-code' | 'codex' | 'pi';
   model: string;
   effort: Effort;

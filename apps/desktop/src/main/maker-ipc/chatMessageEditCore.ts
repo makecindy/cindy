@@ -70,13 +70,14 @@ export function createChatMessageEdits(ports: {
     abortMessageReruns(room, messageId);
   };
 
-  async function beforeStop(roomId: unknown, scopeInput?: unknown) {
+  async function beforeStop(roomId: unknown, scopeInput?: unknown, guard?: () => void) {
     if (scopeInput === 'all') return;
     const parsed = id.safeParse(roomId);
     if (!parsed.success) return;
     try {
       const room = await resolveRoomId(parsed.data);
       await validateRoom(room);
+      guard?.();
       cancelRoom(room);
     } catch {
       return;

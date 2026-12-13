@@ -862,9 +862,10 @@ export function richDisplay(v: RichData | undefined): string {
   if (v === undefined) return "";
   if (typeof v === "number") {
     const text = Number.isInteger(v) ? v.toLocaleString() : Number(v.toFixed(6)).toLocaleString(undefined, { maximumFractionDigits: 6 });
-    if (Math.abs(v) < 1000 || !/^-?\d+(\.\d+)?$/.test(text)) return text;
-    const [whole, fraction] = text.split(".");
-    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
+    const parts = /^(\D*\d{4,})([.,]\d+)?$/.exec(text);
+    if (!parts) return text;
+    const group = /^12(\D+)345$/.exec((12345).toLocaleString())?.[1] ?? ",";
+    return parts[1].replace(/\B(?=(\d{3})+(?!\d))/g, group) + (parts[2] ?? "");
   }
   if (value(v)) return String(v);
   return "";

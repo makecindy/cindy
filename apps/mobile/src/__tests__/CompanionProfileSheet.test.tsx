@@ -3,8 +3,8 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
-const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
+const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn(), alert: vi.fn() }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: h.alert }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
@@ -168,10 +168,23 @@ it('ignores a late save response after changing accounts', async () => {
   expect(h.close).not.toHaveBeenCalled(); expect(h.view.page).toBe('home'); expect(h.view.receipt).toBeNull(); expect(h.view.dirty).toBe(false);
 });
 
-async function renderCreate(online = true, visible = true) {
+async function renderCreate(online = true, visible = true, extra: Record<string, unknown> = {}) {
   root ??= createRoot(document.createElement('div'));
-  await act(async () => root!.render(createElement(CompanionCreateSheet, { visible, deviceId: 'host', deviceName: 'Mac', collectionId: 'teammates', online, onClose: h.close, onCreated: h.created })));
+  await act(async () => root!.render(createElement(CompanionCreateSheet, { visible, deviceId: 'host', deviceName: 'Mac', collectionId: 'teammates', online, onClose: h.close, onCreated: h.created, ...extra })));
 }
+
+it('confirms before discarding a teammate draft when changing devices', async () => {
+  const changeDevice = vi.fn();
+  await renderCreate(true, true, { deviceOptions: [{ deviceId: 'host', deviceName: 'Mac' }, { deviceId: 'pc', deviceName: 'PC' }], onDeviceChange: changeDevice });
+  await act(async () => h.create.onChange({ ...h.create.values, name: 'Draft' }));
+  await act(async () => h.create.onDeviceChange('pc'));
+  expect(h.alert).toHaveBeenCalledOnce();
+  expect(changeDevice).not.toHaveBeenCalled();
+  const buttons = h.alert.mock.calls[0][2];
+  await act(async () => buttons.find((button: any) => button.style === 'destructive').onPress());
+  expect(changeDevice).toHaveBeenCalledWith('pc');
+  expect(h.create.values.name).toBe('');
+});
 it('returns to native creation after closing import and remounts import only on a fresh entry', async () => {
   h.read.mockResolvedValue({ resource: { ...resource, actions: [{ id: 'open-agent-import', label: 'Import' }] }, panels: [panel] });
   await renderCreate(); await act(async () => h.create.onImport());
@@ -238,13 +251,46 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
 it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
   h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
-  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  await act(async () => h.view.onChange({ keepLocalProject: true }));
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: { keepLocalProject: false },
+    action: { id: 'delete-grant', fields: [{ id: 'keepLocalProject', kind: 'toggle' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { keepLocalProject: true },
+    }),
+    'en',
+  );
   expect(h.close).toHaveBeenCalledOnce();
   expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
   expect(h.deleted).toHaveBeenCalledOnce();
   const { Alert } = await import('react-native');
   expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
+});
+
+it('auto-fills confirmName when deleting against a legacy Host that still expects confirmName', async () => {
+  await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: {},
+    action: { id: 'delete-grant', fields: [{ id: 'confirmName', kind: 'text' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { confirmName: 'Cindy' },
+    }),
+    'en',
+  );
 });
 
 it.each([
