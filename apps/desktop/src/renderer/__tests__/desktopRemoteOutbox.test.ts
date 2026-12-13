@@ -93,6 +93,35 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     delete (window as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('does not publish a remote creation preview when its outbox write fails', async () => {
+    upsertMock.mockRejectedValueOnce(new Error('EACCES'));
+    const id = 'creation-save-failed';
+    await expect(Promise.resolve().then(() => previewRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', remoteSessionId: id,
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      nowIso: '2026-12-14T00:00:00.000Z', logTag: 'test',
+    }, 'Keep draft', { clientId: 'creation-save-failed-input', role: 'user', content: 'Keep draft' }))).rejects.toThrow();
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+    expect(storedRecords).toEqual([]);
+  });
+
+  it('does not publish a late creation write into another account', async () => {
+    let finishWrite!: () => void;
+    upsertMock.mockImplementationOnce(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    const id = 'creation-owner-changed';
+    const preview = previewRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', remoteSessionId: id,
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      nowIso: '2026-12-14T00:00:00.000Z', logTag: 'test',
+    }, 'Private draft', { clientId: 'creation-owner-input', role: 'user', content: 'Private draft' });
+    setDataOwnerGeneration('owner-2');
+    finishWrite();
+    await expect(preview).rejects.toThrow('owner changed');
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+  });
+
   it('keeps remote creation queued on transient offline error and succeeds on reconnect', async () => {
     const createArgs: DeviceLinkCreateArgs = {
       id: 'sess-offline-1',
@@ -104,7 +133,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -172,7 +201,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-bad-1',
@@ -197,7 +226,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
   });
 
   it('hydrates persisted creations before follow-up messages in strict localSeq order on restart', async () => {
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-restart-1',
@@ -338,7 +367,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -437,7 +466,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
     };
 
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -489,7 +518,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       fastMode: false,
       permissionMode: 'default',
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -545,7 +574,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       fastMode: false,
       permissionMode: 'default',
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -898,7 +927,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       },
     });
     removeRemoteOutboxSession('sess-create-race');
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-create-race',
@@ -1469,7 +1498,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
         }),
     );
     const hydrateCreationRetryPromise = hydrateDesktopRemoteOutbox('owner-1');
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-create-reject',

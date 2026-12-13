@@ -306,6 +306,7 @@ async function submit(options: {
   directoryFails?: boolean;
   selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
+  outboxWriteFailure?: boolean;
   goalRejected?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
@@ -503,6 +504,7 @@ async function submit(options: {
   });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   vi.stubGlobal('window', { electronAPI: {
+    remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
     deviceLink: { invoke: invokeRemote },
@@ -737,8 +739,8 @@ async function submit(options: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
     getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
-    previewRemoteCreation: (...args: Parameters<typeof previewRemoteCreation>) => {
-      previewRemoteCreation(...args);
+    previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
+      await previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
     },
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
@@ -1336,6 +1338,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
     else expect(result.setGoal).toHaveBeenCalledTimes(1);
   });
+  it('retains the new-task draft and attachments when local outbox persistence fails', async () => {
+    const navigate = vi.fn();
+    const preview = vi.fn();
+    const file: AttachedFile = { id: 'retained-file', name: 'note.txt', path: '/fixture/note.txt', ext: '.txt', size: 1, category: 'file', mimeType: 'text/plain' };
+    const result = await submit({ deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      outboxWriteFailure: true, navigate, onPreview: preview, files: [file] });
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.attachmentState.clearFiles).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(preview).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.invokeRemote.mock.calls.some((call) => call[1] === 'maker:create-session')).toBe(false);
+    expect(result.toastError).toHaveBeenCalled();
+  });
+
   it('opens one task while create and attachments are pending, then sends the displayed message into it', async () => {
     let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
     let finishCopy!: (files: AttachedFile[]) => void;

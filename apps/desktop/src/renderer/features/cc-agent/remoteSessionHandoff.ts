@@ -155,12 +155,9 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
     });
 }
 
-export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: string | null, message: ChatMessage, files?: AttachedFile[]): void {
-  remoteProjectsStore.pinSessionOrigin(p.deviceId, p.remoteSessionId);
-  markSessionStarting(p.remoteSessionId);
-  if (title) remoteProjectsStore.setPendingTitlePreview(p.remoteSessionId, title, Boolean(normalizeAutoTitle(message.content)));
-  remoteProjectsStore.setPendingFirstSend(p.remoteSessionId, p.nowIso);
-  recordPendingRemoteCreation({
+export async function previewRemoteCreation(p: RemoteSessionHandoffParams, title: string | null, message: ChatMessage, files?: AttachedFile[]): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  await recordPendingRemoteCreation({
     deviceId: p.deviceId,
     deviceName: p.deviceName,
     sessionId: p.remoteSessionId,
@@ -188,6 +185,11 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
     ...(p.worktree ? { worktree: p.worktree } : {}),
     ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
   });
+  if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Remote creation owner changed');
+  remoteProjectsStore.pinSessionOrigin(p.deviceId, p.remoteSessionId);
+  markSessionStarting(p.remoteSessionId);
+  if (title) remoteProjectsStore.setPendingTitlePreview(p.remoteSessionId, title, Boolean(normalizeAutoTitle(message.content)));
+  remoteProjectsStore.setPendingFirstSend(p.remoteSessionId, p.nowIso);
   seedRemoteCreationModelDisplayName(p);
   const modelGroupBinding = resolveProvisionalModelGroupBinding(p);
   const preview = buildTaskCreationPreview(p.remoteSessionId, p.workDir, p.createArgs, p.nowIso, title, message, files);
@@ -357,7 +359,7 @@ export async function resumePersistedRemoteCreation(
         }
       : {}),
   };
-  previewRemoteCreation(
+  await previewRemoteCreation(
     {
       deviceId: record.deviceId,
       deviceName: record.deviceName,
