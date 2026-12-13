@@ -15,13 +15,15 @@ import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
-import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
+import { createModelGroupHandlers, type ModelGroupAccountRecovery, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
-let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
+type PendingSelectionPorts = ModelGroupAccountRecovery & Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick'
+  | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'>;
+let pendingSelectionPorts: Partial<PendingSelectionPorts> = {};
 
-export function registerModelGroupPendingSelection(ports: typeof pendingSelectionPorts): void {
-  pendingSelectionPorts = ports;
+export function registerModelGroupPendingSelection(ports: PendingSelectionPorts | null): void {
+  pendingSelectionPorts = ports ?? {};
 }
 
 let switchOfferApplier: SwitchOfferApplier | null = null;
@@ -73,11 +75,19 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     await beforeMutation?.();
     return false;
   },
-  pinLocalSource: async (sessionId, { providerId, accountId, replace, onReplaced }) => {
+  hasLiveSession: sessionId => {
+    if (!pendingSelectionPorts.hasLiveSession) throw new Error('Session recovery is unavailable');
+    return pendingSelectionPorts.hasLiveSession(sessionId);
+  },
+  rebuildForAccountChange: async (sessionId, assertCurrent) => {
+    if (!pendingSelectionPorts.rebuildForAccountChange) throw new Error('Session recovery is unavailable');
+    await pendingSelectionPorts.rebuildForAccountChange(sessionId, assertCurrent);
+  },
+  pinLocalSource: async (sessionId, { providerId, accountId, ...options }) => {
     if (accountId) {
       const bind = pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount;
-      const pinned = await bind(sessionId, providerId, accountId, { replace, onReplaced }).catch(() => false);
-      if (replace && !pinned) return false;
+      const pinned = await bind(sessionId, providerId, accountId, options).catch(() => false);
+      if (options.replace && !pinned) return false;
     }
     if (readProviderGroup(providerId)) {
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);

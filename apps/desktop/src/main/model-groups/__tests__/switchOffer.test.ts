@@ -781,6 +781,7 @@ describe('model group session bindings', () => {
       readSessionTarget: async () => ({ status: 'active', ...route }),
       routeNotePorts: {} as never,
       cancelDeferredRouteChoice, markPendingModelGroupPick, pinLocalSource,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
     });
     expect(bindModelGroupSession(sessionId, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
     const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => {

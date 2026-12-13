@@ -37,6 +37,7 @@ import {
 } from '../../../desktop/src/main/model-groups/autoUsageProfile.js';
 import {
   createModelGroupHandlers,
+  type ModelGroupAccountRecovery,
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
@@ -135,7 +136,7 @@ async function readLocalSubscriptionQuota(
   return wholePool ? { ...quota, credits: false } : quota;
 }
 
-export interface HostModelGroupsPorts {
+export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   listProviderViews(): Promise<ProviderView[]>;
   listLocalAgents(): readonly string[];
   runningSessions: ModelGroupRuntimePorts['runningSessions'];
@@ -305,8 +306,10 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
     readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
-    pinLocalSource: (sessionId, { providerId, accountId, replace, onReplaced }) =>
-      accountId && replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace, onReplaced }) : false,
+    hasLiveSession: id => ports.hasLiveSession(id),
+    rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
+    pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
+      accountId && options.replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, options) : false,
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,

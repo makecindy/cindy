@@ -1,4 +1,4 @@
-import type { OnTaskAccountReplaced } from './taskAccountRestore.js';
+import type { TaskAccountBindingOptions } from './taskAccountRestore.js';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
@@ -47,6 +47,11 @@ import {
   writeModelGroupsConfig,
 } from './store.js';
 
+export interface ModelGroupAccountRecovery {
+  hasLiveSession(sessionId: string): boolean;
+  rebuildForAccountChange(sessionId: string, assertCurrent: () => void): Promise<void>;
+}
+
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
@@ -61,9 +66,8 @@ export interface ModelGroupHandlersPorts {
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>,
     replacement?: { expected: string; publish: () => boolean }): Promise<boolean>;
-  pinLocalSource?(sessionId: string, route: {
-    providerId: string; accountId?: string; replace?: true;
-    onReplaced?: OnTaskAccountReplaced;
+  pinLocalSource?(sessionId: string, route: TaskAccountBindingOptions & {
+    providerId: string; accountId?: string;
   }): Promise<boolean> | boolean;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
@@ -96,7 +100,7 @@ function parseModelGroupsUpdate(raw: unknown) {
   };
 }
 
-export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
+export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (ModelGroupAccountRecovery | { pinLocalSource?: never })) {
   const assertCaller = (assertLocal?: () => void) =>
     assertModelGroupsCallerCore({
       isDeviceLink: () => ports.isDeviceLink(),
@@ -334,8 +338,21 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         };
         try {
           if (verifyAccount) {
-            const pinned = await ports.pinLocalSource?.(sessionId, {
-              providerId, accountId, replace: true, onReplaced: restore => { restoreAccount = restore; },
+            if (!current || !ports.pinLocalSource) return;
+            const prepareChange = current.sdkSessionId || ports.hasLiveSession(sessionId) ? async () => {
+              if (current.agentDeviceId || current.remoteHostId) return false;
+              assertCurrent();
+              await ports.rebuildForAccountChange(sessionId, assertCurrent);
+              assertCurrent();
+              const saved = await ports.readSessionTarget(sessionId);
+              assertCurrent();
+              return !!saved && saved.status !== 'deleted' && !saved.sdkSessionId && !ports.hasLiveSession(sessionId)
+                && saved.providerId === current.providerId && saved.model === current.model && saved.agentKind === current.agentKind
+                && !saved.agentDeviceId && !saved.remoteHostId;
+            } : undefined;
+            const pinned = await ports.pinLocalSource(sessionId, {
+              providerId, accountId, replace: true, assertCurrent, sdkSessionId: current.sdkSessionId, prepareChange,
+              onReplaced: restore => { restoreAccount = restore; },
             });
             assertCurrent();
             if (pinned !== true) return;

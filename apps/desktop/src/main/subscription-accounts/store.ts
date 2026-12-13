@@ -307,7 +307,7 @@ export async function writeAccountBindings(
   await store.updateAtomic(({ value }) => {
     assertCurrent?.();
     if (onReplaced && keys.length === 1) {
-      restore = taskAccountRestore(store, value.bindings, `${providerId}:${keys[0]}`, accountId, through.via);
+      restore = taskAccountRestore(store, value.bindings, `${providerId}:${keys[0]}`, accountId, through.via, assertCurrent);
     }
     return {
       bindings: {
@@ -317,7 +317,7 @@ export async function writeAccountBindings(
         ),
       },
     };
-  });
+  }, { assertWritable: assertCurrent });
   if (restore) onReplaced?.(restore);
 }
 

@@ -118,6 +118,7 @@ it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'rout
       readSessionTarget: async () => ({ ...acp, status: 'active' }),
       readSessionModelChoice: store.read,
       readTaskAccount: () => account,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
       pinLocalSource: (_id, request) => {
         const saved = account;
         if (mode !== 'account-mismatch') account = request.accountId!;

@@ -39,7 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(task.dir, { recursive: true, force: true });
-  registerModelGroupPendingSelection({});
+  registerModelGroupPendingSelection(null);
   task.plugin.mockReset();
   task.subscription.mockReset();
 });
@@ -52,27 +52,38 @@ for (const [agentKind, providerId, pin] of [
     ['refused', undefined], ['threw', undefined], ['missing', undefined], ['saved', undefined],
     ['refused', 'previous'], ['threw', 'previous'], ['stale', 'previous'], ['saved', 'previous'],
     ['refused', 'next'], ['immediate', 'previous'], ['legacy', 'previous'],
+    ['rebuild', 'previous'], ['busy', 'previous'], ['live', 'previous'],
   ] as const)('checks %s for ' + agentKind + ' before replacing account %s', async (mode, initial) => {
     const sessionId = 'switch-account';
     const selection = { type: 'route' as const, id: 'r' };
     const target = { agentKind, providerId, model: 'gpt' };
     const route = { ...target, accountId: 'next' };
-    task.target = target;
+    const native = mode === 'rebuild' || mode === 'busy';
+    let live = mode === 'live';
+    task.target = { ...target, ...(native ? { sdkSessionId: 'old' } : {}) };
     task.account = initial;
     const previous = initial && modelGroupCandidateKey({ ...target, accountId: initial });
     if (previous) expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
     let pending = previous;
     const mark = vi.fn((_id: string, key: string) => { pending = key; });
+    const rebuild = vi.fn(async () => {
+      if (mode === 'busy') throw new Error('Task is running');
+      task.target = target;
+      live = false;
+    });
     registerModelGroupPendingSelection({
+      hasLiveSession: () => live,
+      rebuildForAccountChange: rebuild,
       readPendingSessionTarget: () => previous && mode !== 'immediate' ? { ...target, pickedKey: pending } : null,
       markPendingModelGroupPick: mark,
     });
-    const saved = mode === 'saved' || mode === 'immediate';
+    const saved = mode === 'saved' || mode === 'immediate' || mode === 'rebuild' || mode === 'live';
     const during = vi.fn();
     pin.mockImplementation(async (_sessionId, _providerId, id, options) => {
       during(await readModelGroupRoutedAccount(sessionId, providerId), pending);
       if (mode === 'threw') throw new Error('storage unavailable');
       if (mode === 'refused' || (initial && !options?.replace)) return false;
+      if (options.prepareChange && !await options.prepareChange()) return false;
       if (saved || mode === 'legacy') task.account = id;
       return true;
     });
@@ -80,6 +91,7 @@ for (const [agentKind, providerId, pin] of [
       sessionId, selection, route, ...(mode !== 'legacy' ? { confirmBinding: true } : {}),
     });
     expect(pin).toHaveBeenCalledOnce();
+    expect(rebuild).toHaveBeenCalledTimes(Number(native || mode === 'live'));
     const next = modelGroupCandidateKey(route);
     expect(receipt).toEqual(saved ? { sessionId, selection, deferred: false, pickedKey: next } : undefined);
     expect(task.account).toBe(saved ? 'next' : initial);

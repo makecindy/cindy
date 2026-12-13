@@ -484,6 +484,8 @@ export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessi
 
 export interface ModelGroupSessionTarget {
   status?: string;
+  sdkSessionId?: string | null;
+  remoteHostId?: string | null;
   agentKind?: string | null;
   providerId?: string | null;
   model?: string | null;
