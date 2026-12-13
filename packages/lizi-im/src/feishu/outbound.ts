@@ -746,6 +746,7 @@ interface GroupTopicMessage {
   message_id?: string;
   chat_id?: string;
   thread_id?: string;
+  root_id?: string;
   deleted?: boolean;
 }
 
@@ -754,15 +755,54 @@ function matchesGroupTopic(message: GroupTopicMessage, chatId: string, threadId?
     isFeishuTopicId(message.thread_id) && (threadId === undefined || message.thread_id === threadId);
 }
 
-export async function readGroupTopicThreadId(chatId: string, messageId: string): Promise<string | undefined> {
-  if (!isFeishuMessageId(messageId)) return;
+export async function readGroupTopicThreadId(
+  chatId: string, messageId: string, reply?: { rootId?: string; parentId?: string },
+): Promise<string | undefined> {
+  const hintId = reply?.rootId ?? reply?.parentId;
+  if (!isFeishuMessageId(messageId) || (reply && !isFeishuMessageId(hintId))) return;
   const client = ensureClient();
   const epoch = S().accountEpoch;
-  const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(messageId), timeout: 750,
+  const deadline = new AbortController();
+  const current = () => !deadline.signal.aborted && client === S().client && epoch === S().accountEpoch;
+  const matches = (item: GroupTopicMessage, id: string) =>
+    !item.deleted && item.message_id === id && item.chat_id === chatId;
+  const get = async (id: string) => {
+    if (!current()) return;
+    const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+      method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(id), signal: deadline.signal,
+    });
+    return current() && res.code === 0 ? res.data?.items?.[0] : undefined;
+  };
+  const lookup = async () => {
+    const message = await get(messageId).catch(() => undefined);
+    if (!current() || (message && !matches(message, messageId))) return;
+    if (message?.root_id && reply?.rootId && message.root_id !== reply.rootId) return;
+    if (isFeishuTopicId(message?.thread_id)) return message.thread_id;
+    if (!reply) return;
+    const rootId = message?.root_id || reply?.rootId;
+    const candidate = rootId || hintId;
+    if (!isFeishuMessageId(candidate) || candidate === messageId) return;
+    const hint = await get(candidate);
+    if (!current() || !hint || !matches(hint, candidate) || !isFeishuTopicId(hint.thread_id)) return;
+    const threadId = hint.thread_id;
+    if (message?.thread_id && message.thread_id !== threadId) return;
+    const listed = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+      method: 'GET', url: 'open-apis/im/v1/messages',
+      params: { container_id_type: 'thread', container_id: threadId, page_size: 50, sort_type: 'ByCreateTimeDesc' },
+      signal: deadline.signal,
+    });
+    if (!current() || listed.code !== 0) return;
+    const match = listed.data?.items?.find(item => matches(item, messageId) &&
+      (!item.thread_id || item.thread_id === threadId) && (!rootId || !item.root_id || item.root_id === rootId));
+    return match ? threadId : undefined;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => { deadline.abort(); resolve(undefined); }, 3000);
   });
-  if (client !== S().client || epoch !== S().accountEpoch || res.code !== 0) return;
-  return res.data?.items?.find(message => message.message_id === messageId && matchesGroupTopic(message, chatId))?.thread_id;
+  try {
+    return await Promise.race([lookup().catch(() => undefined), timeout]);
+  } finally { clearTimeout(timer); }
 }
 
 export async function resolveGroupTopicReplyAnchor(

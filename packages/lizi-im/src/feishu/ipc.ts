@@ -228,7 +228,6 @@ export async function saveAndConnect(
   const stopOptions = {
     reason: 'credentials-replaced',
     clearOwnerBeforeIdle: saved?.appId !== appId || saved.service !== service,
-    nextAccount: { appId, service },
   };
   const startReplacement = () => {
     if (options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
@@ -275,7 +274,6 @@ export async function reconnectSavedCredentials(assertWritable?: () => void): Pr
   const stopOptions = {
     announceOffline: false,
     reason: 'manual-reconnect',
-    nextAccount: { appId: creds.appId, service: creds.service },
   };
   const startSaved = () => wsClient.start(creds, {
     announceLifecycle: false,
@@ -464,7 +462,6 @@ async function rollbackCancelledRegistration(
       await wsClient.stop({
         reason: 'registration-cancelled',
         clearOwnerBeforeIdle: true,
-        discardPendingTopicLeases: true,
         announceOffline: false,
       });
       if (!ours()) return;
@@ -486,7 +483,6 @@ export async function clearAndDisconnect(assertWritable?: () => void): Promise<v
   const stopOptions = {
     reason: 'credentials-cleared',
     clearOwnerBeforeIdle: true,
-    discardPendingTopicLeases: true,
   };
   const clearBinding = () => {
     outbound.forgetBoundAccount();

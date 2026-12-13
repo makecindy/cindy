@@ -1061,10 +1061,38 @@ describe('verified group topic anchors', () => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item] } });
     await expect(outbound.readGroupTopicThreadId('oc_group', 'om_anchor')).resolves.toBeUndefined();
     expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
-      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', timeout: 750,
+      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
     });
     expect(larkMocks.list).not.toHaveBeenCalled();
     expect(larkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ message_id: 'om_anchor', chat_id: 'oc_group' }, 'omt_topic'],
+    [{ message_id: 'om_root', chat_id: 'oc_group' }, undefined],
+    [{ message_id: 'om_anchor', chat_id: 'oc_another' }, undefined],
+    [{ message_id: 'om_anchor', chat_id: 'oc_group', thread_id: 'omt_mismatch' }, undefined],
+  ] as const)('requires a same-chat positive list match after fetching the root (%j)', async (item, threadId) => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, thread_id: undefined, root_id: 'om_root' }] } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, message_id: 'om_root' }] } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [item] } });
+    await expect(outbound.readGroupTopicThreadId('oc_group', 'om_anchor', { rootId: 'om_root' })).resolves.toBe(threadId);
+    expect(larkMocks.request).toHaveBeenCalledTimes(3);
+    const last = larkMocks.request.mock.calls[2]![0];
+    expect(last).toMatchObject({ params: { container_id_type: 'thread', container_id: 'omt_topic', page_size: 50 } });
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  it('gives the lookup a single three-second deadline with no more calls after it', async () => {
+    vi.useFakeTimers();
+    try {
+      larkMocks.request.mockReturnValueOnce(new Promise(() => {}));
+      const result = outbound.readGroupTopicThreadId('oc_group', 'om_anchor', { rootId: 'om_root' });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(result).resolves.toBeUndefined();
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.request.mock.calls[0]![0]).toMatchObject({ signal: { aborted: true } });
+    } finally { vi.useRealTimers(); }
   });
 
   it('reuses and verifies an inbound anchor without needing history permission', async () => {

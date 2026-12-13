@@ -347,7 +347,9 @@ describe('feishu group inbound gate', () => {
     await receive(groupMessage({ ...root, messageId: 'om_topic1' }));
     await receive(groupMessage({ ...root, messageId: 'om_topic2' }));
     expect(mocks.readGroupTopicThreadId.mock.calls).toEqual([
-      ['oc_chat1', 'om_quote'], ['oc_chat1', 'om_topic1'], ['oc_chat1', 'om_topic2'],
+      ['oc_chat1', 'om_quote', { rootId: 'om_root', parentId: 'om_root' }],
+      ['oc_chat1', 'om_topic1', { rootId: 'om_root', parentId: 'om_root' }],
+      ['oc_chat1', 'om_topic2', { rootId: 'om_root', parentId: 'om_root' }],
     ]);
     expect(events.map(event => event.senderId)).toEqual([
       'g/oc_chat1', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7',
@@ -363,7 +365,7 @@ describe('feishu group inbound gate', () => {
     mocks.readGroupTopicThreadId.mockRejectedValueOnce(new Error('permission denied'));
     await receive(groupMessage({ parentId: 'om_root', messageId: 'om_quote' }));
     await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native' }));
-    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledExactlyOnceWith('oc_chat1', 'om_quote');
+    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledExactlyOnceWith('oc_chat1', 'om_quote', { parentId: 'om_root', rootId: undefined });
     expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1/omt_native']);
   });
 

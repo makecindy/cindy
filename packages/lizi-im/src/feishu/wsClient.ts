@@ -11,10 +11,6 @@ import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId, isFeishuTopicId } from './codec.js';
-import {
-  coordinateDualDelivery,
-  resetDualDeliveryForTest,
-} from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
@@ -25,9 +21,6 @@ function createWsState() {
     client: null as Lark.WSClient | null,
     detector: null as ConflictDetector | null,
     currentBotAppId: null as string | null,
-    currentService: null as BotCredentials['service'] | null,
-    pendingStartAccount: null as Pick<BotCredentials, 'appId' | 'service'> | null,
-    topicLeaseDiscardThroughGeneration: 0,
     currentStatus: 'idle' as FeishuConnectionStatus,
     currentError: undefined as string | undefined,
     connectionRetry: new ConnectionRetry(),
@@ -46,22 +39,6 @@ function createWsState() {
 }
 const S = () => scopeSlot(ws_SLOT, createWsState);
 const STRANGER_NOTICE_COOLDOWN_MS = 60_000;
-
-function shouldAbandonTopicLease(
-  botAppId: string,
-  service: BotCredentials['service'],
-  generation: number,
-): boolean {
-  if (generation <= S().topicLeaseDiscardThroughGeneration) return true;
-  const pendingAccount = S().pendingStartAccount;
-  if (pendingAccount) {
-    return pendingAccount.appId !== botAppId || pendingAccount.service !== service;
-  }
-  return (
-    S().currentBotAppId !== null &&
-    (S().currentBotAppId !== botAppId || S().currentService !== service)
-  );
-}
 
 const INBOUND_DEDUPE_TTL_MS = 10 * 60_000;
 const INBOUND_DEDUPE_MAX_ENTRIES = 1_000;
@@ -92,7 +69,6 @@ function abandonInboundTurn(botAppId: string, messageId: string): void {
 
 export function resetInboundDedupeForTest(): void {
   S().seenInboundMessages.clear();
-  resetDualDeliveryForTest();
 }
 
 const DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 1500;
@@ -347,25 +323,16 @@ export async function start(
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
   );
-  const pendingAccount = { appId: creds.appId, service: creds.service };
-  S().pendingStartAccount = pendingAccount;
-  try {
-    if (S().client) {
-      await stop({
-        announceOffline: opts.announceLifecycle !== false,
-        reason: `${opts.reason ?? 'start'}:replace-existing-client`,
-      });
-    }
-  } catch (err) {
-    if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
-    throw err;
+  if (S().client) {
+    await stop({
+      announceOffline: opts.announceLifecycle !== false,
+      reason: `${opts.reason ?? 'start'}:replace-existing-client`,
+    });
   }
 
   const startedGeneration = ++S().lifecycleGeneration;
   S().acceptingInbound = true;
   S().currentBotAppId = creds.appId;
-  S().currentService = creds.service;
-  if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
   setStatus('testing');
 
   const startDetector = new ConflictDetector({
@@ -416,7 +383,6 @@ export async function start(
         try {
           await handleIncomingMessage(
             creds.appId,
-            creds.service,
             startedGeneration,
             data as RawMessageEvent,
           );
@@ -493,37 +459,15 @@ interface StopOptions {
   clearOwnerBeforeIdle?: boolean;
   beforeTeardown?: () => void;
   afterTeardown?: () => void;
-  nextAccount?: Pick<BotCredentials, 'appId' | 'service'>;
-  discardPendingTopicLeases?: boolean;
   reason?: string;
 }
 
 export async function stop(opts: StopOptions = {}): Promise<void> {
-  const pendingAccount = opts.nextAccount
-    ? { appId: opts.nextAccount.appId, service: opts.nextAccount.service }
-    : null;
-  try {
-    opts.beforeTeardown?.();
-    if (opts.discardPendingTopicLeases) S().pendingStartAccount = null;
-    else if (pendingAccount) S().pendingStartAccount = pendingAccount;
-    await stopCurrentClient(opts);
-  } catch (err) {
-    if (pendingAccount && S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
-    throw err;
-  }
-}
-
-async function stopCurrentClient(opts: StopOptions): Promise<void> {
+  opts.beforeTeardown?.();
   const log = getLog();
   S().connectionRetry.reset();
   S().botOpenIdRetry.reset();
   S().retryStart = null;
-  if (opts.discardPendingTopicLeases) {
-    S().topicLeaseDiscardThroughGeneration = Math.max(
-      S().topicLeaseDiscardThroughGeneration,
-      S().lifecycleGeneration,
-    );
-  }
   S().acceptingInbound = false;
   S().lifecycleGeneration += 1;
   log.info(
@@ -571,7 +515,6 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   }
   if (!opts.keepStatus) {
     S().currentBotAppId = null;
-    S().currentService = null;
     setStatus('idle');
   }
   opts.afterTeardown?.();
@@ -639,7 +582,6 @@ interface RawMessageEvent {
     message_id?: string;
     root_id?: string;
     parent_id?: string;
-    create_time?: string;
     chat_id?: string;
     thread_id?: string;
     chat_type?: string;
@@ -687,7 +629,6 @@ function mentionsSelf(
 
 async function handleIncomingMessage(
   botAppId: string,
-  service: BotCredentials['service'],
   generation: number,
   data: RawMessageEvent,
 ): Promise<void> {
@@ -725,7 +666,7 @@ async function handleIncomingMessage(
 
   S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
   try {
-    await processClaimedMessage(botAppId, service, generation, data, {
+    await processClaimedMessage(botAppId, generation, data, {
       messageId,
       chatId,
       isGroup,
@@ -739,7 +680,6 @@ async function handleIncomingMessage(
 
 async function processClaimedMessage(
   botAppId: string,
-  service: BotCredentials['service'],
   generation: number,
   data: RawMessageEvent,
   base: {
@@ -754,10 +694,6 @@ async function processClaimedMessage(
   let incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
-  let commitUnpairedFlat: (() => boolean) | undefined;
-  let abandonUnpairedFlat: (() => void) | undefined;
-  let commitTopic: (() => boolean) | undefined;
-  let abandonTopic: (() => void) | undefined;
   if (isGroup) {
     if (!mentionsSelf(data.message?.mentions, S().botOpenId)) return;
     if (!ownerGuard.firstAllowed()) {
@@ -779,7 +715,9 @@ async function processClaimedMessage(
     }
 
     if (!incomingThreadId && (data.message?.root_id || data.message?.parent_id)) {
-      const threadId = await outbound.readGroupTopicThreadId(chatId, messageId).catch(() => undefined);
+      const threadId = await outbound.readGroupTopicThreadId(chatId, messageId, {
+        rootId: data.message.root_id, parentId: data.message.parent_id,
+      }).catch(() => undefined);
       if (!isActiveConnection(generation, botAppId)) {
         if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
           abandonInboundTurn(botAppId, messageId);
@@ -789,27 +727,6 @@ async function processClaimedMessage(
       incomingThreadId = threadId;
     }
 
-    const createTime = data.message?.create_time ?? '';
-    if (createTime) {
-      const paired = await coordinateDualDelivery({
-        appId: botAppId,
-        chatId,
-        senderOpenId,
-        createTime,
-        messageType: msgType,
-        rawContent,
-        messageId,
-        threadId: incomingThreadId ?? '',
-      });
-      if (paired.kind === 'suppress-main-copy') {
-        log.info('[feishu/wsClient] native thread main-feed copy suppressed');
-        return;
-      }
-      commitUnpairedFlat = paired.commitUnpairedFlat;
-      abandonUnpairedFlat = paired.abandonUnpairedFlat;
-      commitTopic = paired.commitTopic;
-      abandonTopic = paired.abandonTopic;
-    }
   } else {
     if (ownerGuard.tryClaimOwner(senderOpenId)) {
       log.info(`[feishu/wsClient] TOFU: claimed owner ...${senderOpenId.slice(-8)}`);
@@ -842,8 +759,6 @@ async function processClaimedMessage(
   const parsed = parseIncoming(msgType, rawContent);
   const senderIsOwner = ownerGuard.check(senderOpenId);
   if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
-    abandonUnpairedFlat?.();
-    abandonTopic?.();
     return;
   }
   let attachments: Awaited<ReturnType<typeof downloadAttachments>>['attachments'] = [];
@@ -881,8 +796,6 @@ async function processClaimedMessage(
   }
 
   if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
-    abandonUnpairedFlat?.();
-    abandonTopic?.();
     return;
   }
 
@@ -903,15 +816,11 @@ async function processClaimedMessage(
       abandonInboundTurn(botAppId, messageId);
     }
     log.info('[feishu/wsClient] drop inbound message: connection changed during processing');
-    abandonUnpairedFlat?.();
-    if (shouldAbandonTopicLease(botAppId, service, generation)) abandonTopic?.();
     return;
   }
 
   let laneUserId: string | null = null;
   if (isGroup) {
-    const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
-    if (commit && !commit()) return;
     laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
     outbound.pushReplyAnchor(laneUserId, messageId);
   }
