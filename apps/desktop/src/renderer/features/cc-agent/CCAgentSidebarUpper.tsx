@@ -1853,6 +1853,7 @@ function ExpandedView({
     if (isLoadingSessions) return;
     const targetDir = pendingFocus.workingDir;
     const opensSession = Boolean(pendingFocus.sessionId);
+    if (!targetDir && opensSession) return;
     const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
     const representativeKey = findProjectRepresentativeKey(
       groupsWithPinnedProjects.projects,

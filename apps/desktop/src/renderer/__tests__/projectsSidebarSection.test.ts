@@ -11,6 +11,10 @@ const mainLayoutSource = readFileSync(
   resolve(__dirname, '..', 'components', 'layout', 'MainLayout.tsx'),
   'utf8',
 );
+const sidebarUpperSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
+  'utf8',
+);
 
 describe('Projects sidebar section', () => {
   it('locate-reveals transiently without writing the collapsed preference', () => {
@@ -23,6 +27,11 @@ describe('Projects sidebar section', () => {
     expect(blockStart).toBeGreaterThanOrEqual(0);
     expect(projectsSectionSource.slice(blockStart, blockEnd)).not.toContain('setMainListCollapsed(false)');
     expect(projectsSectionSource).toContain("className={instantReveal ? 'duration-0' : undefined}");
+  });
+
+  it('consumes the locate request after handling it and leaves session-only requests for the section', () => {
+    expect(projectsSectionSource).toContain('consumePendingProjectFocus()');
+    expect(sidebarUpperSource).toContain('if (!targetDir && opensSession) return;');
   });
 
   it('locates the ordinary session from the navigator used by deep links and notifications', () => {
@@ -74,8 +83,6 @@ describe('Projects sidebar section', () => {
       '[...projects.flatMap((project) => project.sessions), ...dialogues, ...unclassified]',
     );
   });
-
-
 
   it('only shows project header actions while hovering or focusing the Projects header row', () => {
     const headerSource = readFileSync(

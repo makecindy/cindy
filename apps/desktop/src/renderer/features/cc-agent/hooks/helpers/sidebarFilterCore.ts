@@ -718,7 +718,6 @@ export function persistMainListSectionCollapsed(collapsed: boolean): void {
   }
 }
 
-
 const LAST_ACTIVITY_VALUES: ReadonlySet<string> = new Set<FilterLastActivity>([
   'all',
   '1d',

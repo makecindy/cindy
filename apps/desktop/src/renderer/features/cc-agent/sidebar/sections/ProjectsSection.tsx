@@ -110,7 +110,7 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { consumePendingProjectFocus, usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -680,6 +680,11 @@ export function ProjectsSection({
       viewedId: viewedIdForSort ?? null,
     });
   }
+  useEffect(() => {
+    if (pendingFocus && revealedProject?.nonce === pendingFocus.nonce) {
+      consumePendingProjectFocus();
+    }
+  }, [pendingFocus, revealedProject]);
   const revealedComparisonKey =
     revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
       ? revealedProject.comparisonKey
