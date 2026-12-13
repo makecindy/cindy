@@ -1167,10 +1167,10 @@ describe('BYOK host-routed plugin engine trigger', () => {
   it('stars the exact Droid route and keeps an invalidated favorite visible and removable', async () => {
     const onSelect = vi.fn();
     const onModelChange = vi.fn();
-    const makePicker = (engines?: PluginEngineView[]) =>
+    const makePicker = (engines?: PluginEngineView[], active: { providerId: string; modelId: string } | null = null) =>
       <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
         remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[pluginOnlyProvider]}
-        {...(engines ? { pluginEngines: { engines, active: null, onSelect } } : {})} />;
+        {...(engines ? { pluginEngines: { engines, active, onSelect } } : {})} />;
     const routedProviderId = pluginEngineHostRoutedProviderId(droid.key, byok.id);
     const mounted = render(makePicker([boundDroid]));
     showAllModels();
@@ -1185,7 +1185,16 @@ describe('BYOK host-routed plugin engine trigger', () => {
     const favorite = () => screen.getByRole('option', { name: /Bound Sonnet/ });
     await act(async () => { fireEvent.click(favorite()); });
     expect(onSelect).toHaveBeenCalledExactlyOnceWith({ providerId: routedProviderId, modelId: sonnetId, permissionMode: 'ask' });
-    const otherDroid = engine('other-droid:droid', 'Other Droid', { boundByokModels: boundDroid.boundByokModels });
+    mounted.rerender(makePicker([boundDroid], { providerId: routedProviderId, modelId: sonnetId }));
+    expect(favorite().getAttribute('aria-selected')).toBe('true');
+    expect(favorite().getAttribute('data-model-selected')).toBe('true');
+    const otherDroid = engine('other-droid:droid', 'Other Droid', {
+      byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] }, boundByokModels: boundDroid.boundByokModels,
+    });
+    mounted.rerender(makePicker([boundDroid, otherDroid], {
+      providerId: pluginEngineHostRoutedProviderId(otherDroid.key, byok.id), modelId: sonnetId,
+    }));
+    expect(favorite().getAttribute('aria-selected')).not.toBe('true');
     mounted.rerender(makePicker([{ ...boundDroid, boundByokModels: { [byok.id]: [] } }, otherDroid]));
     expect(within(favorite()).getByText('Unavailable')).toBeTruthy();
     expect(favorite().getAttribute('aria-disabled')).toBe('true');

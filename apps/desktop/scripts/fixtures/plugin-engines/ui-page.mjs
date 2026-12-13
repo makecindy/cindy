@@ -48,6 +48,7 @@ export default {
         await page.locator('[data-picker-sub-tab=":favorites"]').click();
         const favorite = page.getByRole('option').filter({ hasText: 'Sonnet 5.5 · Droid' });
         await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite') }).waitFor();
+        await favorite.locator('xpath=self::*[@aria-selected="true"]').waitFor();
         await ui.capture('favorites');
         return;
       }

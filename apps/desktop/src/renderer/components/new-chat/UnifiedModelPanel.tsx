@@ -1671,9 +1671,10 @@ function UnifiedModelPanelContent({
   };
   const boundSelected = useCallback((row: Extract<UnifiedListRow, { boundPluginOnly: true }>) => {
     const active = pluginEngines?.active;
-    return !row.favorite && !!active && !active.deviceId && active.modelId === row.entry.modelId &&
-      pluginEngineHostProviderIdFromProviderId(active.providerId) === row.entry.providerId;
-  }, [pluginEngines?.active]);
+    if (!active || active.deviceId || active.modelId !== row.entry.modelId) return false;
+    if (row.favorite) return listRail.kind === 'favorites' && active.providerId === row.favorite.providerId;
+    return pluginEngineHostProviderIdFromProviderId(active.providerId) === row.entry.providerId;
+  }, [pluginEngines?.active, listRail.kind]);
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
     if (!isRouteDisabled || row.boundPluginOnly || row.agentDeviceId || row.pluginEngine) return false;
