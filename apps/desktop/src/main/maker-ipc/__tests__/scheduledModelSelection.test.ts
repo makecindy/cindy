@@ -1337,6 +1337,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       },
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: vi.fn(),

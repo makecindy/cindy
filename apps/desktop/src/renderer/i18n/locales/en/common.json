@@ -5603,8 +5603,15 @@
         "begin": "Authorize bot",
         "retry": "Authorize again",
         "connecting": "Connecting your bot…",
-        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
-        "cardActionHintAction": "Open the open platform ↗"
+        "cardActionHint": "Sending cards requires card permissions. Using card buttons also requires a card callback.",
+        "cardActionHintAction": "Open the {{service}} Developer Console"
+      },
+      "cardSetup": {
+        "permission": "Enable card permissions",
+        "callback": "Configure card callbacks",
+        "version": "Manage versions",
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required.",
+        "permissionStep": "To send cards, enable the Create and Update Cards permission (cardkit:card:write)."
       }
     },
     "wechatBot": {

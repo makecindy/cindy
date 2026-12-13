@@ -838,6 +838,7 @@ describe('OrcaTeamService', () => {
     });
     const delivered = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, createOpts, sendOpts) => {
         await sendOpts.persistUserMessage?.onPersisted?.(sendOpts.signal);
         const outcome = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;

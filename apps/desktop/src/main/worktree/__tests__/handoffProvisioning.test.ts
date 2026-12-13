@@ -487,6 +487,7 @@ describe('handoffProvisioning', () => {
     const id = 'interrupted';
     const ordinary = 'ordinary';
     const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => false,
       hasPendingInteraction: () => false, getAgentKind: () => null, getSdkSessionId: vi.fn(),
       createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: vi.fn(),
