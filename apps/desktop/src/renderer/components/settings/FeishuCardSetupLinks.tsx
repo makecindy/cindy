@@ -48,7 +48,7 @@ export function FeishuCardSetupLinks({ service, appId, manual = false }: {
         </p>
       )}
       {showGuide && (
-        <details className="rounded-lg border border-[var(--border-default)] px-3 py-2 text-12 text-[var(--text-secondary)]">
+        <details className="rounded-xl border border-[var(--border-default)] px-3 py-2 text-12 text-[var(--text-secondary)]">
           <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
             {t('settings.feishuBot.cardSetup.guide')}
           </summary>
@@ -69,7 +69,7 @@ export function FeishuCardSetupLinks({ service, appId, manual = false }: {
                 </li>
               ))}
             </ul>
-            <div className="rounded-md border border-[var(--border-default)] p-2">
+            <div className="rounded-lg border border-[var(--border-default)] p-2">
               <p>{t('settings.feishuBot.cardSetup.historyHint')} <code className="break-all font-mono">{FEISHU_GROUP_HISTORY_SCOPE}</code></p>
               {history && (
                 <Button type="button" variant="secondary" tone="quiet" size="sm"
