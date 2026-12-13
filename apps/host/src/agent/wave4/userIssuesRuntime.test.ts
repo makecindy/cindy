@@ -18,6 +18,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { myIssueUrl } from '../../../../desktop/src/shared/myIssues.js';
 import type { InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { GhostPipeDispatcher } from '../../../../desktop/src/main/cindy-brain/pipeDispatcher.js';
 import { getSharedGhCliTokenSource } from '../../../../desktop/src/main/git-context/ghCliTokenSource.js';
 import { createHostServerApi } from '../../server-api.js';
 import { createUserIssuesRuntime, readSubmittedIssues } from './userIssuesRuntime.js';
@@ -109,7 +110,12 @@ async function issues(t: TestContext, installed = false, alias = false) {
     configureUserDataDir(profileDir);
   }
   const arrivals: string[] = [], tools: string[] = [];
-  const hooks = { handle: async () => 200, after: () => {}, revision: 'approved-A' };
+  const hooks: {
+    handle: () => Promise<number>;
+    after: () => void;
+    revision: string;
+    callTool?: (req: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) => ReturnType<GhostPipeDispatcher['callGhostTool']>;
+  } = { handle: async () => 200, after: () => {}, revision: 'approved-A' };
   const server = http.createServer(async (req, res) => {
     arrivals.push(req.url!);
     const status = await hooks.handle();
@@ -128,7 +134,8 @@ async function issues(t: TestContext, installed = false, alias = false) {
       g.approval.state === 'approved' && g.approval.revision === hooks.revision },
     current: () => true, secret: { ghostSecretSaved: () => installed },
     readOnlyRoster: () => ({ ghosts: installed ? [ghost()] : [], lookup: () => installed ? ghost() : null, readFacts: <T>(run: () => T) => run() }),
-    async callTool(req: { args: Record<string, unknown> }) {
+    async callTool(req: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
+      if (hooks.callTool) return hooks.callTool(req);
       const name = String(req.args.name);
       tools.push(name);
       hooks.after();
@@ -229,4 +236,62 @@ test('profile alias uses the admitted physical ledger and leaves its bytes uncha
   assert.ok(result.success);
   assert.deepEqual(result.items.map(x => x.number), [1]);
   assert.deepEqual(fs.readFileSync(f.ledger), bytes);
+});
+
+test('revoking the document, holding the profile, or changing approval while waiting for plugin spawn prevents tool dispatch', async t => {
+  for (const mutate of ['revoke', 'hold', 'revision'] as const) {
+    await t.test(mutate, async sub => {
+      const f = await issues(sub, true);
+      const waiting = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const sent: string[] = [];
+      let state: 'off' | 'running' = 'off';
+      const currentGhost = () => ({
+        dir: f.dir, namespace: null, namespaceState: 'confirmed', enabled: true,
+        manifest: { id: 'cindy-github', tools: [{ name: 'call_tool', description: 'call', inputSchema: { type: 'object' } }] },
+        approval: { state: 'approved', revision: f.hooks.revision },
+      } as unknown as InstalledGhost);
+      const dispatcher = new GhostPipeDispatcher({
+        getGhost: () => currentGhost(),
+        runtimeStateOf: () => state,
+        async spawn() {
+          waiting.resolve();
+          await resume.promise;
+          state = 'running';
+          return { ok: true };
+        },
+        sendToGhost(_, payload) {
+          sent.push(String(payload.args.name));
+          return true;
+        },
+      });
+      let seenSignal: AbortSignal | undefined;
+      let seenIsCurrent: (() => boolean) | undefined;
+      f.hooks.callTool = req => {
+        seenSignal = req.signal;
+        seenIsCurrent = req.isCurrent;
+        return dispatcher.callGhostTool(req);
+      };
+      const call = f.call(mutate);
+      const pending = assert.rejects(call.list());
+      await waiting.promise;
+      assert.ok(seenSignal);
+      assert.ok(seenIsCurrent);
+      assert.equal(seenIsCurrent(), true);
+      if (mutate === 'revoke') {
+        call.lifetime.abort();
+        assert.equal(seenSignal.aborted, true);
+      } else if (mutate === 'hold') {
+        f.hold();
+      } else {
+        f.hooks.revision = 'approved-B';
+      }
+      assert.equal(seenIsCurrent(), false);
+      resume.resolve();
+      await pending;
+      assert.deepEqual(sent, []);
+      assert.equal(f.gh.mock.callCount(), 0);
+      assert.equal(fs.existsSync(f.snapshot), false);
+      assert.equal(call.reply(), mutate === 'hold');
+    });
+  }
 });

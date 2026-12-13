@@ -99,11 +99,21 @@ export function createUserIssuesRuntime(ports: IssuesPorts) {
           return candidate.cli || plugins.secret.ghostSecretSaved(candidate.id, CINDY_GITHUB_SECRET_KEY) ? candidate.id : null;
         },
         callGhostTool(request) {
-          write();
-          const target = github(plugins);
-          if (!target || target.id !== request.ghostId || target.revision !== original?.revision) changed();
-          write();
-          return plugins.callTool(request);
+          const current = active.getStore() ?? changed();
+          const check = () => {
+            current.write();
+            const target = github(plugins);
+            if (!target || target.id !== request.ghostId || target.revision !== original?.revision) changed();
+          };
+          check();
+          return plugins.callTool({
+            ...request,
+            signal: current.signal,
+            isCurrent: () => {
+              try { check(); return true; }
+              catch { return false; }
+            },
+          });
         },
       }),
       ghostSecretSaved(id, key) { write(); return plugins.secret.ghostSecretSaved(id, key); },
