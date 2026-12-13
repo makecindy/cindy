@@ -111,7 +111,7 @@ function capture(ports: Ports, request: HostIpcHandlerContext, directory?: strin
 }
 
 type Scope = ReturnType<typeof capture>;
-type Action = { origin: Scope; cancelling?: ImportJobView; starting?: boolean };
+type Action = { origin: Scope; cancelling?: ImportJobView; ownsJobs?: boolean };
 
 export function createHostSessionImportRuntime(ports: Ports) {
   const actions = new AsyncLocalStorage<Action>();
@@ -140,20 +140,35 @@ export function createHostSessionImportRuntime(ports: Ports) {
     profileDir: profile,
     lockRoot: ports.lockRoot,
     pin(directory) {
-      const { origin, starting } = active();
+      const { origin, ownsJobs } = active();
       const resource = ports.pinImport(directory);
-      if (!starting) return resource;
+      if (!ownsJobs) return resource;
+      const pending = new Set<string>();
+      function claim(id: string) {
+        const job = importJob(id);
+        if (!job) return false;
+        if (job.status === 'running' && !owners.has(job)) owners.set(job, origin);
+        return true;
+      }
+      function claimPending() {
+        for (const id of pending) {
+          if (claim(id)) pending.delete(id);
+        }
+      }
       return {
         identity: resource.identity,
-        assertCurrent: () => resource.assertCurrent(),
-        close: () => resource.close(),
+        assertCurrent() {
+          resource.assertCurrent();
+          claimPending();
+        },
+        close() {
+          pending.clear();
+          resource.close();
+        },
         pathFor(file) {
           const anchored = resource.pathFor(file);
           const id = path.basename(file, '.json');
-          if (file === ownerScopedUserDataPath('session-imports', id + '.json')) {
-            const job = importJob(id);
-            if (job && !owners.has(job)) owners.set(job, origin);
-          }
+          if (id && file === ownerScopedUserDataPath('session-imports', id + '.json') && !claim(id)) pending.add(id);
           return anchored;
         },
       };
@@ -237,17 +252,17 @@ export function createHostSessionImportRuntime(ports: Ports) {
 
   return {
     async scan(ctx: HostIpcHandlerContext, force = false) {
-      return run({ origin: capture(ports, ctx) }, () => imports.scan(force));
+      return run({ origin: capture(ports, ctx), ownsJobs: true }, () => imports.scan(force));
     },
     async start(ctx: HostIpcHandlerContext, keys: string[]) {
       const origin = capture(ports, ctx);
       if (!Array.isArray(keys)) throwIpcError('INVALID_PARAMS', 'Session import keys must be an array');
       const valid = keys.filter(key => typeof key === 'string' && SESSION_IMPORT_KEY_RE.test(key));
       if (!valid.length || valid.length > 5000) throwIpcError('INVALID_PARAMS', 'Invalid session import keys');
-      return run({ origin, starting: true }, () => imports.start(valid));
+      return run({ origin, ownsJobs: true }, () => imports.start(valid));
     },
     async status(ctx: HostIpcHandlerContext, id?: string) {
-      return run({ origin: capture(ports, ctx) }, () => imports.status(id));
+      return run({ origin: capture(ports, ctx), ownsJobs: true }, () => imports.status(id));
     },
     async cancel(ctx: HostIpcHandlerContext, id: string) {
       const origin = capture(ports, ctx);

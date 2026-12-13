@@ -46,7 +46,7 @@ async function fixture(t: TestContext, legacy = false) {
   const lockRoot = path.join(profile, 'locks');
   for (const dir of [profile, source, project]) fs.mkdirSync(dir, { recursive: true });
   const state = {
-    active: true, held: false, generation: 0, stream: true, paused: false, refusal: '',
+    active: true, held: false, generation: 0, stream: true, paused: false, scanPaused: false, refusal: '',
     before: undefined as (() => Promise<void> | void) | undefined,
     after: undefined as (() => void) | undefined,
   };
@@ -87,11 +87,21 @@ async function fixture(t: TestContext, legacy = false) {
     JSON.stringify({ sessionId: 'first', messages: [{ id: 'q', type: 'user', content: 'Hello' }] }));
   const gate = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
+  const scanGate = Promise.withResolvers<void>();
+  const scanEntered = Promise.withResolvers<void>();
+  const adapter = {
+    ...geminiAdapter,
+    async list(ctx: Parameters<typeof geminiAdapter.list>[0]) {
+      scanEntered.resolve();
+      if (state.scanPaused) await scanGate.promise;
+      return geminiAdapter.list(ctx);
+    },
+  };
   const progress: ImportJobView[] = [];
   const created: string[] = [];
   const closed: Promise<void>[] = [];
   const runtime = createHostSessionImportRuntime({
-    profileDir: profile, lockRoot, probeEntry, homeDir: base, sources: [geminiAdapter],
+    profileDir: profile, lockRoot, probeEntry, homeDir: base, sources: [adapter],
     admission: () => lease,
     hostWriteRefusal: () => state.refusal || (state.held ? 'holding' : null),
     profileHoldReason: () => state.held ? 'holding' : null,
@@ -124,7 +134,7 @@ async function fixture(t: TestContext, legacy = false) {
       };
     },
   });
-  cleanup.after(async () => { gate.resolve(); await runtime.drain(); });
+  cleanup.after(async () => { gate.resolve(); scanGate.resolve(); await runtime.drain(); });
   const documents = createHostDocumentRegistry();
   function open() {
     const scope = { instance: 'host', document: randomUUID(), owner: getActiveDataOwnerPushStamp() };
@@ -148,7 +158,7 @@ async function fixture(t: TestContext, legacy = false) {
   const count = () => raw.prepare('SELECT count(*) FROM sessions').pluck().get();
   const wait = () => Promise.all(closed);
   const grant = async () => recordProjectRoot(await captureProjectRoot(project), () => real.assertCurrent());
-  return { runtime, window, open, state, raw, project, client, gate, entered, progress, created, count, wait, grant,
+  return { runtime, window, open, state, raw, project, client, gate, entered, scanGate, scanEntered, progress, created, count, wait, grant,
     release: () => occupancy.release(), check: () => real.assertCurrent() };
 }
 
@@ -322,6 +332,40 @@ test('cancel before the first worker notification requires the submitting docume
   await f.wait();
   assert.equal(f.count(), 0);
 });
+
+for (const method of ['status', 'scan'] as const) {
+  test(method + ' registers the recovering document before the first progress notification', { timeout }, async t => {
+    const f = await fixture(t);
+    const id = randomUUID();
+    const file = ownerScopedUserDataPath('session-imports', id + '.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      keys: [key],
+      view: {
+        requestId: id,
+        status: 'running',
+        startedAt: Date.now(),
+        finishedAt: null,
+        items: [{ key, source: 'gemini', title: 'Hello', status: 'running', messagesWritten: 0 }],
+      },
+    }));
+    f.state.scanPaused = true;
+    const other = f.open();
+    const statusPending = method === 'status' ? f.runtime.status(f.window.call().ctx, id) : null;
+    const scanPending = method === 'scan' ? f.runtime.scan(f.window.call().ctx, true) : null;
+    await f.scanEntered.promise;
+    const active = statusPending ? await statusPending : await f.runtime.status(other.call().ctx, id);
+    assert.equal(active?.status, 'running');
+    assert.equal(f.progress.length, 0);
+    await assert.rejects(f.runtime.cancel(other.call().ctx, id));
+    assert.equal(await f.runtime.cancel(f.window.call().ctx, id), true);
+    f.scanGate.resolve();
+    await scanPending;
+    await f.wait();
+    assert.equal((await f.runtime.status(f.window.call().ctx, id))?.status, 'cancelled');
+    assert.equal(f.count(), 0);
+  });
+}
 
 test('an unbound caller cannot start a job or obtain a receipt', { timeout }, async t => {
   const f = await fixture(t);
