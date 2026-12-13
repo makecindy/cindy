@@ -13,11 +13,12 @@ it.each([handoffWindowCapabilities, liveScreenCapabilities])(
   project => {
     const source: RemoteDesktopCapabilities = {
       version: 1, enabled: true, platform: "darwin", canControl: true, displays: [],
-      iceRegion: true, trickleIce: true, clipboardContent: true, systemAudio: true,
+      iceRegion: true, trickleIce: true, clipboardContent: true, systemAudio: true, windowDisplay: true,
     };
     expect(project(source)).toMatchObject({ iceRegion: true, trickleIce: true });
     expect(project(source)).not.toHaveProperty("clipboardContent");
     expect(project(source)).not.toHaveProperty("systemAudio");
+    expect(project(source)).not.toHaveProperty("windowDisplay");
     expect(project({ ...source, trickleIce: false })).not.toHaveProperty("iceRegion");
   },
 );
@@ -43,6 +44,42 @@ function fixture() {
     session: new RemoteDesktopViewerSession(request as DesktopViewerRequest),
   };
 }
+it("deduplicates channel and heartbeat hints and verifies display changes on the active lease", async () => {
+  const { request, session } = fixture();
+  const other = { id: "other", width: 1736, height: 1133 };
+  request.mockResolvedValueOnce({ ...caps, windowDisplay: true, displays: [...caps.displays, other] });
+  const { lease } = await session.connect({ isCurrent: () => true });
+  const hint = { id: other.id, serial: 11 };
+  expect(session.takeWindowDisplay(hint)).toBeNull();
+  await session.control(true);
+  expect(session.takeWindowDisplay({ ...hint, id: "unknown" })).toBeNull();
+  expect(session.takeWindowDisplay({ ...hint, serial: 0.5 })).toBeNull();
+  expect(session.takeWindowDisplay(hint)).toEqual(hint);
+  request.mockResolvedValueOnce({ controlling: true, windowDisplay: hint });
+  expect(session.takeWindowDisplay((await session.heartbeat()).windowDisplay)).toBeNull();
+  expect(session.takeWindowDisplay({ ...hint, serial: 10 })).toBeNull();
+  request.mockResolvedValueOnce({ lease: lease.lease, display: other, controlling: true, videoKept: true });
+  await expect(session.switchDisplay(other.id, hint.serial)).resolves.toMatchObject({
+    display: other, videoKept: true,
+  });
+  expect(lease.display).toEqual(other);
+  expect(session.takeWindowDisplay({ ...hint, serial: 12 })).toBeNull();
+  request.mockResolvedValueOnce({ lease: "wrong", display: other, controlling: true });
+  await expect(session.switchDisplay("screen")).rejects.toThrow("INVALID_RESPONSE");
+  expect(lease.display).toEqual(other);
+});
+
+it("never submits a new window operation on an older host", async () => {
+  const { request, session } = fixture();
+  await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  request.mockClear();
+  expect(session.takeWindowDisplay({ id: "other", serial: 1 })).toBeNull();
+  await expect(session.moveWindowHere()).resolves.toBe(false);
+  await expect(session.switchDisplay("other")).resolves.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("uses the same peer protocol for a normal start, explicit takeover and an older host", async () => {
   const f = fixture();
   await f.session.connect({ isCurrent: () => true, takeover: true });

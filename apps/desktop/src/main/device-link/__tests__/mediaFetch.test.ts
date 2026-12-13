@@ -925,6 +925,43 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
     );
     expect(realpathMock).not.toHaveBeenCalled();
   });
+
+  it('reusable:true caches xdt-file:// uploads separately from non-reusable transfers and deduplicates concurrent uploads', async () => {
+    const abs = path.resolve('/proj/out/clip.mp4');
+    const url = `xdt-file://local/?path=${encodeURIComponent(abs)}`;
+    realpathMock.mockImplementation(async (p: string) => p);
+    statMock.mockResolvedValue({ isFile: () => true, size: 512_000, mtimeMs: 42 });
+
+    let release!: (val: { key: string; size: number; contentType: string }) => void;
+    uploadLocalFile.mockReset();
+    uploadLocalFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const p1 = fetchLocalMediaToOss({ url, reusable: true });
+    const p2 = fetchLocalMediaToOss({ url, reusable: true });
+    await vi.waitFor(() => expect(uploadLocalFile).toHaveBeenCalledTimes(1));
+    release({ key: 'oss/reusable-mp4', size: 512_000, contentType: 'video/mp4' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.ossKey).toBe('oss/reusable-mp4');
+    expect(r2.ossKey).toBe('oss/reusable-mp4');
+
+    const r3 = await fetchLocalMediaToOss({ url, reusable: true });
+    expect(r3.ossKey).toBe('oss/reusable-mp4');
+    expect(uploadLocalFile).toHaveBeenCalledTimes(1);
+
+    uploadLocalFile.mockResolvedValueOnce({
+      key: 'oss/non-reusable-mp4',
+      size: 512_000,
+      contentType: 'video/mp4',
+    });
+    const nonReusable = await fetchLocalMediaToOss({ url });
+    expect(nonReusable.ossKey).toBe('oss/non-reusable-mp4');
+    expect(uploadLocalFile).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('__testing.isInsideRealDir', () => {

@@ -89,6 +89,8 @@ describe('代输入 live view leases', () => {
       { op: 'displayModes', lease },
       { op: 'privacyScreen', lease, enabled: true },
       { op: 'windowAction', lease, action: 'desktop' },
+      { op: 'switchDisplay', lease, displayId: '2' },
+      { op: 'moveWindowHere', lease },
       { op: 'viewerDisplay', lease, width: 1280, height: 720 },
     ])
       await expect(h.controller.request('phone', request)).rejects.toThrow(

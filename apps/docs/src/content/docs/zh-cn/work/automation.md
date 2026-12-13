@@ -11,11 +11,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
   - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/pre-run-hook.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-12
-verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
+verified: 2026-12-13
+verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
 ---
 
 在想执行任务的电脑上打开自动化，也可以直接对 Cindy 说：「每周五下午五点，在这个项目统计本周完成的事项。」
@@ -35,6 +36,8 @@ verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 如果提示「启动前检查未通过，本轮未开始」，先核对自动化名称和检查脚本。Cindy 会在能识别时显示脚本文件名、错误码和连续失败次数。正常跳过不会计入失败次数。旧版电脑保存的记录可能只有简短提示。
 
 展开「错误详情」查看原始报错，点「诊断」把本次检查信息带到诊断草稿。核对后再发送。检查失败时，任务正文没有执行。
+
+如果看到 `MODULE_NOT_FOUND` 或 `Cannot find module`，先核对报错里的路径和自动化的工作目录。即使输出开头有其他警告，缺失的文件也可能是检查中止的原因。若有多条同名自动化，逐条核对路径，只暂停已确认指向废弃工作区的那一条。
 
 ## 归档后，自动化还会运行吗？
 

@@ -3982,21 +3982,58 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const seq = ++agentSwitchIntentLoadSeqRef.current;
+    const owner = getMobileAuthOwner();
+    const intentFields = ['agentSwitchIntent', 'pluginEngineSwitchIntent'];
+    const intentFence = sessionMetaWriteGuard.captureSnapshot(sessionId, intentFields);
+    const projectionFields = ['model', 'modelGroupBinding'];
     let cancelled = false;
-    void withTransientRemoteRetry(async () => {
-      await openLink(deviceId);
-      return maker.getSessionAgentSwitchIntent(sessionId);
-    })
-      .then((result) => {
-        if (cancelled || agentSwitchIntentLoadSeqRef.current !== seq) return;
+    let retryImmediately = true;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
+    const isCurrent = () => !cancelled && agentSwitchIntentLoadSeqRef.current === seq
+      && isMobileAuthOwnerCurrent(owner) && !intentFence.staleFields().length;
+    const projectionPending = () =>
+      sessionPendingWrites.pendingFields(sessionId).some(key => projectionFields.includes(key));
+    const waitForQuiet = () => {
+      const quietSince = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
+      recheck = setTimeout(() => {
+        if (!isCurrent()) return;
+        if (quietSince.staleFields().length || projectionPending()) waitForQuiet();
+        else startRecovery();
+      }, 250);
+    };
+    const recoverIntent = async () => {
+      while (isCurrent()) {
+        const projection = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
+        const result = await withTransientRemoteRetry(async () => {
+          await openLink(deviceId);
+          if (!isCurrent()) return;
+          return maker.getSessionAgentSwitchIntent(sessionId);
+        });
+        if (!isCurrent()) return;
+        if (sessionPendingWrites.pendingFields(sessionId).some(key => intentFields.includes(key))) return;
+        const writing = projectionPending();
+        if (projection.staleFields().length || writing) {
+          if (retryImmediately && !writing) {
+            retryImmediately = false;
+            continue;
+          }
+          waitForQuiet();
+          return;
+        }
         remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result));
-      })
-      .catch((err) => {
+        return;
+      }
+    };
+    const startRecovery = () => {
+      void recoverIntent().catch((err) => {
         console.debug('[agent-switch] getSessionAgentSwitchIntent 读回失败,保留现有镜像', err);
         mobileDebugLog('debug', 'recovery', 'agent switch intent read failed; retaining snapshot', err);
       });
+    };
+    startRecovery();
     return () => {
       cancelled = true;
+      if (recheck !== undefined) clearTimeout(recheck);
     };
   }, [connectionEpoch, creationBlocksReads, deviceId, maker, openLink, sessionAgentSwitchSupported, sessionId]);
 
@@ -8255,6 +8292,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const renderComposerInlineStop = () => composerShowInlineStop ? renderComposerStopButton() : null;
 
+  const submitComposer = () => {
+    playHaptic('commit');
+    void send();
+  };
+
   const renderComposerSendSlot = () => (
     <>
       {composerSendSlotIsStop ? (
@@ -8268,7 +8310,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           disabled={composerSendDisabled}
           hitSlop={COMPOSER_CONTROL_HIT_SLOP}
           onLayout={measureSendButtonTarget}
-          onPress={() => { playHaptic('commit'); void send(); }}
+          onPress={submitComposer}
           pressInFallback
           pressedStyle={styles.sendButtonPressed}
           style={[
@@ -8331,6 +8373,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
 
     return {
+      onHardwareSubmit: composerShowSendButton && !composerSendSlotIsStop && !composerSendDisabled && !voiceIsBusy && !voiceStartPending
+        ? submitComposer : undefined,
       headerStop: (
         <RouteActionButton
           accessibilityLabel={t('session.screen.stopSession')}
@@ -10157,18 +10201,42 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen, connectionEpoch);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
-  const refreshSessionGroupBinding = useCallback((deviceAtStart: string) => {
-    if (deviceIdRef.current !== deviceAtStart || typeof maker.getModelGroupSessionBinding !== 'function') return;
+  const refreshSessionGroupBinding = useCallback(async (
+    deviceAtStart: string,
+    matches?: (binding: RemoteSession['modelGroupBinding']) => boolean,
+  ): Promise<boolean> => {
+    if (deviceIdRef.current !== deviceAtStart) return false;
+    sessionMetaWriteGuard.advanceSnapshotFences(sessionId, ['modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation(deviceAtStart);
+    if (typeof maker.getModelGroupSessionBinding !== 'function') return false;
     const owner = getMobileAuthOwner();
+    const readCurrent = () => remoteSessionStore.getSessionDeviceId(sessionId) === deviceAtStart
+      ? remoteSessionStore.getSessions().find(row => row.id === sessionId) : undefined;
+    const before = matches ? readCurrent() : undefined;
+    const writes = sessionMetaWriteGuard.begin(sessionId, [], SESSION_MODEL_SELECTION_FIELDS);
     const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
-    void maker.getModelGroupSessionBinding(sessionId)
-      .then((raw) => {
-        if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner)) return;
-        if (fence.staleFields().length || sessionPendingWrites.pendingFields(sessionId).includes('modelGroupBinding')) return;
-        const binding = parseHostModelGroupSessionBinding(raw);
-        if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-      })
-      .catch(() => undefined);
+    try {
+      const raw = await maker.getModelGroupSessionBinding(sessionId);
+      if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner) || !writes.isLatest()) return false;
+      const pending = sessionPendingWrites.pendingFields(sessionId);
+      if (SESSION_MODEL_SELECTION_FIELDS.some(key => pending.includes(key))) return false;
+      const binding = parseHostModelGroupSessionBinding(raw);
+      if (!binding) return false;
+      const stale = fence.staleFields();
+      if (stale.length) {
+        if (!matches || !matches(binding)) return false;
+        const current = readCurrent();
+        if (!current) return false;
+        const runtimeChanged = SESSION_MODEL_SELECTION_FIELDS.some(key =>
+          key !== 'modelGroupBinding' && stale.includes(key) && (!before || before[key] !== current[key]));
+        if (runtimeChanged) return false;
+        if (stale.includes('modelGroupBinding')) return matches(current.modelGroupBinding);
+      }
+      remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+      return matches ? matches(binding) : true;
+    } catch {
+      return false;
+    }
   }, [maker, sessionId]);
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10178,6 +10246,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     safetySwitchInFlightCountRef.current += 1;
     try {
       const deviceAtStart = deviceId;
+      const owner = getMobileAuthOwner();
+      const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -10203,12 +10273,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           { throwOnError: true },
         );
       } catch (err) {
-        if (deviceIdRef.current === deviceAtStart) {
+        if (isCurrent()) {
           showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
         }
         return false;
       }
-      if (deviceIdRef.current !== deviceAtStart) return false;
+      if (!isCurrent()) return false;
       if (!result || result.outcome !== 'routed') {
         showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
         return false;
@@ -10225,6 +10295,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           fastMode: overrides?.fast,
           location,
         });
+        if (!isCurrent()) return false;
         if (!stage.staged) {
           showTransientNotice(stage.error !== undefined
             ? t('models.modelGroups.picker.switchFailedWhy', {
@@ -10239,7 +10310,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             source: 'staged-model-group',
             selectionKey: `route:${id}`,
           });
-          refreshSessionGroupBinding(deviceAtStart);
+          void refreshSessionGroupBinding(deviceAtStart);
           showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
         return stage.staged;
@@ -10262,11 +10333,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
           );
-      if (!applied) return false;
+      if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
         ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
         : { taskEffort: false as const };
-      await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
+      try {
+        await applyHostModelGroupResult(maker, sessionId, id, result, null, { ...bindOptions, requireBinding: true });
+      } catch {
+        return false;
+      }
+      if (!isCurrent()) return false;
+      const confirmed = await refreshSessionGroupBinding(deviceAtStart, binding =>
+        binding?.selection.id === id && !binding.selection.deviceId
+        && !!binding.taskEffort === bindOptions.taskEffort
+        && (!bindOptions.taskEffort || binding.taskEffortLevel === bindOptions.taskEffortLevel));
+      if (!confirmed || !isCurrent()) return false;
       showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
@@ -10319,7 +10400,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
       { recover: 'refetch', protectModelSelection: true },
     ).then((ok) => {
-      if (ok) refreshSessionGroupBinding(deviceAtStart);
+      if (ok) void refreshSessionGroupBinding(deviceAtStart);
       return ok;
     });
   }, [activeSessionModelGroupBinding, deviceId, maker, refreshSessionGroupBinding, runControlAction, sessionId]);
@@ -10780,7 +10861,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { recover: 'refetch', protectModelSelection: true },
           ).then((ok) => {
-            if (ok) refreshSessionGroupBinding(deviceAtStart);
+            if (ok) void refreshSessionGroupBinding(deviceAtStart);
             return ok;
           });
         }
@@ -14697,7 +14778,7 @@ function SessionHeaderBar({
   const headerInsets = headerWindow.insets;
   const listOnly = !!onOpenSessionList && headerWindow.height > headerWindow.width;
   const nativeTitleMaxWidth = sessionNavigationTitleMaxWidth({
-    barWidth: headerWindow.width - headerInsets.left - headerInsets.right,
+    barWidth: headerWindow.width - Math.max(headerInsets.left, headerWindow.windowControls?.width ?? 0) - headerInsets.right,
     additionalListButton: !!onOpenSessionList && !listOnly, detailsOnly: workerHeader, statusRowReserve,
   });
   const sessionListButton = onOpenSessionList ? (
@@ -15291,6 +15372,7 @@ interface SessionComposerControlState {
   composerVoicePlacement: ReturnType<typeof resolveMobileComposerVoiceButtonPlacement> | undefined;
 }
 interface SessionComposerControls {
+  onHardwareSubmit?: () => void;
   headerStop: ReactNode;
   detachedAttachment: ReactNode;
   toolbar: ReactNode;
@@ -15806,6 +15888,7 @@ function SessionComposerInput({
                         inputFrameRef={composerResize.textFrameRef}
                         collapseProgress={composerResize.collapseProgress}
                         inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
+                        onHardwareSubmit={controls.onHardwareSubmit}
                         inputElement={
                           <ComposerRichInput
                             ref={composerInputRef}

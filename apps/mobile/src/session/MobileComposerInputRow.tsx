@@ -1,6 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import type { ComposerVoiceShortcutEvent } from './composerKeyboardVoice';
 import type { ScrollViewInstance, ViewInstance } from 'react-native';
+import { ComposerKeyboardScope } from './ComposerKeyboardScope';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
 import * as ReactNative from 'react-native';
 import {
@@ -135,6 +136,7 @@ export interface MobileComposerInputRowProps {
   onScroll?: TextInputProps['onScroll'];
   onBlur?: TextInputProps['onBlur'];
   onChangeText: (value: string) => void;
+  onHardwareSubmit?: () => void;
   onKeyPress?: TextInputProps['onKeyPress'];
   onSelectionChange?: TextInputProps['onSelectionChange'];
   onContentSizeChange?: TextInputProps['onContentSizeChange'];
@@ -201,6 +203,7 @@ export function MobileComposerInputRow({
   onScroll,
   onBlur,
   onChangeText,
+  onHardwareSubmit,
   onKeyPress,
   onSelectionChange,
   onContentSizeChange,
@@ -423,6 +426,11 @@ export function MobileComposerInputRow({
               style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
               {inputContent}
             </View>
+          ) : ComposerKeyboardScope ? (
+            <ComposerKeyboardScope
+              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}
+              onHardwareSubmit={() => { if (editable) onHardwareSubmit?.(); }}
+            >{inputContent}</ComposerKeyboardScope>
           ) : inputContent}
           {inputOverlay}
           {!cardLayout && (onCollapsedPress || collapsedPreview) ? (
