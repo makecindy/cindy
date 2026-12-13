@@ -562,8 +562,9 @@ export default {
     }
 
     if (ui.case === 'limit') {
-      await dialog.getByRole('status').getByText(await ui.t('orca.teamView.hardLimit', { count: 8 }), { exact: true }).waitFor();
+      await dialog.getByRole('status').getByText(await ui.t('orca.teamView.reachesHardLimit', { count: 8 }), { exact: true }).waitFor();
       assert.equal(await add.isEnabled(), false);
+      await assertLocalColumns([2]);
       assert.equal(await (await start(8)).isEnabled(), true);
       const memberRows = await local.locator('button[aria-pressed="false"]').evaluateAll((members) =>
         members.map((member) => member.getBoundingClientRect().toJSON()));

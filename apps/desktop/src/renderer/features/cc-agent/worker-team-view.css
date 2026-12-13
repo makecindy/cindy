@@ -161,6 +161,7 @@
 }
 
 .worker-team-device-add {
+  display: grid;
   position: sticky;
   bottom: calc(-1 * var(--canvas-inset, 0px));
   margin-block: -8px;

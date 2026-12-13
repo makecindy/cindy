@@ -1447,7 +1447,7 @@ describe('CreateWorkerPopover', () => {
     };
     const canvas: WorkerTeamCanvas = {
       lead: { name: 'Lead', computer: { name: 'This computer', platform: null, isCurrent: true } },
-      devices: [],
+      devices: [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', online: true, supported: true }],
       members: {
         own: { name: 'Writing buddy', model: 'Incorrect fallback model', followsCompanionModel: true },
         explicit: { name: 'Review buddy', model: 'Selected model', followsCompanionModel: false },
@@ -1487,7 +1487,8 @@ describe('CreateWorkerPopover', () => {
       </>;
     }
     render(<Harness />);
-    expect(screen.getByTestId('worker-team-local-device')).toBeTruthy();
+    expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
+    expect(screen.queryByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeNull();
     const single = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
     const team = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.team' });
     expect(single.disabled).toBe(true);

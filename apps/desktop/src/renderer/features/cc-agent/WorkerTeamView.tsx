@@ -397,6 +397,7 @@ export function WorkerTeamView({
     }));
   const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = devices.filter(({ deviceId, online, supported }) => online && supported && !visibleIds.has(deviceId));
+  const showDevicePicker = !showingProgress && remainingDevices.length > 0;
   const computerCount = visibleDevices.length + 1;
 
   const afterVoiceSettles = async (
@@ -982,7 +983,7 @@ export function WorkerTeamView({
                     <section
                       aria-label={t('orca.teamView.members')}
                       data-team-creating={creatingTeam || undefined}
-                      data-local-columns={singleDevice ? memberColumns(memberCount) : undefined}
+                      data-local-columns={computerCount === 1 && !showDevicePicker ? memberColumns(memberCount) : undefined}
                       className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4"
                     >
                       <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
@@ -1000,7 +1001,7 @@ export function WorkerTeamView({
                       <div className="worker-team-device-grid" ref={deviceGrid}>
                         {renderDevice(null)}
                         {visibleDevices.map(renderDevice)}
-                        {!progress && remainingDevices.length > 0 && (
+                        {showDevicePicker && (
                           <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] bg-[var(--canvas-surface)] p-3">
                             <div className="flex min-w-0 items-center gap-2.5 pb-1">
                               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
