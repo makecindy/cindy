@@ -247,8 +247,11 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
         return task;
       };
     }
+    const snapshot = bind('snapshot');
     return {
-      consumeRemovalNotice: bind('consumeRemovalNotice'), snapshot: bind('snapshot'), query: bind('query'),
+      consumeRemovalNotice: bind('consumeRemovalNotice'),
+      snapshot: (options?: Parameters<OwnerMarket['snapshot']>[0]) => snapshot({ ...options, discoveryOnly: true }),
+      query: bind('query'),
       recommendations: bind('recommendations'), lookup: bind('lookup'), detail: bind('detail'),
       reviewTarget: bind('reviewTarget'), reviews: bind('reviews'), myReview: bind('myReview'),
       putMyReview: bind('putMyReview'), localIcons: bind('localIcons'),

@@ -35,6 +35,7 @@ async function fixture(t: TestContext, legacy = false) {
     restored: true, marketRevision: 'first', realm: 'cn' as AuthRegion, access: '',
     beforeReturn: async () => {}, afterClear: () => {}, beforeClear: () => {}, afterNotice: () => {},
     reloads: 0, beforeReload: () => {}, returnedOwner: '', afterRestore: () => {},
+    snapshotOptions: [] as unknown[],
   };
   let cleanup = () => {};
   t.after(async () => {
@@ -99,6 +100,10 @@ async function fixture(t: TestContext, legacy = false) {
   const notice = file('removed');
   await fs.promises.writeFile(notice, JSON.stringify({ count: 1, name: 'fixture' }));
   const service = {
+    async snapshot(options?: unknown) {
+      state.snapshotOptions.push(options);
+      return { plugins: [] } as never;
+    },
     consumeRemovalNotice() {
       if (!fs.existsSync(notice)) return null;
       const value = JSON.parse(fs.readFileSync(notice, 'utf8'));
@@ -301,6 +306,14 @@ test('two windows consume one original removal notice and a replacement installa
   const pair = await Promise.all([consume(), consume()]);
   assert.deepEqual(pair, [{ count: 1, name: 'fixture' }, null]);
   assert.equal(f.state.consumed, 1);
+});
+
+test('owner market snapshots stay discovery-only whatever the caller asks', async t => {
+  const f = await fixture(t);
+  const market = f.bridge.ownerMarket(f.caller().request);
+  await market.snapshot();
+  await market.snapshot({ discoveryOnly: false, trigger: 'foreground' });
+  assert.deepEqual(f.state.snapshotOptions, [{ discoveryOnly: true }, { discoveryOnly: true, trigger: 'foreground' }]);
 });
 
 for (const edge of ['hold', 'legacy', 'switch', 'release', 'navigate'] as const) {
