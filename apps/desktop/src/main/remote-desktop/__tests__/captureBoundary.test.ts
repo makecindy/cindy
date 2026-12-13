@@ -1121,7 +1121,7 @@ it('does not advertise or select Windows overlays without a ready native service
     'attempt',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls[0][1];
   expect(command.cursorOverlay).toBe(false);
   expect(command.nativeCapture).toBe(false);
@@ -2942,6 +2942,38 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   );
 
   h.logWarn.mockClear();
+  h.source = Promise.resolve([
+    {
+      id: 'screen:1',
+      display_id: '1',
+      thumbnail: { isEmpty: () => false, toJPEG: () => Buffer.from('black-frame') },
+    },
+  ]);
+  await expect(h.deps.frame('1', false, 'lease')).rejects.toThrow(
+    'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+  );
+  expect(h.logWarn).toHaveBeenCalledWith(
+    'remote-desktop capture requires lock-screen service on locked Windows desktop',
+    { op: 'frame', windowsSupport: 'missing', lockState: 'locked' },
+  );
+
+  h.logWarn.mockClear();
+  h.source = null;
+  const lockedSourceOffer = offer();
+  const lockedOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event(lockedOwner));
+  await expect(lockedSourceOffer).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+  expect(lockedOwner.send).not.toHaveBeenCalledWith(
+    DESKTOP_LOCAL.COMMAND,
+    expect.objectContaining({ op: 'offer' }),
+  );
+  expect(h.logWarn).toHaveBeenCalledWith(
+    'remote-desktop capture requires lock-screen service on locked Windows desktop',
+    { op: 'offer', windowsSupport: 'missing', lockState: 'locked' },
+  );
+
+  h.logWarn.mockClear();
+  h.lockState.mockResolvedValueOnce('unlocked').mockResolvedValueOnce('locked');
   h.source = null;
   const hostFailedOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
@@ -2957,25 +2989,29 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   );
 
   h.lockState.mockClear();
+  h.lockState.mockResolvedValue('unlocked');
   const audioFailedOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
   await waitForHostOffer();
+  expect(h.lockState).toHaveBeenCalledTimes(1);
   const audioFailedCmd = h.owner.send.mock.lastCall[1];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), audioFailedCmd.id, {
     error: 'DESKTOP_AUDIO_UNAVAILABLE',
   });
   await expect(audioFailedOffer).rejects.toThrow('DESKTOP_AUDIO_UNAVAILABLE');
-  expect(h.lockState).not.toHaveBeenCalled();
+  expect(h.lockState).toHaveBeenCalledTimes(1);
 
+  h.lockState.mockClear();
   const stoppedOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
   await waitForHostOffer();
+  expect(h.lockState).toHaveBeenCalledTimes(1);
   const stoppedCmd = h.owner.send.mock.lastCall[1];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), stoppedCmd.id, {
     error: 'DESKTOP_VIDEO_STOPPED',
   });
   await expect(stoppedOffer).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
-  expect(h.lockState).not.toHaveBeenCalled();
+  expect(h.lockState).toHaveBeenCalledTimes(1);
 });
 
 it('does not misclassify unlocked Windows capture or ready lock-screen service', async () => {
@@ -2991,7 +3027,7 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   const cmd = h.owner.send.mock.lastCall[1];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
   await expect(unlockedOffer).resolves.toBe('answer');
-  expect(h.lockState).not.toHaveBeenCalled();
+  expect(h.lockState).toHaveBeenCalledTimes(1);
 
   h.source = null;
   const unlockedHostFailOffer = offer();
@@ -3044,6 +3080,103 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), readyCmd.id, 'answer');
   await expect(readyOffer).resolves.toBe('answer');
   expect(h.lockState).not.toHaveBeenCalled();
+});
+
+it('falls back to display capture on unlocked Windows when native cursor overlay capture fails', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  h.windowsSupport.mockResolvedValue('ready');
+  h.lockState.mockResolvedValue('unlocked');
+  await h.deps.capabilities();
+
+  h.source = null;
+  h.logWarn.mockClear();
+  const fallbackOffer = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const initialCmd = h.owner.send.mock.lastCall[1];
+  expect(initialCmd).toMatchObject({
+    op: 'offer',
+    nativeCapture: true,
+    cursorOverlay: true,
+    sourceId: 'screen:1',
+  });
+  h.owner.send.mockClear();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), initialCmd.id, {
+    error: 'DESKTOP_VIDEO_UNAVAILABLE',
+  });
+  await vi.waitFor(() => {
+    expect(h.logWarn).toHaveBeenCalledWith(
+      'remote-desktop host native capture failed on Windows',
+      {
+        op: 'offer',
+        windowsSupport: 'ready',
+        lockState: 'unlocked',
+        code: 'DESKTOP_VIDEO_UNAVAILABLE',
+        fallback: true,
+      },
+    );
+  });
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const retryCmd = h.owner.send.mock.lastCall[1];
+  expect(retryCmd).toMatchObject({
+    op: 'offer',
+    nativeCapture: false,
+    cursorOverlay: false,
+    sourceId: 'screen:1',
+  });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), retryCmd.id, 'fallback-answer');
+  await expect(fallbackOffer).resolves.toBe('fallback-answer');
+
+  h.logWarn.mockClear();
+  h.lockState.mockResolvedValue('locked');
+  const lockedFallbackOffer = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const lockedInitialCmd = h.owner.send.mock.lastCall[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), lockedInitialCmd.id, {
+    error: 'DESKTOP_VIDEO_UNAVAILABLE',
+  });
+  await expect(lockedFallbackOffer).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+  expect(h.logWarn).toHaveBeenCalledWith(
+    'remote-desktop host native capture failed on Windows',
+    {
+      op: 'offer',
+      windowsSupport: 'ready',
+      lockState: 'locked',
+      code: 'DESKTOP_VIDEO_UNAVAILABLE',
+      fallback: false,
+    },
+  );
+
+  h.nativeFrame.mockResolvedValueOnce(null);
+  h.lockState.mockResolvedValue('unlocked');
+  h.source = Promise.resolve([
+    {
+      id: 'screen:1',
+      display_id: '1',
+      thumbnail: { isEmpty: () => false, toJPEG: () => Buffer.from('fallback-jpeg') },
+    },
+  ]);
+  await expect(h.deps.frame('1', true, 'lease')).resolves.toBe(
+    Buffer.from('fallback-jpeg').toString('base64'),
+  );
+
+  h.nativeFrame.mockResolvedValueOnce(null);
+  h.lockState.mockResolvedValue('locked');
+  await expect(h.deps.frame('1', true, 'lease')).resolves.toBeNull();
 });
 
 it(

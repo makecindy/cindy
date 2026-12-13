@@ -370,7 +370,12 @@ export class NativeDesktopCapture {
         return generation === this.generation && jpeg.length <= 240000 && isStrictBase64Chars(jpeg)
           ? jpeg
           : null;
-      } catch {
+      } catch (error) {
+        log.warn('Windows native capture failed', {
+          display,
+          overlay,
+          error: error instanceof Error ? error.message : String(error),
+        });
         if (generation === this.generation) this.stop();
         return null;
       } finally {
