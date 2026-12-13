@@ -1,6 +1,7 @@
 import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
+import { SingleHopControl, type SingleHopGrant } from './singleHopControl.js';
 import type { PortableSocketOptions } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
@@ -15,6 +16,7 @@ import { createPortMapSession } from './portMap.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
   client: AgentNetClient;
+  singleHopControl?: SingleHopGrant;
   module?: WebAssembly.Module;
   udp?: boolean;
   bindAddress?: string;
@@ -31,8 +33,11 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   webrtcRole?: TransportOptions['webrtcRole'];
 }
 export class AgentNetSocket extends PortableSocket {
+  async measureSingleHopControl() { return this.singleHop ? this.singleHop.measure() : null; }
+  async readControlStatus() { return this.singleHop ? this.singleHop.read() : null; }
+
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
-    return this.openWithBindings({ ...options, bindings: {
+    const socket = await this.openWithBindings({ ...options, bindings: {
       verifyCertificate,
       verifyDelegation,
       async notify(recipient, input, signal, activeClient) {
@@ -76,7 +81,13 @@ export class AgentNetSocket extends PortableSocket {
           close() { lan.close(); bonjour.close(); },
         };
       },
-    } }) as Promise<AgentNetSocket>;
+    } }) as AgentNetSocket;
+    if (options.singleHopControl) {
+      socket.singleHop = await SingleHopControl.create(options.singleHopControl, {
+        local: socket.deviceId, member: id => socket.controlMember(id), targetStatus: () => socket.controlStatus(),
+      }, options.client.identity.transportPrivateKey, options.module);
+    }
+    return socket;
   }
 }
 
