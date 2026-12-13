@@ -173,6 +173,7 @@ export interface BotProfile {
   skills: string[];
   capabilities: BotCapabilities;
   canonicalSessionId?: string;
+  hasPendingChoice?: boolean;
   homeDir?: string | null;
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
@@ -643,6 +644,7 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
         ? { mcpServerNames: Object.fromEntries(Object.entries(rawCapabilities.mcpServerNames as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     },
+    hasPendingChoice: item.hasPendingChoice === true,
     canonicalSessionId:
       typeof item.canonicalSessionId === 'string' ? item.canonicalSessionId : undefined,
     homeDir: typeof item.homeDir === 'string' && item.homeDir ? item.homeDir : null,

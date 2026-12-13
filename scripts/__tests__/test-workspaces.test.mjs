@@ -113,6 +113,10 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		".github/workflows/dependency-download-check.yml",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
+	for (const file of ["docs/host/channel-coverage.md", "docs/host/channel-debt-baseline.json", "docs/host/debt-shards/im/event/key.json"]) {
+		assert.equal(classifyCiChanges([file]).host, true, file);
+	}
+
 	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
 	assert.equal(mobileUi.client, true);
 	assert.equal(mobileUi.mobile_unit, true);
@@ -3391,7 +3395,7 @@ test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on p
 test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
 	const req = createRequire(import.meta.url);
 	const vitestEntry = req.resolve("vitest/vitest.mjs");
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-")));
 	try {
 		const sampleDir = path.join(tmpDir, "packages", "sample");
 		const reporterDir = path.join(tmpDir, "scripts", "shared");
@@ -3541,6 +3545,34 @@ test("applyVitestWorkerCapArgs scales exclusive default workers and caps paralle
 		}),
 		["run", "--maxWorkers=8"],
 	);
+});
+
+test("local Vitest uses a shared budget config only for workspaces without a config", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-workspace-budget-"));
+	try {
+		const cwd = "packages/sample";
+		const config = path.join(root, "scripts/shared/vitest-work-budget.mjs");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, "");
+		fs.mkdirSync(path.join(root, cwd), { recursive: true });
+		const run = async (env = {}, args = ["run"]) => {
+			const command = { type: "packageBin", bin: "vitest", args };
+			const workspace = { name: "sample", status: "required", cwd, tiers: { unit: { status: "required", command } } };
+			const [result] = await runPlannedTests({
+				root, manifest: { workspaces: [workspace] }, workspaceCwds: [cwd], env,
+				allFiles: [cwd + "/src/sample.test.ts"], tier: "unit",
+				runCommandImpl: async () => ({ exitCode: 0, output: "ok" }),
+			});
+			return result.args;
+		};
+		assert.deepEqual((await run()).slice(-2), ["--config", config]);
+		assert.ok(!(await run({ CI: "true" })).includes(config));
+		assert.ok(!(await run({}, ["run", "--config=custom.ts"])).includes(config));
+		fs.writeFileSync(path.join(root, cwd, "vite.config.mts"), "");
+		assert.ok(!(await run()).includes(config));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("runPlannedTests coordinates local Vitest worker budgets across concurrent and exclusive workspaces", async () => {

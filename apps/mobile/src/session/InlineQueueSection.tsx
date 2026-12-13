@@ -13,7 +13,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import {
   hasBlockingQueueInteractionLock,
   isExecutionPausedLocks,
@@ -54,6 +54,8 @@ export interface InlineQueueSectionProps {
   onCancelUsageLimitWait?(): void;
   onDiagnose?(error: ErrorDiagnosisSource): void;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
 }
 
 export function InlineQueueSection({
@@ -72,6 +74,8 @@ export function InlineQueueSection({
   onCancelUsageLimitWait,
   onDiagnose,
   modelGroupSwitchOffer,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
 }: InlineQueueSectionProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -103,11 +107,15 @@ export function InlineQueueSection({
   const controlsDisabled = busy || !!readOnlyReason;
   const errorDisabledReason = readOnlyReason
     || (busy ? t('message.queuePresentation.row.busy') : null);
-  const retryable = projection.tailRecovery
+  const isProviderSafetyRefusal = isProviderSafetyRefusalError(projection.error ?? '', projection.errorReason);
+  const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
+  const baseRetryable = projection.tailRecovery
     ? projection.tailRecovery.action === 'retry'
       || (projection.tailRecovery.action === 'continue' && describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null)
     : !requiresAgentErrorConfigurationChange(projection.error ?? '')
       && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
+  const retryable = !safetyRefusalNeedsModelSwitch && baseRetryable;
+  const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
   const retryDisabledReason = errorDisabledReason
     || (!projection.errorRetryText && !onContinueAfterError ? t('message.queue.noRetryContent') : null);
   const localizedAgentError = localizeAgentError(
@@ -182,6 +190,15 @@ export function InlineQueueSection({
               label={modelGroupSwitchOffer.label}
               onPress={modelGroupSwitchOffer.onPress}
               testID="queue.inline.modelGroupSwitchButton"
+            /> : null}
+            {showSwitchModelAndRetry && onSwitchModelAndRetry ? <ErrorNoticeAction
+              primary={!modelGroupSwitchOffer}
+              disabled={!!errorDisabledReason}
+              busy={busy}
+              hint={errorDisabledReason ?? undefined}
+              label={t('session.tail.switchModelAndRetry')}
+              onPress={onSwitchModelAndRetry}
+              testID="queue.inline.switchModelAndRetryButton"
             /> : null}
             {retryable ? <ErrorNoticeAction
               primary={!modelGroupSwitchOffer}

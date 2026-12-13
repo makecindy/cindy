@@ -9,6 +9,7 @@ import type {
   VecStatusEvent,
 } from '../../client/DbTransport.js';
 import type { DbWorkerRuntimeEvents } from '../runtime.js';
+import { readSqliteMemoryLimits } from '../memoryLimits.js';
 import { createWorkerDatabase } from '../runtime.js';
 
 describe('db worker runtime', () => {
@@ -18,6 +19,19 @@ describe('db worker runtime', () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('labels the configured SQLite cache and mapping limits without implying resident memory', () => {
+    const db = new Database(':memory:');
+    try {
+      db.pragma('cache_size = -32768');
+      expect(readSqliteMemoryLimits(db)).toEqual({ sqliteCacheTargetKiB: 32768 });
+      db.pragma('cache_size = 256');
+      expect(readSqliteMemoryLimits(db)).toEqual({});
+    } finally {
+      db.close();
+    }
+    expect(readSqliteMemoryLimits(db)).toEqual({});
   });
 
   it('keeps startup alive when schema drift history query fails', () => {

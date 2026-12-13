@@ -102,7 +102,14 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'authorization.readProjection':
       return readAutoReviewProjectionTransaction(db, txArgs);
     case 'rewind.commit':
-      return rewindCommit(db, txArgs);
+      return db.transaction(() => {
+        const guarded = asRecord(txArgs, 'rewind.commit args').requireHistoryWriter === true;
+        if (guarded && !assertCommit) throw new Error('History writer is unavailable');
+        assertCommit?.();
+        const result = rewindCommit(db, txArgs);
+        assertCommit?.();
+        return result;
+      }).immediate();
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(db, txArgs);
     case 'fork.session':
@@ -2622,25 +2629,12 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
         AND rewind_at IS NULL`,
     )
     .all(sessionId) as RewindMessageRow[];
-  if (requireLatestUser) {
-    for (const row of rows) {
-      if (
-        !isEditableVisibleUserRow({
-          role: row.role,
-          clientId: row.client_id,
-          content: row.content,
-          agentMeta: row.agent_meta,
-        })
-      ) {
-        continue;
-      }
-      const isNewer =
-        row.created_at > targetCreatedAt ||
-        (row.created_at === targetCreatedAt && targetMessageId !== null && row.id > targetMessageId);
-      if (isNewer) {
-        throw new Error('REWIND_TARGET_NOT_LATEST: newer visible user message exists');
-      }
-    }
+  if (payload.requireHistoryWriter === true &&
+      !hasRewindAnchor(rows, targetMessageId, targetClientId, targetCreatedAt)) {
+    throw new Error('Rewind anchor changed');
+  }
+  if (requireLatestUser && hasNewerVisibleUser(rows, targetCreatedAt, targetMessageId)) {
+    throw new Error('REWIND_TARGET_NOT_LATEST: newer visible user message exists');
   }
   const idsToRewind = selectRewindMessageIds(rows, {
     targetCreatedAt,
@@ -2688,7 +2682,7 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
         { code: 'PRECONDITION_FAILED' },
       );
     }
-    if (currentClearedAt !== null && targetCreatedAt <= currentClearedAt) {
+    if (isAtOrBeforeClear(targetCreatedAt, currentClearedAt)) {
       throw Object.assign(
         new Error(`CLEAR_GENERATION_CHANGED: target is at or before /clear for ${sessionId}`),
         { code: 'PRECONDITION_FAILED' },
@@ -2941,6 +2935,55 @@ function sessionTreeRehydrate(
   });
   const hiddenClientIds = transaction();
   return { messageCount: rows.length, hiddenClientIds };
+}
+
+export type RewindHistoryState = 'eligible' | 'session_absent' | 'clear_mismatch' | 'anchor_absent' | 'not_latest_user';
+
+export function readRewindHistoryState(db: Database.Database, target: {
+  sessionId: string;
+  messageId: string;
+  clientId: string;
+  createdAt: number;
+  clear: number | null;
+  requireLatestUser: boolean;
+}): RewindHistoryState {
+  return db.transaction(() => readRewindHistorySnapshot(db, target))();
+}
+
+function readRewindHistorySnapshot(db: Database.Database, target: Parameters<typeof readRewindHistoryState>[1]): RewindHistoryState {
+  const session = db.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get(target.sessionId) as
+    { cleared_at: number | null } | undefined;
+  if (!session) return 'session_absent';
+  const cleared = session.cleared_at ?? null;
+  if ((cleared ?? -1) !== (target.clear ?? -1) || isAtOrBeforeClear(target.createdAt, cleared)) return 'clear_mismatch';
+  const rows = db.prepare(
+    `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
+       FROM messages
+      WHERE session_id = ?
+        AND rewind_at IS NULL`,
+  ).all(target.sessionId) as RewindMessageRow[];
+  if (!hasRewindAnchor(rows, target.messageId, target.clientId, target.createdAt)) return 'anchor_absent';
+  if (target.requireLatestUser && hasNewerVisibleUser(rows, target.createdAt, target.messageId)) return 'not_latest_user';
+  return 'eligible';
+}
+
+function isAtOrBeforeClear(createdAt: number, cleared: number | null) {
+  return cleared !== null && createdAt <= cleared;
+}
+
+function hasRewindAnchor(rows: RewindMessageRow[], messageId: string | null, clientId: string | null, createdAt: number) {
+  return rows.some(row => row.id === messageId && row.client_id === clientId &&
+    row.role === 'user' && row.created_at === createdAt);
+}
+
+function hasNewerVisibleUser(rows: RewindMessageRow[], createdAt: number, messageId: string | null) {
+  return rows.some(row => isEditableVisibleUserRow({
+    role: row.role,
+    clientId: row.client_id,
+    content: row.content,
+    agentMeta: row.agent_meta,
+  }) && (row.created_at > createdAt ||
+    (row.created_at === createdAt && messageId !== null && row.id > messageId)));
 }
 
 interface RewindMessageRow {

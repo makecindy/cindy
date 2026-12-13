@@ -1909,6 +1909,15 @@ describe('local-db:sessions:update handler wiring', () => {
     );
   });
 
+  it.each([invokeUpdate, invokePatchMeta])('returns a handled task to pending without unarchiving or clearing a newer completion through %o', async invoke => {
+    h.sqlite!.prepare('UPDATE sessions SET inbox_handled_at = 4 WHERE id = ?').run('codex-local');
+    const reopen = (time: number) => invoke('codex-local', { inboxHandled: { reopen: new Date(time).toISOString() } });
+    await expect(reopen(3)).rejects.toThrow('[PRECONDITION_FAILED]');
+    await reopen(4);
+    expect(h.sqlite!.prepare('SELECT status, inbox_handled_at AS handled FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', handled: null });
+  });
+
   it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
     h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');
     const inboxHandled = new Date(2).toISOString();

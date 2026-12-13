@@ -185,7 +185,60 @@ function isParentAlive(ppid: number): boolean {
   }
 }
 
-function killWindowsProcessTree(pid: number): void {
+type WindowsProcessIdentity = import('./process-monitor/codex-process-registry.js').RegisteredProcessIdentity;
+
+const WINDOWS_PINNED_KILL_TIMEOUT_MS = 5000;
+
+export function buildPinnedWindowsKillScript(pid: number): string {
+  return [
+    "$ErrorActionPreference='Stop'",
+    '$p=Get-Process -Id ' + pid,
+    'try { $null=$p.Handle',
+    'if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne $env:CINDY_EXPECTED_START) { exit 1 }',
+    "$r=Get-CimInstance Win32_Process -Filter 'ProcessId = " + pid + "'",
+    'if ($null -eq $r -or [string]::IsNullOrEmpty($r.ExecutablePath) -or [string]::IsNullOrEmpty($r.CommandLine)) { exit 1 }',
+    "$norm={ param([string]$v) $s=$v; if ($s.StartsWith('\\\\?\\UNC\\',[StringComparison]::OrdinalIgnoreCase)) { $s='\\'+$s.Substring(7) } elseif ($s.StartsWith('\\\\?\\')) { $s=$s.Substring(4) }; [IO.Path]::GetFullPath($s) }",
+    'if ((& $norm $r.ExecutablePath) -ine (& $norm $env:CINDY_EXPECTED_EXECUTABLE)) { exit 1 }',
+    '$sha=[Security.Cryptography.SHA256]::Create()',
+    'try { $hash=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$r.CommandLine)))).Replace("-","").ToLowerInvariant() } finally { $sha.Dispose() }',
+    'if ($hash -ne $env:CINDY_EXPECTED_COMMAND_HASH -or $p.HasExited) { exit 1 }',
+    '$info=New-Object System.Diagnostics.ProcessStartInfo',
+    '$info.FileName=[IO.Path]::Combine([Environment]::SystemDirectory,"taskkill.exe")',
+    '$info.Arguments="/T /F /PID " + $p.Id',
+    '$info.UseShellExecute=$false; $info.CreateNoWindow=$true',
+    '$worker=[Diagnostics.Process]::Start($info)',
+    'try { if (-not $worker.WaitForExit(1000)) { try { $worker.Kill() } catch {}; $null=$worker.WaitForExit(500); exit 1 }; exit $worker.ExitCode }',
+    'finally { $worker.Dispose() }',
+    '} finally { $p.Dispose() }',
+  ].join('\n');
+}
+
+function killWindowsProcessTree(pid: number, original?: WindowsProcessIdentity): void {
+  if (original) {
+    if (
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      !/^\d+$/.test(original.start) ||
+      !original.executable ||
+      !/^[0-9a-f]{64}$/.test(original.commandHash)
+    ) {
+      throw new Error('Invalid process identity');
+    }
+    const script = buildPinnedWindowsKillScript(pid);
+    execFileSync((process.env.SystemRoot ?? 'C:\\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script], {
+        timeout: WINDOWS_PINNED_KILL_TIMEOUT_MS,
+        windowsHide: true,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          CINDY_EXPECTED_START: original.start,
+          CINDY_EXPECTED_EXECUTABLE: original.executable,
+          CINDY_EXPECTED_COMMAND_HASH: original.commandHash,
+        },
+      });
+    return;
+  }
   execFileSync(
     'taskkill',
     ['/T', '/F', '/PID', String(pid)],
@@ -219,10 +272,10 @@ function killPosixProcessTree(pid: number, childrenByParent: Map<number, number[
   if (result.error) throw result.error;
 }
 
-export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>): boolean {
+export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>, original?: WindowsProcessIdentity): boolean {
   try {
     if (process.platform === 'win32') {
-      killWindowsProcessTree(pid);
+      killWindowsProcessTree(pid, original);
     } else {
       killPosixProcessTree(pid, childrenByParent);
     }

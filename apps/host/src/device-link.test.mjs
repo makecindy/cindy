@@ -17,7 +17,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -41,6 +41,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
@@ -661,6 +662,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
+  const sessionPreferenceStages = [];
   let beforeInboxPatch = () => {};
   let afterInboxAdmission = () => {};
   let afterInboxPatch = () => {};
@@ -756,6 +758,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
+    applySessionModelPreference: createSessionPreferenceWriter(() => () => {}, async op => {
+      sessionPreferenceStages.push(op.method);
+      return op.ticket ?? 'window-ticket';
+    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }), () => {}),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
     publish: event => hub.publish(event),
     isBusyForProjectArchive: () => {
@@ -1891,6 +1897,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const regenTitle = await clients[0].invoke('host', { channel: 'maker:regenerate-title', args: [{ sessionId: 'task' }] });
   assert.deepEqual(regenTitle, { ok: true, result: { title: 'Regen title' } });
   assert.deepEqual(titleCalls, [['generate', { message: 'hello', agentKind: 'claude-code', sessionId: 'task' }], ['regenerate', { sessionId: 'task' }]]);
+  const preference = { sessionId: 'task', agent: 'pi', providerId: 'local', model: 'other', fast: 'ultrafast' };
+  const savedPreference = await clients[0].invoke('host', { channel: 'maker:set-session-model-pref', args: [preference] });
+  assert.equal(savedPreference.ok, true, JSON.stringify(savedPreference));
+  assert.deepEqual(sessionPreferenceStages, ['preference.prepareSessionModel', 'preference.applySessionModel']);
   const chosen = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-draft-pref', args: [{
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
@@ -3521,6 +3531,7 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
   const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
   const sockets = new Map();
+  const tunnelPorts = [];
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   let host, desktop, held = null;
   t.after(async () => {
@@ -3565,6 +3576,10 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
       readPublicIpv4: async () => null,
       terminator: { endsKeySessions: true, terminateFingerprints: async () => ({ supported: true, terminated: 0, unmapped: 0 }),
         terminateAll: async () => ({ supported: true, terminated: 0, unmapped: 0 }) },
+      connectTunnel: async (port, events) => {
+        tunnelPorts.push(port);
+        return { write: async data => events.data(data), pause() {}, resume() {}, destroy() {} };
+      },
     },
   });
   await host.setEnabled(true);
@@ -3576,6 +3591,8 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   await waitFor(() => desktop.getStatus() === 'online');
   await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
   const ssh = request => desktop.invoke('host', { channel: SSH_ACCESS_CHANNEL, args: [request] });
+  const tunnel = request => desktop.invoke('host', { channel: SSH_TUNNEL_CHANNEL, args: [request] });
+  const tunnelId = 'host-test-tunnel-0001';
   const settingsFile = () => JSON.parse(fs.readFileSync(path.join(profile, 'device-link-settings.json'), 'utf8'));
   const authorizedKeys = () => fs.readFileSync(path.join(home, '.ssh', 'authorized_keys'), 'utf8');
 
@@ -3590,6 +3607,11 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   assert.deepEqual({ ok: enrolled.ok, authorized: enrolled.result.authorized, endpoint: enrolled.result.endpoint },
     { ok: true, authorized: true, endpoint: { user: 'tester', port: 22, addresses: [{ kind: 'lan', host: '10.0.0.9' }], hostKeys: [KEY_B] } });
   assert.ok(authorizedKeys().includes(`${KEY_A} cindy-device:desktop\n`));
+  assert.deepEqual(enrolled.result.transports, ['tunnel']);
+  assert.deepEqual((await tunnel({ action: 'open', tunnelId })).result, { tunnelId });
+  assert.deepEqual(tunnelPorts, [22]);
+  assert.deepEqual((await tunnel({ action: 'write', tunnelId, seq: 0, data: 'cGluZw==' })).result, { seq: 0 });
+  assert.deepEqual((await tunnel({ action: 'read', tunnelId, offset: 0 })).result, { offset: 0, data: 'cGluZw==', eof: false });
   const added = await host.sshAccess('ssh-key-add', { publicKey: `${KEY_B} me@laptop\n`, label: 'work' });
   assert.equal(added.state.manualKeys[0].label, 'work');
   assert.match(authorizedKeys(), /cindy-manual:work/);
@@ -3597,6 +3619,7 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
 
   held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   assert.match((await ssh({ action: 'withdraw', requestId: 'host-test-0002' })).error.message, /^\[SSH_ACCESS_UNAVAILABLE\]/);
+  assert.match((await tunnel({ action: 'read', tunnelId, offset: 4 })).error.message, /^\[SSH_TUNNEL_UNAVAILABLE\]/);
   await assert.rejects(host.sshAccess('ssh-access-off', {}));
   assert.equal((await ssh({ action: 'status' })).result.authorized, true);
   held = null;
@@ -3617,7 +3640,7 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'setTelegramRemoteOnline'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
@@ -4140,10 +4163,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
         ? { format: 'active-sessions-v2', sessions: rows }
         : rows;
     },
-    clearSessionAttention: async (id, intent) => {
-      await host.acknowledgeSessionRead(id, intent);
+    clearSessionAttention: async (id, intent, expectedCompletionToken) => {
+      await host.acknowledgeSessionRead(id, intent, expectedCompletionToken);
       return { ok: true };
     },
+    markSessionUnread: async id => host.markSessionUnread(id),
+    listManualUnread: async () => host.listManualUnreadSessionIds(),
     ackInterrupted: async id => { await ackSessionTurnEndedDurable(String(id)); return { ok: true }; },
     dismissError: (id, cid) => dismissHostErrorMessage(
       id,
@@ -4289,6 +4314,56 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   });
   assert.equal(clearResponse.status, 200);
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
+
+  const c2BeforeManual = c2Pushes.length;
+  const marked = await c1.invoke('host', { channel: 'notification:mark-session-unread', args: ['task-1'] });
+  assert.equal(marked.ok, true, JSON.stringify(marked));
+  assert.equal(marked.result?.marked, true);
+  assert.equal(typeof marked.result?.completionToken, 'string');
+  const manualToken = marked.result.completionToken;
+  await waitFor(() => c2Pushes.slice(c2BeforeManual).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL
+      && p.payload?.sessionId === 'task-1'
+      && p.payload?.phase === 'completed'
+      && p.payload?.attention === true
+      && p.payload?.completionToken === manualToken
+      && p.payload?.completionNotification === 'silent',
+  ));
+  const activeAfterManual = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  assert.equal(activeAfterManual.ok, true);
+  const manualRow = activeAfterManual.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(manualRow?.activityPhase, 'completed');
+  assert.equal(manualRow?.activityAttention, true);
+  assert.equal(manualRow?.activityCompletionToken, manualToken);
+
+  const listManualRes = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/list-manual-unread`, {
+    method: 'POST', headers: { authorization: 'Bearer synthetic-stream', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(listManualRes.status, 200);
+  assert.deepEqual(await listManualRes.json(), ['task-1']);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', 'stale-token-from-before-mark'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  const c1BeforeReadSync = c1Pushes.length;
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', manualToken],
+  });
+  await waitFor(() => c1Pushes.slice(c1BeforeReadSync).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.sessionId === 'task-1' && p.payload?.attention === false,
+  ));
+  assert.equal(host.listManualUnreadSessionIds().includes('task-1'), false);
 
   const view = await c1.invoke('host', { channel: 'local-db:messages:view', args: ['task-1', { lazyDetails: true, workLines: true }] });
   assert.equal(view.ok, true, JSON.stringify(view));

@@ -16,6 +16,7 @@ export interface DeviceInformationNativeListProps {
     submitting: boolean;
     onRequestUpdate(): void;
   } | null;
+  agentNetUpgrade?: ReactElement | null;
   liveStatus: {
     content: ReactElement;
     canRefresh: boolean;

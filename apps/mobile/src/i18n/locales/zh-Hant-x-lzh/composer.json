@@ -15,7 +15,6 @@
     "removeFailed": "除未成之附件 {{name}}",
     "cancelUpload": "罷上傳 {{name}}",
     "uploadFailed": "{{name}} · 上傳未成",
-    "uploadInProgressHint": "上傳中，離此言談、易用他應用或鎖屏，皆使上傳中斷。",
     "collapsedBadge": "{{count}} 個附件，點之展開",
     "imageNotAnnotatable": "此圖暫不支援標註或轉發。",
     "downloadOriginalFailed": "原圖取下未成，請稍後再試（HTTP {{status}}）。",

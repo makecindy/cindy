@@ -1,5 +1,5 @@
 import { HomeReadingRow } from './HomeReadingRow';
-import { HiddenChatGroups } from './HiddenChatGroups';
+import { HiddenChatGroupsSheet } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { TeammateStatusDot } from './TeammateStatusDot';
@@ -8,10 +8,11 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Eye, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
 import { resolveRemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { openManualChatInvite } from '@/chat/chatInviteIntent';
+import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
@@ -48,6 +49,7 @@ import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import { cloudCompanionRoute } from './teammateNavigation';
+import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
   mobileSessionIdentityKey,
@@ -130,8 +132,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
-    [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
+  const items = useMemo(() => {
+    const base = cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items;
+    return dedupeMigratedTeammateRows(base, roster.isOnline);
+  }, [cloud.actors, cloud.deviceNames, cloud.supported, roster.isOnline, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
   useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);
@@ -268,7 +272,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const groupCreateTargets = useStableValue(roster.groupTargets.filter(groups.isOnline), sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
   const { user } = useAuth();
+  const chatClient = useChatClient();
   const canInvite = !!user;
+  const canRecoverGroups = canInvite && chatClient.enabled;
   const showCreate = (canCreate || canInvite) && !search;
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
@@ -286,7 +292,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
+  const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
+  const openHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(owner);
+  }, [owner]);
+  const closeHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(null);
+  }, []);
   const pendingOptionsAction = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    closeHiddenGroups();
+    pendingOptionsAction.current = null;
+  }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
     setOptionsOpen(true);
@@ -385,6 +403,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         }],
       });
     }
+    if (canRecoverGroups) {
+      sections.push({
+        id: 'hiddenGroups',
+        items: [{
+          id: 'hiddenGroups',
+          title: t('groupChat.hiddenGroups.title'),
+          sfSymbol: 'eye',
+          icon: Eye,
+          testID: 'home.teammatesOptions.hiddenGroups',
+          onPress: () => runAfterOptionsClose(openHiddenGroups),
+        }],
+      });
+    }
     if (error) {
       sections.push({
         id: 'retry',
@@ -404,6 +435,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [
     botTargets,
     canInvite,
+    canRecoverGroups,
     creator.botLabel,
     creator.groupLabel,
     creator.startBot,
@@ -413,6 +445,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     groupTargetsList,
     onChangeShowCollapsedAvatars,
     onChangeViewMode,
+    openHiddenGroups,
     retry,
     retrying,
     runAfterOptionsClose,
@@ -595,7 +628,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
         </HomeReadingRow> : null}
       </DisclosureItem>}
-    {canInvite && !collapsed && !search && <HiddenChatGroups key={owner} refresh={groups.refresh} />}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (
@@ -613,6 +645,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           />
         )}
       </MountOnFirstOpen>
+      <HiddenChatGroupsSheet visible={hiddenGroupsOpen} onClose={closeHiddenGroups} refresh={groups.refresh} />
       {creator.sheets}
     </>
   );

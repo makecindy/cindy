@@ -44,14 +44,15 @@ export function writeWechatWorkingDir(
   return readWechatChannelSettings(rootPath);
 }
 
-export function resetWechatWorkingDir(rootPath?: string): WechatChannelSettingsState {
+export function resetWechatWorkingDir(rootPath?: string, assertCurrent?: () => void): WechatChannelSettingsState {
   const current = readWechatChannelSettings(rootPath);
   if (current.companionBotId) {
-    writeSettings({ version: SETTINGS_VERSION, workingDir: null, companionBotId: current.companionBotId }, rootPath);
+    writeSettings({ version: SETTINGS_VERSION, workingDir: null, companionBotId: current.companionBotId }, rootPath, assertCurrent);
     return readWechatChannelSettings(rootPath);
   }
   const file = settingsFilePath(rootPath);
   try {
+    assertCurrent?.();
     fs.rmSync(file, { force: true });
   } catch (error) {
     log.warn('failed to reset WeChat channel settings', {
@@ -63,7 +64,7 @@ export function resetWechatWorkingDir(rootPath?: string): WechatChannelSettingsS
   return { ...DEFAULTS, workingDirAvailable: true };
 }
 
-export function writeWechatCompanionBinding(botId: string | null, rootPath?: string): WechatChannelSettingsState {
+export function writeWechatCompanionBinding(botId: string | null, rootPath?: string, assertCurrent?: () => void): WechatChannelSettingsState {
   if (botId !== null && (typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId))) {
     throw new Error('WECHAT_COMPANION_INVALID');
   }
@@ -72,7 +73,7 @@ export function writeWechatCompanionBinding(botId: string | null, rootPath?: str
     version: SETTINGS_VERSION,
     workingDir: current.workingDir,
     ...(botId ? { companionBotId: botId } : {}),
-  }, rootPath);
+  }, rootPath, assertCurrent);
   return readWechatChannelSettings(rootPath);
 }
 
@@ -122,15 +123,18 @@ function nodeErrorCode(error: unknown): string {
     : 'UNKNOWN';
 }
 
-function writeSettings(settings: WechatChannelSettings, rootPath?: string): void {
+function writeSettings(settings: WechatChannelSettings, rootPath?: string, assertCurrent?: () => void): void {
   const file = settingsFilePath(rootPath);
   const tmp = `${file}.${randomUUID()}.tmp`;
+  assertCurrent?.();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`, {
       encoding: 'utf8',
       flag: 'wx',
+      mode: 0o600,
     });
+    assertCurrent?.();
     fs.renameSync(tmp, file);
   } finally {
     fs.rmSync(tmp, { force: true });

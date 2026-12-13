@@ -149,6 +149,7 @@ vi.mock("@/theme", () => ({
 
 import { AnchoredPullDownMenu } from "@/platform/chrome/AnchoredPullDownMenu";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
@@ -220,6 +221,19 @@ function render(
 }
 
 describe("Android anchored pull-down menu", () => {
+  it("tracks an opted-in fallback overlay until dismissal", () => {
+    expect(hasActiveNativeModal()).toBe(false);
+    act(() => root.render(createElement(AnchoredPullDownMenu, {
+      actions, onAction: vi.fn(), testID: "trigger", trackPresentation: true, children: "Open",
+    })));
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    expect(hasActiveNativeModal()).toBe(true);
+    click('[data-testid="trigger.menu.backdrop"]');
+    expect(q("[data-modal]")).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
   it("makes the trigger one accessible button and opens the menu from it", () => {
     render();
     const trigger = q('[data-testid="trigger"]')!;

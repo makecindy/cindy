@@ -1,14 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../protocol.js';
 import {
   DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   MAX_TRANSPORT_CHUNK_BYTES,
+  buildReliableFrames,
   byteLength,
   decodeTransportJson,
   encodeReliableFrames,
   makeTransportAck,
   parseTransportAck,
   parseTransportPayload,
+  prepareReliablePayload,
   reliableRetryDelayMs,
   retransmitBaseMs,
   TRANSPORT_ADAPTIVE_RETRY_MAX_MS,
@@ -194,5 +196,36 @@ describe('adaptive retransmit interval', () => {
     const outage: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
     updateDeliveryEstimate(outage, 64 * 1024, 120_000, 4);
     expect(outage.deliveryBytesPerMs).toBe(2);
+  });
+
+  it('prepareReliablePayload + buildReliableFrames matches encodeReliableFrames across UTF-8 boundaries and Buffer fallback', () => {
+    const sample = `ascii-弱网-😀-\ud800-${'中文🎉'.repeat(40_000)}`;
+    expect(byteLength(sample)).toBe(Buffer.byteLength(sample, 'utf8'));
+    vi.stubGlobal('Buffer', undefined);
+    try {
+      expect(byteLength('ascii')).toBe(5);
+      expect(byteLength('弱网')).toBe(6);
+      expect(byteLength('😀')).toBe(4);
+      expect(byteLength('\ud800')).toBe(3);
+      expect(byteLength('\ud83d\ud83d\ude00')).toBe(7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const env: Envelope = {
+      v: 1,
+      kind: 'push',
+      dst: 'peer-a',
+      payload: { channel: 'maker:event', payload: { text: sample } },
+    };
+    const prepared = prepareReliablePayload(env.payload);
+    expect(prepared.chunks.length).toBeGreaterThan(2);
+    const built = buildReliableFrames(env, prepared, 'stream-1', 7, 3, 5_000);
+    const encoded = encodeReliableFrames(env, 'stream-1', 7, 3, 5_000);
+    expect(built).toEqual(encoded);
+    const rebuilt = buildReliableFrames(env, prepared, 'stream-1', 7, 4);
+    expect(rebuilt).toEqual(encodeReliableFrames(env, 'stream-1', 7, 4));
+    const assembled = rebuilt.map((frame) => parseTransportPayload(frame.payload)?.data ?? '').join('');
+    expect(decodeTransportJson(assembled)).toEqual(env.payload);
   });
 });

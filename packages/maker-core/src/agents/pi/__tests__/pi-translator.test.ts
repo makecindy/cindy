@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
@@ -40,6 +41,82 @@ function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
 const ev = (e: Record<string, unknown>): PiRpcEvent => e as unknown as PiRpcEvent;
 
 describe('pi translator', () => {
+  it('keeps native progress across follow-ups, ignores stale widgets and preserves the completed card', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const widget = (widgetLines?: string[], widgetKey = 'plan-todos') =>
+      send('extension_ui_request', { method: 'setWidget', widgetKey, widgetLines });
+    const steps = ['☐ First', '☐ Second'];
+    widget(steps);
+    send('agent_start');
+    widget(steps, 'another-widget');
+    widget(['unrecognized', '☐ Second']);
+    widget(steps);
+    send('agent_end');
+    send('agent_start');
+    widget(steps);
+    widget(['☑ First', '☑ Second']);
+    widget();
+    send('agent_settled');
+    widget(steps);
+    const rows = events.filter(e => e.type === 'tool_use').map(e => e.data);
+    const toolUseId = (rows[0] as { toolUseId: string }).toolUseId;
+    expect(rows).toMatchObject([
+      { toolUseId, input: { plan: [{ status: 'in_progress' }, { status: 'pending' }] } },
+      { toolUseId, input: { plan: [{ status: 'completed' }, { status: 'completed' }] } },
+    ]);
+    disposePiTranslateContext(ctx);
+  });
+
+  it('tracks an unowned update_plan as an active tool immediately and never converts its result to a plan', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolName: 'update_plan', toolCallId: 'extension' };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args: { path: 'fixture' } }), queue, ctx);
+    const uses = () => events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(uses()).toEqual([{ toolName: 'pi:update_plan', toolUseId: 'extension', input: { path: 'fixture' } }]);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result: {
+      details: { cindyPlan: [{ step: 'Unrelated', status: 'pending' }] },
+    } }), queue, ctx);
+    expect(uses()).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'tool_result_full', data: expect.objectContaining({ toolUseId: 'extension' }),
+    }));
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each(['agent_settled', 'auto_retry_end'])('clears cancelled progress on %s without changing history on resume', terminal => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const widget = { method: 'setWidget', widgetKey: 'plan-todos', widgetLines: ['☑ First', '☐ Second'] };
+    send('agent_start');
+    send('extension_ui_request', widget);
+    if (terminal === 'auto_retry_end') send('auto_retry_start', { attempt: 1, maxAttempts: 2 });
+    markPiHostAbortRequested(ctx);
+    send(terminal, { success: false });
+    send('agent_settled');
+    expect(events.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.type))
+      .toEqual(['tool_use', 'tool_use', 'done']);
+    send('agent_start');
+    send('extension_ui_request', widget);
+    const rows = events.filter(e => e.type === 'tool_use').map(e => e.data as { toolUseId: string });
+    const history = rows.slice(0, 2).map(content => ({ role: 'tool_use', clientId: content.toolUseId, content }));
+    expect(getLatestMessageTodoState(history)).toMatchObject({ insertion: null, isResolved: true });
+    expect([...findMessageTodoInsertions(history).values()]).toMatchObject([
+      { todos: [{ status: 'completed' }, { status: 'in_progress' }] },
+    ]);
+    expect(rows).toMatchObject([
+      { input: { plan: [{ status: 'completed' }, { status: 'in_progress' }] } },
+      { input: { plan: [] } },
+      { input: { plan: [{ status: 'completed' }, { status: 'in_progress' }] } },
+    ]);
+    expect(new Set(rows.map(row => row.toolUseId)).size).toBe(3);
+    disposePiTranslateContext(ctx);
+  });
+
   it.each([true, false])('only exposes proof on the usable projected terminal (aborted: %s)', aborted => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -2574,6 +2651,115 @@ describe('pi translator', () => {
 
     expect(events).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('ignores Pi 1.9.1 entry_appended and session_info_changed events without warning or disturbing active turn state', () => {
+    const warn = vi.fn();
+    const logger: Logger = { ...noopLogger, warn };
+    const ctx = createPiTranslateContext(logger);
+    const { queue, events } = makeQueue();
+
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(
+        ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'hello' } }),
+        queue,
+        ctx,
+      );
+
+      const eventCountBefore = events.length;
+      const generationBefore = ctx.turnGeneration;
+      const replyPhaseBefore = ctx.replyPhase;
+
+      translatePiEvent(
+        ev({
+          type: 'entry_appended',
+          entry: {
+            type: 'custom',
+            id: 'e1',
+            parentId: null,
+            timestamp: '2026-12-12T08:18:00.000Z',
+            customType: 'cindy-subagent-delivery',
+            data: { runId: 'run-1', state: 'pending' },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'session_info_changed', name: 'Renamed session' }), queue, ctx);
+      translatePiEvent(ev({ type: 'session_info_changed', name: undefined }), queue, ctx);
+
+      expect(events).toHaveLength(eventCountBefore);
+      expect(warn).not.toHaveBeenCalled();
+      expect(ctx.isStreaming).toBe(true);
+      expect(ctx.turnSettled).toBe(false);
+      expect(ctx.turnGeneration).toBe(generationBefore);
+      expect(ctx.replyPhase).toBe(replyPhaseBefore);
+
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }], stopReason: 'stop' },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'turn_end' }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_end', messages: [], willRetry: false }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled', aborted: false }), queue, ctx);
+
+      const settledEventCount = events.length;
+      translatePiEvent(
+        ev({
+          type: 'entry_appended',
+          entry: {
+            type: 'custom',
+            id: 'e2',
+            parentId: 'e1',
+            timestamp: '2026-12-12T08:19:00.000Z',
+            customType: 'cindy-native-subagent-call',
+            data: { toolCallId: 'call-1' },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'session_info_changed', name: 'Idle rename' }), queue, ctx);
+
+      expect(events).toHaveLength(settledEventCount);
+      expect(warn).not.toHaveBeenCalled();
+      expect(events.find((event) => event.type === 'done')).toMatchObject({
+        type: 'done',
+        data: expect.objectContaining({
+          type: 'pi/agent_settled',
+          status: 'completed',
+          result: 'hello',
+        }),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('keeps warning when an unknown Pi RPC event type is dropped', () => {
+    const warn = vi.fn();
+    const logger: Logger = { ...noopLogger, warn };
+    const ctx = createPiTranslateContext(logger);
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(
+      ev({ type: 'future_unhandled_pi_event', payload: { ok: true } }),
+      queue,
+      ctx,
+    );
+
+    expect(events).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('pi translator: unhandled event dropped', {
+      type: 'future_unhandled_pi_event',
+    });
   });
 
   describe('delegated (subagent) usage accounting', () => {

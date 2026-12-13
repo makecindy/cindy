@@ -39,7 +39,7 @@ export type SendToSessionCallback = (params: {
   agentKind?: ControlWorkerEngine;
   model?: string;
   providerId?: string;
-  effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+  effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
   fast?: boolean | 'ultrafast';
   modelGroup?: string;
   agentDeviceId?: string | null;
@@ -69,7 +69,7 @@ export type SendToSessionCallback = (params: {
       workspaceKind?: 'project' | 'dialogue';
       workingDir?: string;
       model?: string;
-      effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+      effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent" | null;
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string | null;
@@ -497,7 +497,7 @@ export function registerSendToSessionTool(
           "仅 create 模式可选:目标模型精确 id。本机缺省继承 dispatcher，远程采用目标默认；与目标 Agent/provider 不匹配时创建前失败，不静默降级。jump 模式忽略。",
         ),
       effort: z
-        .enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+        .enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
         .optional()
         .describe(
           "仅 create 模式可选:目标模型推理强度。按实际 provider+model 支持档位校验；jump 模式忽略。",

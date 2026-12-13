@@ -18,6 +18,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -590,7 +591,9 @@ function DeviceDetailScreenContent() {
             onSync={() => void loadSessions()}
             status={status}
           />
-        ) : null}
+        ) : (
+          <AgentNetRefusalBanner />
+        )}
         <SectionList
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
@@ -645,7 +648,9 @@ function DeviceDetailScreenContent() {
         onSync={() => void loadSessions()}
         status={status}
       />
-    ) : null;
+    ) : (
+      <AgentNetRefusalBanner />
+    );
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
