@@ -120,6 +120,7 @@ export function resolveDirectLocalSessionDefaults(
     efforts: modelDescriptor?.efforts ?? [],
     defaultEffort: modelDescriptor?.defaultEffort ?? null,
     effortsUnknown: modelDescriptor ? modelDescriptor.effortsUnknown === true : true,
+    preferModelDefault: !isRemoteHost && !chosenByUser && !draft.defaultTupleCustomized,
   });
 
   const presetFast = effectiveProviderId
