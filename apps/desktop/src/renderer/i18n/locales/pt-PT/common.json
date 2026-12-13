@@ -27807,6 +27807,11 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Ajustar tarefas às novas definições",
+      "activityWindow": "Tarefas usadas nos últimos",
+      "activityDays_other": "{{count}} dias",
+      "activityDays_one": "{{count}} dia",
+      "activityDays_many": "{{count}} dias",
       "entry_many": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",
       "entry_one": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",
       "entry_other": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",

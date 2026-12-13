@@ -68,6 +68,8 @@ export interface ModelGroupSessionBindingView {
   deferredFastMode?: boolean | 'ultrafast';
 }
 
+export type ModelGroupAlignmentActivityWindow = '1' | '3' | '7';
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;

@@ -27483,6 +27483,10 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Aufgaben an die neuen Einstellungen anpassen",
+      "activityWindow": "Verwendet in den letzten",
+      "activityDays_other": "{{count}} Tage",
+      "activityDays_one": "{{count}} Tag",
       "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",

@@ -27807,6 +27807,11 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Ajuster les tâches aux nouveaux réglages",
+      "activityWindow": "Tâches utilisées depuis",
+      "activityDays_other": "{{count}} jours",
+      "activityDays_one": "{{count}} jour",
+      "activityDays_many": "{{count}} jours",
       "entry_many": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_one": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_other": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",

@@ -27441,6 +27441,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Sesuaikan tugas dengan pengaturan baru",
+      "activityWindow": "Tugas yang digunakan dalam",
+      "activityDays_other": "{{count}} hari",
       "entry_other": "Tugas yang dapat disesuaikan dengan pengaturan baru: {{count}} · Lihat",
       "title_other": "Sesuaikan tugas dengan pengaturan baru ({{count}})",
       "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan tetap di sumber semula.",

@@ -27324,6 +27324,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "依新設定調整任務",
+      "activityWindow": "最近用過的任務",
+      "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
       "title_other": "依新設定調整 {{count}} 個任務",
       "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的任務維持原樣。",

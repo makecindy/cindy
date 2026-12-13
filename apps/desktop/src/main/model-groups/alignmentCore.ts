@@ -1,4 +1,10 @@
+import type { ModelGroupAlignmentActivityWindow } from '../../shared/modelGroups.js';
+
 export const MODEL_GROUP_ALIGNMENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function modelGroupAlignmentExpired(alignment: { scheduledAt?: number }, now: number, lastActiveAt?: number): boolean {
+  return (alignment.scheduledAt ?? lastActiveAt ?? now) <= now - MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+}
 
 export interface AlignmentSource {
   key: string;
@@ -104,8 +110,9 @@ export function planModelGroupAlignment(
   tasks: readonly AlignmentTask[],
   strategy: string,
   now: number,
+  activityWindow: ModelGroupAlignmentActivityWindow = '1',
 ): AlignmentPlan {
-  const recent = tasks.filter(task => task.activeAt > now - MODEL_GROUP_ALIGNMENT_WINDOW_MS);
+  const recent = tasks.filter(task => task.activeAt > now - Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS);
   const sourceIndex = new Map(sources.map((source, index) => [source.key, index]));
   const actual = sources.map(() => 0);
   let unassigned = 0;

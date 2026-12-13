@@ -27481,6 +27481,10 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Routing adjustment",
+      "activityWindow": "Activity in the last",
+      "activityDays_other": "{{count}} days",
+      "activityDays_one": "{{count}} day",
       "entry_one": "Sessions that can move under the new settings: {{count}} · View",
       "entry_other": "Sessions that can move under the new settings: {{count}} · View",
       "title_one": "Adjust sessions to match the new settings ({{count}})",

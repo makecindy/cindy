@@ -27327,6 +27327,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "按新设置调整任务",
+      "activityWindow": "最近用过的任务",
+      "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
       "title_other": "按新设置调整 {{count}} 个任务",
       "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",

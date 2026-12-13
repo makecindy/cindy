@@ -27324,6 +27324,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "新しい設定に合わせてタスクを調整",
+      "activityWindow": "タスクを使った期間",
+      "activityDays_other": "{{count}}日",
       "entry_other": "新しい設定で調整できるタスク：{{count}} 件 · 表示",
       "title_other": "新しい設定に合わせて {{count}} 件のタスクを調整",
       "applyDescription": "適用後、各タスクは次のメッセージからソースを切り替えます。キャッシュの期限が切れたタスクや短い会話を優先します。実行中のタスクは移動しません。",

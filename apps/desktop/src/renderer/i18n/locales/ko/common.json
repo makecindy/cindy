@@ -27324,6 +27324,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "새 설정에 맞춰 작업 조정",
+      "activityWindow": "작업을 사용한 기간",
+      "activityDays_other": "{{count}}일",
       "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
       "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
       "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",

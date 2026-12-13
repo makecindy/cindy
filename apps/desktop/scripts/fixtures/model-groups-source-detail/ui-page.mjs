@@ -22,6 +22,7 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-activity-window': { about: 'Activity range updates the plan and remembers the entry count when switching routes', data: { mode: 'alignment', alignmentState: 'activity-window' } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
@@ -58,6 +59,33 @@ export default {
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
       assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-activity-window') {
+        const option = async days => dialog.getByRole('radio', { name: await ui.t('modelGroups.alignment.activityDays', { count: days }) });
+        assert.equal(await (await option(1)).getAttribute('aria-checked'), 'true');
+        for (const [days, count] of [[3, 4], [7, 5]]) {
+          await (await option(days)).click();
+          await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
+          assert.equal(await planned.count(), count);
+          await dialog.getByText(await ui.t('modelGroups.alignment.taskCount', { count: count + 3 }), { exact: true }).waitFor();
+          await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+          await entry.getByText(await ui.t('modelGroups.alignment.entry', { count })).waitFor();
+          await entry.click();
+          assert.equal(await (await option(days)).getAttribute('aria-checked'), 'true');
+        }
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+        await page.evaluate(() => { location.hash = 'alternate'; });
+        await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 3 })).waitFor();
+        await entry.click();
+        assert.equal(await (await option(1)).getAttribute('aria-checked'), 'true');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+        await page.evaluate(() => { location.hash = ''; });
+        await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 5 })).waitFor();
+        await entry.click();
+        assert.equal(await (await option(7)).getAttribute('aria-checked'), 'true');
+        await (await option(1)).click();
+        await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: 3 }) }).waitFor();
+        return;
+      }
       if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
         const pending = page.locator('[data-model-group-alignment-entry="pending"]');

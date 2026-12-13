@@ -27807,6 +27807,11 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Ajustar las tareas a la nueva configuración",
+      "activityWindow": "Tareas usadas en los últimos",
+      "activityDays_other": "{{count}} días",
+      "activityDays_one": "{{count}} día",
+      "activityDays_many": "{{count}} días",
       "entry_many": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
       "entry_one": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
       "entry_other": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
