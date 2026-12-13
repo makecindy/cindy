@@ -152,21 +152,24 @@ export class MakerMemoryStore {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
+    canIndex?: () => boolean,
   ): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    const saved = await this.storage.update(filename, expectedUpdatedAt, changes);
+    const saved = await this.storage.update(filename, expectedUpdatedAt, changes, canIndex);
     if (filename !== 'MEMORY.md') {
-      await this.syncWrite({ ok: true, filename });
+      await this.syncWrite({ ok: true, filename }, canIndex);
     }
     return saved;
   }
 
-  private async syncWrite(result: WriteResult): Promise<WriteResult> {
+  private async syncWrite(result: WriteResult, canIndex?: () => boolean): Promise<WriteResult> {
+    if (canIndex && !canIndex()) return result;
     this.assertScopeOk();
     try {
       const rec = await this.storage.read(result.filename);
+      if (canIndex && !canIndex()) return result;
       this.assertScopeOk();
       this.syncedFileStats = null;
       this.fts.upsert(rec);
@@ -180,11 +183,12 @@ export class MakerMemoryStore {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt);
+    await this.storage.delete(filename, expectedUpdatedAt, canIndex);
+    if (canIndex && !canIndex()) return;
     this.assertScopeOk();
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
