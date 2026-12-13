@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, renameSync, mkdirSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createFilePeerCore } from '../filePeerCore.js';
 import { writePeerBlock } from '../filePeerIngressCore.js';
 import { createMediaTransfer } from '../mediaTransfer.js';
@@ -70,7 +71,7 @@ it.each(['write', 'finish'])('revocation after staging %s prevents manifest publ
   if (op === 'finish') await f.send(block);
   const previous = await fs.readFile(file + '.json');
   const write = fs.writeFile;
-  const rename = vi.spyOn(fs, 'rename');
+  const rename = vi.spyOn(pinnedDirectory, 'replacePinnedSibling');
   vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
     await write(...args);
     f.state.lease = false;
@@ -92,8 +93,8 @@ it('delivers the committed manifest when hold starts at rename and preserves a f
   expect(await fs.readFile(tmp, 'utf8')).toBe('foreign');
   await fs.unlink(tmp);
   await f.send(block);
-  const rename = fs.rename;
-  vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+  const rename = pinnedDirectory.replacePinnedSibling;
+  vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementation(async (...args) => {
     await rename(...args);
     f.state.held = true;
   });

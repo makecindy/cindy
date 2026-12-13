@@ -19,9 +19,12 @@ const core = createFilePeerCore({
     get contents() { return host.contents; },
     start: () => host.start(),
     dispose: () => host.dispose(finishDataTraffic),
-    loadIceServers: loadDesktopIceServers,
+    loadIceServers: (...args) => loadDesktopIceServers(...args),
   },
-  resolveAuthorizedMedia, readDeviceLinkSettings, handlePeerAttachment, remoteFileVersionCache,
+  resolveAuthorizedMedia: (...args) => resolveAuthorizedMedia(...args),
+  readDeviceLinkSettings: (...args) => readDeviceLinkSettings(...args),
+  handlePeerAttachment: (...args) => handlePeerAttachment(...args),
+  remoteFileVersionCache: (...args) => remoteFileVersionCache(...args),
 });
 export const {
   setFilePeerStreamTransport,
