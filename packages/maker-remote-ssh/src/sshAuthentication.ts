@@ -42,7 +42,7 @@ function normalizeRfc4716PublicKey(text: string): string | null {
       headerContinuation = line.endsWith('\\');
       continue;
     }
-    if (/^[^:\s]{1,64}:\s/.test(line)) {
+    if (/^[^:\s]{1,64}:(?:\s|$)/.test(line)) {
       headerContinuation = line.endsWith('\\');
       continue;
     }

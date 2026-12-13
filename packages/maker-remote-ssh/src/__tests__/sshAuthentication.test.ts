@@ -61,6 +61,29 @@ describe('resolveIdentityFingerprints public key formats', () => {
     });
   });
 
+  it('skips continued RFC 4716 header values', async () => {
+    const identityFile = await identityFileWithPublicKey(RFC4716_RSA_PUBLIC_KEY.replace(
+      'Comment: "cindy-test-rsa"',
+      'Comment: "cindy-test-rsa \\\ncontinued-header-value"',
+    ));
+    await expect(resolveIdentityFingerprints(identityFile)).resolves.toEqual({
+      fingerprints: ['SHA256:NNR0x6nsfKpkmZ4mIIAdqj2GmyFRM3rD7r9mzuJzwLE'],
+      missing: false,
+      invalid: false,
+    });
+  });
+
+  it('treats an empty RFC 4716 header value as a header', async () => {
+    const identityFile = await identityFileWithPublicKey(
+      RFC4716_RSA_PUBLIC_KEY.replace('Comment: "cindy-test-rsa"', 'Comment: '),
+    );
+    await expect(resolveIdentityFingerprints(identityFile)).resolves.toEqual({
+      fingerprints: ['SHA256:NNR0x6nsfKpkmZ4mIIAdqj2GmyFRM3rD7r9mzuJzwLE'],
+      missing: false,
+      invalid: false,
+    });
+  });
+
   it('rejects malformed RFC 4716 text', async () => {
     const identityFile = await identityFileWithPublicKey([
       '---- BEGIN SSH2 PUBLIC KEY ----',
