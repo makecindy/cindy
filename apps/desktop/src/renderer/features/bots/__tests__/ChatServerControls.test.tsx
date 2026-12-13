@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
-import { StrictMode, useState, type ReactNode } from 'react';
+import { StrictMode, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, createEvent, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -10,11 +10,14 @@ import { GroupReactionFixture } from './GroupReactionFixture';
 import { ChatInviteDialog } from '../ChatInviteDialog';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
+import { GroupMentionHistoryButton } from '../GroupMentionHistoryButton';
 import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { GroupMaskIndicator } from '../GroupMaskControls';
 import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
-import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadLocatedMention, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadVisibleMention, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { captureGroupMentionReadingIntent, claimGroupMentionPaneReading, useGroupMentionPaneFocus } from '../useGroupMentionPaneFocus';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -410,14 +413,15 @@ describe('chat interaction controls', () => {
     });
     function Inbox() {
       const history = useGroupMentionHistory('room');
-      return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
-        mentions={history?.unreadMentions} saving={history?.saving}
-        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+      return <GroupMentionHistoryButton mentions={history?.unreadMentions} onOpen={() => {}}
+        onLocate={entry => history?.markMentionsRead([entry.messageId])} retryRead={history?.retryRead} saving={history?.saving} />;
     }
     render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
-    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    await screen.findByTestId('bot-group-mentions-unread-dot');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+    await act(async () => fireEvent.click(screen.getByText('Please confirm')));
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
     expect(screen.getByText('Please confirm')).toBeTruthy();
     expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
@@ -443,14 +447,14 @@ describe('chat interaction controls', () => {
     });
     function Inbox() {
       const history = useGroupMentionHistory('room');
-      return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
-        mentions={history?.unreadMentions} saving={history?.saving}
-        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+      return <GroupMentionHistoryButton mentions={history?.unreadMentions} onOpen={() => {}}
+        onLocate={entry => history?.markMentionsRead([entry.messageId])} retryRead={history?.retryRead} saving={history?.saving} />;
     }
     const view = render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
-    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    await screen.findByTestId('bot-group-mentions-unread-dot');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+    await act(async () => fireEvent.click(screen.getByText('Check offline')));
     await waitFor(() => expect(screen.queryByText('Check offline')).toBeNull());
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
@@ -474,74 +478,246 @@ describe('chat interaction controls', () => {
     await waitFor(() => expect(joined).toHaveBeenCalledWith('room'));
   });
 
-  it('reads only the located visible mention when the human returns to the foreground', () => {
+  it('reads only the intersecting original in its own foreground timeline, not stale background intersections', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     const read = vi.fn();
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     onTestFinished(() => { focus.mockRestore(); visibility.mockRestore(); });
-    let intersect: (entries: { isIntersecting: boolean; intersectionRect: { height: number } }[]) => void = () => {};
+    const observers = new Map<Element, IntersectionObserverCallback>();
     vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof intersect) { intersect = callback; }
-      observe() {} disconnect() {}
+      private target?: Element;
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { this.target = element; observers.set(element, this.callback); }
+      disconnect() { if (this.target && observers.get(this.target) === this.callback) observers.delete(this.target); }
     });
-    function LocatedOriginal() {
-      const located = useReadLocatedMention('room');
-      return <button onClick={event => located('question', event.currentTarget)}>Original request</button>;
+    const hiddenListeners = new Set<(hidden: boolean) => void>();
+    const windowHidden = (hidden: boolean) => { for (const listener of hiddenListeners) listener(hidden); };
+    Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      hiddenListeners.add(listener); return () => { hiddenListeners.delete(listener); };
+    } });
+    function Original({ id, topic, active = true }: { id: string; topic?: string; active?: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useReadVisibleMention(active ? 'room' : undefined, topic, id, ref);
+      return <div ref={ref} data-testid={id + (topic ?? 'main')}>{id}</div>;
     }
-    const mask = { groupId: 'room', unreadMentions: [{ messageId: 'question' }, { messageId: 'other' }], markMentionsRead: read } as unknown as GroupMaskPresentation;
-    render(<GroupMaskContext.Provider value={mask}><LocatedOriginal /></GroupMaskContext.Provider>);
-    fireEvent.click(screen.getByText('Original request'));
-    act(() => intersect([{ isIntersecting: false, intersectionRect: { height: 0 } }]));
-    expect(read).not.toHaveBeenCalled();
-    act(() => intersect([{ isIntersecting: true, intersectionRect: { height: 40 } }]));
-    expect(read).not.toHaveBeenCalled();
+    const mask = { groupId: 'room', unreadMentions: [
+      { messageId: 'question' }, { messageId: 'offscreen' }, { messageId: 'reply', threadRootId: 'thread' },
+      { messageId: 'other', threadRootId: 'other-topic' },
+    ], markMentionsRead: read } as unknown as GroupMaskPresentation;
+    function Preview() {
+      const [open, setOpen] = useState(false);
+      useLightboxLayerPresence(open);
+      return <><button onClick={() => setOpen(value => !value)}>Toggle preview</button>
+        {open && <div data-lightbox-layer=""><Original id="offscreen" /></div>}</>;
+    }
+    render(<GroupMaskContext.Provider value={mask}>
+      <Original id="question" /><Original id="offscreen" /><Original id="reply" />
+      <Original id="reply" topic="thread" /><Original id="other" topic="other-topic" active={false} />
+      <Preview />
+    </GroupMaskContext.Provider>);
+    const main = screen.getByTestId('questionmain'), offscreen = screen.getByTestId('offscreenmain'), reply = screen.getByTestId('replythread');
+    const intersect = (target: Element, callback: IntersectionObserverCallback, ...visibility: boolean[]) => act(() => callback(
+      visibility.map((visible, time) => ({ target, time, isIntersecting: visible, intersectionRect: { height: visible ? 40 : 0, width: 100 }, boundingClientRect: { height: 60 }, rootBounds: { height: 200 } }) as IntersectionObserverEntry),
+      {} as IntersectionObserver,
+    ));
+    expect(observers.size).toBe(0);
     focus.mockReturnValue(true);
     fireEvent.focus(window);
+    expect([...observers.keys()]).toEqual([main, offscreen, reply]);
+    intersect(offscreen, observers.get(offscreen)!, false);
+    const staleMain = observers.get(main)!;
+    act(() => windowHidden(true));
+    intersect(main, staleMain, true);
+    expect(read).not.toHaveBeenCalled();
+    act(() => windowHidden(false));
+    expect(read).not.toHaveBeenCalled();
+    intersect(main, staleMain, true);
+    expect(read).not.toHaveBeenCalled();
+    intersect(main, observers.get(main)!, true, false);
+    act(() => { vi.advanceTimersByTime(800); });
+    expect(read).not.toHaveBeenCalled();
+    intersect(main, observers.get(main)!, true);
+    act(() => { vi.advanceTimersByTime(500); });
+    intersect(main, observers.get(main)!, false, true);
+    act(() => { vi.advanceTimersByTime(799); });
+    expect(read).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
     expect(read).toHaveBeenCalledExactlyOnceWith(['question']);
-    fireEvent.focus(window);
-    expect(read).toHaveBeenCalledOnce();
+    const staleReply = observers.get(reply)!;
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    intersect(reply, staleReply, true);
+    expect(read).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    intersect(reply, observers.get(reply)!, true);
+    act(() => { vi.advanceTimersByTime(400); });
+    fireEvent.click(screen.getByText('Toggle preview'));
+    expect(observers.size).toBe(0);
+    act(() => { vi.advanceTimersByTime(800); });
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Toggle preview'));
+    intersect(reply, observers.get(reply)!, true);
+    act(() => { vi.advanceTimersByTime(799); });
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(read.mock.calls).toEqual([[['question']], [['reply']]]);
+    intersect(offscreen, observers.get(offscreen)!, false);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims the located timeline from a portal without moving keyboard focus', () => {
+    function Pane({ pane }: { pane: 'main' | 'aside' }) {
+      const ref = useRef<HTMLDivElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, pane, 'topic');
+      const Tag = pane;
+      return <Tag><div ref={ref} data-testid={pane} data-reading={reading}>
+        <button type="button">original</button><textarea aria-label={pane + ' draft'} />
+      </div></Tag>;
+    }
+    render(<><Pane pane="main" /><Pane pane="aside" /><button type="button">portal mention</button></>);
+    const main = screen.getByTestId('main'), aside = screen.getByTestId('aside');
+    const draft = screen.getByLabelText('main draft');
+    act(() => draft.focus());
+    fireEvent.change(draft, { target: { value: 'Keep drafting' } });
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
+    fireEvent.pointerDown(screen.getByText('portal mention'));
+    expect(main.dataset.reading).toBe('false');
+    expect(aside.dataset.reading).toBe('false');
+    act(() => claimGroupMentionPaneReading(within(main).getByText('original')));
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
+    expect(document.activeElement).toBe(draft);
+    expect((draft as HTMLTextAreaElement).value).toBe('Keep drafting');
+    act(() => claimGroupMentionPaneReading(within(aside).getByText('original')));
+    expect(main.dataset.reading).toBe('false');
+    expect(aside.dataset.reading).toBe('true');
+    expect(document.activeElement).toBe(draft);
+    fireEvent.pointerDown(main);
+    expect(main.dataset.reading).toBe('true');
+    expect(aside.dataset.reading).toBe('false');
+  });
+
+  it.each(['focus', 'pointer', 'wheel'] as const)('replays a child layout reading claim for both panes until later %s', interaction => {
+    function Original({ locate }: { locate: boolean }) {
+      const ref = useRef<HTMLButtonElement>(null);
+      useLayoutEffect(() => {
+        if (locate && ref.current) claimGroupMentionPaneReading(ref.current);
+      }, [locate]);
+      return <button ref={ref} type="button">cached original</button>;
+    }
+    function Aside({ panelKey, locate }: { panelKey: string; locate: boolean }) {
+      const ref = useRef<HTMLElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, 'aside', panelKey);
+      return <aside ref={ref} data-testid="aside" data-reading={reading}><Original locate={locate} /></aside>;
+    }
+    function Chat({ panelKey, locate = false }: { panelKey: string | null; locate?: boolean }) {
+      const ref = useRef<HTMLElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, 'main', panelKey);
+      return <>
+        <main ref={ref} data-testid="main" data-reading={reading}>
+          <textarea aria-label="draft" defaultValue="Keep drafting" /><button type="button">main original</button>
+        </main>
+        {panelKey && <Aside panelKey={panelKey} locate={locate} />}
+      </>;
+    }
+    const view = renderUI(<Chat panelKey={null} />);
+    const draft = screen.getByLabelText<HTMLTextAreaElement>('draft');
+    act(() => draft.focus());
+    view.rerender(<Chat panelKey="cached-topic" locate />);
+    expect(screen.getByTestId('main').dataset.reading).toBe('false');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('true');
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe('Keep drafting');
+    const original = screen.getByText('main original');
+    if (interaction === 'focus') act(() => original.focus());
+    else if (interaction === 'pointer') fireEvent.pointerDown(original);
+    else fireEvent.wheel(original);
+    expect(screen.getByTestId('main').dataset.reading).toBe('true');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
+    view.rerender(<Chat panelKey="different-topic" />);
+    expect(screen.getByTestId('main').dataset.reading).toBe('true');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
   });
 
   it('keeps the original single followed-thread shortcut', () => {
     const onOpen = vi.fn();
     const thread = {rootId:'root',rootText:'Followed topic',replyCount:2,following:true,unread:{count:1,mentioned:false,latest:3}} as BotGroupThreadSummary;
-    render(<BotGroupThreadHint threads={[thread]} openRootId={null} onOpen={onOpen} />);
+    render(<BotGroupThreadHint groupId="room" threads={[thread]} openRootId={null} onOpen={onOpen} />);
     fireEvent.click(screen.getByTestId('group-attention-hint'));
     expect(onOpen).toHaveBeenCalledWith('root');
   });
 
-  it('lists main and thread mentions in the existing hint without showing group threads or reading on locate/dismiss', async () => {
-    const locate = vi.fn(), read = vi.fn();
+  it('locates a personal mention from the hint without allowing mouse focus to move off the draft', () => {
+    const locate = vi.fn();
+    const mention = { messageId: 'draft-focus-mention', authorName: 'Peer', text: 'A mention' };
+    render(<>
+      <textarea aria-label="Draft" defaultValue="Keep typing" />
+      <BotGroupThreadHint groupId="hint-focus" threads={[]} openRootId={null} onOpen={vi.fn()} mentions={[mention]} onLocateMention={locate} />
+    </>);
+    const draft = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Draft' });
+    const hint = screen.getByTestId('group-mention-hint');
+    act(() => draft.focus());
+    expect(fireEvent.mouseDown(hint)).toBe(false);
+    fireEvent.click(hint);
+    expect(locate).toHaveBeenNthCalledWith(1, mention);
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe('Keep typing');
+    act(() => hint.focus());
+    expect(document.activeElement).toBe(hint);
+    fireEvent.click(hint, { detail: 0 });
+    expect(locate).toHaveBeenNthCalledWith(2, mention);
+  });
+
+  it('keeps the unread list independent from a new-mention batch and the followed topic', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const locate = vi.fn(), openList = vi.fn();
     const mentions = [{messageId:'main',authorName:'Peer',text:'Please confirm'},
       {messageId:'reply',threadRootId:'root',authorName:'Peer',text:'Topic question',reply:{companion:{id:'cindy',name:'Cindy'},text:'Waiting for the owner'}}];
-    const threads = [
-      {rootId:'followed',rootAuthorName:'Peer',rootAuthorBotId:null,rootText:'Followed thread',replyCount:3,following:true,unread:{count:1,mentioned:false,latest:5},lastReply:null},
-      {rootId:'other',rootAuthorName:'Peer',rootAuthorBotId:null,rootText:'Unrelated thread',replyCount:2,following:false,unread:{count:0,mentioned:false},lastReply:null},
-    ] as BotGroupThreadSummary[];
-    const props = {threads,members:[],openRootId:null,onOpen:vi.fn(),mentions,onLocateMention:locate,onReadMentions:read};
-    const view=render(<BotGroupThreadHint {...props} />);
-    fireEvent.click(screen.getByTestId('group-attention-hint'));
-    fireEvent.click(await screen.findByText('Topic question'));
-    expect(screen.queryByText('Followed thread')).toBeNull();
-    expect(screen.queryByText('Unrelated thread')).toBeNull();
+    const threads = [{rootId:'followed',rootAuthorName:'Peer',rootAuthorBotId:null,rootText:'Followed thread',replyCount:3,following:true,unread:{count:1,mentioned:false,latest:5},lastReply:null}] as BotGroupThreadSummary[];
+    function Inbox({ entries = mentions, groupId = 'dismiss-test' }: { entries?: typeof mentions; groupId?: string }) {
+      return <>
+        <GroupMentionHistoryButton mentions={entries} onOpen={openList} onLocate={locate} />
+        <BotGroupThreadHint groupId={groupId} threads={threads} openRootId={null} onOpen={vi.fn()} mentions={entries} onLocateMention={locate} />
+      </>;
+    }
+    const view = render(<Inbox />);
+    expect(screen.getByTestId('group-mention-hint').getAttribute('data-count')).toBe('2');
+    expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('group-mention-hint'));
     expect(locate).toHaveBeenCalledWith(mentions[1]);
-    expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:k('thread.hintDismiss')}));
-    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
-    expect(read).not.toHaveBeenCalled();
-    view.rerender(<Tooltip.Provider><BotGroupThreadHint {...props} mentions={[...mentions,{messageId:'new',authorName:'Peer',text:'New request'}]} /></Tooltip.Provider>);
-    fireEvent.click(screen.getByTestId('group-attention-hint'));
-    const reply = await screen.findByText('Waiting for the owner');
+    fireEvent.click(screen.getByTestId('group-mention-dismiss'));
+    expect(screen.queryByTestId('group-mention-hint')).toBeNull();
+    expect(screen.getByTestId('group-attention-hint')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    expect(openList).toHaveBeenCalledOnce();
+    expect(screen.getByText('Please confirm')).toBeTruthy();
+    const reply = screen.getByText('Waiting for the owner');
     const toggle = screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.answered' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(reply.parentElement?.hidden).toBe(true);
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(reply.parentElement?.hidden).toBe(false);
     expect(locate).toHaveBeenCalledTimes(1);
-    expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'bots.groupChat.mask.catchup.markAll'}));
-    expect(read).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('Please confirm'));
+    expect(locate).toHaveBeenLastCalledWith(mentions[0]);
+    view.unmount();
+    const reopened = render(<Inbox />);
+    expect(screen.queryByTestId('group-mention-hint')).toBeNull();
+    reopened.rerender(<Tooltip.Provider><Inbox groupId="another-room" /></Tooltip.Provider>);
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    reopened.rerender(<Tooltip.Provider><Inbox entries={[...mentions,{messageId:'new',authorName:'Peer',text:'New request'}]} /></Tooltip.Provider>);
+    expect(screen.getByTestId('group-mention-hint').getAttribute('data-count')).toBe('1');
+    act(() => { vi.advanceTimersByTime(3999); });
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByTestId('group-mention-hint')).toBeNull();
+    expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
+    reopened.rerender(<Tooltip.Provider><Inbox entries={[]} /></Tooltip.Provider>);
+    expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
   });
 
   it('preserves thread unread in the background and acknowledges on returning to the window', async () => {
@@ -978,8 +1154,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+
     onTestFinished(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
     render(<ChatThreadPanel group={group} rootId="root" focus={{ messageId: target.id, nonce: 1 }} onClose={vi.fn()} />);
     await waitFor(() => expect(olderReads).toHaveLength(1));
@@ -991,7 +1166,7 @@ describe('chat interaction controls', () => {
     }
     olderReads.at(-1)!({ ok: true, root: message, replies: [target], hasMore: false });
     expect(await screen.findByText('Target reply')).toBeTruthy();
-    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText('Target reply').closest('article')?.className).toContain('ring-2'));
   });
 
   it('keeps only the last reaction picker when activating three message triggers', () => {
@@ -1135,6 +1310,63 @@ describe('chat interaction controls', () => {
       ? [undefined, 100, undefined] : [undefined, 100, undefined, 5]);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })).toBeNull();
     expect(screen.getByText('Latest reply')).toBeTruthy();
+  });
+
+  it('does not autofocus the composer when reopening a cached personal mention', async () => {
+    const room = { ...group, id: 'cached-mention-focus', historyRevision: 'cached-mention-focus' };
+    const reply = { ...message, id: 'cached-personal-reply', sequence: 2, threadRootId: 'root', content: '@Me cached reply', reactions: [] };
+    mocks.thread.mockResolvedValue({ ok: true, historyRevision: room.historyRevision, root: { ...message, id: 'root', reactions: [] },
+      replies: [reply], hasMore: false });
+    const first = render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} />);
+    await screen.findByText('@Me cached reply');
+    first.unmount();
+    const draft = document.createElement('textarea');
+    document.body.append(draft);
+    draft.focus();
+    onTestFinished(() => draft.remove());
+    render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} focus={{ messageId: reply.id, nonce: 1, personalMention: true }} />);
+    expect(screen.getByText('@Me cached reply')).toBeTruthy();
+    expect(document.activeElement).toBe(draft);
+    await act(async () => {});
+    expect(document.activeElement).toBe(draft);
+  });
+
+  it.each([false, true])('locates an older topic mention without overriding newer editing (%s)', async editing => {
+    const room = { ...group, id: 'deferred-topic-' + editing, historyRevision: 'deferred-topic-' + editing };
+    const old = { ...message, id: 'older-personal-reply', sequence: 2, threadRootId: 'root', content: '@Me older reply', reactions: [] };
+    const latest = { ...old, id: 'latest-reply', sequence: 20, content: 'Latest reply' };
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before) await gate;
+      return { ok: true, historyRevision: room.historyRevision, root: { ...message, id: 'root', reactions: [] },
+        replies: [before ? old : latest], hasMore: !before };
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.botGroupMessageId === old.id ? new DOMRect(0, 30, 200, 40) : new DOMRect();
+    });
+    const claimed = vi.fn();
+    document.addEventListener('cindy:group-mention-pane-reading', claimed);
+    onTestFinished(() => { bounds.mockRestore(); document.removeEventListener('cindy:group-mention-pane-reading', claimed); });
+    const view = render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} focus={{
+      messageId: old.id, nonce: 1, personalMention: true, readingIntent: captureGroupMentionReadingIntent(),
+    }} />);
+    await screen.findByText('Latest reply');
+    const timeline = view.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+    Object.defineProperty(timeline, 'clientHeight', { configurable: true, value: 500 });
+    await waitFor(() => expect(mocks.thread.mock.calls.some(([input]) => input.before)).toBe(true));
+    const draft = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
+    if (editing) {
+      act(() => draft.focus());
+      fireEvent.change(draft, { target: { value: 'Keep topic draft' } });
+    }
+    await act(async () => { finish(); await gate; });
+    await waitFor(() => expect(timeline.querySelector('[data-bot-group-message-id="older-personal-reply"] [data-group-locate-highlight]:not([hidden])')).not.toBeNull());
+    expect(claimed).toHaveBeenCalledTimes(editing ? 0 : 1);
+    if (editing) {
+      expect(document.activeElement).toBe(draft);
+      expect(draft.value).toBe('Keep topic draft');
+    }
   });
 
   it.each(['MESSAGE_NOT_FOUND', 'CONVERSATION_NOT_FOUND'])('scopes warm topic eviction to the error (%s)', async errorCode => {

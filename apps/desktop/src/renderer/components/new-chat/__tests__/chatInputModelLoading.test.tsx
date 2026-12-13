@@ -162,7 +162,7 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
   h.editor = editor;
   return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
-vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
   prefetchDeviceProviders: vi.fn(),
@@ -215,6 +215,28 @@ const props = {
   vendorKey: 'codex' as const, deviceLinkDeviceId: 'test-host', attachmentState: attachments,
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
+
+it('opens the IM takeover recovery picker without exposing a composer or sending a message', async () => {
+  const onSend = vi.fn();
+  const closed = vi.fn();
+  const sessionId = 'takeover-model-recovery';
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  h.renderRealModelSelector = true;
+  try {
+    const view = render(<ChatInput {...props} sessionId={sessionId} initialModel="gpt-6-astra"
+      initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+      modelPickerOnly modelPickerRequest={1} onModelPickerIdleClose={closed} onSend={onSend} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    await waitFor(() => expect(trigger?.getAttribute('aria-expanded')).toBe('true'));
+    expect(view.container.querySelector('[data-chat-input-root], [contenteditable="true"]')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(onSend).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+  }
+});
 
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
   'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
