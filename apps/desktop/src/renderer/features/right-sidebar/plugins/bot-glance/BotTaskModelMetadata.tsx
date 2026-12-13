@@ -17,7 +17,9 @@ export function BotTaskModelMetadata({ session, deviceId }: { session: Session; 
     useCallback((notify: () => void) => catalogKey
       ? subscribeDeviceProviders(catalogKey, notify, { observeOnly: true })
       : subscribeProvidersSnapshot(notify), [catalogKey]),
-    () => catalogKey ? getCachedDeviceProviders(catalogKey)?.providers : getCachedProvidersSnapshot()?.providers,
+    () => catalogKey
+      ? getCachedDeviceProviders(catalogKey, { allowRetainedDisplay: true })?.providers
+      : getCachedProvidersSnapshot()?.providers,
   );
   const current = session.runtimeEffective ?? session;
   const modelId = current.model?.trim();
