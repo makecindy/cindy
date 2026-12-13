@@ -14,8 +14,10 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-12
-verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
+  - "apps/host/src/agent/scheduler.ts"
+  - "apps/desktop/src/main/model-groups/boundScheduleRouting.ts"
+verified: 2026-12-13
+verifiedRevision: 2bf3280937bc77ca6805956bbdeb59f0b2475664
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”

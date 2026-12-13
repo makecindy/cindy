@@ -14,8 +14,10 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-12
-verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
+  - "apps/host/src/agent/scheduler.ts"
+  - "apps/desktop/src/main/model-groups/boundScheduleRouting.ts"
+verified: 2026-12-13
+verifiedRevision: 2bf3280937bc77ca6805956bbdeb59f0b2475664
 ---
 
 在想执行任务的电脑上打开自动化，也可以直接对 Cindy 说：「每周五下午五点，在这个项目统计本周完成的事项。」
