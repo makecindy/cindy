@@ -34,6 +34,8 @@ const log = createLogger('provider-share:host');
 
 const FAST_POLL_MS = 5_000;
 const SLOW_POLL_MS = 60_000;
+const GRACE_REFRESH_HEADROOM_MS = 15_000;
+const GRACE_REFRESH_MIN_DELAY_MS = FAST_POLL_MS;
 const HOT_AFTER_LINK_MS = 6 * 60_000;
 const ON_DEMAND_MIN_INTERVAL_MS = 5_000;
 export interface ProviderShareGuestAccess {
@@ -213,7 +215,11 @@ function schedule(rt: Runtime, reset = false): void {
     rt.timerDueAt = null;
     return;
   }
-  const delay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const baseDelay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const nextExpiryMs = rt.continuity.nextExpiryMs(rt.unavailable);
+  const delay = nextExpiryMs !== undefined
+    ? Math.min(baseDelay, Math.max(GRACE_REFRESH_MIN_DELAY_MS, Math.floor(nextExpiryMs - GRACE_REFRESH_HEADROOM_MS)))
+    : baseDelay;
   const dueAt = performance.now() + delay;
   if (!reset && rt.timer && rt.timerDueAt !== null && rt.timerDueAt <= dueAt) return;
   if (rt.timer) clearTimeout(rt.timer);
@@ -432,6 +438,7 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
           rt.continuity.confirm(renewed, event.owned.confirmedAt);
           const recovered = new Set(renewed.filter(id => !rt.continuity.isUnavailable(id)));
           withdrawUnavailable(rt, new Set([...rt.unavailable].filter(id => !recovered.has(id))));
+          schedule(rt);
         }
       }
       if (reduced) { rt.complete = false; rt.blockingRevision++; accessRevision++; notifyAccessChange(); }
