@@ -212,20 +212,25 @@ export async function computeModelGroupSwitchOffer(
     ? await deps.readExhaustedProviderGroup(sessionId, current)
     : undefined;
   const unavailableDeviceId = recovery?.unavailableDeviceId;
-  const modelByCandidateKey = excludeCurrentModel
-    ? new Map(route.candidates.map(candidate => {
-        const aggregatedModel = route.parent?.model
-          ?? (candidate.via ? visitedModelFromKey(candidate.via.key) : null);
-        return [modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)),
-          canonicalSwitchOfferModel(aggregatedModel ?? candidate.model)] as const;
-      }))
-    : null;
+  const modelAliases = new Map<string, string>();
+  if (excludeCurrentModel) {
+    for (const candidate of route.candidates) {
+      const aggregatedModel = route.parent?.model
+        ?? (candidate.via ? visitedModelFromKey(candidate.via.key) : null);
+      if (aggregatedModel) modelAliases.set(canonicalSwitchOfferModel(candidate.model), canonicalSwitchOfferModel(aggregatedModel));
+    }
+  }
+  const modelIdentity = (model: string): string => {
+    const canonical = canonicalSwitchOfferModel(model);
+    return modelAliases.get(canonical) ?? canonical;
+  };
   const excludedModels = excludeCurrentModel
     ? new Set<string>([
-        modelByCandidateKey?.get(modelGroupCandidateBaseKey(lastPickedKey)) ?? canonicalSwitchOfferModel(current.model),
+        modelIdentity(visitedModelFromKey(lastPickedKey) ?? current.model),
         ...Array.from(recovery?.visited ?? [])
-          .map(key => modelByCandidateKey?.get(modelGroupCandidateBaseKey(key)) ?? visitedModelFromKey(key))
-          .filter((model): model is string => Boolean(model)),
+          .map(visitedModelFromKey)
+          .filter((model): model is string => Boolean(model))
+          .map(modelIdentity),
       ])
     : null;
   const eligible: ModelGroupRoute = {
@@ -237,9 +242,7 @@ export async function computeModelGroupSwitchOffer(
         return { ...candidate, off: true };
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
-      const sameModel = excludedModels !== null && excludedModels.has(
-        modelByCandidateKey?.get(modelGroupCandidateBaseKey(key)) ?? canonicalSwitchOfferModel(candidate.model),
-      );
+      const sameModel = excludedModels !== null && excludedModels.has(modelIdentity(candidate.model));
       const sameGroup = groupExhausted
         ? (exhaustedGroup === undefined
           ? candidate.providerId === current.providerId

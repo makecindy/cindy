@@ -409,7 +409,8 @@ export function pickModelGroupCandidate(
     };
     const picked = pickModelGroupCandidate(channelRoute, members.map(({ index }) => facts[index]), {
       ...options,
-      ...(sourceFirst ? { lastPickedKey: undefined, lastPickedRowKey: undefined } : {}),
+      lastPickedRowKey: undefined,
+      ...(sourceFirst ? { lastPickedKey: undefined } : {}),
     });
     const fallback = members.findIndex((row) => !row.candidate.off);
     const kept = picked.index ?? (fallback >= 0 ? fallback : 0);
