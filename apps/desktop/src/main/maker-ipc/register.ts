@@ -118,7 +118,7 @@ import {
   queryVisibleOpenSessionTarget,
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
-import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
+import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
@@ -946,9 +946,9 @@ import { getCodexProxyAuthInjectionState } from '../maker-host/codex-proxy-host.
 import {
   readCollaborationSettings,
   readCollaborationSettingsState,
-  resetCollaborationSettings,
-  writeCollaborationSetting,
+  getCollaborationSettingsStore,
 } from '../maker-host/collaboration-settings-store.js';
+import { createCollaborationSettingsCommands } from './collaborationSettingsCore.js';
 import {
   readAgentResourceSettingsState,
   resetAgentResourceSettings,
@@ -4283,51 +4283,25 @@ function fireSilentStopSettled(
   }
 }
 
-const COLLABORATION_SETTING_KEYS = [
-  'workerSoftLimit',
-  'workerHardLimit',
-  'workerIdleReleaseMinutes',
-] as const;
-type CollaborationSettingKey = (typeof COLLABORATION_SETTING_KEYS)[number];
-const COLLABORATION_WORKER_LIMIT_MAX = 20;
-const COLLABORATION_IDLE_RELEASE_MAX_MINUTES = 120;
-
-function isCollaborationSettingKey(key: unknown): key is CollaborationSettingKey {
-  return typeof key === 'string' && (COLLABORATION_SETTING_KEYS as readonly string[]).includes(key);
-}
-
-function requireInteger(value: unknown, key: CollaborationSettingKey): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
-    throwIpcError('INVALID_PARAMS', `${key} must be an integer`);
-  }
-  return value;
-}
-
-function validateCollaborationSettingValue(key: CollaborationSettingKey, value: unknown): number {
-  const next = requireInteger(value, key);
-  const current = readCollaborationSettings();
-  if (key === 'workerIdleReleaseMinutes') {
-    if (next < 0) throwIpcError('INVALID_PARAMS', `${key} must be >= 0`);
-    if (next > COLLABORATION_IDLE_RELEASE_MAX_MINUTES) {
-      throwIpcError(
-        'INVALID_PARAMS',
-        `${key} must be <= ${COLLABORATION_IDLE_RELEASE_MAX_MINUTES}`,
-      );
-    }
-    return next;
-  }
-
-  if (next < 1) throwIpcError('INVALID_PARAMS', `${key} must be >= 1`);
-  if (next > COLLABORATION_WORKER_LIMIT_MAX) {
-    throwIpcError('INVALID_PARAMS', `${key} must be <= ${COLLABORATION_WORKER_LIMIT_MAX}`);
-  }
-  if (key === 'workerSoftLimit' && next > current.workerHardLimit) {
-    throwIpcError('INVALID_PARAMS', 'workerSoftLimit must be <= workerHardLimit');
-  }
-  if (key === 'workerHardLimit' && next < current.workerSoftLimit) {
-    throwIpcError('INVALID_PARAMS', 'workerHardLimit must be >= workerSoftLimit');
-  }
-  return next;
+export function registerCollaborationSettingsWrites(documents: Pick<ReturnType<typeof registerMakerDocuments>, 'capture'>) {
+  const write = async (event: IpcMainInvokeEvent, command: 'set' | 'reset', args: unknown[]) => {
+    const { assertCurrent } = documents.capture(event, true);
+    const profile = app.getPath('userData');
+    let invalidated = false;
+    const unsubscribe = onAppSessionInvalidated(() => { invalidated = true; });
+    const assertWritable = () => {
+      if (invalidated || isPassiveSharedUserDataInstance() || !getActiveDataOwnerPushStamp().dataOwnerId ||
+        app.getPath('userData') !== profile) throwIpcError('PRECONDITION_FAILED', 'Collaboration settings writer changed');
+    };
+    try {
+      return await createCollaborationSettingsCommands(profile, log)(command, args, assertCurrent, assertWritable, () => {
+        if (app.getPath('userData') === profile) getCollaborationSettingsStore().invalidateIfChanged();
+        assertCurrent();
+      });
+    } finally { unsubscribe(); }
+  };
+  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_SET, (event, ...args) => write(event, 'set', args));
+  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_RESET, (event, ...args) => write(event, 'reset', args));
 }
 
 function collaborationSettingsWire() {
@@ -15037,6 +15011,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
 
     if (!targetSessionId) {
+      const creationSource = origin?.kind === 'scheduler' ? 'scheduler' : undefined;
       const silentCreateArchive: QuietTurnArchiveInput | undefined =
         params.silent === true
           ? (params.quietArchiveOnSilentComplete ?? {
@@ -15294,6 +15269,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await assertTaskActionCurrent();
             const { row: openedRow } = await openSession({
               id: provisionedSessionId,
+              source: creationSource,
               deferGitInit: true,
               body: {
                 title: newTitle,
@@ -15524,6 +15500,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
+          creationSource,
           ...(handoffWorktree ? { id: handoffWorktree.sessionId } : {}),
           ...(preparedModelGroup ? { modelGroupStart: preparedModelGroup.token } : {}),
           agentKind: inherited.agentKind,
@@ -20517,21 +20494,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return collaborationSettingsWire();
   });
 
-  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_SET, async (_e, body: unknown) => {
-    const b = body as Record<string, unknown> | null | undefined;
-    if (!b || typeof b.key !== 'string') throwIpcError('INVALID_PARAMS', 'key required');
-    if (!isCollaborationSettingKey(b.key)) {
-      throwIpcError('INVALID_PARAMS', `unknown key: ${b.key}`);
-    }
-    const value = validateCollaborationSettingValue(b.key, b.value);
-    writeCollaborationSetting(b.key, value);
-    return collaborationSettingsWire();
-  });
-
-  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_RESET, async () => {
-    resetCollaborationSettings();
-    return collaborationSettingsWire();
-  });
+  registerCollaborationSettingsWrites(documents);
 
   ipcMain.handle(MAKER_INVOKE.AGENT_RESOURCE_SETTINGS_GET, async (e) =>
     agentResourceSettingsIpc.get(e),

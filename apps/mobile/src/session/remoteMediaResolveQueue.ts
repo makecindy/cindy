@@ -1,3 +1,4 @@
+import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
   isResolvedRemoteMediaFresh,
@@ -8,10 +9,12 @@ export interface RemoteMediaRequest {
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
+  videoCompat?: FilePeerVideoCompat;
 }
 
 function requestKeyOf(media: RemoteMediaRequest): string {
-  return media.thumbnail ? `thumb\u0000${media.url}` : media.url;
+  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  return prefix + media.url;
 }
 
 export interface RemoteMediaResolveHooks {
