@@ -319,3 +319,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 被控端（Desktop）在收到 `videoCompat: 'mp4'` 且源文件为 `.webm` / `video/webm` 且体积 ≤ 256 MiB 时，经单飞按需转码为 faststart H.264/AAC `.mp4`（优先 `ffmpeg`，显式限定 `-protocol_whitelist file -f matroska,webm`；未安装时对 ≤ 64 MiB 源文件自动回退至 Electron 隐藏宿主进程 WebCodecs + 纯 TS WebM 解复用与 MP4 封装，结果以 `0o600` 写入用户私有临时目录 `os.tmpdir()/cindy-video-compat-<uid>-v1` 的受限 LRU 缓存，缓存键绑定源文件 `sourceVersion`），并统一返回兼容 MP4 的 `size`、`mimeType: 'video/mp4'` 与与 `fileVersion` 一致的确定性 64 位十六进制 `version`；`file-peer` 的 `open + range` 在校验 `range.version` 前即切至兼容 MP4，确保 P2P 分片流播与 `prepare` 元数据一致。转码失败或超限时平滑回退原 `.webm`，不阻断请求。
 - `reusable: true` 仅用于流式预览上传，将 `xdt-file://` 与 `exportFileStart` 的云端对象复用缓存及在途单飞与 `stream: false`（下载后即删对象）严格隔离，避免移动端重试时从头重传；下载/分享原文件不传 `videoCompat` 与 `reusable`，始终返回原始未转码文件。
 - 兼容性：旧被控端在 `file-peer`、`media:fetch` 与 `exportFileStart` 上忽略未知字段并照常返回原 `.webm`；旧桌面端共享任务 `sharedTaskDispatch` 对 `media:fetch` 参数有白名单校验，故移动端对 `isSharedTaskPeer(deviceId)` 省略 `videoCompat` 与 `reusable`（新桌面端 `sharedTaskDispatch` 已放行两字段）；旧控制端不发送新字段，行为不变。两端针对 `videoCompat: 'mp4'` 与 `prepareOnly: false` 将 `media:fetch` 及 `file-peer` `open` 的调用/宿主超时基准提升至 120s。无新通道、relay 帧或服务端改动。
+
+## 普通任务的跨电脑模型目录快照
+
+工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。

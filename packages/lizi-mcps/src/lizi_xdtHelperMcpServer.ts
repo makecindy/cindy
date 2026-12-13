@@ -530,6 +530,7 @@ export interface XdtHelperMcpDeps {
   sendToSession?: SendToSessionCallback;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
+  isLocalTaskDevice?: (device: string) => boolean;
   taskModelSnapshot?: (context: import('./types.js').LiziMcpSessionContext, device: string, provider: string) =>
     ReturnType<ListAvailableModelsDeps['listAvailableModels']>;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
@@ -633,7 +634,9 @@ function createXdtHelperCore(
       : allowed;
   };
 
-  const taskOptions = async (device = 'local', provider = 'local'): Promise<Record<string, unknown>> => {
+  const taskOptions = async (requestedDevice = 'local', requestedProvider = 'local'): Promise<Record<string, unknown>> => {
+    const device = deps.isLocalTaskDevice?.(requestedDevice) ? 'local' : requestedDevice;
+    const provider = device === 'local' && deps.isLocalTaskDevice?.(requestedProvider) ? 'local' : requestedProvider;
     const read = deps.taskModelSnapshot;
     const context = resolveLiziMcpSessionContext(sessionCtx);
     const { sessionId } = context;

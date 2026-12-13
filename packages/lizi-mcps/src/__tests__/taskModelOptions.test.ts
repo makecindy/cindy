@@ -22,6 +22,7 @@ it.each(['codex', 'pi', 'claude-code'] as const)('scopes %s handoff options to l
   const server = createXdtHelperMcpServer({
     resolveSurface: async () => 'default', sendToSession: send, sendToRemoteSession: vi.fn(),
     authorizeCall: async ({ tool }) => allowed || tool !== 'list_available_models' ? { ok: true } : { ok: false, errorCode: 'DENIED', message: 'Guest' },
+    isLocalTaskDevice: device => device === 'self-id',
     taskModelSnapshot: read, listAvailableModels: vi.fn(),
   }, { agentKind, workingDir: '', sessionId: 'parent', sessionInstanceId: 'instance' });
   const client = new Client({ name: 'handoff', version: '1' });
@@ -48,6 +49,10 @@ it.each(['codex', 'pi', 'claude-code'] as const)('scopes %s handoff options to l
       expect.objectContaining({ select: { provider_device_id: 'local', provider_id: 'acp-plugin:demo:engine', model: 'sun', agent_kind: 'acp' } }),
     ]);
     expect(JSON.stringify(tool)).not.toContain('do not expose');
+    for (const aliases of [{ provider_device_id: 'self-id' }, { device: 'self-id' }, { device: 'self-id', provider_device_id: 'self-id' }]) {
+      expect((await list({ name, ...aliases })).tool.create_options).toEqual(tool.create_options);
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'parent' }), 'local', 'local');
+    }
     expect((await list({ query: '创建普通任务' })).items[0].create_options).toEqual(tool.create_options);
     expect((await list({ key: 'native.send_to_session' })).control.operations[0].create_options).toEqual(tool.create_options);
     for (const { select } of choices) {
@@ -60,6 +65,8 @@ it.each(['codex', 'pi', 'claude-code'] as const)('scopes %s handoff options to l
     expect(remote.create_options.choices[0].select).toEqual({ device: 'studio', model_group: 'pool-studio' });
     expect(remote.create_options.choices[2].select).toEqual({ device: 'studio', agent_kind: 'codex', model: 'neon', provider_device_id: 'local' });
     expect((await list({ name, provider_device_id: 'other' })).tool.create_options).toBeUndefined();
+    await list({ name, device: 'studio', provider_device_id: 'self-id' });
+    expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'parent' }), 'studio', 'self-id');
     generation = 'updated';
     expect(JSON.stringify(await list({ name }))).toContain('direct-updated');
     read.mockRejectedValueOnce(new Error('unavailable'));

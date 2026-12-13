@@ -53,7 +53,7 @@ import { executeProviderShareManagementCommand, readReceivedProviderShareQuota }
 import { findReceivedShare, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
 import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../provider-group/ipc.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
-import { remoteInvoke } from '../device-link/index.js';
+import { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
 import { desktopWolService } from '../device-link/wolService.desktop.js';
 import { classifyOrigin } from '../input-handoff/originPolicy.js';
 import { inspectAppDefaultModel, changeAppDefaultModel } from '../maker-ipc/appDefaultModelControl.js';
@@ -1957,6 +1957,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invokeRemote: deps.invokeRemote,
         withAccountDataAccess,
       }),
+      isLocalTaskDevice: device => device === getDeviceId() || device === getSelfDeviceId(),
       taskModelSnapshot: async (context, device, provider) => {
         const id = context.sessionId;
         const denied = { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Catalog unavailable' } as const;
