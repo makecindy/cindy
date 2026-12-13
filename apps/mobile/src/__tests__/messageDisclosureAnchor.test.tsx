@@ -98,7 +98,7 @@ function bodyStatement(name: string, functionName: string) {
   return statement;
 }
 
-const TurnTopAnchorReleaseContext = React.createContext<(() => void) | null>(null);
+const TurnTopAnchorReleaseContext = React.createContext<((expanding: boolean) => void) | null>(null);
 const leaf = () => null;
 const bubbleStatements = rendererFunction('MessageBubble').body!.statements;
 const collapseStart = bubbleStatements.indexOf(bodyStatement('automationOrigin', 'MessageBubble'));
@@ -123,7 +123,7 @@ const {
   createReleaseTurnTopAnchor: (
     anchoredTurnTopKeyRef: { current: string | null },
     anchoredTurnTopTargetIndexRef: { current: number | null },
-  ) => () => void;
+  ) => (expanding?: boolean) => void;
 }>(
   [
     'function BubbleHarness({ body }) {',
@@ -160,7 +160,7 @@ const {
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
     'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef) {',
-    '  const disclosureResizePendingRef = { current: false };',
+    '  const disclosureResizePendingRef = { current: null };',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',

@@ -538,7 +538,7 @@ export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
-const TurnTopAnchorReleaseContext = createContext<(() => void) | null>(null);
+const TurnTopAnchorReleaseContext = createContext<((expanding: boolean) => void) | null>(null);
 
 function useLatestHandler<A extends unknown[], R>(
   handler: ((...args: A) => R) | undefined,
@@ -941,13 +941,13 @@ export function MessageRenderer({
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
-  const disclosureResizePendingRef = useRef(false);
+  const disclosureResizePendingRef = useRef<boolean | null>(null);
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
   }
-  const releaseTurnTopAnchor = useCallback(() => {
-    disclosureResizePendingRef.current = true;
+  const releaseTurnTopAnchor = useCallback((expanding = true) => {
+    disclosureResizePendingRef.current = expanding;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -1044,7 +1044,7 @@ export function MessageRenderer({
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
     processViewport.resume();
-    disclosureResizePendingRef.current = false;
+    disclosureResizePendingRef.current = null;
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
@@ -1283,7 +1283,7 @@ export function MessageRenderer({
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
             preservingHistory: readingOlderRef.current || !historyPositioningRef.current
-              || disclosureResizePendingRef.current,
+              || disclosureResizePendingRef.current !== null,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
               ? programmaticScrollSettleAtRef.current : 0,
@@ -1311,7 +1311,7 @@ export function MessageRenderer({
     intent: 'follow' | 'explicit' = 'follow',
   ) => {
     if (intent === 'explicit') {
-      disclosureResizePendingRef.current = false;
+      disclosureResizePendingRef.current = null;
       processViewport.resume();
       reopeningAnchorRef.current = null;
       dragStartOffsetYRef.current = null;
@@ -2865,7 +2865,7 @@ export function MessageRenderer({
 
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
-    disclosureResizePendingRef.current = false;
+    disclosureResizePendingRef.current = null;
     takeOverEntryPosition();
     richContent?.onScroll();
     const nativeMetrics = {
@@ -3075,14 +3075,15 @@ export function MessageRenderer({
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, contentHeight: height };
-    if (disclosureResizePendingRef.current) {
-      disclosureResizePendingRef.current = false;
+    if (disclosureResizePendingRef.current !== null) {
+      const expanding = disclosureResizePendingRef.current;
+      if (!expanding || height > previous.viewportHeight) disclosureResizePendingRef.current = null;
       if (!processViewport.inspecting.current && previous.viewportHeight > 0) {
         if (height <= previous.viewportHeight && !nearBottomRef.current) {
           nearBottomRef.current = true;
           userScrollForOlderRef.current = false;
           setIsAwayFromBottom(false);
-        } else if (height > previous.viewportHeight && height > previous.contentHeight) {
+        } else if (expanding && height > previous.viewportHeight) {
           nearBottomRef.current = false;
           userScrollForOlderRef.current = true;
           tailFollowerRef.current?.reset();
@@ -4730,7 +4731,7 @@ function MessageBubble({
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
           onPress={() => {
-            releaseTurnTopAnchor?.();
+            releaseTurnTopAnchor?.(!longMessageExpanded);
             setLongMessageExpanded((expanded) => !expanded);
           }}
           style={styles.collapseToggleText}
@@ -5910,7 +5911,7 @@ function WorkGroupCard({
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const onActivatePreview = useCallback(() => {
-    releaseTurnTopAnchor?.();
+    releaseTurnTopAnchor?.(liveHeadless || !detailExpanded);
     if (!liveHeadless) {
       onToggle();
       return;
@@ -6141,9 +6142,9 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const handleToggle = useCallback(() => {
-    releaseTurnTopAnchor?.();
+    releaseTurnTopAnchor?.(!expanded);
     toggleExpanded();
-  }, [releaseTurnTopAnchor, toggleExpanded]);
+  }, [expanded, releaseTurnTopAnchor, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6349,10 +6350,10 @@ function FoldablePanel({
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
-    releaseTurnTopAnchor?.();
+    releaseTurnTopAnchor?.(!expanded);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [rawToggleExpanded, releaseTurnTopAnchor]);
+  }, [expanded, rawToggleExpanded, releaseTurnTopAnchor]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {

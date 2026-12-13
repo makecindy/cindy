@@ -694,7 +694,7 @@ function productionHarness(options: {
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
   const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
-  const disclosureResizePendingRef = ref(false);
+  const disclosureResizePendingRef = ref<boolean | null>(null);
   const focusedItemKeyRef = ref<string | null>(null);
   const explicitBottomOverrideKeyRef = ref<string | null>(null);
   const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
@@ -1726,6 +1726,7 @@ function productionHarness(options: {
       h.scrollMetricsRef.current = { contentHeight, viewportHeight: 800, offsetY };
 
       h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, contentHeight + 40);
       h.callbacks.handleContentSize(400, 1800);
       expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       expect(h.scrollMetricsRef.current.offsetY).toBe(offsetY);
@@ -1736,7 +1737,7 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(400, 2000);
       expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
 
-      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.releaseTurnTopAnchor(false);
       h.callbacks.handleContentSize(400, 460);
       expect(h.nearBottomRef.current).toBe(true);
       expect(h.userScrollForOlderRef.current).toBe(false);
