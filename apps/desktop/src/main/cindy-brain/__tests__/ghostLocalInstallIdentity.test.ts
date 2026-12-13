@@ -119,7 +119,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     return mode !== 'cancel';
   });
   const entry = forgeCallbacks({
-    getGhostManager: () => ({ list: () => [root], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: digest, trust: { level: 'unverified' } }) }),
+    getGhostManager: () => ({ pendingLegacyForgeUpdateTarget: () => null, list: () => [root], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: digest, trust: { level: 'unverified' } }) }),
     rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgSlug: 'acme' } }),
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
@@ -591,7 +591,7 @@ it.each([
     return local;
   });
   const entry = forgeCallbacks({
-    getGhostManager: () => ({ list: () => [], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
+    getGhostManager: () => ({ pendingLegacyForgeUpdateTarget: () => null, list: () => [], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
     rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
     getAuthState: () => ({ isAuthenticated: true, user: membershipKind === 'org'
       ? { membershipKind: 'org', orgSlug: 'acme' } : { membershipKind: 'personal', orgSlug: null } }),
@@ -627,7 +627,7 @@ it('Forge debug identity confirmation of an updated copy is recorded before the 
     return local;
   });
   const entry = forgeCallbacks({
-    getGhostManager: () => ({ list: () => [local], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'b'.repeat(64), trust: { level: 'unverified' } }) }),
+    getGhostManager: () => ({ pendingLegacyForgeUpdateTarget: () => null, list: () => [local], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'b'.repeat(64), trust: { level: 'unverified' } }) }),
     rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'personal', orgSlug: null } }),
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
@@ -651,7 +651,7 @@ it.each([false, true])('Forge same local instance with another copy: sourceChang
   const root = { ...local, namespace: null, instanceKey: '_root__helper', dir: '/plugins/_ns/_root/helper' };
   const prompt = vi.fn(async () => true), update = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => local);
   const entry = forgeCallbacks({
-    getGhostManager: () => ({ list: () => [local, root], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
+    getGhostManager: () => ({ pendingLegacyForgeUpdateTarget: () => null, list: () => [local, root], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
     rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgSlug: 'acme' } }),
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true,

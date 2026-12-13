@@ -1,3 +1,5 @@
+import { wallpaperRequests } from './companionWallpaperCommandsCore.js';
+import { withClientWallpaperLock } from './cindy-media/clientWallpaperLock.js';
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,19 +56,24 @@ export function readCompanionWallpapers(): CompanionWallpaperMap {
 export async function patchCompanionWallpaper(
   key: string,
   patch: CompanionWallpaperPatch,
+  assertWritable?: () => void,
 ): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
-  const next = await companionWallpaperStore.updateAtomic((current) => {
-    const entries: CompanionWallpaperMap = { ...current.value.entries };
-    if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= MAX_COMPANION_WALLPAPER_ENTRIES) {
-      throwIpcError('INVALID_PARAMS', 'Too many buddy wallpaper entries');
-    }
-    const updated = applyCompanionWallpaperPatch(entries[key], patch);
-    if (updated) entries[key] = updated;
-    else delete entries[key];
-    return { entries };
-  });
-  return next.entries;
+  const check = assertWritable ?? wallpaperRequests.getStore();
+  const commit = async () => {
+    const next = await companionWallpaperStore.updateAtomic((current) => {
+      const entries: CompanionWallpaperMap = { ...current.value.entries };
+      if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= MAX_COMPANION_WALLPAPER_ENTRIES) {
+        throwIpcError('INVALID_PARAMS', 'Too many buddy wallpaper entries');
+      }
+      const updated = applyCompanionWallpaperPatch(entries[key], patch);
+      if (updated) entries[key] = updated;
+      else delete entries[key];
+      return { entries };
+    }, { assertWritable: check });
+    return next.entries;
+  };
+  return assertWritable ? commit() : withClientWallpaperLock(commit, check);
 }
 
 export async function resetCompanionWallpaper(key: string): Promise<CompanionWallpaperMap> {
@@ -100,7 +107,7 @@ export async function setCompanionCustomWallpaperUrl(
   return next.entries;
 }
 
-export async function clearCompanionCustomWallpaperUrl(key: string): Promise<CompanionWallpaperMap> {
+export async function clearCompanionCustomWallpaperUrl(key: string, assertWritable?: () => void): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
   const next = await companionWallpaperStore.updateAtomic((current) => {
     const entries: CompanionWallpaperMap = { ...current.value.entries };
@@ -115,18 +122,18 @@ export async function clearCompanionCustomWallpaperUrl(key: string): Promise<Com
     if (nextEntry) entries[key] = nextEntry;
     else delete entries[key];
     return { entries };
-  });
+  }, { assertWritable });
   return next.entries;
 }
 
-export async function deleteCompanionWallpaperEntry(key: string): Promise<CompanionWallpaperMap> {
+export async function deleteCompanionWallpaperEntry(key: string, assertWritable?: () => void): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
   const next = await companionWallpaperStore.updateAtomic((current) => {
     const entries: CompanionWallpaperMap = { ...current.value.entries };
     if (!Object.hasOwn(entries, key)) return null;
     delete entries[key];
     return { entries };
-  });
+  }, { assertWritable });
   return next.entries;
 }
 

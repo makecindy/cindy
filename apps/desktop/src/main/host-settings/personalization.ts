@@ -32,7 +32,11 @@ function state(userPrompt: string): HostSettingState<PersonalizationSettings> & 
 
 export async function readPersonalization(): Promise<HostSettingState<PersonalizationSettings>> {
   if (!isManagedCloudInstance() || !currentSettingsOwner()) return { status: 'unavailable', revision: null };
-  try { return state((await manageAppPreferences('user-prompt')).userPrompt ?? ''); }
+  try {
+    const { userPrompt } = await manageAppPreferences('user-prompt');
+    if (typeof userPrompt === 'string') return state(userPrompt);
+    return { status: 'unreadable', revision: null };
+  }
   catch { return { status: 'unreadable', revision: null }; }
 }
 
@@ -59,8 +63,12 @@ export async function commitPersonalization(mutation: OverrideSettingsMutation<P
   const next = mutation.clear?.includes('userPrompt') ? '' : mutation.set?.userPrompt ?? before.value.userPrompt;
   if (typeof next !== 'string' || next.length > 8000) throw new HostSettingsError('INVALID_PARAMS');
   let saved: string | undefined;
-  try { saved = (await manageAppPreferences('user-prompt', undefined, undefined, { userPrompt: next })).userPrompt; }
-  catch { throw new HostSettingsError('SAVE_FAILED'); }
+  assertCurrent();
+  try { saved = (await manageAppPreferences('user-prompt', undefined, undefined, { userPrompt: next, expectedUserPrompt: before.value.userPrompt })).userPrompt; }
+  catch (error) {
+    if (error instanceof Error && error.message.startsWith('[CONFLICT]')) throw new HostSettingsError('CONFLICT');
+    throw new HostSettingsError('SAVE_FAILED');
+  }
   assertCurrent();
   if (saved !== next) throw new HostSettingsError('SAVE_FAILED');
   return state(saved);
