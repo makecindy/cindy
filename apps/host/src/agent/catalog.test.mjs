@@ -111,22 +111,28 @@ test('project activity reads usage metadata only and excludes shared, private an
       CREATE INDEX idx_messages_created_at ON messages(created_at,id);
       CREATE TABLE shared_task_events(session_id);
       INSERT INTO shared_task_events VALUES ('shared')`);
-    for (const id of ['desktop', 'scheduler', 'shared', 'bot', 'dialogue', 'old']) {
-      const source = ['scheduler', 'bot'].includes(id) ? id : 'desktop';
+    for (const id of ['desktop', 'scheduled-in-desktop', 'scheduler', 'manual-in-scheduler', 'shared', 'bot', 'dialogue', 'old']) {
+      const source = id === 'bot' ? id : id.endsWith('scheduler') ? 'scheduler' : 'desktop';
+      const automated = id === 'scheduler' || id === 'scheduled-in-desktop';
       db.prepare('INSERT INTO sessions(id,model,source,workspace_kind) VALUES (?,?,?,?)')
         .run(id, 'later-selection', source, id === 'dialogue' ? id : 'project');
       db.prepare('INSERT INTO messages(session_id,created_at,agent_meta) VALUES (?,?,?)')
-        .run(id, now - (id === 'old' ? 9 * 86400000 : 10), JSON.stringify({ turnUsageDetails: {
-          model: 'Astra', inputTokens: 50, outputTokens: 10, providerId: 'xd', providerName: 'secret',
-          billingSource: 'cindy-ai', actualAmounts: [{ currency: id === 'scheduler' ? 'USD' : 'CNY',
-            kind: 'actual-cost', approximate: false, amount: 1 }] } }));
+        .run(id, now - (id === 'old' ? 9 * 86400000 : 10), JSON.stringify({
+          ...(automated ? { origin: { kind: 'scheduler', runId: 'secret-run' } } : {}),
+          turnUsageDetails: {
+            model: id === 'scheduled-in-desktop' ? 'Neon' : id === 'manual-in-scheduler' ? 'Opus' : 'Astra',
+            inputTokens: 50, outputTokens: 10, providerId: 'xd', providerName: 'secret', billingSource: 'cindy-ai',
+            actualAmounts: [{ currency: automated ? 'USD' : 'CNY', kind: 'actual-cost', approximate: false, amount: 1 }],
+          },
+        }));
     }
     const result = await catalogActivity({ scenario: 'project', days: 7 }, now);
-    assert.equal(result.samples, 2);
-    assert.deepEqual(result.cindy_ai_local, { tokens: 120, actual_cost: { USD: 1, CNY: 1 }, coverage: 'attributed_only_excludes_estimates' });
-    assert.deepEqual(result.frequent.map(item => item.origin).sort(), ['automation', 'desktop']);
+    assert.equal(result.samples, 4);
+    assert.deepEqual(result.cindy_ai_local, { tokens: 240, actual_cost: { USD: 2, CNY: 2 }, coverage: 'attributed_only_excludes_estimates' });
+    assert.deepEqual(result.frequent.filter(item => item.origin === 'automation').map(item => item.model).sort(), ['Astra', 'Neon']);
+    assert.deepEqual(result.frequent.filter(item => item.origin === 'desktop').map(item => item.model).sort(), ['Astra', 'Opus']);
     assert.doesNotMatch(JSON.stringify(result), /secret|later-selection|explicit_switch/);
-    assert.equal((await catalogActivity({ scenario: 'all', days: 30 }, now)).samples, 4);
+    assert.equal((await catalogActivity({ scenario: 'all', days: 30 }, now)).samples, 6);
   } finally { clearCurrentDbClient(client); db.close(); }
 });
 
@@ -135,13 +141,23 @@ test('shared readings require visibility and keep member policy separate from pr
     capabilities: { quota: true }, status: { quota: 'ready' },
     memberBudget: { enabled: true, state: 'recorded', rules: [{ id: 'private', models: ['Neon'],
       limitPercent: 50, usedPercent: 20, blocked: false }] },
-    quota: { partial: true, accounts: [{ state: 'ready', updatedAt: now - 600000,
-      balance: { currency: 'USD', remaining: 8, total: 10, resetsAt: null } }] },
+    quota: { partial: true, accounts: [
+      { state: 'ready', updatedAt: now - 600000, windows: [],
+        balance: { currency: 'USD', remaining: 8, total: 10, resetsAt: null } },
+      { state: 'ready', updatedAt: now, windows: [
+        { kind: 'session', remainingPercent: 0, windowMinutes: 300, resetsAt: now + 18_000_000 },
+        { kind: 'week', models: ['Opus'], remainingPercent: 40, windowMinutes: 10080, resetsAt: now + 604_800_000 },
+      ], balance: { currency: 'CNY', remaining: 20, total: 50, resetsAt: null } },
+    ] },
   }) });
   const result = quota({ provider: 'provider', device: 'share:peer', model: 'Neon' });
   assert.equal(result.reason, 'partial');
-  assert.deepEqual([...result.pools.values()].map(p => [p.unit, p.status]),
-    [['percent_of_member_tokens', 'age_unknown'], ['USD', 'stale']]);
+  const pools = [...result.pools.values()];
+  assert.deepEqual(pools.map(p => [p.unit, p.status]),
+    [['percent_of_member_tokens', 'age_unknown'], ['USD', 'stale'], ['CNY', 'cached'], ['percent', 'cached']]);
+  assert.equal(pools[3].account_ref, pools[2].account_ref);
+  assert.equal(pools[3].remaining, 0);
+  assert.equal(pools[3].reset_at, now + 18_000_000);
   assert.doesNotMatch(JSON.stringify([...result.pools]), /private/);
 });
 
@@ -157,4 +173,32 @@ test('compact catalog continues across pages and excludes invisible direct sourc
   assert.equal(page.next_offset, 16);
   assert.equal(request(page.next_offset).choices.length, 3);
   assert.equal(page.choices[0].select.model, 'Neon1');
+});
+
+test('the local device ID preserves direct pins and a provider name also matches groups', () => {
+  const named = { ...providers[0], name: 'Example Vendor' };
+  const data = { ...catalog, codex: [{ id: 'Neon', label: 'Neon', providers: [named, providers[1]] }], pi: undefined };
+  const local = { ...context, providers: [named, ...providers.slice(1)] };
+  const query = (text, device) => describeModelCatalog({
+    executionDeviceId: device, agent: 'codex', overview: { query: text, offset: 0 },
+  }, data, local, 'self-device');
+  const byName = query('example vendor', 'self-device');
+  assert.deepEqual(byName.choices.map(choice => choice.kind), ['merged_provider', 'custom', 'direct']);
+  assert.deepEqual(query('neon', 'self-device'), query('neon', 'local'));
+  const direct = query('neon', 'self-device').choices.filter(choice => choice.kind === 'direct' && choice.select.agent_kind === 'codex');
+  assert.deepEqual(direct.map(choice => choice.select.provider_id), ['p1', 'p2']);
+});
+
+test('merged route availability includes members beyond the response limit', () => {
+  const route = { ...config.routes[0], candidates: [
+    ...Array.from({ length: 48 }, (_, i) => candidate('Neon', i + 100)), neon[0],
+  ] };
+  const groupConfig = { routes: [route] };
+  const local = { ...context, config: groupConfig };
+  const data = { ok: true, ...buildAiModelGroupDiscovery(groupConfig, local) };
+  const [choice] = describeModelCatalog({ overview: { query: 'neon', offset: 0 } }, data, local).choices;
+  assert.equal(choice.available, true);
+  assert.equal(choice.combinations, 49);
+  assert.equal(choice.members.length, 48);
+  assert.equal(choice.incomplete, true);
 });

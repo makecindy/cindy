@@ -1977,11 +1977,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const result = await svc.listAvailableModels({ ...request, snapshotOnly: true });
           if (!result.ok) return result;
           await assertCurrent();
-          const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === getDeviceId();
+          const selfDeviceId = getDeviceId();
+          const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
           const context = local ? await desktopCatalogContext(overview, id, result.locations ?? []) : undefined;
           await assertCurrent();
           if (!canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Account data unavailable' };
-          return { ok: true, overview: describeModelCatalog(params, result, context) };
+          return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
         });
       },
       sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),

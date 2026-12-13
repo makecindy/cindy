@@ -33,12 +33,21 @@ export function sourceRef(device: string, provider: string) {
   return catalogRef('source', device, provider);
 }
 
-export function describeModelCatalog(request: Request, catalog: Catalog, context?: CatalogContext): Facts {
+export function describeModelCatalog(request: Request, catalog: Catalog, context?: CatalogContext, selfDeviceId?: string): Facts {
   const { query, offset } = request.overview!;
   const needle = query.toLowerCase();
   const matches = (...values: (string | undefined)[]) => values.some(value => value?.toLowerCase().includes(needle));
-  const device = request.executionDeviceId ?? 'local';
+  const device = !request.executionDeviceId || request.executionDeviceId === selfDeviceId ? 'local' : request.executionDeviceId;
   const location = (catalog.agentDeviceId === undefined ? request.agentDeviceId : catalog.agentDeviceId) ?? 'local';
+  const localProviderNames = new Map(context?.providers.map(provider => [provider.id, provider.name]));
+  for (const engine of context?.pluginEngines ?? []) localProviderNames.set(engine.providerId, engine.name);
+  const providerNames = location === 'local' ? localProviderNames : new Map<string, string>();
+  for (const models of [catalog.codex, catalog.claude_code, catalog.pi]) {
+    for (const model of models ?? []) {
+      for (const provider of model.providers ?? []) providerNames.set(provider.id, provider.name);
+    }
+  }
+  for (const engine of catalog.pluginEngines ?? []) providerNames.set(engine.providerId, engine.name);
   const sources = new Map<string, Facts>();
   const pools = new Map<string, Facts>();
   const members = new Map<string, Facts>();
@@ -75,14 +84,19 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
     });
     const entries = candidates.map(c => ({ c, s: describe(c) }));
     const labels = [...new Set(entries.map(({ s }) => s.label))];
-    const hit = entries.filter(({ s }) => (!request.agent || request.agent === s.agent) && matches(s.label, s.model, s.provider));
+    const hit = entries.filter(({ s }) => {
+      if (request.agent && request.agent !== s.agent) return false;
+      const names = s.device === 'local' ? localProviderNames : s.device === location ? providerNames : undefined;
+      return matches(s.label, s.model, s.provider, names?.get(s.provider));
+    });
     if (request.agent && entries.length && !entries.some(({ s }) => s.agent === request.agent)) continue;
     const fallback = 'models' in group ? group.models ?? [] : [];
     if (!hit.length && !matches(group.name, group.id, ...fallback, 'parentName' in group ? group.parentName : undefined)) continue;
     const fixed = group.kind === 'merged_provider';
     (fixed ? merged : custom).push(() => {
-      const rows = entries.slice(0, 48).map(({ s, c }) => ({
-        member: member(s, isLocalCandidateUsable(c, context)), tier: c.via ? c.via.tier ?? 'primary' : c.tier ?? 'primary',
+      const usability = entries.map(({ c }) => isLocalCandidateUsable(c, context));
+      const rows = entries.slice(0, 48).map(({ s, c }, index) => ({
+        member: member(s, usability[index]), tier: c.via ? c.via.tier ?? 'primary' : c.tier ?? 'primary',
         inner_tier: c.via ? c.tier ?? 'primary' : undefined, allow_credits: c.allowCredits,
       }));
       return { kind: group.kind ?? 'group', name: group.name, select: { device, model_group: group.id },
@@ -91,8 +105,8 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
         exceptions: route?.exceptions?.map(item => item.when.type), combinations: entries.length || group.sources,
         unique_sources: route ? new Set(entries.map(({ s }) => sourceRef(s.device, s.provider))).size : null,
         available: 'available' in group && group.available !== undefined ? group.available
-          : rows.some(r => members.get(r.member)?.available === true) ? true
-          : rows.length && rows.every(r => members.get(r.member)?.available === false) ? false : null, members: rows,
+          : usability.includes(true) ? true
+          : usability.length && usability.every(value => value === false) ? false : null, members: rows,
         incomplete: !route || entries.length > rows.length || undefined };
     });
   }

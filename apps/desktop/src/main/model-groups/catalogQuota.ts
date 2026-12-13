@@ -136,12 +136,17 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       info.quota.accounts.forEach((row, index) => {
         if (row.routing && !row.routing.models.includes(s.model)) return;
         const id = String(index);
-        if (row.state !== 'ready') add(id, 'state', row.updatedAt, { state: row.state });
-        else if (row.balance) add(id, 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
+        if (row.state !== 'ready') {
+          add(id, 'state', row.updatedAt, { state: row.state });
+          return;
+        }
+        if (row.balance) add(id, 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
           limit: row.balance.total, reset_at: row.balance.resetsAt });
-        else windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({
-          ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
-        })) });
+        if (row.windows.length || !row.balance) {
+          windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({
+            ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
+          })) });
+        }
       });
       return result('shared', info.quota.partial ? 'partial' : undefined);
     }

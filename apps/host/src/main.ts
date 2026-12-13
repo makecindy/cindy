@@ -1628,11 +1628,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
       const result = await orcaMcp.listTaskModels(params);
       if (!result.ok || !params.overview) return result;
-      const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === currentDeviceId;
+      const selfDeviceId = currentDeviceId ?? undefined;
+      const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
       const context = local ? await hostCatalogContext(params.overview, id,
         await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota()) : undefined;
       if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
-      return { ok: true, overview: describeModelCatalog(params, result, context) };
+      return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
     },
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,

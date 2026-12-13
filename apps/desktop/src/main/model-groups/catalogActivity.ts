@@ -108,7 +108,8 @@ export async function catalogActivity(query: CatalogQuery, now: number): Promise
   const since = now - query.days * 86_400_000;
   const rows = await db.query<ActivityRow>(
     `SELECT s.id, s.provider_id AS providerId, s.agent_device_id AS agentDeviceId, s.model,
-      COALESCE(m.agent_kind, 'unknown') AS agentKind, s.source = 'scheduler' AS automated,
+      COALESCE(m.agent_kind, 'unknown') AS agentKind,
+      CASE WHEN json_extract(m.agent_meta, '$.origin.kind') IN ('scheduler','goal') THEN 1 ELSE 0 END AS automated,
       m.created_at AS at, json_extract(m.agent_meta, '$.turnUsageDetails') AS details
       FROM messages m INDEXED BY idx_messages_created_at JOIN sessions s ON s.id = m.session_id
       WHERE m.created_at BETWEEN ? AND ? AND m.role = 'assistant' AND m.rewind_at IS NULL
