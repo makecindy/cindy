@@ -14431,7 +14431,7 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alcuni allegati non sono stati consegnati a {{name}} a causa di un errore di download e del limite degli allegati. Invia di nuovo gli allegati necessari per questa richiesta.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connetti la tua Cindy per permetterle di lavorare per te (al momento Cindy non è online su nessuno dei tuoi computer).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "Scegli il computer che deve gestire questa richiesta per {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer {{name}} selezionato per questo gruppo è offline.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer scelto da {{name}} per questo gruppo è offline.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} non può rispondere qui: il modello in uso non può aprire il progetto in sola lettura. Chi gestisce il compagno può selezionare un modello Codex, Claude Code o Pi sul proprio computer per questo gruppo."
         },
         "modelUnavailableRecovery": {
@@ -18825,6 +18825,9 @@
       "deleteFailed": "Impossibile eliminare il messaggio. Riprova.",
       "edit": "Modifica",
       "turnCost": "Costo di questo turno",
+      "videoSettlementPending": "Contabilizzazione del video in corso",
+      "videoSettlementCharged": "Addebito video: {{cost}}",
+      "videoSettlementComplete": "Contabilizzazione del video completata",
       "turnCostEstimated": "Valore dei token in questo turno (equivalente al prezzo API)",
       "turnCostEstimatedValue": "Vale {{cost}}",
       "turnTokens": "{{tokens}} token",
