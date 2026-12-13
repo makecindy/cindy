@@ -39,6 +39,7 @@ export const importExecution = new AsyncLocalStorage<{
   sources?: readonly import('./types.js').SourceAdapter[];
   preSend(): void;
   pathFor(file: string): string;
+  bindAttachment?(file: string): { path(): string; close(): void };
   track<T>(work: Promise<T>): Promise<T>;
 }>();
 
@@ -81,4 +82,12 @@ export function importPath(file: string) {
   const host = importExecution.getStore();
   host?.preSend();
   return host ? host.pathFor(file) : file;
+}
+
+export function bindImportAttachment(file: string) {
+  const host = importExecution.getStore();
+  if (!host?.bindAttachment) return { path: () => importPath(file), close() {} };
+  host.preSend();
+  const bound = host.bindAttachment(file);
+  return { path() { host.preSend(); return bound.path(); }, close: () => bound.close() };
 }
