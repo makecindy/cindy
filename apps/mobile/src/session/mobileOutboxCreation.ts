@@ -17,6 +17,7 @@ import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
@@ -166,6 +167,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
+        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+        );
+      }
       if (resolvedResult) {
         effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
       }
@@ -178,10 +186,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }

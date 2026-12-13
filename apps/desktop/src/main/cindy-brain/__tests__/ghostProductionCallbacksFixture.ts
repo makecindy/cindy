@@ -16,7 +16,7 @@ import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
-import { ghostInstallTargetContext, resolveForgeInstallTarget } from '../ghostInstallTarget.js';
+import { ghostInstallTargetContext, resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget } from '../ghostInstallTarget.js';
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
@@ -75,6 +75,7 @@ const productionIdentityDeps = {
   verifyGhostPackageApproval,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
+  resolveLegacyForgeUpdateTarget,
   installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isPluginInstanceKey,

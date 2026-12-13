@@ -34,7 +34,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   presentation?: 'dialog' | 'inline';
   referenceDetails?: ReactNode | ((agent: AgentKind) => ReactNode);
-  manualPriceOnly?: (agent: AgentKind) => boolean;
+  subscriptionPricing?: (agent: AgentKind) => boolean;
   onPendingChange?: (pending: boolean) => void;
 }
 
@@ -54,16 +54,12 @@ const EMPTY_FORM: FormState = {
   cacheCreate: '',
 };
 
-function savedEstimateCurrency(view: ModelPriceOverrideView | null): FormState['currency'] | undefined {
-  return view?.override ? view.override.currency ?? view.effective?.currency : undefined;
-}
-
-function formFromView(view: ModelPriceOverrideView, manualOnly: boolean): FormState {
-  const quote = manualOnly ? view.override : view.effective ?? view.reference;
-  const empty = manualOnly ? { ...EMPTY_FORM, currency: view.allowedCurrencies[0] ?? EMPTY_FORM.currency } : EMPTY_FORM;
+function formFromView(view: ModelPriceOverrideView | null | undefined): FormState {
+  const quote = view?.effective ?? view?.reference;
+  const empty = { ...EMPTY_FORM, currency: view?.allowedCurrencies?.[0] ?? EMPTY_FORM.currency };
   return quote
     ? {
-        currency: (manualOnly ? savedEstimateCurrency(view) : quote.currency) ?? empty.currency,
+        currency: quote.currency ?? empty.currency,
         input: quote.inputPerMtok?.toString() ?? '',
         output: quote.outputPerMtok?.toString() ?? '',
         cacheRead: quote.cacheReadPerMtok?.toString() ?? '',
@@ -84,12 +80,11 @@ function parseOptionalPrice(value: string): number | null | 'invalid' {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 'invalid';
 }
 
-export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, manualPriceOnly, onPendingChange }: Props) {
+export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, subscriptionPricing, onPendingChange }: Props) {
   const inline = presentation === 'inline';
   const { t } = useTranslation();
   const pricingSetting = useSettingDefinition(providersSettings.modelPricing, t);
   const [agent, setAgent] = useState<AgentKind>(row.avail[0]);
-  const manualOnly = manualPriceOnly?.(agent) ?? false;
   const [loadedQuote, setLoadedQuote] = useState<{
     target: ModelPriceOverrideTarget;
     view: ModelPriceOverrideView;
@@ -103,16 +98,20 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   const view = inline && !matchesRow ? null : loadedQuote?.view ?? null;
   const displayedAgent = inline && matchesRow ? loadedTarget.agent : agent;
   const pricingPending = loading || displayedAgent !== agent;
-  const displayedManualOnly = displayedAgent === agent ? manualOnly : manualPriceOnly?.(displayedAgent) ?? false;
   const form = view ? draft : EMPTY_FORM;
+  const isSubscription =
+    (subscriptionPricing?.(displayedAgent) ?? false) ||
+    provider.access?.kind === 'subscription' ||
+    view?.effective?.source === 'subscription-reference' ||
+    view?.reference?.source === 'subscription-reference';
   const writableCurrencies = view?.allowedCurrencies ?? [];
-  const referenceCurrency = displayedManualOnly ? savedEstimateCurrency(view) : (view?.effective ?? view?.reference)?.currency;
+  const referenceCurrency = (view?.effective ?? view?.reference)?.currency;
   const currencies = referenceCurrency && !writableCurrencies.includes(referenceCurrency)
     ? [...writableCurrencies, referenceCurrency] : writableCurrencies;
   const canWriteCurrency = writableCurrencies.includes(form.currency);
   const changeCurrency = (currency: FormState['currency']) => {
     if (!view || currency === form.currency) return;
-    const baseline = formFromView(view, manualOnly);
+    const baseline = formFromView(view);
     if (!writableCurrencies.includes(baseline.currency)) {
       setForm(currency === baseline.currency ? baseline : { ...EMPTY_FORM, currency });
     } else {
@@ -147,7 +146,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   useEffect(() => {
     mutationEpochRef.current += 1;
     if (inline) setPending(false);
-  }, [open, target, manualOnly]);
+  }, [open, target]);
   useEffect(
     () => () => {
       mutationEpochRef.current += 1;
@@ -171,7 +170,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       .then((next) => {
         if (cancelled) return;
         setLoadedQuote({ target, view: next });
-        setForm(formFromView(next, manualOnly));
+        setForm(formFromView(next));
       })
       .catch(() => {
         if (cancelled) return;
@@ -184,24 +183,21 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     return () => {
       cancelled = true;
     };
-  }, [open, target, manualOnly, t, inline]);
+  }, [open, target, t, inline]);
 
   const save = async () => {
     if (!target || !view || !canWriteCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
-    const inherited = manualOnly && view.override && view.effective?.currency === form.currency
-      ? view.effective : undefined;
-    const untouched = (field: keyof FormState) => form[field] === formFromView(view, manualOnly)[field];
-    const inputPerMtok = inherited && untouched('input') ? inherited.inputPerMtok : parseRequiredPrice(form.input);
-    const outputPerMtok = inherited && untouched('output') ? inherited.outputPerMtok : parseRequiredPrice(form.output);
-    const cacheReadPerMtok = inherited && untouched('cacheRead') ? inherited.cacheReadPerMtok ?? null : parseOptionalPrice(form.cacheRead);
-    const cacheCreatePerMtok = inherited && untouched('cacheCreate') ? inherited.cacheCreatePerMtok ?? null : parseOptionalPrice(form.cacheCreate);
+    const inputPerMtok = parseRequiredPrice(form.input);
+    const outputPerMtok = parseRequiredPrice(form.output);
+    const cacheReadPerMtok = parseOptionalPrice(form.cacheRead);
+    const cacheCreatePerMtok = parseOptionalPrice(form.cacheCreate);
     if (
       inputPerMtok === null ||
       outputPerMtok === null ||
       cacheReadPerMtok === 'invalid' ||
       cacheCreatePerMtok === 'invalid'
     ) {
-      if (inline) setForm(formFromView(view, manualOnly));
+      if (inline) setForm(formFromView(view));
       toast.error(t('settings.providers.models.priceOverride.invalid'));
       return false;
     }
@@ -213,7 +209,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       cacheCreatePerMtok,
     };
     if (inline) {
-      const previous = formFromView(view, manualOnly);
+      const previous = formFromView(view);
       if (desired.currency === previous.currency && inputPerMtok === parseRequiredPrice(previous.input) &&
           outputPerMtok === parseRequiredPrice(previous.output) && cacheReadPerMtok === parseOptionalPrice(previous.cacheRead) &&
           cacheCreatePerMtok === parseOptionalPrice(previous.cacheCreate)) {
@@ -227,7 +223,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       const next = await maker().setModelPriceOverride(target, desired);
       if (mutationEpochRef.current !== epoch) return false;
       setLoadedQuote({ target, view: next });
-      setForm(formFromView(next, manualOnly));
+      setForm(formFromView(next));
       toast.success(t('settings.providers.models.priceOverride.saved'));
       if (!inline) onOpenChange(false);
       return true;
@@ -244,7 +240,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     if (!target || (inline && (pricingPending || pendingRef.current || !view?.editable))) return;
     if (inline && view && !view.override) {
       restoreResetFocus();
-      setForm(formFromView(view, manualOnly));
+      setForm(formFromView(view));
       return;
     }
     setPending(true);
@@ -253,7 +249,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       const next = await maker().resetModelPriceOverride(target);
       if (mutationEpochRef.current !== epoch) return;
       setLoadedQuote({ target, view: next });
-      setForm(formFromView(next, manualOnly));
+      setForm(formFromView(next));
       restoreResetFocus();
       toast.success(t('settings.providers.models.priceOverride.resetDone'));
     } catch {
@@ -272,8 +268,8 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
 
   if (inline) {
     const unavailable = pricingPending || !view?.editable;
-    const dirty = view && JSON.stringify(form) !== JSON.stringify(formFromView(view, displayedManualOnly));
-    const details = !displayedManualOnly && (typeof referenceDetails === 'function' ? referenceDetails(displayedAgent) : referenceDetails);
+    const dirty = view && JSON.stringify(form) !== JSON.stringify(formFromView(view));
+    const details = !isSubscription && (typeof referenceDetails === 'function' ? referenceDetails(displayedAgent) : referenceDetails);
     return (
       <section {...pricingSetting.anchorProps} data-model-price-editor className="pt-5" aria-busy={saving || pricingPending}
         aria-label={t('settings.providers.models.advanced.pricing')}
@@ -299,8 +295,12 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             {t('settings.providers.models.priceOverride.resetShort')}
           </Button>
         </div>
-        {displayedManualOnly && <p className="mt-2 text-12 text-[var(--text-secondary)]">
-          {t('settings.providers.models.subscription')}
+        {isSubscription && <p className="mt-2 text-12 text-[var(--text-secondary)]">
+          {t(
+            view?.reference
+              ? 'settings.providers.models.priceOverride.subscriptionEstimateHint'
+              : 'settings.providers.models.subscription',
+          )}
         </p>}
         {row.avail.length > 1 && <SegmentedControl className="mt-1.5" value={displayedAgent} disabled={saving || pricingPending}
           aria-label={t('settings.providers.custom.fields.protocols')}
@@ -338,7 +338,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
         </details>}
         {view?.conflict && <p className="mt-2 text-12 text-[var(--warning-fg)]">{t('settings.providers.models.priceOverride.conflict')}</p>}
         <p className="mt-2 text-11 text-[var(--text-tertiary)]">{t('settings.providers.models.priceOverride.description')}</p>
-        {!displayedManualOnly && view?.registryUpdatedAt && <p className="mt-1 text-11 text-[var(--text-tertiary)]">
+        {view?.registryUpdatedAt && view?.reference && <p className="mt-1 text-11 text-[var(--text-tertiary)]">
           {t('settings.providers.models.priceOverride.registryDate', { date: view.registryUpdatedAt.slice(0, 10) })}
         </p>}
       </section>
@@ -396,6 +396,16 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   label: AGENT_LABEL[candidate],
                 }))}
               />
+            )}
+
+            {isSubscription && (
+              <p className="text-12 text-[var(--text-secondary)]">
+                {t(
+                  view?.reference
+                    ? 'settings.providers.models.priceOverride.subscriptionEstimateHint'
+                    : 'settings.providers.models.subscription',
+                )}
+              </p>
             )}
 
             {view?.conflict && (

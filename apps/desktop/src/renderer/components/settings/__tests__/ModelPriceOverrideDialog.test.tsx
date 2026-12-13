@@ -511,12 +511,15 @@ describe('ModelPriceOverrideDialog', () => {
     const modelRow = row('model-a');
     const result = render(<ModelPriceOverrideDialog provider={provider}
       row={{ ...modelRow, avail: ['codex', 'claude-code'], byAgent: { codex: modelRow.byAgent.codex, 'claude-code': modelRow.byAgent.codex } }}
+      subscriptionPricing={agent => agent === 'claude-code'}
+      referenceDetails={<span>API reference</span>}
       open onOpenChange={vi.fn()} presentation="inline" />);
     const input = priceInput(result);
     const codex = result.getByRole('radio', { name: 'Codex' });
     const claude = result.getByRole('radio', { name: 'Claude Code' });
     const currency = 'settings.providers.models.priceOverride.currency';
     const registryDate = 'settings.providers.models.priceOverride.registryDate';
+    const subscriptionHint = 'settings.providers.models.priceOverride.subscriptionEstimateHint';
     await waitFor(() => expect(input.value).toBe('1'));
 
     fireEvent.click(claude);
@@ -526,6 +529,8 @@ describe('ModelPriceOverrideDialog', () => {
     expect(input.disabled).toBe(true);
     expect((result.getByRole('combobox', { name: currency }) as HTMLButtonElement).disabled).toBe(true);
     expect(result.getByText(registryDate)).toBeTruthy();
+    expect(result.getByText('API reference')).toBeTruthy();
+    expect(result.queryByText(subscriptionHint)).toBeNull();
     expect(codex.getAttribute('aria-checked')).toBe('true');
     expect(setModelPriceOverride).not.toHaveBeenCalled();
 
@@ -536,6 +541,8 @@ describe('ModelPriceOverrideDialog', () => {
     expect(input.disabled).toBe(outcome === 'failure');
     expect(result.queryByRole('combobox', { name: currency })).toBeNull();
     expect(result.queryByText(registryDate)).toBeNull();
+    expect(result.queryByText('API reference')).toBeNull();
+    expect(result.queryByText(subscriptionHint) !== null).toBe(outcome === 'success');
   });
 
   it('saves the previous engine draft before switching to the next engine', async () => {
@@ -551,6 +558,16 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(result.getByRole('radio', { name: 'Codex' }));
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenLastCalledWith({ providerId: 'openrouter', agent: 'codex', modelId: 'model-a' }));
     expect(setModelPriceOverride.mock.calls[0][0].agent).toBe('claude-code');
+  });
+
+  it('tolerates a partial remote price view without allowedCurrencies', async () => {
+    getModelPriceOverride.mockResolvedValue({} as unknown as ModelPriceOverrideView);
+    const result = render(
+      <ModelPriceOverrideDialog provider={provider} row={row('model-a')} open onOpenChange={vi.fn()} presentation="inline" />,
+    );
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
+    expect(priceInput(result).value).toBe('');
+    expect(priceInput(result).disabled).toBe(true);
   });
 
 });
