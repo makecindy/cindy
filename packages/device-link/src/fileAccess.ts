@@ -1,3 +1,4 @@
+import type { FilePeerVideoCompat } from './filePeer.js';
 import { validFileVersion } from './fileTransferPolicy';
 
 export const FILE_INLINE_MAX_BYTES = 64 * 1024;
@@ -132,12 +133,19 @@ export function createDeviceFileOperations(
   };
 }
 
+export interface ExportDeviceFileOptions {
+  videoCompat?: FilePeerVideoCompat;
+  reusable?: boolean;
+  skipCache?: boolean;
+}
+
 export async function exportDeviceFile(
   invoke: <T>(args: Record<string, unknown>) => Promise<T>,
   workdir: string,
   relPath: string,
   signal?: AbortSignal,
   onProgress?: (uploaded: number, total: number) => void,
+  options?: ExportDeviceFileOptions,
 ): Promise<DeviceFileResult> {
   assertFileReadActive(signal);
   const start = await invoke<{
@@ -145,7 +153,14 @@ export async function exportDeviceFile(
     transferId: string;
     size: number;
     message?: string;
-  }>({ op: "exportFileStart", workdir, relPath });
+  }>({
+    op: "exportFileStart",
+    workdir,
+    relPath,
+    ...(options?.videoCompat ? { videoCompat: options.videoCompat } : {}),
+    ...(options?.reusable ? { reusable: true } : {}),
+    ...(options?.skipCache ? { skipCache: true } : {}),
+  });
   assertFileReadActive(signal);
   if (!start.ok) throw new Error(start.message ?? "FILE_EXPORT_FAILED");
   const deadline = Date.now() + 30 * 60_000;
@@ -156,26 +171,35 @@ export async function exportDeviceFile(
       state: string;
       key?: string;
       message?: string;
+      size?: number;
       uploaded?: number;
+      mimeType?: string;
     }>({ op: "exportFileStatus", workdir, transferId: start.transferId });
     assertFileReadActive(signal);
     if (!status.ok || status.state === "error")
       throw new Error(status.message ?? "FILE_EXPORT_FAILED");
+    const totalSize =
+      typeof status.size === "number" && Number.isFinite(status.size) && status.size > 0
+        ? status.size
+        : start.size;
     if (
       status.state === "uploading" &&
       typeof status.uploaded === "number" &&
       Number.isFinite(status.uploaded) &&
-      start.size > 0
+      totalSize > 0
     )
       onProgress?.(
-        Math.min(Math.max(0, status.uploaded), start.size),
-        start.size,
+        Math.min(Math.max(0, status.uploaded), totalSize),
+        totalSize,
       );
     if (status.state === "done" && status.key)
       return {
         ossKey: status.key,
-        size: start.size,
-        mimeType: "application/octet-stream",
+        size: totalSize,
+        mimeType:
+          typeof status.mimeType === "string" && status.mimeType.length > 0
+            ? status.mimeType
+            : "application/octet-stream",
       };
     if (Date.now() > deadline) throw new Error("FILE_EXPORT_TIMEOUT");
     await new Promise<void>((resolve) => setTimeout(resolve, 700));

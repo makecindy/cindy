@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
   adaptTextFilePreviewResult,
+  fetchRemoteAbsFileToMedia,
   fetchRemoteAbsFileToUrl,
   fetchRemoteAbsFileOnce,
   readRemoteTextFilePreview,
@@ -229,6 +230,45 @@ describe('fetchRemoteAbsFileToUrl', () => {
       `xdt-file://open?path=${encodeURIComponent('C:\\tmp\\shot.png')}`,
       expect.objectContaining({ beforeFetch: expect.any(Function) }),
     );
+  });
+
+  it('forwards mediaKind video, videoCompat mp4, reusable true, and reuses ossKey across transient presign failures', async () => {
+    const fetchRemoteMedia = vi.fn<RemoteAbsFileFetchDeps['maker']['fetchRemoteMedia']>(async () => ({
+      ossKey: 'oss/webm-compat',
+      mimeType: 'video/mp4',
+      size: 4096,
+    }));
+    const presignGet = vi.fn()
+      .mockRejectedValueOnce(new Error('presign timeout'))
+      .mockResolvedValueOnce({
+        getUrl: 'https://oss.example/get/webm-compat.mp4',
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      });
+    const deps: RemoteAbsFileFetchDeps = {
+      maker: { fetchRemoteMedia },
+      deviceId: `dev-video-${Math.random().toString(36).slice(2)}`,
+      openLink: vi.fn(async () => undefined),
+      presignGet,
+      mediaKind: 'video',
+      videoCompat: 'mp4',
+    };
+
+    await expect(fetchRemoteAbsFileToMedia(deps, '/tmp/drizzle-cross.webm')).rejects.toThrow('presign timeout');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(fetchRemoteMedia).toHaveBeenCalledWith(
+      `xdt-file://open?path=${encodeURIComponent('/tmp/drizzle-cross.webm')}`,
+      expect.objectContaining({
+        playback: true,
+        reusable: true,
+        videoCompat: 'mp4',
+      }),
+    );
+
+    const media = await fetchRemoteAbsFileToMedia(deps, '/tmp/drizzle-cross.webm');
+    expect(media.url).toBe('https://oss.example/get/webm-compat.mp4');
+    expect(media.mimeType).toBe('video/mp4');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(presignGet).toHaveBeenCalledTimes(2);
   });
 });
 

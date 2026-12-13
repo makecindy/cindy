@@ -37,14 +37,15 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import type { FileBrowserReadFileResult, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { isAbsolutePathShape, pathDisplayName } from '@/session/chatPathCandidate';
-import { adaptTextFilePreviewResult, fetchRemoteAbsFileToUrl } from '@/session/remoteAbsFileFetch';
+import type { FilePeerVideoCompat } from '@cindy/device-link';
+import { adaptTextFilePreviewResult, fetchRemoteAbsFileToMedia, fetchRemoteAbsFileToUrl } from '@/session/remoteAbsFileFetch';
 import { pdfPreviewsInline } from '@/session/pdfSystemOpen';
 import { formatByteSize, isHtmlFilePreviewCandidate } from '@/session/filePreview';
 import { joinRemotePath } from '@/session/htmlLocalResources';
 import { decodeGzipBase64Text, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { appendQuote, truncateQuoteText } from '@/session/chatQuoteStore';
 import { getCachedListingSync, storeCachedListing, getCachedPreviewText, storeCachedPreviewText } from '@/session/fileBrowserCache';
-import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
+import { exportRemoteFile, exportRemoteFileToUrl, type ExportedRemoteFile } from '@/session/fileBrowserExport';
 import type { RemoteMediaSshContext } from '@/session/fileBrowserGallery';
 import { HtmlSnapshotReader } from '@/session/HtmlFileReader';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
@@ -63,7 +64,9 @@ import {
   type MarkdownLightboxSession,
 } from '@/session/useMarkdownDocumentImages';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
+import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { isIosUnplayableWebm, videoCompatForPlatform } from '@/session/videoCompat';
 import {
   createTransferProgressMeter,
   formatTransferProgress,
@@ -118,6 +121,34 @@ interface ExportToUrlOptions {
   isCancelled?: () => boolean;
 }
 type ExportToUrl = (relPath: string, mtimeMs: number, options?: ExportToUrlOptions) => Promise<string>;
+
+interface ExportToMediaOptions extends ExportToUrlOptions {
+  mediaKind?: 'video' | 'audio';
+  playback?: boolean;
+  videoCompat?: FilePeerVideoCompat;
+  skipCache?: boolean;
+}
+type ExportToMedia = (
+  relPath: string,
+  mtimeMs: number,
+  options?: ExportToMediaOptions,
+) => Promise<ExportedRemoteFile>;
+
+function isResolvedMediaStillUsable(media: ExportedRemoteFile | null): boolean {
+  if (!media) return false;
+  if (media.isAvailable?.() === false) return false;
+  if (media.expiresAt) {
+    const expiresAtMs = Date.parse(media.expiresAt);
+    if (Number.isFinite(expiresAtMs) && expiresAtMs - Date.now() <= 60_000) return false;
+  }
+  return true;
+}
+
+function concreteAvMime(mimeType: string | undefined, fileName: string): string | undefined {
+  if (mimeType && /^(?:audio|video)\//i.test(mimeType)) return mimeType;
+  const guessed = shareMimeForFileName(fileName);
+  return /^(?:audio|video)\//i.test(guessed) ? guessed : undefined;
+}
 
 function richTextKindOf(pathOrName: string): RichTextKind | null {
   if (/\.(mmd|mermaid|drawio(?:\.svg)?|dio)$/i.test(pathOrName))
@@ -402,6 +433,54 @@ function RemoteFilePreviewContent() {
     [deleteResourceOssObject, deviceId, maker, openLink, presignGet, singleAbsPath, sshMediaContext, workdir],
   );
 
+  const exportToMedia = useCallback(
+    (relPath: string, mtimeMs: number, options?: ExportToMediaOptions): Promise<ExportedRemoteFile> => {
+      const stream = options?.stream ?? true;
+      const isCancelled = () => unmountedRef.current || options?.isCancelled?.() === true;
+      if (singleAbsPath || sshMediaContext) {
+        const absPath =
+          singleAbsPath ??
+          `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
+        return fetchRemoteAbsFileToMedia(
+          {
+            maker,
+            deviceId,
+            openLink,
+            presignGet,
+            stream,
+            mediaKind: options?.mediaKind,
+            videoCompat: options?.videoCompat,
+            skipCache: options?.skipCache,
+            onProgress: options?.onProgress,
+            isCancelled,
+            deleteOssObject: deleteResourceOssObject,
+          },
+          absPath,
+          sshMediaContext,
+        );
+      }
+      return exportRemoteFile(
+        {
+          maker,
+          deviceId,
+          openLink,
+          presignGet,
+          stream,
+          playback: options?.playback,
+          videoCompat: options?.videoCompat,
+          skipCache: options?.skipCache,
+          isCancelled,
+          onProgress: options?.onProgress,
+          deleteOssObject: deleteResourceOssObject,
+        },
+        workdir,
+        relPath,
+        mtimeMs,
+      );
+    },
+    [deleteResourceOssObject, deviceId, maker, openLink, presignGet, singleAbsPath, sshMediaContext, workdir],
+  );
+
   const prepareHtmlPreview = useCallback<PrepareMobileHtmlPreview>(
     (absPath, signal, onProgress, preferCache) => prepareMobileHtmlPreview(absPath, {
       maker, deviceId, openLink, presignGet, ssh: sshMediaContext,
@@ -638,6 +717,7 @@ function RemoteFilePreviewContent() {
               onHtmlPanChange={reportHtmlPan}
               onMarkdownPagerChange={reportMarkdownPager}
               onMarkdownPageSwipe={moveMarkdownPager}
+              exportToMedia={exportToMedia}
               exportToUrl={exportToUrl}
               prepareHtmlPreview={prepareHtmlPreview}
               item={item}
@@ -718,6 +798,7 @@ function FilePreviewPage({
   deviceId,
   absolutePathOf,
   active,
+  exportToMedia,
   exportToUrl,
   prepareHtmlPreview,
   item,
@@ -743,6 +824,7 @@ function FilePreviewPage({
   deviceId: string;
   absolutePathOf(relPath: string): string;
   active: boolean;
+  exportToMedia: ExportToMedia;
   exportToUrl: ExportToUrl;
   prepareHtmlPreview: PrepareMobileHtmlPreview;
   item: FileBrowserGridItem;
@@ -797,7 +879,7 @@ function FilePreviewPage({
     );
   } else if (avKind) {
     content = (
-      <AvPreviewPage active={active} exportToUrl={exportToUrl} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
@@ -855,7 +937,7 @@ function FilePreviewPage({
 
 function AvPreviewPage({
   active,
-  exportToUrl,
+  exportToMedia,
   item,
   kind,
   onDownload,
@@ -863,7 +945,7 @@ function AvPreviewPage({
   workdir,
 }: {
   active: boolean;
-  exportToUrl: ExportToUrl;
+  exportToMedia: ExportToMedia;
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
   onDownload(): void;
@@ -873,60 +955,117 @@ function AvPreviewPage({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [resolved, setResolved] = useState<ExportedRemoteFile | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [nativeFailed, setNativeFailed] = useState(false);
+  const [webFailed, setWebFailed] = useState(false);
+  const [playbackEpoch, setPlaybackEpoch] = useState(0);
   const [progress, setProgress] = useState<TransferProgress | null>(null);
   const [requestEpoch, setRequestEpoch] = useState(0);
   const requestedRef = useRef(false);
-  const retry = useCallback(() => {
+  const skipCacheNextRef = useRef(false);
+  const playbackRetriedRef = useRef(false);
+  const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => releaseSourceRef.current?.(), []);
+  const retryFetch = useCallback((forceRefresh = false) => {
+    skipCacheNextRef.current = forceRefresh;
     requestedRef.current = false;
+    setFetchError(null);
     setRequestEpoch((epoch) => epoch + 1);
   }, []);
+  const retryPlayback = useCallback(() => {
+    if (!playbackRetriedRef.current && isResolvedMediaStillUsable(resolved)) {
+      playbackRetriedRef.current = true;
+      setNativeFailed(false);
+      setWebFailed(false);
+      setPlaybackEpoch((epoch) => epoch + 1);
+      return;
+    }
+    releaseSourceRef.current?.();
+    releaseSourceRef.current = undefined;
+    setResolved(null);
+    setNativeFailed(false);
+    setWebFailed(false);
+    retryFetch(true);
+  }, [resolved, retryFetch]);
   const handleNativePlaybackError = useCallback((detail: string) => {
     mobileDebugLog('warn', 'files', 'native video failed, falling back to web player', {
       error: sanitizeDiagnosticText(detail),
     });
     setNativeFailed(true);
   }, []);
+  const handleWebPlaybackStatus = useCallback((status: MobileMediaPlayerStatus) => {
+    if (status.state !== 'error') return;
+    mobileDebugLog('warn', 'files', 'web media player failed', {
+      kind,
+      error: status.error ? sanitizeDiagnosticText(status.error) : null,
+    });
+    setWebFailed(true);
+  }, [kind]);
 
   useEffect(() => {
     if (!active || requestedRef.current || !workdir) return undefined;
     requestedRef.current = true;
+    const skipCache = skipCacheNextRef.current;
+    skipCacheNextRef.current = false;
     let cancelled = false;
+    let completed = false;
     const startedAt = Date.now();
     const measure = createTransferProgressMeter();
-    mobileDebugLog('debug', 'files', 'av preview fetch start', { kind, size: item.sizeBytes });
-    setFailed(false);
+    const videoCompat = kind === 'video' ? videoCompatForPlatform(item.relPath, Platform.OS) : undefined;
+    mobileDebugLog('debug', 'files', 'av preview fetch start', { kind, size: item.sizeBytes, videoCompat: videoCompat ?? null });
+    setFetchError(null);
     setProgress(null);
-    void exportToUrl(item.relPath, item.mtimeMs, {
+    void exportToMedia(item.relPath, item.mtimeMs, {
+      mediaKind: kind,
+      playback: kind === 'video',
+      videoCompat,
+      skipCache,
+      isCancelled: () => cancelled,
       onProgress: (uploaded, total) => {
         if (!cancelled) setProgress(measure(uploaded, total));
       },
     })
       .then((next) => {
         mobileDebugLog('debug', 'files', 'av preview fetch done', {
-          kind, ms: Date.now() - startedAt, source: resolvedUrlKind(next), left: cancelled,
+          kind, ms: Date.now() - startedAt, source: resolvedUrlKind(next.url), mimeType: next.mimeType ?? null, left: cancelled,
         });
-        if (cancelled) return;
+        if (cancelled) {
+          next.protectLocalFile?.()?.();
+          return;
+        }
+        completed = true;
+        playbackRetriedRef.current = false;
+        releaseSourceRef.current?.();
+        releaseSourceRef.current = next.protectLocalFile?.();
         setNativeFailed(false);
-        setUrl(next);
+        setWebFailed(false);
+        setFetchError(null);
+        setResolved(next);
       })
       .catch((err) => {
         mobileDebugLog(cancelled ? 'debug' : 'warn', 'files', 'av preview fetch failed', {
           kind, ms: Date.now() - startedAt, left: cancelled, error: errorText(err),
         });
         if (cancelled) return;
-        setFailed(true);
+        requestedRef.current = false;
+        setFetchError(filePreviewFailureText(err));
       });
     return () => {
       cancelled = true;
+      if (!completed) requestedRef.current = false;
     };
-  }, [active, exportToUrl, item.mtimeMs, item.relPath, item.sizeBytes, kind, requestEpoch, workdir]);
+  }, [active, exportToMedia, item.mtimeMs, item.relPath, item.sizeBytes, kind, requestEpoch, workdir]);
 
-  if (failed) {
+  const url = resolved?.url ?? null;
+  if (fetchError) {
     return (
-      <UnsupportedPage item={item} onDownload={onDownload} reason={t('files.preview.readFailed')} onRetry={retry} />
+      <UnsupportedPage
+        item={item}
+        onDownload={onDownload}
+        reason={t('files.preview.fetchAvFailed', { detail: fetchError })}
+        onRetry={() => retryFetch(false)}
+      />
     );
   }
   if (!url) {
@@ -949,9 +1088,22 @@ function AvPreviewPage({
       </View>
     );
   }
+  const mimeType = concreteAvMime(resolved?.mimeType, item.name);
+  if (webFailed) {
+    const unsupportedWebm = kind === 'video' && isIosUnplayableWebm(item.relPath, resolved?.mimeType, Platform.OS);
+    return (
+      <UnsupportedPage
+        item={item}
+        onDownload={onDownload}
+        reason={t(unsupportedWebm ? 'files.preview.unsupportedVideoFormat' : 'files.preview.playbackFailed')}
+        onRetry={unsupportedWebm ? undefined : retryPlayback}
+      />
+    );
+  }
   if (kind === 'video' && !nativeFailed && !url.startsWith('data:')) {
     return (
       <NativeVideoPlayer
+        key={`${url}:${playbackEpoch}`}
         onError={handleNativePlaybackError}
         testID="filePreview.avPlayer"
         url={url}
@@ -962,7 +1114,10 @@ function AvPreviewPage({
   return (
     <View style={styles.avPage}>
       <RemoteMediaPlayerWebView
+        key={`${url}:${playbackEpoch}`}
         kind={kind}
+        mimeType={mimeType}
+        onStatusChange={handleWebPlaybackStatus}
         style={styles.avPlayer}
         testID="filePreview.avPlayer"
         title={item.name}
