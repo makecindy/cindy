@@ -8221,6 +8221,7 @@ function MediaPreview({
     thumbnailRequest.current = null;
   }, [autoResolve, resolveThumbnail]);
 
+  const retryThumbnail = resolveState.status === 'retry' && resolveState.source === media.url;
   useEffect(() => {
     if (!autoResolve) return;
     const request = thumbnailRequest.current;
@@ -8228,10 +8229,10 @@ function MediaPreview({
       if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
       return;
     }
-    if (request) return;
+    if (request && !retryThumbnail) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    resolveThumbnail(false);
-  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
+    resolveThumbnail(retryThumbnail);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url, retryThumbnail]);
 
   const phase = mediaThumbnailPhase(media,
     resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
@@ -8247,12 +8248,20 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (thumbnailRequest.current?.forceRefresh) {
+    const refreshed = thumbnailRequest.current?.forceRefresh;
+    if (inViewport !== null) {
+      setResolveState(current => {
+        if (current !== resolveState) return current;
+        return refreshed ? { status: 'error' } : { status: 'retry', source: media.url };
+      });
+      return;
+    }
+    if (refreshed) {
       setResolveState({ status: 'error' });
       return;
     }
     resolveThumbnail(true);
-  }, [media.previewable, onImageError, resolveThumbnail]);
+  }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, resolveState, setResolveState]);
 
   const measuredThumbUri = useRef<string | null>(null);
   const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize;
