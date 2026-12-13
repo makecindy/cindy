@@ -223,7 +223,9 @@ import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
-import { createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
+import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
+import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
+import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -398,6 +400,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
+import { readHostCollaborationSettings } from '../../desktop/src/main/maker-host/collaborationSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
 import { createHostTaskRuntimePlugins } from './agent/task-runtime-plugins.js';
 import { setGhostToolApprovalResolver } from '../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -1362,6 +1365,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   delete runtime.detail;
 
   const pluginOwner = activeOwnerScopeKey();
+  const completeLiveStartup = liveRuntime.beginStartup();
+  const originalDatabase = getCurrentDbClientSnapshot();
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
   const harnessBinaryPaths = await harnessBinaries.resolve();
@@ -2240,6 +2245,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (agentGraph && toolOwnerCurrent()) {
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
+    const originalPlugins = plugins;
+    currentProtection = id => !originalPlugins || originalPlugins !== plugins || projectWorktreeProtected(id);
     const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
     stopIdleImMaintenance = startIdleWorktreeMaintenance(() => {
       const snapshot = getCurrentDbClientSnapshot();
@@ -2252,13 +2259,20 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           assertHostIpcWritable();
         },
         hasBinding: (id, location) => hasActiveHookBinding(id, location),
-        projectProtected: id => inputQueue.hasPendingQueuedWork(id) || interactionBroker.hasPending(id)
-          || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+        projectProtected: projectWorktreeProtected,
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
       };
     });
   }
+  completeLiveStartup({ credentials, current: () => !authClosed && !shuttingDown && toolOwnerCurrent()
+    && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
+    && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
+}
+
+function projectWorktreeProtected(id: string) {
+  return inputQueue.hasPendingQueuedWork(id) || interactionBroker.hasPending(id)
+    || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0;
 }
 
 const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSources({
@@ -2577,6 +2591,9 @@ const inputQueue = createInputQueue({
       invokeRemote: async () => ({ ok: false, error: { code: 'NOT_CONNECTED', message: 'Host has no Device Link' } }),
     } as Parameters<typeof resolveSessionReferencesWithPorts>[0], refs, options),
   readClaudeIdleMinutes: () => readClaudeIdleMinutesFrom(profileDir),
+  readOrcaWorkerIdleMinutes: async () => (await readHostCollaborationSettings(profileDir)).workerIdleReleaseMinutes,
+  hasPendingOrcaWorkerReport: (sessionId: string) => orca?.team.hasPendingWorkerReport(sessionId) === true,
+  publishOrcaWorkerChanged: (leadSessionId: string) => orca?.publishWorkerChanged(leadSessionId),
   pendingHandoff,
   ...contextRecovery,
   createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({
@@ -2957,6 +2974,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  liveRuntime.retire();
   retireMaintenance();
   hostConfirmations?.retireDocuments();
   migrationProgress.finish();
@@ -3463,15 +3481,32 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
   });
 }
 
+const liveRuntime = createLiveRuntimePorts({
+  lease: () => profileOccupancy.admission, holdGeneration: inputQueue.profileHoldGeneration,
+  assertWritable: assertHostIpcWritable, device: () => deviceLink, memory: () => makerMemory, gateway: () => pluginGateway,
+  pluginRevision(id, namespace) {
+    const roster = plugins?.readOnlyRoster();
+    if (!roster) return null;
+    const resolve = isValidGhostId(id) ? resolveInstalledGhost : resolvePluginInstanceQuery;
+    const target = resolve(roster.ghosts, id, namespace);
+    if (target.status !== 'unique') return null;
+    const key = installedGhostStoragePart(target.ghost);
+    const ghost = roster.lookup(key);
+    return ghost?.enabled && ghost.approval.state === 'approved' ? JSON.stringify([key, ghost.approval.revision]) : null;
+  },
+  protection: () => stopIdleImMaintenance && plugins ? currentProtection : null,
+});
+let currentProtection: ((id: string) => boolean) | null = null;
 const wiredMaintenance = createMaintenanceServices({
   scheduler: hostScheduler, current: () => sessionControlAdmission?.current() ?? null,
   holdGeneration: inputQueue.profileHoldGeneration, assertWritable: assertHostIpcWritable,
   provisioning: () => hostWorktreeProvisioning, receiver: () => receiverPorts,
 });
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
-const releaseMaintenanceOwner = onAppSessionInvalidated(() => { retireMaintenance(); hostConfirmations?.retireDocuments(); });
+const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  ...liveRuntime.ports,
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();
@@ -4042,6 +4077,7 @@ const serverDeps = {
   logout: async () => {
     await startup;
     logoutInFlight = true;
+    liveRuntime.retire();
     authClosed = true;
     loginFlow.cancel();
     await accountSwitcher.waitForIdle();
@@ -4481,6 +4517,8 @@ function projectAuthState() {
 let stopIdleImMaintenance: (() => void) | undefined;
 
 async function disposeOwnerRuntime(): Promise<void> {
+  liveRuntime.retire();
+  currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
   projectSearch.reset();

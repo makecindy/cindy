@@ -555,11 +555,13 @@ export function evictDeviceProviders(
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
   cache.delete(deviceId);
+  if (!options?.retainDisplaySnapshot || options?.keepIdle) {
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
+  }
   if (!options?.retainDisplaySnapshot) {
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
     subscriptionFetchedAt.delete(deviceId);
-    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
   inflight.delete(deviceId);
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
