@@ -129,6 +129,64 @@ describe('offline workspace relocation', () => {
     }
   });
 
+  it('keeps a profile junction retargeted during backup inspection from receiving the workspace link', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    for (const name of await fs.readdir(source))
+      await fs.rm(path.join(source, name), { recursive: true, force: true });
+
+    const profile = path.dirname(path.dirname(owner));
+    const originalProfile = path.join(temporary, 'original-profile');
+    const replacementProfile = path.join(temporary, 'replacement-profile');
+    const replacementOwner = path.join(replacementProfile, 'owners', 'test-owner');
+    const replacementWorkspace = path.join(replacementOwner, 'bots', bot, 'workspace');
+    const originalWorkspace = path.join(originalProfile, path.relative(profile, source));
+    await fs.rename(profile, originalProfile);
+    await fs.symlink(originalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.mkdir(path.dirname(replacementWorkspace), { recursive: true });
+    await fs.writeFile(path.join(replacementOwner, 'replacement-profile.txt'), 'keep-this-profile');
+
+    const backupInspectionStarted = Promise.withResolvers<void>();
+    const finishBackupInspection = Promise.withResolvers<void>();
+    const originalLstat = fs.lstat.bind(fs);
+    let backupRootLstats = 0;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (file, ...args) => {
+      const info = await originalLstat(file, ...args);
+      if (path.basename(String(file)).startsWith('.workspace-before-move-') && ++backupRootLstats === 2) {
+        backupInspectionStarted.resolve();
+        await finishBackupInspection.promise;
+      }
+      return info;
+    });
+
+    const originalReaddir = fs.readdir.bind(fs);
+    vi.spyOn(fs, 'readdir').mockImplementation((file, ...args) => {
+      const candidate = String(file);
+      const relative = path.relative(profile, candidate);
+      const physical = relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+        ? file
+        : path.join(originalProfile, relative);
+      return originalReaddir(physical, ...args);
+    });
+
+    const recovery = recoverWorkspaceMovesAtStartup(owner, true);
+    try {
+      await backupInspectionStarted.promise;
+      await fs.unlink(profile);
+      await fs.symlink(replacementProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+      finishBackupInspection.resolve();
+
+      await expect(recovery).rejects.toThrow('Directory changed');
+      expect(await fs.readFile(path.join(replacementOwner, 'replacement-profile.txt'), 'utf8'))
+        .toBe('keep-this-profile');
+      await expect(fs.lstat(replacementWorkspace)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readdir(path.dirname(originalWorkspace))).toEqual(['workspace']);
+    } finally {
+      finishBackupInspection.resolve();
+      await recovery.catch(() => undefined);
+    }
+  });
+
   it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

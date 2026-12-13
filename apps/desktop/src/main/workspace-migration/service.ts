@@ -123,7 +123,39 @@ const journalContext = new AsyncLocalStorage<{
   ownerRoot: string;
   directory: MaintenanceDirectory;
   assertCurrent: () => void;
+  logicalProfileRoot?: string;
+  physicalProfileRoot?: string;
 }>();
+
+function capturedProfilePath(ownerRoot: string, candidate: string): string {
+  const active = journalContext.getStore();
+  if (active?.ownerRoot !== ownerRoot || !active.logicalProfileRoot || !active.physicalProfileRoot
+    || !inside(active.logicalProfileRoot, candidate)) return candidate;
+  return path.join(active.physicalProfileRoot, path.relative(active.logicalProfileRoot, candidate));
+}
+
+function assertCapturedProfileCurrent(ownerRoot: string): void {
+  const active = journalContext.getStore();
+  if (active?.ownerRoot === ownerRoot) active.assertCurrent();
+}
+
+function executionLocations(ownerRoot: string, receipt: Receipt) {
+  const logical = locations(ownerRoot, receipt.botId, receipt);
+  const source = capturedProfilePath(ownerRoot, logical.source);
+  const target = capturedProfilePath(ownerRoot, receipt.target);
+  const previousTarget = receipt.previousTarget
+    ? capturedProfilePath(ownerRoot, receipt.previousTarget)
+    : undefined;
+  return {
+    source,
+    target,
+    previousTarget,
+    backup: path.join(path.dirname(source), `.workspace-before-move-${receipt.id}`),
+    staging: receipt.target === logical.source
+      ? path.join(path.dirname(source), `.workspace-return-${receipt.id}`)
+      : target,
+  };
+}
 
 async function withJournal<T>(ownerRoot: string, create: boolean,
   run: (directory: MaintenanceDirectory, assertCurrent: () => void) => Promise<T>,
@@ -149,7 +181,13 @@ async function withJournal<T>(ownerRoot: string, create: boolean,
     directory = opened;
     assertCurrent();
     const result = await withMaintenanceAnchor(opened.path, physicalJournal,
-      () => journalContext.run({ ownerRoot, directory: opened, assertCurrent }, () => run(opened, assertCurrent)));
+      () => journalContext.run({
+        ownerRoot,
+        directory: opened,
+        assertCurrent,
+        logicalProfileRoot: profile?.logical,
+        physicalProfileRoot: profile?.physical,
+      }, () => run(opened, assertCurrent)));
     assertCurrent();
     return result;
   } catch (error) {
@@ -587,20 +625,21 @@ async function usableWorkspace(ownerRoot: string, receipt: Receipt): Promise<boo
 }
 
 async function restoreOriginal(ownerRoot: string, receipt: Receipt): Promise<void> {
-  const { source, backup, staging } = locations(ownerRoot, receipt.botId, receipt);
-  const oldLink = receipt.previousTarget;
+  const logicalSource = locations(ownerRoot, receipt.botId, receipt).source;
+  const { source, target, previousTarget, backup, staging } = executionLocations(ownerRoot, receipt);
+  const oldLink = previousTarget;
   const hasPreviousEntry = (where: string) =>
     oldLink ? linkedTo(where, oldLink) : sameDirectory(where, receipt.sourceIdentity);
   if (await hasPreviousEntry(source)) return;
   if (!(await hasPreviousEntry(backup)))
     throw new Error('ORIGINAL_WORKSPACE_UNAVAILABLE');
   if (await entry(source)) {
-    if (receipt.target === source) {
+    if (receipt.target === logicalSource) {
       if (!(await sameDirectory(source, receipt.targetIdentity)) || (await entry(staging)))
         throw new Error('SOURCE_PATH_CHANGED');
       await fs.rename(source, staging);
     } else {
-      if (!(await linkedTo(source, receipt.target))) throw new Error('SOURCE_PATH_CHANGED');
+      if (!(await linkedTo(source, target))) throw new Error('SOURCE_PATH_CHANGED');
       await fs.unlink(source);
     }
   }
@@ -613,33 +652,34 @@ async function cleanupBackup(
   receipt: Receipt,
   verifiedInCurrentRun = false,
 ): Promise<void> {
-  const { source, backup } = locations(ownerRoot, receipt.botId, receipt);
-  const oldDirectory = receipt.previousTarget ?? backup;
+  const logical = locations(ownerRoot, receipt.botId, receipt);
+  const { source, target, previousTarget, backup } = executionLocations(ownerRoot, receipt);
+  const oldDirectory = previousTarget ?? backup;
   try {
     if (await entry(backup)) {
       await assertBotHome(ownerRoot, receipt.botId);
       if (receipt.previousTarget) {
-        await validateTarget(ownerRoot, source, receipt.previousTarget, receipt.target);
+        await validateTarget(ownerRoot, logical.source, receipt.previousTarget, receipt.target);
       }
-      if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
+      if (!(await matchesLocation(source, target, receipt.targetIdentity)))
         throw new Error('TARGET_UNAVAILABLE');
       const backupMatchesIdentity = await matchesLocation(
         backup,
-        receipt.previousTarget,
+        previousTarget,
         receipt.sourceIdentity,
       );
       const digestsMatch =
         backupMatchesIdentity &&
         ((!receipt.previousTarget && verifiedInCurrentRun) ||
-          ((await inspectTree(oldDirectory, source)).digest === receipt.digest &&
-            (await inspectTree(receipt.target, source)).digest === receipt.digest));
+          ((await inspectTree(oldDirectory, logical.source)).digest === receipt.digest &&
+            (await inspectTree(target, logical.source)).digest === receipt.digest));
       if (!digestsMatch) {
         receipt.backupRemaining = true;
         receipt.error = 'MOVED_BACKUP_RETAINED_FOR_REVIEW';
         await save(ownerRoot, receipt);
         return;
       }
-      if (!(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)))
+      if (!(await matchesLocation(backup, previousTarget, receipt.sourceIdentity)))
         throw new Error('SOURCE_PATH_CHANGED');
       await fs.rm(oldDirectory, { recursive: true });
       if (receipt.previousTarget) {
@@ -662,7 +702,8 @@ async function execute(
   receipt: Receipt,
   progressJob?: WorkspaceMigrationStartupProgressJob,
 ): Promise<void> {
-  const { source, backup, staging } = locations(ownerRoot, receipt.botId, receipt);
+  const logicalSource = locations(ownerRoot, receipt.botId, receipt).source;
+  const { source, target, previousTarget, backup, staging } = executionLocations(ownerRoot, receipt);
   const physicalSource = receipt.previousTarget ?? source;
   const persist = async (phase: Phase) => {
     await save(ownerRoot, { ...receipt, phase });
@@ -671,7 +712,7 @@ async function execute(
   await assertBotHome(ownerRoot, receipt.botId);
   try {
     if (receipt.phase === 'switching' || receipt.phase === 'linked') {
-      if (await matchesLocation(source, receipt.target, receipt.targetIdentity)) {
+      if (await matchesLocation(source, target, receipt.targetIdentity)) {
         progressJob?.update({ phase: 'cleaning', progress: 92 });
         receipt.backupRemaining = !!(await entry(backup));
         await persist('completed');
@@ -683,12 +724,12 @@ async function execute(
       throw new Error('CUTOVER_INTERRUPTED_OR_TARGET_UNAVAILABLE');
     }
     progressJob?.update({ phase: 'preparing', progress: 5, copiedBytes: 0, totalBytes: 0 });
-    if (!(await matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity)))
+    if (!(await matchesLocation(source, previousTarget, receipt.sourceIdentity)))
       throw new Error('SOURCE_PATH_CHANGED');
     if (
-      (await validateTarget(ownerRoot, source, receipt.target, receipt.previousTarget)) !==
+      (await validateTarget(ownerRoot, logicalSource, receipt.target, receipt.previousTarget)) !==
         receipt.target ||
-      !(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
+      !(await sameDirectory(path.dirname(target), receipt.parentIdentity))
     )
       throw new Error('TARGET_PARENT_CHANGED');
     const targetExists = !!(await entry(staging));
@@ -705,7 +746,7 @@ async function execute(
       receipt.targetIdentity = await directoryIdentity(staging);
     }
     await persist('copying');
-    const before = await inspectTree(physicalSource, source);
+    const before = await inspectTree(physicalSource, logicalSource);
     const totalBytes = Number(before.bytes);
     progressJob?.update({
       phase: 'copying',
@@ -731,7 +772,7 @@ async function execute(
           totalBytes,
         });
       },
-      source,
+      logicalSource,
       receipt.target,
     );
     progressJob?.update({
@@ -740,38 +781,40 @@ async function execute(
       copiedBytes: totalBytes,
       totalBytes,
     });
-    const copied = await inspectTree(staging, source);
+    const copied = await inspectTree(staging, logicalSource);
     if (before.digest !== copied.digest) throw new Error('WORKSPACE_CHANGED');
     receipt.digest = copied.digest;
     await persist('prepared');
-    if (receipt.target !== source) {
+    if (receipt.target !== logicalSource) {
       const probe = path.join(path.dirname(source), `.workspace-link-probe-${receipt.id}`);
       await fs.symlink(receipt.target, probe, process.platform === 'win32' ? 'junction' : 'dir');
       await fs.unlink(probe);
     }
     if (
       !(await sameDirectory(staging, receipt.targetIdentity)) ||
-      !(await matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity)) ||
-      !(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
+      !(await matchesLocation(source, previousTarget, receipt.sourceIdentity)) ||
+      !(await sameDirectory(path.dirname(target), receipt.parentIdentity))
     )
       throw new Error('TARGET_CHANGED');
     progressJob?.update({ phase: 'switching', progress: 86 });
     await persist('switching');
+    assertCapturedProfileCurrent(ownerRoot);
     await fs.rename(source, backup);
     await syncDirectory(path.dirname(source));
     if (
-      !(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)) ||
-      (await inspectTree(receipt.previousTarget ?? backup, source)).digest !== receipt.digest
+      !(await matchesLocation(backup, previousTarget, receipt.sourceIdentity)) ||
+      (await inspectTree(previousTarget ?? backup, logicalSource)).digest !== receipt.digest
     )
       throw new Error('WORKSPACE_CHANGED');
-    if (receipt.target === source) {
+    assertCapturedProfileCurrent(ownerRoot);
+    if (receipt.target === logicalSource) {
       if (await entry(source)) throw new Error('SOURCE_PATH_CHANGED');
       await fs.rename(staging, source);
     } else {
       await fs.symlink(receipt.target, source, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await syncDirectory(path.dirname(source));
-    if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
+    if (!(await matchesLocation(source, target, receipt.targetIdentity)))
       throw new Error('LINK_VERIFICATION_FAILED');
     await persist('linked');
     receipt.backupRemaining = true;
