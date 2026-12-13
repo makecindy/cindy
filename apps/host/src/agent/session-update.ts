@@ -138,7 +138,7 @@ export function createHostSessionUpdate(deps: {
       workingDir: patch.workingDir,
       workspaceKind: patch.workspaceKind,
       snoozedUntil: patch.status !== undefined ? undefined : patch.snoozedUntil,
-      inboxHandled: patch.inboxHandled as string | null | undefined,
+      inboxHandled: patch.inboxHandled as string | null | { reopen: string } | undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
     if (preserveSshProjectDir) delete setObj.projectDir;
@@ -171,7 +171,7 @@ export function createHostSessionUpdate(deps: {
     if (patch.inboxHandled !== undefined) {
       assertWriteAllowed();
       const statement = db.update(sessionTable).set(update)
-        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null));
+        .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null | { reopen: string }));
       onWriteDispatched?.();
       const result = await statement.run();
       if (result.changes === 0) throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');

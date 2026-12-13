@@ -243,6 +243,7 @@ export function PermissionSelector({
             onClick={anchoredPopover ? undefined : () => setOpen((prev) => (disabled ? false : !prev))}
             aria-expanded={open && !disabled}
             aria-haspopup="listbox"
+            title={isFieldTrigger ? triggerLabel : undefined}
             data-shortcut-highlighted={shortcutHighlighted && !isFieldTrigger ? 'true' : undefined}
             className={cn(
               'flex min-w-0 items-center gap-1 overflow-hidden transition-[color,background-color,border-color,box-shadow] motion-reduce:transition-none',

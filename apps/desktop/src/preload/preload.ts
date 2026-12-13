@@ -256,6 +256,9 @@ import { RESOURCE_USAGE_WINDOW_OPEN_CHANNEL } from '../shared/resourceUsageWindo
 import {
   APP_ATTENTION_COUNT_CHANNEL,
   SESSION_ATTENTION_CLEARED_CHANNEL,
+  SESSION_ATTENTION_MARKED_CHANNEL,
+  SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+  type MarkSessionUnreadResult,
 } from '../shared/sessionAttention';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
@@ -771,6 +774,7 @@ const fanOutFileBrowserTransfer = createIpcFanOut('maker:file-browser:transfer')
 const fanOutSearchEvent = createIpcFanOut('maker:search:event');
 const fanOutNotificationFocusSession = createIpcFanOut('notification:focus-session');
 const fanOutSessionAttentionCleared = createIpcFanOut(SESSION_ATTENTION_CLEARED_CHANNEL);
+const fanOutSessionAttentionMarked = createIpcFanOut(SESSION_ATTENTION_MARKED_CHANNEL);
 const fanOutDeepLinkNavigate = createIpcFanOut('deep-link:navigate');
 const fanOutRsbBrowserPopup = createIpcFanOut('rsb:browser-popup');
 const fanOutRsbNativePopupEvent = createIpcFanOut(RSB_NATIVE_POPUP_EVENT_CHANNEL);
@@ -1554,6 +1558,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
+    alignmentPlan: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
+      ipcRenderer.invoke('model-groups:alignment-plan', request),
+    alignmentApply: (request: { routeId: string; planId: string }): Promise<{ planId: string; pending: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-apply', request),
+    alignmentUndo: (request: { routeId: string; planId: string }): Promise<{ undone: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-undo', request),
+    alignmentPending: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]> =>
+      ipcRenderer.invoke('model-groups:alignment-pending', request),
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     applySwitchOffer: (request: {
@@ -3404,7 +3416,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
   }> => ipcRenderer.invoke('update-channel-settings-reset'),
   relaunchForChannelChange: (): Promise<void> => ipcRenderer.invoke('update-channel-relaunch'),
-  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string): Promise<{ ready: true }> =>
+  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string): Promise<{ ready: true; applied?: boolean }> =>
     ipcRenderer.invoke('update-harness-prepare', kind, version),
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string): Promise<{ accepted: true }> =>
     ipcRenderer.invoke('update-harness-relaunch', kind, preparedVersion),
@@ -4400,11 +4412,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ): Promise<void> => ipcRenderer.invoke(MENUBAR_DEVICE_ICON_PREFS_CHANNEL, prefs),
   notificationMarkSessionAttention: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('notification:mark-session-attention', sessionId),
+  notificationMarkSessionUnread: (sessionId: string): Promise<MarkSessionUnreadResult> =>
+    ipcRenderer.invoke('notification:mark-session-unread', sessionId),
+  notificationListManualUnread: (): Promise<string[]> =>
+    ipcRenderer.invoke(SESSION_MANUAL_UNREAD_LIST_CHANNEL),
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
-  ): Promise<void> => ipcRenderer.invoke('notification:clear-session-attention', sessionId, intent),
+    expectedCompletionToken?: string,
+  ): Promise<void> =>
+    ipcRenderer.invoke(
+      'notification:clear-session-attention',
+      sessionId,
+      intent,
+      expectedCompletionToken,
+    ),
   onSessionAttentionCleared: fanOutSessionAttentionCleared,
+  onSessionAttentionMarked: fanOutSessionAttentionMarked,
   onNotificationFocusSession: fanOutNotificationFocusSession,
 
   onRsbBrowserPopup: (
@@ -7150,8 +7174,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
-    mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>
-      ipcRenderer.invoke('maker:companion-cloud:merge-cindy', keepBotId, fromBotIds),
     getCompanionAttachment: (botId: string, mediaId: string): Promise<import('../shared/botGroupChat').BotGroupAttachment> =>
       ipcRenderer.invoke('maker:companion-cloud:attachment', botId, mediaId),
     dismissCompanionArrivalNotices: (botId: string): Promise<void> =>
@@ -7858,7 +7880,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         role?: string;
         label?: string;
         model?: string;
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
         fast?: boolean | 'ultrafast';
         providerId?: string | null;
         workerPermissionMode?: 'auto' | 'bypassPermissions';
@@ -8629,6 +8651,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (
         sessionId: string,
         clientId: string | null,
@@ -8885,7 +8909,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:schedule:update', id, patch),
       delete: (id: string): Promise<void> => ipcRenderer.invoke('maker:schedule:delete', id),
       pause: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:pause', id),
-      resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
+      resume: (id: string, expected?: unknown): Promise<unknown> => expected === undefined
+        ? ipcRenderer.invoke('maker:schedule:resume', id)
+        : ipcRenderer.invoke('maker:schedule:resume', id, expected),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>

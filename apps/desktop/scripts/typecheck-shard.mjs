@@ -19,20 +19,25 @@ export function memoryReport(tsconfig, usedMb, limitMb = HEAP_LIMIT_MB) {
   return { line, overBudget: ratio > WARN_RATIO };
 }
 
-function main() {
+export function checkDesktopShard(desktop, tsconfig, env = process.env) {
+  return runTs7Typecheck({
+    cwd: desktop,
+    tscArgs: ['--noEmit', '-p', tsconfig, '--extendedDiagnostics'],
+    env,
+    limitMb: HEAP_LIMIT_MB,
+    label: `desktop:${tsconfig}`,
+    captureStdout: true,
+  });
+}
+
+async function main() {
   const tsconfig = process.argv[2];
   if (!tsconfig) {
     console.error('用法：node scripts/typecheck-shard.mjs <tsconfig 文件>');
     return 2;
   }
   const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const run = runTs7Typecheck({
-    cwd: desktop,
-    tscArgs: ['--noEmit', '-p', tsconfig, '--extendedDiagnostics'],
-    limitMb: HEAP_LIMIT_MB,
-    label: `desktop:${tsconfig}`,
-    captureStdout: true,
-  });
+  const run = await checkDesktopShard(desktop, tsconfig);
   process.stdout.write(run.stdout);
 
   const usedMb = parseMemoryUsedMb(run.stdout);
@@ -54,5 +59,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

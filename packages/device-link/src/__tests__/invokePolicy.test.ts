@@ -132,6 +132,7 @@ describe('remote invoke policy boundaries', () => {
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
       'maker:model-catalog:read',
+      'maker:provider:models-auto-refresh',
       'ghosts:composer-list',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',

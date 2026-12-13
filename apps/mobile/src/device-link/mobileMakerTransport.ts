@@ -502,6 +502,7 @@ export interface MobileMakerTransport {
     providerOrder?: string[];
     modelVisibilityOverrides?: Record<string, boolean>;
   }>;
+  requestProviderModelsAutoRefresh?(): Promise<void>;
   getSession(sessionId: string): Promise<RemoteSession>;
   confirmMissingCreationSession(sessionId: string, error: unknown): Promise<boolean>;
   prewarmSession(sessionId: string, createOpts: unknown): Promise<unknown>;
@@ -718,6 +719,7 @@ export interface MobileMakerTransport {
   clearSessionAttention(
     sessionId: string,
     intent: "explicit" | "passive",
+    expectedCompletionToken?: string,
   ): Promise<void>;
   goal: {
     set(input: {
@@ -1272,6 +1274,8 @@ export function createMobileMakerTransport({
     navigateSessionTree: (sessionId, entryId, options) =>
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
     listProviders: (retainedModel) => call("maker:provider:list", providerPickerListArgs(retainedModel)),
+    requestProviderModelsAutoRefresh: () =>
+      call<unknown>("maker:provider:models-auto-refresh", ["model-selector-open"]).then(() => undefined),
     getSession: (sessionId) => call("local-db:sessions:get", [sessionId]),
     async confirmMissingCreationSession(sessionId, error) {
       if (!(error instanceof Error) || error.message !== 'session not found' || 'code' in error
@@ -1558,8 +1562,11 @@ export function createMobileMakerTransport({
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
       workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
     },
-    clearSessionAttention: (sessionId, intent) =>
-      call("notification:clear-session-attention", [sessionId, intent]),
+    clearSessionAttention: (sessionId, intent, expectedCompletionToken) =>
+      call(
+        "notification:clear-session-attention",
+        expectedCompletionToken ? [sessionId, intent, expectedCompletionToken] : [sessionId, intent],
+      ),
     goal: {
       set: (input) => call("maker:goal:set", [input]),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),

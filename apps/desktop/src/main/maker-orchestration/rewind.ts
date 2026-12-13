@@ -56,7 +56,7 @@ import {
   type SnapshotEntry,
 } from '../git-snapshot/gitSnapshotService';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { gitExec } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec } from '../worktree/gitExec';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import {
   loadClaudeTranscriptAnchorIndex,
@@ -494,9 +494,19 @@ async function previewRewindAtMessage(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
+  check?: () => void,
+  verifyAnchor?: (messageId: string, clientId: string, createdAt: number) => void,
 ): Promise<RewindPreviewResult> {
+  check?.();
   const ctx = await loadRewindContext(ports, sessionId, clientId);
-  const result = await previewRewindContext(ports, sessionId, ctx.targetClientId, ctx);
+  const assertCurrent = () => {
+    check?.();
+    verifyAnchor?.(ctx.targetMessageId, ctx.targetClientId, ctx.targetCreatedAt);
+  };
+  assertCurrent();
+  const preview = () => previewRewindContext(ports, sessionId, ctx.targetClientId, ctx);
+  const result = await (check ? withWorktreeGitAdmission(assertCurrent, preview) : preview());
+  assertCurrent();
   return { ...result, ...(ctx.queuedBatchMessages ? { queuedBatchMessages: ctx.queuedBatchMessages } : {}) };
 }
 

@@ -127,9 +127,10 @@ export async function prepareNewProject(
     if (!owned) throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');
   }
   const identity = owned ? await fs.lstat(directory, { bigint: true }) : null;
+  let cloneCleanupUnconfirmed = false;
   let cloneStarted = false;
   const cleanup = async () => {
-    if (!identity) return;
+    if (cloneCleanupUnconfirmed || !identity || identity.ino === 0n) return;
     const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -191,6 +192,7 @@ export async function prepareNewProject(
           },
         });
       } catch (error) {
+        cloneCleanupUnconfirmed = error instanceof GitRunError && error.cloneCleanupUnconfirmed === true;
         if (error instanceof GitRunError && error.timeoutMs !== undefined) {
           throwIpcError(
             'PRECONDITION_FAILED',

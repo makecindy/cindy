@@ -134,8 +134,9 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     return next;
   };
   const wecomCore = createWecomRegistration(current(ports.wecom, {
+    isOwnerBoundaryPending: () => ports.wecom()?.isOwnerBoundaryPending() ?? true,
     ownerKey: () => {
-      const owner = available(ports.wecom()).ownerKey();
+      const owner = ports.wecom()?.ownerKey() ?? null;
       const holder = ports.holder();
       const admission = ports.admission();
       return owner && holder && admission ? [owner, holder.ownerId, holder.holdGeneration, leaseId(admission)].join('\u0000') : null;
@@ -145,6 +146,9 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
       if (!admission) throwIpcError('UNSUPPORTED_CAPABILITY', CLOSED);
       admission.assertCurrent();
       available(ports.wecom()).assertWritable();
+    },
+    onStatus: (...args: Parameters<WecomRegistrationPorts['onStatus']>) => {
+      ports.wecom()?.onStatus(...args);
     },
   }));
   const officialCore = createOfficialBindingControl(current(ports.official, { captureAccount: enter }));

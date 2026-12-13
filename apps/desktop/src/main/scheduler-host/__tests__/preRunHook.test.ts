@@ -7,6 +7,7 @@
  * @vitest-environment node
  */
 
+import { withPreRunHookDiagnosis } from '../pre-run-hook-diagnosis';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -758,4 +759,30 @@ describe('probeSpawnWorkingDir bounded concurrency', () => {
       client.dispose();
     }
   });
+});
+
+it('keeps the check filename and HTTP error even when the first 200 characters omit the cause', async () => {
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+    stdout: '', stderr: 'x'.repeat(220) + ' (HTTP 404)', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false } as const;
+  for (const command of ["node '/private/path/watch.mjs'", 'node "C:\\local path\\watch.mjs"']) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'cindy-node-script "../.memory-review-check-v1.cjs"',
+    'cindy-node-script "C:\\local path\\.memory-review-check-v1.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: '.memory-review-check-v1.cjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'node watch.mjs --extra private',
+    'cindy-node-script "watch.cjs" --extra private',
+    'cindy-node-script "private.txt"',
+    'cindy-node-script "private$secret.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ code: 'HTTP 404' });
+  }
 });

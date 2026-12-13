@@ -31,7 +31,7 @@ import {
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
-import { modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
+import { cancelPendingModelGroupAlignment, modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-catalog.js';
@@ -553,8 +553,14 @@ export function createPendingAgentSwitchRegistry(
     const apply = () => {
       const revision = snapshot.revisions.get(sessionId) ?? 0;
       if (expectedRevision !== undefined && revision !== expectedRevision) return null;
-      if (intent) snapshot.pending.set(sessionId, intent);
-      else snapshot.pending.delete(sessionId);
+      if (intent) {
+        if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey) {
+          cancelPendingModelGroupAlignment(sessionId);
+        }
+        snapshot.pending.set(sessionId, intent);
+      } else {
+        snapshot.pending.delete(sessionId);
+      }
       snapshot.revisions.set(sessionId, revision + 1);
       return revision + 1;
     };

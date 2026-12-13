@@ -78,6 +78,16 @@ describe('localizeAgentStatus', () => {
     );
   });
 
+  it('localizes background tool waiting statuses while preserving the tool label and count', () => {
+    expect(localizeAgentStatus('Waiting for background tool: grep -rn "foo"…', i18n.t)).toBe(
+      '等待后台工具：grep -rn "foo"…',
+    );
+    expect(localizeAgentStatus('Waiting for 2 background tools: npm test', i18n.t)).toBe(
+      '等待 2 个后台工具：npm test',
+    );
+    expect(localizeAgentStatus('Waiting for background tool', i18n.t)).toBe('等待后台工具完成…');
+  });
+
   it('preserves arbitrary vendor status text verbatim', () => {
     expect(localizeAgentStatus('Still running', i18n.t)).toBe('Still running');
     expect(localizeAgentStatus('正在检查测试', i18n.t)).toBe('正在检查测试');

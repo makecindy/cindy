@@ -116,6 +116,7 @@ class DiscordJsGateway implements DiscordGateway {
   #client: Client | null = null;
   #connectPromise: Promise<void> | null = null;
   #pendingActivation: Client | null = null;
+  readonly #unconfirmedClosures = new Set<Client>();
   #appId = '';
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
@@ -206,9 +207,13 @@ class DiscordJsGateway implements DiscordGateway {
     this.#terminalGatewayCode = null;
     this.#appId = '';
     this.#botTag = '';
-    if (client) {
-      await client.destroy();
-    }
+    if (client) this.#unconfirmedClosures.add(client);
+    const closures = await Promise.allSettled([...this.#unconfirmedClosures].map(async (closing) => {
+      await closing.destroy();
+      this.#unconfirmedClosures.delete(closing);
+    }));
+    const failure = closures.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 
   #bindClient(client: Client): void {

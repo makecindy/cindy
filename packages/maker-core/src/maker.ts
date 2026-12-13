@@ -748,6 +748,10 @@ export class Maker {
       if (nativeOwner.agentKind !== 'acp' && nativeOwner.providerId?.startsWith('acp-plugin:')) {
         throw new Error('A plugin provider requires its own engine');
       }
+      if (startOpts.imProjectQuery && (!startOpts.readOnlyTools || startOpts.reviewMode || startOpts.botRuntimeProfile ||
+        startOpts[LOCAL_AGENT_CLIENT])) {
+        throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
+      }
       if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
         || opts.agentKind === 'acp')) {
         throw new AgentStartupStoppedError(new Error('Read-only project access requires a supported local engine'));
@@ -1073,6 +1077,7 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,

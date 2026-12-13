@@ -46,6 +46,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
       initiator: GhostInstallConsentInitiator;
       origin: GhostInstallConsentOrigin;
       communityMarket?: GhostInstallConsentRequest['communityMarket'];
+      pluginScope?: GhostInstallConsentRequest['pluginScope'];
       originLabel?: string;
       originSource?: GhostInstallConsentRequest['originSource'];
       originSourceChanged?: GhostInstallConsentRequest['originSourceChanged'];
@@ -316,12 +317,15 @@ export async function obtainGhostInstallConsent(
         : policy.origin === 'local-file' || policy.origin === 'forge' ? { kind: 'local' }
         : policy.target?.namespace && policy.target.namespace !== 'local' ? { kind: 'organization', namespace: policy.target.namespace }
         : { kind: policy.trust === 'cindy-official' ? 'official' : 'market' },
+      ...((policy.origin === 'market' || policy.origin === 'forge') && policy.pluginScope ? { pluginScope: policy.pluginScope } : {}),
       ...(policy.trust ? { trust: policy.trust } : {}),
       ...(policy.originLabel ? { originLabel: policy.originLabel } : {}),
       ...(policy.origin === 'custom-market' && policy.originSource ? { originSource: policy.originSource } : {}),
       ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
         ? { originSourceChanged: true as const } : {}),
-      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local'
+        && !(policy.origin === 'forge' && policy.pluginScope === 'public')
+        && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       ...(canDefer ? { allowDeferAfterEngineTurns: true as const } : {}),
       facts: {

@@ -1,140 +1,208 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { useState, useSyncExternalStore } from 'react';
+import { Check, Clock3, Minus, TriangleAlert } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
+import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
+import { usesCompanionModel, type WorkerTeamCanvas, type WorkerTeamDraft } from './workerTeamDraft';
 
-export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, onEdit }: {
-  run: TeamEnableRun;
-  onBackground: () => void;
-  onDismiss: () => void;
-  onDone: () => Promise<void>;
-  onEdit?: () => void;
-}) {
+export interface WorkerTeamCreationProgress {
+  draft: WorkerTeamDraft;
+  canvas?: WorkerTeamCanvas;
+  leadTitle: string;
+  headingStatus: string;
+  running: boolean;
+  activeCreationDeviceIds: ReadonlySet<string | null>;
+  memberStatus: ReadonlyMap<string, ReactNode>;
+  details: ReactNode;
+  actions: ReactNode;
+  onClose: () => void;
+  onEscape: () => void;
+  onSwitchToSingle: () => void;
+}
+
+const subscribeEmpty = () => () => {};
+const readEmpty = () => undefined;
+
+const statusStyle = {
+  pending: [Clock3, 'text-[var(--text-secondary)]'],
+  created: [Check, 'text-[var(--status-success)]'],
+  'not-created': [TriangleAlert, 'text-[var(--error-fg)]'],
+  uncertain: [TriangleAlert, 'text-[var(--warning-fg)]'],
+  'not-started': [Minus, 'text-[var(--text-secondary)]'],
+} as const;
+
+export function TeamCreationSpinner({ size = 12 }: { size?: number }) {
+  return <Spinner size={size} className="worker-team-creation-spinner" aria-hidden />;
+}
+
+function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['progress']['status'] }) {
   const { t } = useTranslation();
-  const { queue, members } = run;
-  const leadInputSent = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasSentLeadInput(run));
-  const firstAssignmentConfirmed = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
-  const appendedAssignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
-  const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
-  useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
-  const [checking, setChecking] = useState(false);
-  const [checked, setChecked] = useState(false);
-  const [completing, setCompleting] = useState(false);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const previousStatus = useRef(status);
+  useLayoutEffect(() => {
+    statusRef.current?.toggleAttribute('data-just-created', previousStatus.current === 'creating' && status === 'created');
+    previousStatus.current = status;
+  }, [status]);
+  const [Icon, color] = status === 'creating'
+    ? [TeamCreationSpinner, 'text-[var(--status-info)]'] as const
+    : statusStyle[status];
+  return <span ref={statusRef} className={cn('worker-team-member-status inline-flex items-center gap-1', color)}>
+    <Icon size={12} className="shrink-0" aria-hidden />{t(`orca.teamProgress.status.${status}`)}
+  </span>;
+}
+
+export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
+  leadTitle, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
+}: {
+  leadTitle?: string;
+  onBackground: () => void;
+  onClose: () => void;
+  onEscape: () => void;
+  onDone: () => void | Promise<void>;
+  onEdit?: () => void;
+  onSwitchToSingle: () => void;
+}): WorkerTeamCreationProgress | undefined {
+  const { t } = useTranslation();
+  const queue = run?.queue;
+  const snapshot = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, queue?.getSnapshot ?? readEmpty);
+  const subscribeRun = run ? orcaTeamEnableRuns.subscribe : subscribeEmpty;
+  const leadInputSent = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasSentLeadInput(run));
+  const firstAssignmentConfirmed = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
+  const appendedAssignmentReceipts = useSyncExternalStore(subscribeRun, () => run && orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
+  useSyncExternalStore(queue ? revokedDevicesStore.subscribe : subscribeEmpty, queue ? revokedDevicesStore.getSnapshot : readEmpty);
+  const [reconciliation, setReconciliation] = useState<{ queue: typeof queue; checking: boolean } | null>(null);
+  const [completingQueue, setCompletingQueue] = useState<typeof queue>();
+  if (!run || !queue || !snapshot) return;
+
+  const { members, draft, canvas } = run;
   const running = snapshot.status !== 'finished';
-  const canRetry = isOrcaTeamModeEnabled();
   const uncertain = snapshot.members.some(({ progress }) => progress.status === 'uncertain');
   const createdCount = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const aboveSoftLimit = snapshot.members.some(({ progress }) => progress.status === 'created' && progress.softLimitExceeded);
-  const retryable = snapshot.members.filter(({ id }) => canRetry && queue.canRetry(id));
-
-  return (
-    <Dialog.Root open onOpenChange={(next) => { if (!next) (running ? onBackground : onDismiss)(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal flex items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
-          <Dialog.Content
-            className="modal-panel relative z-raised flex max-h-[calc(100dvh-32px)] w-[min(540px,calc(100vw-32px))] flex-col gap-4 p-5 outline-none"
-            onPointerDownOutside={(event) => event.preventDefault()}
-            onEscapeKeyDown={(event) => {
-              if (event.isComposing || event.keyCode === 229) event.preventDefault();
-            }}
-            style={WINDOW_NO_DRAG_STYLE}
-          >
-            <header className="min-w-0">
-              <Dialog.Title className="text-16 font-medium">
-                {t('orca.teamProgress.title')}
-              </Dialog.Title>
-              <Dialog.Description className="mt-1 text-13 text-[var(--text-secondary)]" aria-live="polite">
-                {t('orca.teamProgress.summary', { created: createdCount, total: members.length })}
-              </Dialog.Description>
-            </header>
-            {aboveSoftLimit && <p className="text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>}
-            <ul className="min-h-0 flex-1 divide-y divide-[var(--border-default)] overflow-y-auto overscroll-contain">
-              {snapshot.members.map(({ id, label, progress }, index) => {
-                const { form } = members[index];
-                const failure = progress.status === 'not-created' || progress.status === 'uncertain';
-                const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
-                const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
-                const accepted = (index === 0 && firstAssignmentConfirmed)
-                  || (progress.status === 'created' && appendedAssignmentReceipts.has(progress.workerSessionId))
-                  || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
-                const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
-                  || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
-                return (
-                  <li key={id} className="flex min-w-0 flex-wrap items-start justify-between gap-2 py-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="break-words text-13 font-medium">{label ?? form.role}</div>
-                      <div className="break-words text-12 text-[var(--text-secondary)]">
-                        {form.executionDeviceName ?? t('orca.createWorker.thisComputer')}
-                      </div>
-                      {failure && <p className="mt-1 break-words text-12 text-[var(--warning-fg)]">
-                        {getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
-                      </p>}
-                      {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
-                        <p className="mt-1 text-12 text-[var(--warning-fg)]">
-                          {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
-                        </p>
-                      )}
-                      {progress.status === 'not-started' && (
-                        <p className="mt-1 text-12 text-[var(--text-secondary)]">
-                          {t(`orca.teamProgress.reason.${progress.reason}`)}
-                        </p>
-                      )}
-                      {candidate && <p className="mt-1 break-words text-12 text-[var(--text-secondary)]">
-                        {t('orca.teamProgress.rosterCandidate', { name: candidate.worker.label })}
-                      </p>}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <span className="text-12 text-[var(--text-secondary)]">{t(`orca.teamProgress.status.${progress.status}`)}</span>
-                      {retryable.some(member => member.id === id) && (
-                        <Button variant="secondary" size="sm" disabled={completing} onClick={() => void queue.retry([id])}>
-                          {t('orca.teamProgress.retry')}
-                        </Button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-            {checked && !checking && uncertain && !snapshot.reconciliation?.length && (
-              <p role="status" className="text-12 text-[var(--text-secondary)]">
-                {t(snapshot.reconciliation === null ? 'orca.teamProgress.rosterUnavailable' : 'orca.teamProgress.noCandidates')}
-              </p>
-            )}
-            <footer className="flex flex-wrap items-center justify-end gap-2">
-              {leadInputSent && <p role="status" className="mr-auto text-12 text-[var(--text-secondary)]">
-                {t('orca.newTaskTeam.firstMessageSent')}
-              </p>}
-              {!running && uncertain && (
-                <Button variant="secondary" size="sm" loading={checking} onClick={() => {
-                  setChecking(true);
-                  void queue.reconcileUncertain().finally(() => { setChecking(false); setChecked(true); });
-                }}>
-                  {t('orca.teamProgress.reconcile')}
-                </Button>
-              )}
-              {onEdit && queue.canEditFailedEnable() && (
-                <Button variant="secondary" size="sm" onClick={onEdit}>{t('orca.teamProgress.edit')}</Button>
-              )}
-              {retryable.length > 1 && (
-                <Button variant="secondary" size="sm" disabled={completing} onClick={() => void queue.retry()}>
-                  {t('orca.teamProgress.retryFailed')}
-                </Button>
-              )}
-              <Button variant="cta" palette="confirmation" size="sm" loading={completing} onClick={running ? onBackground : () => {
-                setCompleting(true);
-                void onDone().finally(() => setCompleting(false));
-              }}>
-                {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
-              </Button>
-            </footer>
-          </Dialog.Content>
-        </Dialog.Overlay>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
+  const retryable = new Set(snapshot.members.filter(({ id }) => isOrcaTeamModeEnabled() && queue.canRetry(id)).map(({ id }) => id));
+  const checked = reconciliation?.queue === queue;
+  const checking = checked && reconciliation?.checking === true;
+  const completing = completingQueue === queue;
+  const activeCreationDeviceIds = new Set(snapshot.members.flatMap(({ progress }, index) =>
+    progress.status === 'creating' ? [members[index].form.executionDeviceId ?? null] : []));
+  const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} />]));
+  const counts = { created: createdCount, total: members.length };
+  const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
+  const summary = t('orca.teamProgress.summary', counts);
+  const headingStatus = running ? t('orca.teamProgress.headingCreating', counts) : summary;
+  const details = <>
+    <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
+    <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
+    <div
+      className="mt-3 h-1 overflow-hidden rounded-full bg-[var(--surface-chip)]"
+      role="progressbar"
+      aria-label={t('orca.teamProgress.title')}
+      aria-valuemin={0}
+      aria-valuemax={members.length}
+      aria-valuenow={createdCount}
+    >
+      <div className="worker-team-progress-fill h-full bg-[var(--status-info)]" style={{ width: `${100 * createdCount / Math.max(1, members.length)}%` }} />
+    </div>
+    {aboveSoftLimit && <p className="mt-3 text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>}
+    <ul className="mt-2 divide-y divide-[var(--border-default)]">
+      {snapshot.members.map(({ id, progress }, index) => {
+        const { form, displayName, modelLabel } = members[index];
+        const presentation = canvas?.members[id];
+        const device = form.executionDeviceId
+          ? form.executionDeviceName ?? canvas?.devices.find(item => item.deviceId === form.executionDeviceId)?.name
+          : canvas?.lead.computer?.name ?? t('orca.createWorker.thisComputer');
+        const model = usesCompanionModel(form) ? t('orca.teamView.companionModel') : presentation?.model || modelLabel || form.model;
+        const detail = [device, model].filter(Boolean).join(' · ');
+        const failure = progress.status === 'not-created' || progress.status === 'uncertain';
+        const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
+        const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
+        const accepted = (index === 0 && firstAssignmentConfirmed)
+          || (progress.status === 'created' && appendedAssignmentReceipts?.has(progress.workerSessionId))
+          || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
+        const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
+          || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
+        return <li key={id} className="space-y-1 py-3 text-12">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="break-words text-13 font-medium">{presentation?.name ?? displayName}</div>
+              {detail && <div className="break-words text-[var(--text-secondary)]">{detail}</div>}
+            </div>
+            <span className="shrink-0">{memberStatus.get(id)}</span>
+          </div>
+          {failure && <p className={progress.status === 'not-created' ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]'}>
+            {getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
+          </p>}
+          {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
+            <p className="text-[var(--warning-fg)]">
+              {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
+            </p>
+          )}
+          {progress.status === 'not-started' && (
+            <p className="text-[var(--text-secondary)]">{t(`orca.teamProgress.reason.${progress.reason}`)}</p>
+          )}
+          {candidate && <p className="text-[var(--text-secondary)]">{t('orca.teamProgress.rosterCandidate', { name: candidate.worker.label })}</p>}
+          {retryable.has(id) && (
+            <Button variant="secondary" size="sm" compact disabled={completing} onClick={() => void queue.retry([id])}>
+              {t('orca.teamProgress.retry')}
+            </Button>
+          )}
+        </li>;
+      })}
+    </ul>
+    {running && <p className="mt-3 text-12 text-[var(--text-secondary)]">{t('orca.teamProgress.batching')}</p>}
+    {checked && !checking && uncertain && !snapshot.reconciliation?.length && (
+      <p role="status" className="text-12 text-[var(--text-secondary)]">
+        {t(snapshot.reconciliation === null ? 'orca.teamProgress.rosterUnavailable' : 'orca.teamProgress.noCandidates')}
+      </p>
+    )}
+  </>;
+  const actions = <>
+    {(running || leadInputSent) && (
+      <p role="status" className="mr-auto flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+        <Clock3 size={13} className="shrink-0" aria-hidden />
+        <span>
+          {leadInputSent && <span>{t('orca.newTaskTeam.firstMessageSent')}</span>}
+          {leadInputSent && running && ' '}
+          {running && <span>{t('orca.teamProgress.backgroundHint')}</span>}
+        </span>
+      </p>
+    )}
+    {!running && uncertain && (
+      <Button variant="secondary" size="sm" loading={checking} disabled={completing} onClick={() => {
+        setReconciliation({ queue, checking: true });
+        void queue.reconcileUncertain().finally(() => {
+          setReconciliation(current => current?.queue === queue ? { queue, checking: false } : current);
+        });
+      }}>
+        {t('orca.teamProgress.reconcile')}
+      </Button>
+    )}
+    {onEdit && queue.canEditFailedEnable() && (
+      <Button variant="secondary" size="sm" disabled={completing} onClick={onEdit}>{t('orca.teamProgress.edit')}</Button>
+    )}
+    {retryable.size > 1 && (
+      <Button variant="secondary" size="sm" disabled={completing} onClick={() => void queue.retry()}>
+        {t('orca.teamProgress.retryFailed')}
+      </Button>
+    )}
+    <span role="status" className={cn('text-12 text-[var(--text-secondary)]', !completing && 'sr-only')}>
+      {completing ? t('orca.teamProgress.checkingTeam') : null}
+    </span>
+    <Button variant="cta" palette="confirmation" size="md" loading={completing} onClick={running ? onBackground : () => {
+      if (completing) return;
+      setCompletingQueue(queue);
+      void Promise.resolve(onDone()).finally(() => {
+        setCompletingQueue(current => current === queue ? undefined : current);
+      });
+    }}>
+      {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
+    </Button>
+  </>;
+  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
 }
