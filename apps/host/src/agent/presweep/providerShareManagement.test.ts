@@ -126,6 +126,8 @@ function routeFor(binding: HostIpcBinding) {
 
 const code = (error: { code?: string }) => error.code;
 
+const openLedgerSwap = (swapsLedger: boolean) => ({ skip: swapsLedger && process.platform === 'win32' && 'Windows refuses to replace the ledger the live lease holds open' });
+
 test('reads visibility and credential consent from the original files without writing anything', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.call(GET), { quota: false, usage: false, revision: 0 });
@@ -202,7 +204,7 @@ test('nothing is written when the hold, lease, account, document or signal is lo
     ['device tunnel', f => runDeviceLinkInvokeContext({ controllerDeviceId: 'mini', channel: CHANNEL }, () => f.call(SET))],
   ];
   for (const [label, run] of cases) {
-    await t.test(label, async t => {
+    await t.test(label, openLedgerSwap(label === 'ledger swapped'), async t => {
       const f = await fixture(t);
       await assert.rejects(run(f));
       assert.deepEqual(f.files(), [], label);
@@ -282,7 +284,7 @@ test('the real route delivers a committed write under a same-account hold and wi
     assert.deepEqual(switched.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
   });
   for (const kind of ['release', 'ledger', 'cutover', 'successor'] as const) {
-    await t.test(kind, async t => {
+    await t.test(kind, openLedgerSwap(kind === 'ledger'), async t => {
       const f = await fixture(t);
       const withheld = await routeFor(f.source[CHANNEL] as HostIpcBinding)(SET, () => { f.setHeld(true); f.loseLease(kind); });
       assert.notEqual(withheld.status, 200, kind);

@@ -123,13 +123,16 @@ for (const action of ['update', 'delete']) {
   });
 
   for (const cut of ['hold', 'release', 'directory', 'symlink']) {
-    test('memory ' + action + ' keeps both files intact on ' + cut, async t => {
+    const swapsFolder = cut === 'directory' || cut === 'symlink';
+    test('memory ' + action + ' keeps both files intact on ' + cut, {
+      skip: swapsFolder && process.platform === 'win32' && 'Windows refuses to rename the memory folder while the write holds it open',
+    }, async t => {
       const f = await fixture(t);
       const result = f.invoke(prefix + action, f.input);
       if (cut === 'hold') f.live.hold++;
       if (cut === 'release') f.lease.release();
       const moved = f.folder + '-old';
-      if (cut === 'directory' || cut === 'symlink') {
+      if (swapsFolder) {
         fs.renameSync(f.folder, moved);
         if (cut === 'directory') fs.cpSync(moved, f.folder, { recursive: true });
         else fs.symlinkSync(moved, f.folder, 'dir');
