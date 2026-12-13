@@ -144,7 +144,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
           }
           case 'remove':
             await im.clearCredentials(assertWritable);
-            assertCurrent();
+            assertWritable();
             ports.onDisconnect?.();
             break;
           case 'reconnect': {
