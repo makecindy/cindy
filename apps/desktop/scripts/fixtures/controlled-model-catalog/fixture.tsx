@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import type { Schedule } from '@cindy/maker-scheduler';
+import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
+import { updateScheduleOnDevice } from '../../../src/renderer/features/scheduler/lib/schedulerTransport';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import { useControlledModelLocations } from '../../../src/renderer/hooks/useControlledModelLocations';
@@ -41,6 +44,22 @@ function RevokedWorker() {
     onClose={() => {}} /><ToastContainer /></>;
 }
 
+function RemoteAutomation() {
+  const [open, setOpen] = useState(true);
+  const [saved, setSaved] = useState<Schedule>({
+    id: 'remote', name: '项目日报', prompt: '汇总项目进展', agentKind: 'codex', modelAgentKind: 'codex',
+    model: 'b-main-model', providerId: 'b-main', effort: 'high', manual: true, recurring: true,
+    cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', workspaceKind: 'dialogue', useWorktree: false,
+    notify: { desktop: false, feishu: false }, status: 'paused', kind: 'cron', source: 'user',
+    jobType: 'prompt', createdAt: 1, updatedAt: 1,
+  });
+  return open ? <ScheduleFormDialog open initial={saved} targetDeviceId="device-b" targetDeviceName="Computer B"
+    onOpenChange={setOpen} onSubmit={async (input, _, host) => {
+      const patch = await updateScheduleOnDevice(host, saved.id, input);
+      setSaved({ ...saved, ...patch });
+    }} /> : <button data-testid="reopen" onClick={() => setOpen(true)}>重新编辑</button>;
+}
+
 function Fixture({ scenario }: { scenario: string }) {
   const local = scenario === 'local';
   const sources = useControlledModelLocations(local ? undefined : 'device-b');
@@ -72,7 +91,13 @@ void mountPage({ route: '/', host: ctx => {
   commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
     ownerGeneration: owner.generation, providers: catalogs['device-a'], providerOrder: [] });
   return {
-    localDb: { orcaWorkflows: { listWorkersByLead: async () => [], onOrcaWorkerChanged: subscription('workers') } },
+    feishuBot: { getState: async () => ({ status: 'disconnected' }), onStatusChange: subscription('feishu'),
+      onRegistrationStatus: subscription('registration') },
+    wecomGroupNotification: { getState: async () => ({ enabled: false }) },
+    localDb: { projectAliases: { list: async () => [], onChanged: subscription('aliases') },
+      orcaWorkflows: { listWorkersByLead: async () => [], onOrcaWorkerChanged: subscription('workers') } },
+    ghosts: { listControlPointCandidates: async () => [], onChanged: subscription('plugins') },
+    modelGroups: { get: async () => ({ routes: [] }) },
     maker: { getCapabilities: async () => capabilities('device-a'), listAvailableAgents: async () => ['codex'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providers'), send: forbid('maker.send') },
@@ -82,6 +107,14 @@ void mountPage({ route: '/', host: ctx => {
       invoke: async (host: string, channel: string, args: unknown[] = []) => {
         calls.push({ host, channel, args });
         if (host !== 'device-b') throw new Error('Catalog must be read through B');
+        if (ctx.case === 'automation') {
+          if (channel === 'maker:schedule:update') {
+            lastSelection = JSON.parse(JSON.stringify(args[1]));
+            return lastSelection;
+          }
+          if (channel === 'maker:list-plugin-engines') return [];
+          if (channel === 'maker:schedule:webhook-receiver') return 'cloud';
+        }
         if (ctx.case === 'worker-revoked' && channel === 'maker:worker:create') {
           throw new Error('[DEVICE_LINK_ACCESS_REVOKED] The model computer has revoked access from the task computer.');
         }
@@ -114,4 +147,4 @@ void mountPage({ route: '/', host: ctx => {
         throw new Error(`Unexpected mock read: ${channel}`);
       } },
   };
-}, render: ctx => <Fixture scenario={ctx.case} /> });
+}, render: ctx => ctx.case === 'automation' ? <RemoteAutomation /> : <Fixture scenario={ctx.case} /> });

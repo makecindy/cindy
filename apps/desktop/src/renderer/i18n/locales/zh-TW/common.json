@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
+    "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+  },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
     "note": "請掃描 QR 碼或開啟 Google 頁面完成驗證。Antigravity 確認可存取帳戶後，任務會自動繼續。",
@@ -11005,10 +11012,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "評價文字（選填）",
+        "howWasIt": "用起來怎麼樣？",
+        "experiencePrompt": "用它做了什麼？哪一步很順手，或遇到了什麼困難？（選填）",
         "submit": "提交評價",
         "update": "更新評價",
         "cancel": "取消",
-        "action": "評價",
+        "action": "寫短評",
         "distribution": "評分分布",
         "open": "評價插件",
         "collapse": "收起評價",
@@ -13951,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具權限",
         "catchup": {
+          "mentionedYou": "提到你",
           "title": "@ 我的訊息",
           "me": "我",
           "markAll": "全部標為已讀",
@@ -18596,6 +18606,7 @@
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
+      "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
@@ -20670,6 +20681,7 @@
         "delete": "刪除",
         "pin": "置頂",
         "unpin": "取消置頂",
+        "markAsUnread": "標記為未讀",
         "muteNotifications": "訊息免打擾",
         "unmuteNotifications": "允許訊息通知",
         "archived": "歸檔",
