@@ -58,8 +58,12 @@ export interface ProviderGroupMember {
   paused: boolean;
 }
 
+export const PROVIDER_GROUP_STALE_QUOTA_ACTIONS = ['allow', 'skip'] as const;
+export type ProviderGroupStaleQuotaAction = (typeof PROVIDER_GROUP_STALE_QUOTA_ACTIONS)[number];
+
 export interface ProviderGroupConfig {
   allowFast?: boolean;
+  staleQuotaAction?: ProviderGroupStaleQuotaAction;
   strategy: RouteStrategy;
   autoSwitch: boolean;
   members: ProviderGroupMember[];
@@ -437,7 +441,10 @@ function normalizeGroupConfig(raw: unknown, groupProviderId: string, pluginGroup
     members.push(member);
   }
   if (members.length === 0) return null;
-  if (pluginGroup) return { strategy, autoSwitch: value.autoSwitch !== false, members };
+  const staleQuotaAction = value.staleQuotaAction === 'allow' || value.staleQuotaAction === 'skip'
+    ? value.staleQuotaAction : undefined;
+  if (pluginGroup) return { strategy, autoSwitch: value.autoSwitch !== false, members,
+    ...(staleQuotaAction !== undefined ? { staleQuotaAction } : {}) };
   const localAccountIds = Array.isArray(value.localAccountIds)
     ? [...new Set(value.localAccountIds.filter((id): id is string => isProviderGroupProviderId(id) && id !== groupProviderId))]
       .slice(0, PROVIDER_GROUP_STORAGE_MEMBER_CAP - members.length)
@@ -463,6 +470,7 @@ function normalizeGroupConfig(raw: unknown, groupProviderId: string, pluginGroup
     ? { ...(Object.keys(weights).length ? { weights } : {}), ...(order.length ? { order } : {}),
       ...(Object.keys(limits).length ? { limits } : {}), ...(paused.length ? { paused } : {}) } : undefined;
   return { strategy, autoSwitch: value.autoSwitch !== false, members,
+    ...(staleQuotaAction !== undefined ? { staleQuotaAction } : {}),
     ...(localAccountIds.length > 0 ? { localAccountIds } : {}),
     ...(localAccountSettings ? { localAccountSettings } : {}),
     ...(typeof value.allowFast === 'boolean' ? { allowFast: value.allowFast } : {}) };
@@ -470,6 +478,7 @@ function normalizeGroupConfig(raw: unknown, groupProviderId: string, pluginGroup
 
 export interface ProviderGroupWireSummary {
   allowFast?: boolean;
+  staleQuotaAction?: ProviderGroupStaleQuotaAction;
   strategy: LegacyPoolStrategy;
   pick?: RouteStrategy;
   autoSwitch: boolean;
@@ -480,6 +489,7 @@ export interface ProviderGroupWireSummary {
 export function providerGroupSummaryForWire(config: ProviderGroupConfig): ProviderGroupWireSummary {
   return {
     ...(config.allowFast !== undefined ? { allowFast: config.allowFast } : {}),
+    ...(config.staleQuotaAction !== undefined ? { staleQuotaAction: config.staleQuotaAction } : {}),
     strategy: legacyPoolStrategy(config.strategy),
     pick: config.strategy,
     autoSwitch: config.autoSwitch,

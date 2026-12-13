@@ -391,6 +391,60 @@ describe('provider-group quota routing', () => {
     expect((await h.router.view('anthropic')).members[1].quota).toEqual(weekly(20));
   });
 
+  it('skips a stale Claude snapshot member when staleQuotaAction is skip and restores it once fresh', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+
+    h.usage.set('local', { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('still allows a stale Claude snapshot when staleQuotaAction is unset or allow', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    h.config.staleQuotaAction = 'allow';
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('treats a snapshot exactly 10 minutes old as fresh when staleQuotaAction is skip', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 600_000 });
+    h.advance(600_000);
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    h.advance(1);
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+  });
+
+  it('skips a Claude member with no snapshot at all when staleQuotaAction is skip', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set(remote, snapshot(10, 10));
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+    h.usage.delete(remote);
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+  });
+
   it.each(ROUTE_STRATEGIES)('applies quota prefiltering to own tasks with the %s strategy', async (strategy) => {
     const context = harness();
     context.config.strategy = strategy;

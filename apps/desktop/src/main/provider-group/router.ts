@@ -18,7 +18,7 @@ import type { ProviderGroupBinding } from './bindings.desktop.js';
 import type { ProviderGroupDirectory, ResolvedProviderGroupMember } from './directory.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
-import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, type ProviderGroupUsageInvalidation } from './usage.js';
+import { providerGroupClaudeQuotaSnapshotFresh, providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, type ProviderGroupUsageInvalidation } from './usage.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
 
@@ -270,11 +270,12 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   }
 
   function usableFor(input: Pick<ProviderGroupPickInput, 'providerId' | 'agentKind' | 'model' | 'capability'>,
-    recovered?: (memberKey: string) => boolean) {
+    recovered?: (memberKey: string) => boolean, staleQuotaSkip = false) {
     return (r: ResolvedProviderGroupMember) =>
       (r.providerContinuity === undefined || r.providerContinuity.remainingMs > 0)
       && offersModel(r, input) && coolingUntil(input.providerId, r.member.key, input.model, recovered?.(r.member.key)) === null
-      && !usageState(r, input.model, deps.now(), input.agentKind).limited;
+      && !usageState(r, input.model, deps.now(), input.agentKind).limited
+      && !(staleQuotaSkip && providerGroupClaudeQuotaSnapshotFresh(r, input.model, deps.now(), input.agentKind) === false);
   }
 
   function pausedFor(input: Pick<ProviderGroupPickInput, 'localTask'>) {
@@ -307,7 +308,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         return evidence !== undefined && cooling.get(coolKey(input.providerId, memberKey)) === evidence;
       };
       const cooledUntil = (memberKey: string) => coolingUntil(input.providerId, memberKey, input.model, recoveredNow(memberKey));
-      const offers = usableFor(input, recoveredNow);
+      const offers = usableFor(input, recoveredNow, config.staleQuotaAction === 'skip');
       const usable = (r: ResolvedProviderGroupMember) => offers(r)
         && (!input.quotaRebalance || !r.providerContinuity?.stale);
       const paused = pausedFor(input);
@@ -385,10 +386,12 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           : usable(r);
         const minWindowLeft = schedule?.minWindowLeft ?? (schedule ? undefined : quota.minWindowLeft);
         const belowReserve = !!input.reservePercent && minWindowLeft != null && minWindowLeft <= input.reservePercent;
+        const staleSkipped = config.staleQuotaAction === 'skip'
+          && providerGroupClaudeQuotaSnapshotFresh(r, input.model, now, input.agentKind) === false;
         const residentLoad = pluginGroup ? 0 : deps.externalResident?.(input.providerId, r.member.key) ?? 0;
         return {
           key: r.member.key,
-          usable: ready && !belowReserve && (!schedule || schedule.accounts > 0 || accountFull) && (!input.quotaRebalance
+          usable: ready && !staleSkipped && !belowReserve && (!schedule || schedule.accounts > 0 || accountFull) && (!input.quotaRebalance
             || (r.member.kind !== 'share' && memberRunning(input.providerId, r) < effectiveConcurrencyLimit(r.member)
               && !!quota.quota && !fiveHourTightFor({ ...quota, running: physicalRunning }))),
           paused: paused(r),

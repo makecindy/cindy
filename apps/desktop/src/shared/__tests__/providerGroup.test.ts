@@ -28,6 +28,15 @@ describe('group detail diagnostics compatibility', () => {
     expect(parseProviderGroupRemoteView({ config, members: [], fastPolicyPending: 'true' }, 'openai')).not.toHaveProperty('fastPolicyPending');
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'openai')).not.toHaveProperty('allowFast');
   });
+
+  it('round-trips the stale quota action and drops missing or invalid values to the allow default', () => {
+    const skipped = normalizeProviderGroupConfig({ staleQuotaAction: 'skip', members: [{ kind: 'local' }] }, 'anthropic')!;
+    expect(skipped.staleQuotaAction).toBe('skip');
+    expect(providerGroupSummaryForWire(skipped).staleQuotaAction).toBe('skip');
+    expect(normalizeProviderGroupConfig({ staleQuotaAction: 'allow', members: [{ kind: 'local' }] }, 'anthropic')?.staleQuotaAction).toBe('allow');
+    expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
+    expect(normalizeProviderGroupConfig({ staleQuotaAction: 'block', members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
+  });
   const config = { members: [{ kind: 'local' }] };
   const payload = (extra: Record<string, unknown>) => ({ config, members: [{ key: 'local', state: 'available', ...extra }] });
 

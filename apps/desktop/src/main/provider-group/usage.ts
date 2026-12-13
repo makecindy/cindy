@@ -458,6 +458,32 @@ export function providerGroupUsageState(raw: unknown, model: string | null | und
   };
 }
 
+export function providerGroupClaudeQuotaSnapshotFresh(
+  member: {
+    member: ProviderGroupMember;
+    claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
+    shareQuota?: ProviderGroupShareQuotaSnapshot | null;
+  },
+  model: string | null | undefined,
+  now: number,
+  agentKind?: string,
+): boolean | null {
+  if (member.shareQuota) {
+    const snapshot = providerGroupShareQuotaSnapshot(member.shareQuota, now);
+    const kind = snapshot?.providerKind ?? member.shareQuota.providerKind;
+    if (kind === 'openai') return null;
+    const stamps = [member.shareQuota.updatedAt,
+      ...(member.shareQuota.otherAccounts ?? []).map((account) => account.updatedAt)];
+    if (stamps.some((stamp) => currentSnapshot(stamp, now))) return true;
+    return kind === 'claude' || agentKind === 'claude-code' || claudeModelFamily(model) !== null ? false : null;
+  }
+  if (member.member.kind === 'share') {
+    return agentKind === 'claude-code' || claudeModelFamily(model) !== null ? false : null;
+  }
+  if (!('claudeUsage' in member)) return null;
+  return providerGroupUsageSnapshot(member.claudeUsage, now) !== null;
+}
+
 export interface ProviderGroupUsageReaderDeps<T> {
   readLocal(providerId: string): Promise<unknown>;
   readRemote(deviceId: string, providerId: string): Promise<unknown>;

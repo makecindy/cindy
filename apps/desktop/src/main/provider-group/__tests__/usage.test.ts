@@ -8,6 +8,7 @@ import {
   providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
+  providerGroupClaudeQuotaSnapshotFresh,
 } from '../usage';
 
 const NOW = 1_000_000;
@@ -286,6 +287,36 @@ describe('received share quota for group ranking', () => {
     expect(state.headroom).toBe(60);
     expect(state.fiveHourLeft).toBeNull();
     expect(state.minWindowLeft).toBe(5);
+  });
+});
+
+describe('providerGroupClaudeQuotaSnapshotFresh', () => {
+  const member = (kind: ProviderGroupMember['kind']): ProviderGroupMember => ({
+    key: 'm', kind, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false,
+  });
+  const fresh = (resolved: { member: ProviderGroupMember; claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
+    shareQuota?: Parameters<typeof providerGroupClaudeQuotaSnapshotFresh>[0]['shareQuota'] },
+    now: number, model: string | null = 'claude-opus-5-5', agentKind = 'claude-code') =>
+    providerGroupClaudeQuotaSnapshotFresh(resolved, model, now, agentKind);
+
+  it('uses the existing 10 minute snapshot age boundary for direct Claude snapshots', () => {
+    const resolved = { member: member('local'), claudeUsage: snapshot() };
+    expect(fresh(resolved, NOW)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(fresh({ member: member('local'), claudeUsage: null }, NOW)).toBe(false);
+    expect(fresh({ member: member('local') }, NOW)).toBeNull();
+  });
+
+  it('applies the same age boundary to Claude share snapshots and ignores other snapshot kinds', () => {
+    const share = { updatedAt: NOW, providerKind: 'claude' as const,
+      windows: [{ usedPercent: 10, resetAtMs: NOW + DAY, windowMs: DAY }] };
+    const resolved = { member: member('share'), shareQuota: share };
+    expect(fresh(resolved, NOW)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(fresh({ member: member('share'), shareQuota: { ...share, providerKind: 'openai' as const } }, NOW)).toBeNull();
+    expect(fresh({ member: member('share') }, NOW)).toBe(false);
   });
 });
 
