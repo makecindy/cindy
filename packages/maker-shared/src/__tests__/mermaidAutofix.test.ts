@@ -111,6 +111,21 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it.each([
+    'A(/api → /home)',
+    'A{/api → /home}',
+    'A(\\in ⇒ \\out)',
+    'A{\\in ⇒ \\out}',
+    'A[`/api/users`]',
+    'A[`hello` → `ok`]',
+    'A(`hello → ok`)',
+    'A{`hello → ok` }',
+  ])('修复前置注释时保留路径和反引号开头的标签 (%s)', (node) => {
+    const chart = 'flowchart LR\n' + node;
+    expect(repairMermaidSource('// note\n' + chart + ' --> B')).toBe('%% note\n' + chart + ' --> B');
+    expect(repairMermaidSource('// note\n' + chart + ' → B')).toBe('%% note\n' + chart + ' --> B');
+  });
+
   it.each(['加载', 'Δ', '端口1'])('保留双圆节点 %s 内的文字，只修复外部连线', (id) => {
     const node = id + '(((入口 → 结果)))';
     expect(repairMermaidSource('// note\nflowchart LR\n' + node)).toBe('%% note\nflowchart LR\n' + node);

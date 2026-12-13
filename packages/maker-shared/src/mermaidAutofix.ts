@@ -193,7 +193,8 @@ function repairFlowchart(source: string, leadingComment = false): string {
         continue;
       }
       const unquotedNode = token.length > 2 && token.at(-1) === LABEL_BRACKET_ENDS.get(token[0])
-        && !/[A-Za-z0-9_-]/.test(source[match.index - 1]);
+        && (!/[A-Za-z0-9_-]/.test(source[match.index - 1])
+          || SHAPE_MODIFIER_HEAD.has(token[1]) || token[1] === '`');
       if (match.groups?.title || match.groups?.directive || token.endsWith('@') || unquotedNode) {
         preserve(match.index, tokens.lastIndex);
         continue;
