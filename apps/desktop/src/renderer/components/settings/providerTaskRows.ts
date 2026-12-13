@@ -110,7 +110,7 @@ function providerTaskDeviceId(deviceId: string | null | undefined, index: Provid
   return deviceId && deviceId !== index.selfDeviceId ? deviceId : null;
 }
 
-function currentTaskRouteSelection(session: Session) {
+export function currentTaskRouteSelection(session: Session) {
   const binding = session.modelGroupBinding;
   return session.modelGroupCurrentBinding?.currentSelection
     ?? (binding?.pendingSwitch ? binding.currentSelection : binding?.selection);

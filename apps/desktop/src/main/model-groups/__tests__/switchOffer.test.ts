@@ -1098,12 +1098,17 @@ describe('model group session bindings', () => {
     const deferredRoute = { type: 'route' as const, id: 'deferred' };
     const params = {
       current, binding, deferredRoute,
-      config: { routes: [currentRoute, { ...currentRoute, id: deferredRoute.id }] },
+      config: { routes: [currentRoute, { ...currentRoute, id: deferredRoute.id, parent: { id: 'auto:other', name: 'Other' } }] },
       readTaskAccount: () => 'default',
     };
     expect(projectModelGroupSessionBinding(params)).toMatchObject({
       selection: deferredRoute, currentSelection: binding.selection, currentAccountId: 'default', pendingSwitch: true,
     });
+    expect(projectModelGroupSessionListBinding(params)).toMatchObject({
+      modelGroupBinding: { selection: deferredRoute, parentId: 'auto:other' },
+      modelGroupCurrentBinding: { currentSelection: binding.selection, parentId: 'auto:openai' },
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, binding: null }).modelGroupCurrentBinding).toBeNull();
   });
 
   it('keeps the effective route for the task list while a direct source choice is pending', () => {

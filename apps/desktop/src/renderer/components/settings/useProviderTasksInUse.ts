@@ -10,7 +10,7 @@ import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/
 import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
-import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, currentTaskRouteSelection, providerTaskKey, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
   pendingIssueConfirm: boolean;
@@ -58,9 +58,10 @@ function useProviderTaskUsages(
       if (providerKey === null) {
         const binding = session.modelGroupBinding;
         const current = session.modelGroupCurrentBinding;
-        const selection = current?.currentSelection ?? binding?.selection;
+        const selection = currentTaskRouteSelection(session);
         if (!selection || (selection.deviceId && selection.deviceId !== selfDeviceId)) continue;
-        if ((current?.parentId ?? binding?.parentId ?? selection.id) !== providerOrRouteId) continue;
+        const parentId = current ? current.parentId : binding?.pendingSwitch ? undefined : binding?.parentId;
+        if ((parentId ?? selection.id) !== providerOrRouteId) continue;
       }
       const attribution = attributeProviderTask(session, currentIndex);
       if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;

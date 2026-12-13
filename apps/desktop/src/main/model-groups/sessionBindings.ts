@@ -613,7 +613,8 @@ export function projectModelGroupSessionListBinding(
   params: Parameters<typeof projectModelGroupSessionBinding>[0] & { deferredManual?: boolean },
 ): ModelGroupSessionListBindingView {
   const modelGroupBinding = params.deferredManual ? null : projectModelGroupSessionBinding(params);
-  const current = !modelGroupBinding && (params.deferredManual || params.pending)
+  const showCurrent = !!modelGroupBinding?.currentSelection || (!modelGroupBinding && (params.deferredManual || params.pending));
+  const current = showCurrent
     ? projectModelGroupSessionBinding({ ...params, pending: null, deferredRoute: undefined, includeAlignment: false })
     : null;
   return {

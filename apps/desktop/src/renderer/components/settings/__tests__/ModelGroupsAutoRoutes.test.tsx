@@ -1467,6 +1467,37 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     const providerDialog = await screen.findByRole('dialog');
     expect(within(providerDialog).getByText('Selected directly')).toBeTruthy();
     expect(within(providerDialog).getAllByRole('button', { name: 'settings.providers.tasksInUse.smartRouting' })).toHaveLength(2);
+
+    const newRoute = { ...route, id: 'auto:other', name: 'Other route' };
+    const newChild = {
+      ...config.routes[0], id: 'src:next', name: 'New route model', parent: { id: newRoute.id, name: newRoute.name },
+    };
+    config.routes.push(newChild);
+    const effectiveBinding = binding('src:child', routeId)!;
+    const targetBinding = binding(newChild.id, newRoute.id)!;
+    act(() => sessionsStore.patchLocal('Managed child', {
+      runtimeEffective: null,
+      modelGroupBinding: { ...targetBinding, pendingSwitch: true, currentSelection: effectiveBinding.selection },
+      modelGroupCurrentBinding: { currentSelection: effectiveBinding.selection, parentId: routeId },
+    }));
+    expect(taskRow(providerDialog)).toBeTruthy();
+
+    view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={newRoute} /></MemoryRouter>);
+    expect(pill(0).queryByRole('button', { name: useCount(1) })).toBeNull();
+    view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={route} /></MemoryRouter>);
+    fireEvent.click(await pill(0).findByRole('button', { name: useCount(2) }));
+    const oldRouteDialog = await screen.findByRole('dialog');
+    const nextTurn = taskRow(oldRouteDialog).querySelector<HTMLElement>('[data-provider-task-next-turn]')!;
+    await within(nextTurn).findByText('settings.providers.tasksInUse.nextTurnTarget:New route model');
+    expect(within(nextTurn).getByRole('button', routingLabel)).toBeTruthy();
+
+    act(() => sessionsStore.patchLocal('Managed child', {
+      modelGroupBinding: targetBinding, modelGroupCurrentBinding: null,
+    }));
+    await waitFor(() => expect(within(oldRouteDialog).queryByText('Managed child')).toBeNull());
+    view.rerender(<MemoryRouter key="new"><SourceRouteDetail {...props} route={newRoute} /></MemoryRouter>);
+    fireEvent.click(await pill(0).findByRole('button', { name: useCount(1) }));
+    expect(taskRow(await screen.findByRole('dialog')).querySelector('[data-provider-task-next-turn]')).toBeNull();
   } finally {
     cleanup();
     window.electronAPI = previous;
