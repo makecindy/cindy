@@ -1632,8 +1632,7 @@ export async function resetRoutedTaskSubscriptionAccount(
 ): Promise<() => Promise<void>> {
   const state = currentRuntime();
   const ref = resolveSubscriptionPoolProvider(providerId);
-  const standaloneKey = ref?.apiKey ? apiKeyMemberForConnection(providerId) : undefined;
-  const target = accountId ?? (standaloneKey?.providerId === providerId ? standaloneKey.id : undefined);
+  const target = accountId ?? (ref?.apiKey && isStandaloneApiKeyPoolConnection(providerId) ? ref.ownAccount : undefined);
   if (target && !validateRoutedSubscriptionAccount(providerId, target)) {
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
   }

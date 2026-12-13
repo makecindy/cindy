@@ -10832,6 +10832,36 @@ describe('subscription bindings at smart route source changes', () => {
     }
   });
 
+  it.each([true, false])('lets a BYOK pool select an account when the original key is paused=%s', async paused => {
+    const sessionId = 'routed-byok-pool';
+    const providerId = 'byok-pool';
+    const taskKey = `task:${sessionId}`;
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.strategies[providerId] = 'order';
+    h.apiMembers = [
+      { ...account('preferred-key'), providerId, connectionId: 'second-byok' },
+      { ...account('original-key'), providerId, connectionId: providerId, paused },
+    ];
+    h.bindings.set(taskKey, { providerId: 'openai', accountId: 'default' });
+    setCustomProviderKeyReader(id => h.apiMembers.some(member => member.connectionId === id) ? 'synthetic-key' : null);
+    try {
+      await resetRoutedTaskSubscriptionAccount(sessionId, providerId);
+      expect(h.bindings.get(taskKey)).toBeUndefined();
+      const lease = await acquireSubscriptionAccount(providerId, 'gpt-6', [taskKey], false, {
+        includeApiKeys: true, resuming: false,
+      });
+      try {
+        expect(lease?.apiConnectionId).toBe('second-byok');
+        await lease?.bind([taskKey]);
+        expect(h.bindings.get(taskKey)?.accountId).toBe('preferred-key');
+      } finally {
+        lease?.release();
+      }
+    } finally {
+      setCustomProviderKeyReader(() => null);
+    }
+  });
+
   it('rejects unavailable explicit sources before changing a task binding and restores it when the route fails to commit', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), { ...account('paused'), paused: true }] };
     const previous = { providerId: 'openai', accountId: 'old-key', via: 'openai' } as const;
