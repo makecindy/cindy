@@ -841,7 +841,7 @@ jobs:
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
       - name: Build Windows process job addon for Host acceptance
-        if: runner.os == 'Windows' && matrix.shard == 3
+        if: runner.os == 'Windows' && matrix.shard == 6
         env:
           RUSTUP_TOOLCHAIN: stable
         run: |
