@@ -110,6 +110,49 @@ describe('git-review diffReader', () => {
     await runGit(['restore', '--source=HEAD', '--staged', '--worktree', '--', 'seed.txt'], { cwd: repoPath });
     expect(await guest()).toMatchObject({ staged: [], unstaged: [] });
   });
+
+  it('keeps conflict notices out of adjacent patches without losing edits at the conflicted path', async () => {
+    const cwd = repoPath;
+    const base = (await runGit(['rev-parse', 'HEAD:seed.txt'], { cwd })).stdout.trim();
+    const ours = (await runGit(['hash-object', '-w', '--stdin'], { cwd, stdin: 'ours\n' })).stdout.trim();
+    await runGit(['update-index', '--index-info'], {
+      cwd,
+      stdin: '100644 ' + base + ' 1\tz.txt\n100644 ' + ours + ' 2\tz.txt\n',
+    });
+    await fs.writeFile(path.join(cwd, 'z.txt'), 'edited\n');
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'staged\n');
+    await runGit(['add', 'seed.txt'], { cwd });
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'unstaged\n');
+
+    const status = await readStatus(scope());
+    const diffs = await readDiffs(scope(), status);
+    for (const source of ['staged', 'unstaged'] as const) {
+      const single = await readFileDiff(scope(), source, status.files.find((file) => file.path === 'seed.txt')!);
+      expect(diffs[source].find((file) => file.path === 'seed.txt')?.rawPatch).toBe(single.rawPatch);
+    }
+    expect(diffs.unstaged.find((file) => file.path === 'z.txt')?.rawPatch).toContain('+edited');
+  });
+
+  it('keeps staged file patches intact next to submodule summaries and a gitlink typechange', async () => {
+    const cwd = repoPath;
+    const files = ['plan b/normal.txt', 'q.txt'];
+    await fs.mkdir(path.join(cwd, 'plan b'));
+    for (const file of files) await fs.writeFile(path.join(cwd, file), 'added\n');
+    await runGit(['add', '--', ...files], { cwd });
+    await runGit(['config', 'diff.submodule', 'log'], { cwd });
+    const head = (await runGit(['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+    for (const file of ['r-module', 'seed.txt']) {
+      await runGit(['update-index', '--add', '--cacheinfo', '160000,' + head + ',' + file], { cwd });
+    }
+
+    const status = await readStatus(scope());
+    const { staged } = await readDiffs(scope(), status);
+    for (const file of files) {
+      const single = await readFileDiff(scope(), 'staged', status.files.find((entry) => entry.path === file)!);
+      expect(staged.find((entry) => entry.path === file)).toMatchObject({ rawPatch: single.rawPatch, additions: 1 });
+    }
+  });
+
   it('reads untracked files through --no-index /dev/null', async () => {
     await fs.writeFile(path.join(repoPath, 'new file.txt'), 'hello\nworld\n');
     const status = await readStatus(scope());
@@ -465,6 +508,29 @@ describe('git-review diffReader', () => {
     });
     expect(substantive?.rawPatch).toContain('+BETA');
     expect(substantive?.rawPatch).not.toContain('a-space.txt');
+  });
+
+  it('keeps whitespace-filtered patches aligned with single reads under custom diff prefixes', async () => {
+    const cwd = repoPath;
+    const file = 'plan b/normal.txt';
+    await runGit(['config', 'diff.srcPrefix', 'old/'], { cwd });
+    await runGit(['config', 'diff.dstPrefix', 'new/'], { cwd });
+    await fs.mkdir(path.join(cwd, 'plan b'));
+    await fs.writeFile(path.join(cwd, file), 'added\n');
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed  \n');
+    await runGit(['add', '--', file, 'seed.txt'], { cwd });
+    await fs.writeFile(path.join(cwd, file), 'edited\n');
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed   \n');
+
+    const status = await readStatus(scope());
+    const options = { ignoreWhitespace: true };
+    const diffs = await readDiffs(scope(), status, options);
+    for (const source of ['staged', 'unstaged'] as const) {
+      const single = await readFileDiff(scope(), source, status.files.find((entry) => entry.path === file)!, options);
+      expect(single.rawPatch).toContain('diff --git a/plan b/normal.txt b/plan b/normal.txt\n');
+      expect(diffs[source].find((entry) => entry.path === file)).toMatchObject({ rawPatch: single.rawPatch, additions: 1 });
+      expect(diffs[source].find((entry) => entry.path === 'seed.txt')?.rawPatch).toBe('');
+    }
   });
 
   it('keeps only substantive hunks for mixed whitespace and content changes when ignoreWhitespace is enabled', async () => {

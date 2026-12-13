@@ -955,6 +955,8 @@ import {
   disposeHookControl,
 } from './hook-control';
 import { startAccountIntegrationsAfterOwnerDbReady } from './accountIntegrationStartup';
+import { startVideoSettlementRecovery, stopVideoSettlementRecovery, reopenVideoSettlementForSession, gatewayVideoSettlementObserver } from './usage/gatewayVideoSettlementService.js';
+import { bindVideoSettlementObserver } from './usage/gatewayVideoSettlementObservation.js';
 import { registerSkillhubIpc } from './skillhub/registerIpc';
 import { listAllowedSkillhubProjectRoots } from './skillhub/allowedProjectRoots';
 import { createDesktopSkillhubMarketService } from './skillhub/marketService.desktop';
@@ -2357,6 +2359,16 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
+      if (channel === 'git-context:pr-status-changed') {
+        const current = projectWindowOwnerStamp();
+        if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
+          && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, current);
+          }
+        }
+        return;
+      }
       if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
         || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
@@ -3006,7 +3018,10 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
     setCurrentDbClient(client, userId);
     usageReporting.prepareTokenReporting();
   },
-  clearCurrentDbClient,
+  clearCurrentDbClient(client) {
+    if (!client || tryGetDbClient() === client) stopVideoSettlementRecovery();
+    clearCurrentDbClient(client);
+  },
   log: dbClientLog,
 });
 
@@ -10410,7 +10425,9 @@ async function initializeReadyDesktop(): Promise<void> {
   setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
+  bindVideoSettlementObserver(gatewayVideoSettlementObserver);
   registerLocalDbIpc({
+    reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
     resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
@@ -10789,6 +10806,7 @@ async function initializeReadyDesktop(): Promise<void> {
             startImConnection,
             log: dbClientLog,
           });
+          startVideoSettlementRecovery();
           attemptStartScheduler();
           attemptStartEmbeddingHost();
           void recoverTaskMoveArrivals();
@@ -10802,6 +10820,7 @@ async function initializeReadyDesktop(): Promise<void> {
           startImConnection,
           log: dbClientLog,
         });
+        startVideoSettlementRecovery();
         attemptStartScheduler();
         attemptStartEmbeddingHost();
         void recoverTaskMoveArrivals();
