@@ -4,7 +4,7 @@ import ts from 'typescript';
 import * as modelRoute from '@cindy/maker-shared/model-route';
 import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
-import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { __testing as authOwnerTesting, setMobileAuthOwner, getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
@@ -1191,15 +1191,10 @@ describe('host model group strategies', () => {
   });
 });
 
-it.each([
-  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
-  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
-  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
-  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
-  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
-  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
-  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
-])('chooses the existing-task route write boundary: $name', async scenario => {
+function existingTaskPicker(scenario: {
+  runningKind: string; runningProvider: string; runningDevice: string | null;
+  targetKind: string; targetProvider: string; targetDevice?: string;
+}) {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
   const start = source.indexOf('  const switchSessionByModelGroup = useCallback(');
   const callback = source.slice(start, source.indexOf('  const detachSessionModelGroup =', start));
@@ -1222,7 +1217,7 @@ it.each([
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
     selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
-    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
+    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], getMobileAuthOwner, isMobileAuthOwnerCurrent,
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
     noteSafetyRefusalModelSwitched: vi.fn(),
     refreshSessionGroupBinding: vi.fn(),
@@ -1230,8 +1225,49 @@ it.each([
     setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  return { pick, bind, result, deps, model: () => currentModel };
+}
+
+it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP binding acknowledgement: %s', async outcome => {
+  vi.useFakeTimers();
+  try {
+    const { pick, bind, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    let finish!: () => void;
+    bind.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'failed' ? reject(new Error('write failed')) : resolve({});
+    }));
+    const settled = vi.fn();
+    const selection = pick('r').then(settled);
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(bind).toHaveBeenCalledOnce();
+    expect(deps.showTransientNotice).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    if (outcome === 'changed-device') deps.deviceIdRef.current = 'other';
+    finish();
+    await selection;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome === 'saved');
+    expect(deps.showTransientNotice.mock.calls.some(([message]) => message === 'models.modelGroups.picker.switched'))
+      .toBe(outcome === 'saved');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
+  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
+  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
+])('chooses the existing-task route write boundary: $name', async scenario => {
+  const { pick, bind, model, result } = existingTaskPicker(scenario);
   expect(await pick('r')).toBe(true);
-  expect(currentModel).toBe(scenario.immediate ? 'B' : 'A');
+  expect(model()).toBe(scenario.immediate ? 'B' : 'A');
   if (scenario.immediate) {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, route: result.route }));
   } else {
@@ -1373,6 +1409,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     }),
     isPluginEngineEffort: () => false,
     stageHostSessionModelGroup,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent,
     applyHostModelGroupResult,
     remoteAgentCatalogs: [],
     hostModelGroupUnavailableText,

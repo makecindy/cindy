@@ -3981,13 +3981,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const seq = ++agentSwitchIntentLoadSeqRef.current;
+    const owner = getMobileAuthOwner();
+    const intentFields = ['agentSwitchIntent', 'pluginEngineSwitchIntent', 'model', 'modelGroupBinding'];
+    const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, intentFields);
     let cancelled = false;
     void withTransientRemoteRetry(async () => {
       await openLink(deviceId);
       return maker.getSessionAgentSwitchIntent(sessionId);
     })
       .then((result) => {
-        if (cancelled || agentSwitchIntentLoadSeqRef.current !== seq) return;
+        if (cancelled || agentSwitchIntentLoadSeqRef.current !== seq || !isMobileAuthOwnerCurrent(owner)) return;
+        if (fence.staleFields().length || sessionPendingWrites.pendingFields(sessionId).some(key => intentFields.includes(key))) return;
         remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result));
       })
       .catch((err) => {
@@ -10147,7 +10151,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen, connectionEpoch);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const refreshSessionGroupBinding = useCallback((deviceAtStart: string) => {
-    if (deviceIdRef.current !== deviceAtStart || typeof maker.getModelGroupSessionBinding !== 'function') return;
+    if (deviceIdRef.current !== deviceAtStart) return;
+    sessionMetaWriteGuard.advanceSnapshotFences(sessionId, ['modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation(deviceAtStart);
+    if (typeof maker.getModelGroupSessionBinding !== 'function') return;
     const owner = getMobileAuthOwner();
     const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
     void maker.getModelGroupSessionBinding(sessionId)
@@ -10167,6 +10174,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     safetySwitchInFlightCountRef.current += 1;
     try {
       const deviceAtStart = deviceId;
+      const owner = getMobileAuthOwner();
+      const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -10192,12 +10201,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           { throwOnError: true },
         );
       } catch (err) {
-        if (deviceIdRef.current === deviceAtStart) {
+        if (isCurrent()) {
           showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
         }
         return false;
       }
-      if (deviceIdRef.current !== deviceAtStart) return false;
+      if (!isCurrent()) return false;
       if (!result || result.outcome !== 'routed') {
         showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
         return false;
@@ -10214,6 +10223,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           fastMode: overrides?.fast,
           location,
         });
+        if (!isCurrent()) return false;
         if (!stage.staged) {
           showTransientNotice(stage.error !== undefined
             ? t('models.modelGroups.picker.switchFailedWhy', {
@@ -10251,11 +10261,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
           );
-      if (!applied) return false;
+      if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
         ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
         : { taskEffort: false as const };
-      await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
+      try {
+        await applyHostModelGroupResult(maker, sessionId, id, result, null, { ...bindOptions, requireBinding: true });
+      } catch {
+        return false;
+      }
+      if (!isCurrent()) return false;
+      refreshSessionGroupBinding(deviceAtStart);
       showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {

@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
+import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick, sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import {
   isAgentSwitchSuperseded,
@@ -592,6 +592,62 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
   }
 });
 
+it.each(['fresh', 'writing', 'settled', 'push', 'plugin'] as const)(
+  'keeps the latest intent when the reconnect read returns after %s', async (event) => {
+    const sessionId = 'reconnect-' + event;
+    const deviceId = 'desk';
+    const read = createDeferred<unknown>();
+    const maker = { getSessionAgentSwitchIntent: vi.fn(() => read.promise) };
+    const next = { targetAgentKind: 'codex', model: 'next', providerId: 'openai' };
+    const plugin = { targetAgentKind: 'acp', model: 'plugin-next', providerId: 'acp-plugin:test:engine' };
+    const env = {
+      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent, sessionAgentSwitchIntentPatch,
+      creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1,
+      agentSwitchIntentLoadSeqRef: { current: 0 }, openLink: async () => {},
+      withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
+      useEffect: (start: () => void) => start(),
+    };
+    const code = source.getFullText();
+    const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
+    const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
+    const begin = () => {
+      const guard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      const release = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(next));
+      return () => { guard.markSettled(); release(); };
+    };
+    const finish = event === 'writing' ? begin() : undefined;
+    try {
+      new Function(...Object.keys(env), effect)(...Object.values(env));
+      await Promise.resolve();
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledOnce();
+      if (event === 'settled') begin()();
+      if (event === 'push' || event === 'plugin') {
+        remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+          sessionId, patch: { agentSwitchIntent: event === 'plugin' ? plugin : next },
+        });
+      }
+      const previous = { ...next, model: 'previous' };
+      read.resolve(event === 'settled' ? null : previous);
+      await read.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+      const row = remoteSessionStore.getSessions().find(item => item.id === sessionId)!;
+      expect(row.agentSwitchIntent?.model ?? row.pluginEngineSwitchIntent?.model)
+        .toBe(event === 'fresh' ? 'previous' : event === 'plugin' ? 'plugin-next' : 'next');
+      if (event === 'plugin') expect(row.agentSwitchIntent).toBeNull();
+    } finally {
+      finish?.();
+      remoteSessionStore.clear();
+    }
+  },
+);
+
 it('preserves a newer authoritative host push that arrives while a post-settle read is in flight', async () => {
   const deviceId = 'dev-post-settle-push-race';
   const sessionId = 's-post-settle-push-race';
@@ -647,7 +703,7 @@ it('preserves a newer authoritative host push that arrives while a post-settle r
   remoteSessionStore.clear();
 });
 
-it.each(['detach', 'push', 'fresh'] as const)('guards a deferred effort binding read after %s', async (event) => {
+it.each(['detach', 'push', 'fresh', 'new-route'] as const)('guards a deferred effort binding read after %s', async (event) => {
   const deviceId = 'desk';
   const sessionId = 'route-read-' + event;
   const raw = { selection: { type: 'route', id: 'group' }, routeName: 'Group', pendingSwitch: true };
@@ -684,6 +740,13 @@ it.each(['detach', 'push', 'fresh'] as const)('guards a deferred effort binding 
     if (event === 'detach') {
       expect(await build('detachSessionModelGroup', env)()).toBe(true);
       expect(binding()).toBeNull();
+    } else if (event === 'new-route') {
+      maker.getModelGroupSessionBinding.mockResolvedValueOnce({
+        ...raw, selection: { type: 'route', id: 'new' }, routeName: 'New',
+      });
+      build('refreshSessionGroupBinding', env)(deviceId);
+      await Promise.resolve();
+      expect(binding()?.selection.id).toBe('new');
     } else if (event === 'push') {
       remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
         sessionId, patch: { modelGroupBinding: { ...activeSessionModelGroupBinding, deferredEffort: 'low' } },
@@ -694,6 +757,7 @@ it.each(['detach', 'push', 'fresh'] as const)('guards a deferred effort binding 
     await read.promise;
     await Promise.resolve();
     if (event === 'detach') expect(binding()).toBeNull();
+    else if (event === 'new-route') expect(binding()?.selection.id).toBe('new');
     else expect(binding()?.deferredEffort).toBe(event === 'push' ? 'low' : 'max');
   } finally {
     remoteSessionStore.clear();
