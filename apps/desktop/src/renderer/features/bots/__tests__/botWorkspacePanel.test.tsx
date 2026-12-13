@@ -507,6 +507,66 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
   });
 
+  it('remembers each manually folded section when reopening the companion sidebar', () => {
+    setDataOwnerGeneration('collapse-fixture-owner');
+    h.sessions = [
+      makeSession({ id: 'active-task', title: 'Active task', userSendAt: '2026-12-06T09:30:00Z' }),
+      makeSession({ id: 'archived-task', title: 'Archived task', status: 'archived', userSendAt: '2026-12-06T09:20:00Z' }),
+    ];
+    h.prRefs = [{
+      id: 'output-pr',
+      sessionId: 'active-task',
+      owner: 'example',
+      repo: 'cindy',
+      prNumber: 1,
+      url: 'https://github.com/example/cindy/pull/1',
+      firstSeenAt: 1,
+      lastSeenAt: 1,
+    }];
+    const openSidebar = () => render(
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy' }} ctx={ctx} />
+      </UnavailableWorktreeProvider>,
+    );
+    const sectionToggle = (testId: string) => within(screen.getByTestId(testId))
+      .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks))/ });
+    const foldedSections = ['bot-glance-section-archived', 'bot-glance-automations', 'bot-glance-section-outputs'];
+    const [completed] = foldedSections;
+
+    try {
+      const sidebar = openSidebar();
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('true');
+        fireEvent.click(sectionToggle(section));
+      }
+      sidebar.unmount();
+
+      const reopened = openSidebar();
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('false');
+      }
+      expect(sectionToggle('bot-glance-section-active').getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(sectionToggle(completed));
+
+      act(() => setDataOwnerGeneration('collapse-other-owner'));
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('true');
+      }
+      reopened.unmount();
+
+      setDataOwnerGeneration('collapse-fixture-owner');
+      openSidebar();
+      expect(sectionToggle(completed).getAttribute('aria-expanded')).toBe('true');
+      for (const section of foldedSections.slice(1)) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('false');
+      }
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+      localStorage.clear();
+    }
+  });
+
   it.each(['text', 'list'] as const)('renders native %s Inbox rows with projected status and both navigation actions', async (mode) => {
     h.mainViewMode.mockReturnValue({ mode });
     h.sessions = [
