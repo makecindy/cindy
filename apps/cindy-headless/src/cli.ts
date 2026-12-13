@@ -39,8 +39,10 @@ async function main(): Promise<void> {
     applyGatewayConfig(await loadGatewayConfig());
   }
   if (command === 'version') { console.log(JSON.stringify({ name: 'cindy-headless', version: CINDY_HEADLESS_VERSION, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, phase: 5, backends: ['claude-code', 'codex', 'pi'] })); return; }
-  if (command === 'capabilities' && flag('--manifest')) {
-    const manifest = JSON.parse(await readFile(requireFlag('--manifest'), 'utf8')) as Record<string, unknown>;
+  if (command === 'capabilities' && args.includes('--manifest')) {
+    const manifestPath = requireFlag('--manifest');
+    if (['--manifest', '--profile', '--bundle-dir'].includes(manifestPath)) throw new Error('--manifest is required');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
     console.log(JSON.stringify(discoverCapabilityCatalog(manifest.capabilityCatalog), null, 2));
     return;
   }
@@ -132,7 +134,7 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(validateOracleGate(manifest.dataset.taskIds, results), null, 2));
     return;
   }
-  console.error('cindy-headless commands: version, doctor, verify-agent, compatibility-report, profile validate, capabilities [--manifest <bundle-manifest.json>], run [--turns-file] [--timeout-owner headless|external] [--timeout-ms N], plan [--paired|--scheduled], paired-summary, report, freeze-hard-30, oracle-gate');
+  console.error('cindy-headless commands: version, doctor, verify-agent, compatibility-report, profile validate, capabilities (--manifest <bundle-manifest.json> | --profile <file> [--bundle-dir <dir>]), run [--turns-file] [--timeout-owner headless|external] [--timeout-ms N], plan [--paired|--scheduled], paired-summary, report, freeze-hard-30, oracle-gate');
   process.exitCode = 2;
 }
 
