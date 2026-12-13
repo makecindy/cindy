@@ -110,7 +110,17 @@ export function createRegionalClientGate() {
   function run<T>(scope: RegionalPlatform | string | null, operation: (check: Check) => T): T {
     const platform = scope && regionalPlatformOf(scope);
     if (!ports || !platform) return operation(noop);
-    const result = operation(capture());
+    return track(operation(capture()));
+  }
+
+  function runInbound<T>(channel: string, operation: (check?: Check) => T): T | undefined {
+    if (!ports || !regionalPlatformOf(channel)) return operation();
+    let check: Check;
+    try { check = capture(); } catch { return; }
+    return track(operation(check));
+  }
+
+  function track<T>(result: T): T {
     if (thenable(result)) {
       inflight.add(result);
       const done = () => { inflight.delete(result); };
@@ -304,6 +314,7 @@ export function createRegionalClientGate() {
     },
     assert(channel: string): void { run(channel, noop); },
     run,
+    runInbound,
     authorization<T>(kind: 'authorize' | 'cancel', document: RegionalDocument | undefined, local: (check: Check) => T): T | Promise<unknown> {
       return remote((proxy, check) => {
         check();

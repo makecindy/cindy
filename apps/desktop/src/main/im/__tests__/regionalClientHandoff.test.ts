@@ -368,3 +368,31 @@ it.each(['wecom', 'dingtalk'] as const)('guards %s adds, personal replacements a
   expect((await gate.handover('handoff', 1)).phase).toBe('drained');
   expect(() => owner.reserveCredential('late')).toThrow();
 });
+
+it('drains admitted regional callbacks and fences late work while unrelated channels stay live', async () => {
+  const { gate, host, h } = fixture();
+  await gate.reclaim('boot', 0);
+  const release = deferred();
+  const seen: string[] = [];
+  const checks: Array<() => void> = [];
+  for (const channel of ['wecom', 'dingtalk', 'wechat']) {
+    void gate.runInbound(channel, async check => {
+      checks.push(check!);
+      await release.promise;
+      seen.push(channel);
+    });
+  }
+  const transfer = gate.handover('handoff', 1);
+  await settle();
+  for (const check of checks) expect(check).toThrow();
+  gate.runInbound('wecom', () => { seen.push('late'); });
+  gate.runInbound('feishu', () => { seen.push('unrelated'); });
+  expect(seen).toEqual(['unrelated']);
+  expect(gate.counts()).toMatchObject({ inflight: 3, closes: 0 });
+  await expect(host.take(h, 'handoff', 2)).rejects.toThrow();
+  release.resolve();
+  expect((await transfer).phase).toBe('drained');
+  gate.runInbound('dingtalk', () => { seen.push('remote'); });
+  expect(seen).toEqual(['unrelated', 'wecom', 'dingtalk', 'wechat']);
+  expect(gate.counts().inflight).toBe(0);
+});
