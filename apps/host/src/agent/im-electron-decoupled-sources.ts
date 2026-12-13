@@ -116,6 +116,7 @@ export function createHostDomesticSources(input: HostDomesticSources) {
       current();
       if (!original || captured.signal.aborted) throw new Error('IM lease retired');
       original.assertCurrent();
+      return original;
     };
     const guard = (scope: DomesticImScope): DomesticImScope => ({
       ...scope,
@@ -148,7 +149,11 @@ export function createHostDomesticSources(input: HostDomesticSources) {
         try { strict.assertCurrent(); } catch { deliver(); return; }
         await providers.clearPersonalChannel(platform, account, strict.assertCurrent);
       },
-    }, { ...strict, assertCurrent: deliver }, channel, args, opener);
+    }, {
+      ...strict,
+      assertCurrent: deliver,
+      assertDelivery() { deliver().assertDelivery?.(); },
+    }, channel, args, opener);
     deliver();
     return result;
   }
