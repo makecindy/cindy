@@ -69,6 +69,7 @@ import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
+  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -1728,6 +1729,17 @@ export async function bindSessionSubscriptionAccount(
     && apiKeyPoolMembers(ref.providerId).some((member) => member.id === accountId);
   if (!nativeMatch && !apiMatch) return false;
   await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId);
+  return true;
+}
+
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
   return true;
 }
 
