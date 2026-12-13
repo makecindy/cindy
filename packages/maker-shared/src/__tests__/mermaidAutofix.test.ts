@@ -44,6 +44,82 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it.each([
+    'A -- 先 → 后 --> B',
+    'A -. 输入 → 输出 .-> B',
+    'A == 输入 → 输出 ==> B',
+    'A -- first\n→ second --> B',
+    'A -- #quot;前 → 后#quot; --> B',
+    'A -->|first\n→ second| B',
+    'A e→1@--> B',
+    'A e--1@-- 先 → 后 --> B',
+    'A -- foo(x:y) --> B',
+    'A e(foo:bar)@--> B',
+  ])('修复前置注释和后续连线时保留边的原始内容 (%s)', (edge) => {
+    const chart = '// note\nflowchart LR\n' + edge;
+    expect(repairMermaidSource(chart)).toBe('%% note\nflowchart LR\n' + edge);
+    expect(repairMermaidSource(chart + ' → C')).toBe('%% note\nflowchart LR\n' + edge + ' --> C');
+  });
+
+  it.each([
+    'accTitle: 输入 → 输出',
+    'A --> B; accDescr: 先 → 后',
+    'accDescr {\n输入 → 输出\n}',
+    'subgraph Demo [输入 → 输出]\nA --> B\nend',
+    '用户[先 → 后] --> B',
+  ])('修复前置注释与下一行连线时保留图中文字 (%s)', (content) => {
+    const chart = 'flowchart LR\n' + content + '\n';
+    expect(repairMermaidSource('// note\n' + chart + 'C → D')).toBe('%% note\n' + chart + 'C --> D');
+  });
+
+  it.each([
+    'subgraph S[foo\n→ bar]\nA\nend',
+    'subgraph S [a #amp; → b]\nA\nend',
+    'A -- a|b → c --> B -->|go| C',
+    'A--a|b-->B\nC["a\nf(→)"]-->|g|D',
+    'A -- x|y --> B\nC@{label: a → b}\nD -->|go| E',
+  ])('前置注释不改变跨行分组或带竖线的连线文本 (%s)', (content) => {
+    const chart = 'flowchart TD\n' + content + '\n';
+    expect(repairMermaidSource('// note\n' + chart + 'X → Z')).toBe('%% note\n' + chart + 'X --> Z');
+  });
+
+  it('不把普通连线里的竖线当成下一条边的标签开头', () => {
+    const chart = 'flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|g|D\nX → Z';
+    expect(repairMermaidSource(chart)).toBe('flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|"g"|D\nX --> Z');
+  });
+
+  it.each([
+    'A -- user\nclick → login --> B',
+    'A -- user\nclass → instance --> B',
+    'A -- user\nstyle → icon --> B',
+    'A -->|"x|y"| B; C@{label: yes → no}',
+    'subgraph "[old] a → b"\nA\nend',
+    'subgraph "first; a → b"\nA\nend',
+    'subgraph "first\n→ second"\nA\nend',
+    'subgraph S [a\n→ b]\nA\nend',
+    'A --> B; subgraph S [a → b]\nC\nend',
+  ])('将跨行或分号后的文字留给原始语法 (%s)', (content) => {
+    const chart = 'flowchart TD\n' + content + '\n';
+    expect(repairMermaidSource('// note\n' + chart + 'X → Z')).toBe('%% note\n' + chart + 'X --> Z');
+  });
+
+  it('修复同一行分组标题后的连线', () => {
+    expect(repairMermaidSource('// note\nflowchart TD\nsubgraph S; A → B; end')).toBe(
+      '%% note\nflowchart TD\nsubgraph S; A --> B; end',
+    );
+  });
+
+  it('普通流程图中带引号的跨行边文字不受影响', () => {
+    const prefix = 'flowchart TD\nA -->|"first\nf(x:y)"| B\n';
+    expect(repairMermaidSource(prefix + 'C → D')).toBe(prefix + 'C --> D');
+  });
+
+  it('前置注释和管道边标签的括号不阻断后续连线修复', () => {
+    expect(repairMermaidSource('// note\nflowchart LR\nA -->|hello (world)| B → C')).toBe(
+      '%% note\nflowchart LR\nA -->|"hello (world)"| B --> C',
+    );
+  });
+
   it.each(['foo(x:y)', '// keep'])('修复前置注释时保留跨行引号标签中的 %s', (line) => {
     const chart = 'flowchart LR\nA["first\n' + line + '"] --> B';
     expect(repairMermaidSource('// note\n' + chart)).toBe('%% note\n' + chart);

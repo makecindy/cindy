@@ -58,7 +58,7 @@ function indexLabelEnds(line: string) {
 
 function replaceArrowsOutsideLabels(line: string): string {
   if (line.search(UNICODE_ARROW_RE) === -1) return line;
-  const protectedStarts = /"[^"]*(?:"|$)|(?<!-)--+>|(?<!=)==+>|(?<!\.)-?\.+->|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:\({2,3}|\(\[|\[[[(\/\\]|\{\{|>)/gu;
+  const protectedStarts = /"[^"]*(?:"|$)|(?<!-)--+>|(?<!=)==+>|(?<!\.)-?\.+->|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:\({2,3}|\(\[|\[[[(/\\]|\{\{|>)/gu;
   let result = '';
   let start = 0;
   let labelEnds: ReturnType<typeof indexLabelEnds> | undefined;
@@ -141,15 +141,29 @@ function findShapeDataEnd(source: string, start: number): number {
   return -1;
 }
 
-function repairFlowchart(source: string): string {
-  if (!source.includes('"') && !source.includes('@{') && source.search(UNICODE_ARROW_RE) === -1) {
+function repairFlowchart(source: string, leadingComment = false): string {
+  if (!leadingComment && !source.includes('"') && !source.includes('@{') && source.search(UNICODE_ARROW_RE) === -1) {
     return repairLines(source, true);
   }
-  const tokens = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*)|"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*|(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))|--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(\/\\]|\{\{|[({\[>])/gmu;
+  const baseTokens = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?<directive>(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*))|"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*|(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))|--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(/\\]|\{\{|[({[>])/gmu;
+  const groupTitle = /(?<title>(?:^|;)[ \t]*subgraph[ \t]+[^";[\r\n]*\[?)/;
+  const tokens = leadingComment
+    ? new RegExp(groupTitle.source + '|' + baseTokens.source, baseTokens.flags)
+    : baseTokens;
   const edgeLabelClosers = new Map([['--', /^--+[-xo>]$/], ['==', /^==+[=xo>]$/], ['-.', /^\.+-[xo>]?$/]]);
   let result = '';
   let start = 0;
   let edgeLabelEnd: RegExp | undefined;
+  const pipeLabel = /[ \t]*\|(?:"[^"]*"|[^"|])+\|/y;
+  let edgeLabelStart = 0;
+  const repairUntil = (end: number) => repairLines(source.slice(start, end), true, start === 0);
+
+  function preserve(from: number, to: number) {
+    result += repairUntil(from);
+    result += source.slice(from, to);
+    start = tokens.lastIndex = to;
+  }
+
   let labelLineStart = 0;
   let labelLineEnd = -1;
   let labelEnds: ReturnType<typeof indexLabelEnds> | undefined;
@@ -157,9 +171,41 @@ function repairFlowchart(source: string): string {
   const lastLabelClose = Math.max(source.lastIndexOf(']'), source.lastIndexOf(')'), source.lastIndexOf('}'));
   for (let match = tokens.exec(source); match; match = tokens.exec(source)) {
     const token = match[0];
-    if (edgeLabelEnd?.test(token)) edgeLabelEnd = undefined;
-    else edgeLabelEnd ??= edgeLabelClosers.get(token);
-    if (edgeLabelEnd) continue;
+    if (edgeLabelEnd) {
+      if (leadingComment && (match.groups?.directive || match.groups?.title || token.startsWith('|'))) {
+        tokens.lastIndex = match.index + 1;
+      }
+      if (!edgeLabelEnd.test(token)) continue;
+      edgeLabelEnd = undefined;
+      if (leadingComment) preserve(edgeLabelStart, tokens.lastIndex);
+      continue;
+    }
+    edgeLabelEnd = edgeLabelClosers.get(token);
+    if (edgeLabelEnd) {
+      edgeLabelStart = match.index;
+      continue;
+    }
+    if (leadingComment) {
+      if (match.groups?.title && token.endsWith('[')) {
+        documentLabelEnds ??= indexLabelEnds(source);
+        const end = documentLabelEnds.bracketEnds.get(']')![tokens.lastIndex];
+        if (end) preserve(match.index, end);
+        continue;
+      }
+      const unquotedNode = token.length > 2 && LABEL_BRACKET_ENDS.has(token[0])
+        && !/[A-Za-z0-9_-]/.test(source[match.index - 1]);
+      if (match.groups?.title || match.groups?.directive || token.endsWith('@') || unquotedNode) {
+        preserve(match.index, tokens.lastIndex);
+        continue;
+      }
+      if (/^(?:--|==|\.|-\.|~~~)/.test(token)) {
+        pipeLabel.lastIndex = tokens.lastIndex;
+        const label = pipeLabel.exec(source)?.[0];
+        if (label && (/["\n]/.test(label) || !/[(){}[\]]/.test(label))) {
+          preserve(tokens.lastIndex, pipeLabel.lastIndex);
+        }
+      }
+    }
     const shapeEnd = SHAPE_ENDS.get(token);
     const bracketEnd = LABEL_BRACKET_ENDS.get(token);
     let preservedEnd = -1;
@@ -191,12 +237,9 @@ function repairFlowchart(source: string): string {
     } else if (token.startsWith('"') && token.includes('\n')) {
       preservedEnd = tokens.lastIndex;
     }
-    if (preservedEnd === -1) continue;
-    result += repairLines(source.slice(start, match.index), true, start === 0);
-    result += source.slice(match.index, preservedEnd);
-    start = tokens.lastIndex = preservedEnd;
+    if (preservedEnd !== -1) preserve(match.index, preservedEnd);
   }
-  return result + repairLines(source.slice(start), true, start === 0);
+  return result + repairUntil(source.length);
 }
 
 export function repairMermaidSource(source: string): string {
@@ -207,5 +250,6 @@ export function repairMermaidSource(source: string): string {
   if (startLine === -1) return repairLines(source, false);
   if (startLine === 0) return repairFlowchart(source);
   const chartStart = lines.slice(0, startLine).reduce((offset, line) => offset + line.length + 1, 0);
-  return repairLines(source.slice(0, chartStart), false) + repairFlowchart(source.slice(chartStart));
+  const header = source.slice(0, chartStart);
+  return repairLines(header, false) + repairFlowchart(source.slice(chartStart), /^\s*\/\//m.test(header));
 }
