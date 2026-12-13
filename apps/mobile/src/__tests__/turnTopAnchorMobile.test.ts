@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
+import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
@@ -667,6 +668,7 @@ const compiled = ts.transpileModule([
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function productionHarness(options: {
+  realTailFollower?: boolean;
   topOverlayHeight?: number;
   bottomOverlayHeight?: number;
   viewportHeight?: number;
@@ -692,6 +694,7 @@ function productionHarness(options: {
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
   const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
+  const disclosureResizePendingRef = ref(false);
   const focusedItemKeyRef = ref<string | null>(null);
   const explicitBottomOverrideKeyRef = ref<string | null>(null);
   const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
@@ -734,7 +737,7 @@ function productionHarness(options: {
     }),
     reconcile: vi.fn(),
   };
-  const tailFollowerRef = ref<any>(mockTailFollower);
+  const tailFollowerRef = ref<any>(options.realTailFollower ? null : mockTailFollower);
 
   const mockListRef = ref({
     getState: () => ({
@@ -769,6 +772,8 @@ function productionHarness(options: {
     nearBottomRef,
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
+    disclosureResizePendingRef,
+    createMobileTailFollower,
     expandedBlockMemory: { isFoldableBlockExpanded },
     focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
@@ -883,6 +888,7 @@ function productionHarness(options: {
 }
 
   describe('real production MessageRenderer callbacks', () => {
+    afterEach(() => vi.unstubAllGlobals());
     it('anchors once below top chrome when reply grows past unobscured viewport and holds on further growth', () => {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
 
@@ -1707,6 +1713,37 @@ function productionHarness(options: {
         viewOffset: 112,
         animated: false,
       }));
+    });
+
+    it.each([
+      { contentHeight: 460, offsetY: 0 },
+      { contentHeight: 1200, offsetY: 400 },
+    ])('preserves overflowing disclosure position and restores follow after collapse from $contentHeight', ({ contentHeight, offsetY }) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight, viewportHeight: 800, offsetY };
+
+      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      expect(h.scrollMetricsRef.current.offsetY).toBe(offsetY);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.userScrollForOlderRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+
+      h.callbacks.handleContentSize(400, 2000);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+
+      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, 460);
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.userScrollForOlderRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(false);
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 1000 });
+      h.callbacks.getTailFollower().reset();
     });
 
     it('keeps short-session bottom follow intact when releaseTurnTopAnchor runs', () => {

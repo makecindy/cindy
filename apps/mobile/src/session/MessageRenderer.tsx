@@ -941,11 +941,13 @@ export function MessageRenderer({
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
+  const disclosureResizePendingRef = useRef(false);
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
   }
   const releaseTurnTopAnchor = useCallback(() => {
+    disclosureResizePendingRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -1042,6 +1044,7 @@ export function MessageRenderer({
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
     processViewport.resume();
+    disclosureResizePendingRef.current = false;
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
@@ -1279,7 +1282,8 @@ export function MessageRenderer({
             metrics,
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
-            preservingHistory: readingOlderRef.current || !historyPositioningRef.current,
+            preservingHistory: readingOlderRef.current || !historyPositioningRef.current
+              || disclosureResizePendingRef.current,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
               ? programmaticScrollSettleAtRef.current : 0,
@@ -1307,6 +1311,7 @@ export function MessageRenderer({
     intent: 'follow' | 'explicit' = 'follow',
   ) => {
     if (intent === 'explicit') {
+      disclosureResizePendingRef.current = false;
       processViewport.resume();
       reopeningAnchorRef.current = null;
       dragStartOffsetYRef.current = null;
@@ -2860,6 +2865,7 @@ export function MessageRenderer({
 
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
+    disclosureResizePendingRef.current = false;
     takeOverEntryPosition();
     richContent?.onScroll();
     const nativeMetrics = {
@@ -3069,6 +3075,22 @@ export function MessageRenderer({
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, contentHeight: height };
+    if (disclosureResizePendingRef.current) {
+      disclosureResizePendingRef.current = false;
+      if (!processViewport.inspecting.current && previous.viewportHeight > 0) {
+        if (height <= previous.viewportHeight && !nearBottomRef.current) {
+          nearBottomRef.current = true;
+          userScrollForOlderRef.current = false;
+          setIsAwayFromBottom(false);
+        } else if (height > previous.viewportHeight && height > previous.contentHeight) {
+          nearBottomRef.current = false;
+          userScrollForOlderRef.current = true;
+          tailFollowerRef.current?.reset();
+          clearProgrammaticScroll();
+          setIsAwayFromBottom(true);
+        }
+      }
+    }
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
       if (transaction) {
@@ -3102,6 +3124,9 @@ export function MessageRenderer({
     messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    clearProgrammaticScroll,
+    processViewport.inspecting,
+    setIsAwayFromBottom,
     refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,

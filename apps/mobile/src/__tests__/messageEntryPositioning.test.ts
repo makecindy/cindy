@@ -174,6 +174,9 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      disclosureResizePendingRef: ref(false),
+      processViewport: { inspecting: ref(false) },
+      clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       isDraggingRef: ref(false),
       historyPrependTransactionRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),

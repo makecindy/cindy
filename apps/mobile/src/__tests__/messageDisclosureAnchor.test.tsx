@@ -160,6 +160,7 @@ const {
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
     'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef) {',
+    '  const disclosureResizePendingRef = { current: false };',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
