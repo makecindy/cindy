@@ -40,6 +40,7 @@ import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
 import { parseCopilotUsage } from '../../../shared/copilotUsage';
+import { mergeClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import { parseProviderAccountUsage } from '../../../shared/providerAccountQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
@@ -237,7 +238,9 @@ describe('source mapping', () => {
     expect(status(codexSource(codex, { appServerBuckets: { codex: { primary: expired } } } as never, NOW)))
       .toMatchObject({ status: 'stale', windows: [] });
     expect(status(claudeSource(claude, { scoped: [scoped] }, NOW))).toMatchObject({ status: 'stale', windows: [] });
-    expect(status(claudeSource(claude, { scoped: [scoped], sevenDay: { utilization: 0 } }, NOW)))
+    expect(status(claudeSource(claude, {
+      source: 'oauth-endpoint', updatedAt: NOW, scoped: [scoped], sevenDay: { utilization: 0 },
+    }, NOW)))
       .toMatchObject({ status: 'available', windows: [{ kind: 'week', usedPercent: 0 }] });
     expect(status(codexSource(codex, { primary: expired, credits: { hasCredits: true, unlimited: false, balance: '7' } } as never, NOW)))
       .toMatchObject({ status: 'available', windows: [], credits: 7 });
@@ -1110,6 +1113,31 @@ describe('collectMenubarInputs', () => {
       } } } },
     })),
   };
+
+  it.each(['pool', 'direct'] as const)('preserves Claude quota observation provenance after a partial event (%s)', placement => {
+    const claude = provider({ id: 'anthropic' });
+    const fullRead = {
+      source: 'oauth-endpoint', updatedAt: NOW - 600_000,
+      fiveHour: { utilization: 20, resetsAt: nowSec + 30 },
+      sevenDay: { utilization: 35, resetsAt: nowSec + 300 },
+      scoped: [{ modelDisplayName: 'Sonnet', utilization: 60, resetsAt: nowSec + 600 }],
+    };
+    const partial = mergeClaudeSubscriptionUsageSnapshot(fullRead, {
+      source: 'unified-headers', updatedAt: NOW, fiveHour: { utilization: 45, resetsAt: nowSec + 60 },
+    });
+    const sources = (snapshot: typeof partial) => placement === 'direct' ? [claudeSource(claude, snapshot, NOW)]
+      : subscriptionPoolSources(claude, { ...pool, providerId: claude.id, accounts: [
+        { ...pool.accounts[0], usage: { claude: snapshot }, usageUpdatedAt: fullRead.updatedAt },
+      ] }, NOW);
+    const read = (snapshot: typeof partial, now = NOW) => projectProviderAccountUsage(sources(snapshot), claude.id, now).accounts[0];
+    expect(sources(partial)[0].updatedAtMs).toBe(NOW);
+    expect(read(partial)).toMatchObject({ status: 'stale', updatedAtMs: null,
+      windows: [{ usedPercent: 45 }, { usedPercent: 35 }, { usedPercent: 60 }] });
+    expect(read(partial, NOW + 600_000)).toMatchObject({ status: 'stale', updatedAtMs: null, windows: [] });
+    expect(read({ ...partial, source: undefined })).toMatchObject({ status: 'stale', updatedAtMs: null });
+    expect(read(fullRead)).toMatchObject({ status: 'stale', updatedAtMs: fullRead.updatedAt });
+    expect(read({ ...fullRead, updatedAt: NOW })).toMatchObject({ status: 'available', updatedAtMs: NOW });
+  });
 
   it.each([NOW - 1000, undefined])('keeps a partially updated Codex bucket stale after a full read at %s', usageUpdatedAt => {
     const usage = { codex: { credits: null, buckets: { codex: {

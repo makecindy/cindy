@@ -1,3 +1,4 @@
+import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../maker-host/nativeProviderAuthBinding.js';
@@ -11,4 +12,10 @@ export function canReadSubscriptionAccountQuota(provider: SubscriptionProvider, 
   if (id !== 'default') return pool !== null;
   return isNativeProviderAuthBound(provider, { repair: false }) && (provider !== 'openai' || !pool || pool.legacyCodexDefault === true
     || isNativeProviderAuthSharedSystemCredential(provider, { repair: false }));
+}
+
+export function isReadableProviderQuotaSource(source: MenubarSubscriptionInput): boolean {
+  if (source.device || source.shared) return false;
+  return (source.family !== 'claude' && source.family !== 'codex')
+    || canReadSubscriptionAccountQuota(source.family === 'claude' ? 'anthropic' : 'openai', source.providerId, source.localPoolAccountId ?? 'default');
 }

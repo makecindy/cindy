@@ -99,7 +99,7 @@ vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
     return () => mocks.pluginAccountListeners.delete(listener);
   },
 }));
-vi.mock('../../subscription-accounts/store.js', () => ({ readPool: (providerId: string) => providerId === 'openai' ? mocks.pool : null }));
+vi.mock('../../subscription-accounts/store.js', () => ({ readPool: (providerId: string) => providerId === (mocks.pool?.kind ?? 'openai') ? mocks.pool : null }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   readPluginHarnessUsage: (key: string) => mocks.pluginUsageRead(key),
 }));
@@ -818,6 +818,46 @@ it('rebuilds when finite quota arrives after invalidation cached a temporary nul
   expect(schedule).toHaveBeenCalledWith(0);
   expect((await overview['readBalance'](false, Date.now()))?.available).toBe(17);
   service.stop();
+});
+
+it('keeps each provider queryable when the menu combines profiles for the same Claude account', async () => {
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const placement = await import('../../subscription-accounts/placement');
+  const now = Date.now();
+  const providers = ['one', 'two'].map(id => ({
+    ...buildUserProvider({ id, name: id, auth: { method: 'apiKey' }, runtimes: {} }),
+    connected: true, subscriptionAccountPool: 'anthropic' as const,
+  }));
+  const accounts = providers.map(({ id }, i) => ({
+    id, paused: false, weight: 1, limit: 1, running: 0, status: 'ready' as const, directory: '/fixture/' + id,
+    identity: 'shared@example.test', usageUpdatedAt: now, usage: { claude: { source: 'oauth-endpoint' as const, updatedAt: now,
+      fiveHour: { utilization: 10 + 20 * i, resetsAt: now / 1000 + 3600 } } },
+  }));
+  mocks.pool = { kind: 'anthropic', providerId: 'anthropic', configured: true, strategy: 'rotate', accounts };
+  const pool = mocks.pool;
+  const membership = vi.spyOn(placement, 'accountProviderId').mockImplementation((_kind, id) => id);
+  const readPool = vi.fn(async (id: string) => ({ ...pool, providerId: id, accounts: accounts.filter(account => account.id === id) }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({
+    ...deps, listProviders: async () => providers, readSubscriptionPool: readPool, readBalance: async () => null,
+    readUsage: async () => null, activities: () => [],
+  }));
+  const service = getQuotaOverviewService();
+  const stop = service.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.latest()?.view.sources).toHaveLength(1);
+    const all = await readLocalProviderAccountUsage();
+    expect(all.accounts.map(row => [row.providerId, row.windows[0]?.usedPercent])).toEqual([['one', 10], ['two', 30]]);
+    expect((await readLocalProviderAccountUsage('two')).accounts).toEqual([all.accounts[1]]);
+    mocks.pool = { ...pool, accounts: accounts.slice(0, 1) };
+    expect((await readLocalProviderAccountUsage()).accounts).toEqual([all.accounts[0]]);
+    expect((await readLocalProviderAccountUsage('two')).accounts).toEqual([]);
+    expect(readPool.mock.calls).toEqual([['one'], ['two']]);
+  } finally {
+    membership.mockRestore();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
 });
 
 it.each([true, false])('reuses local provider quota and drops invalidated readings (panel open: %s)', async panelOpen => {

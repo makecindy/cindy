@@ -9,7 +9,7 @@ import { readLocalPluginAccountQuotaModels, readPluginEnginePoolSnapshot } from 
 import { projectProviderAccountUsage } from '../../desktop/src/main/quota-overview/providerAccountUsage.js';
 import { providerPlanUsageReaders } from '../../desktop/src/main/quota-overview/planReaders.js';
 import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../../desktop/src/main/subscription-accounts/placement.js';
-import { canReadSubscriptionAccountQuota } from '../../desktop/src/main/subscription-accounts/quotaEligibility.js';
+import { isReadableProviderQuotaSource } from '../../desktop/src/main/subscription-accounts/quotaEligibility.js';
 import { readCodexAccountUsageSnapshot } from '../../desktop/src/main/usageBroadcasterCore.js';
 import type { HostUsageService } from './agent/usage-service.js';
 import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js';
@@ -57,7 +57,6 @@ export async function readHostProviderAccountUsage(
     readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null, selfDeviceName: '',
   });
   if (!current()) return unavailable;
-  const sources = collected.sources.filter(source => source.kind === 'subscription' && (source.family !== 'claude' && source.family !== 'codex'
-    || canReadSubscriptionAccountQuota(source.family === 'claude' ? 'anthropic' : 'openai', source.providerId, source.localPoolAccountId ?? 'default')));
+  const sources = collected.localSubscriptions.filter(isReadableProviderQuotaSource);
   return projectProviderAccountUsage(sources, providerId, Date.now(), false, collected.staleProviderIds);
 }

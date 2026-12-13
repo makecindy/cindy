@@ -59,7 +59,8 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
-import { canReadSubscriptionAccountQuota, onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { isReadableProviderQuotaSource } from '../subscription-accounts/quotaEligibility.js';
+import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
@@ -122,6 +123,7 @@ export interface QuotaOverviewBuild {
   view: MenubarView;
   input: MenubarBuildInput;
   usage: MenubarCollected['usage'];
+  localSubscriptions: MenubarCollected['localSubscriptions'];
   routing?: QuotaRoutingSnapshot;
   staleProviderIds?: MenubarCollected['staleProviderIds'];
   stale: boolean;
@@ -512,6 +514,7 @@ export class QuotaOverviewService {
     if (!build || build.input.gate) return;
     this.publish({
       ...(build.staleProviderIds ? { staleProviderIds: build.staleProviderIds } : {}),
+      localSubscriptions: build.localSubscriptions,
       sources: build.input.sources.filter((source) => !isSharedSource(source)),
       ...(build.input.routes?.length ? { routes: [...build.input.routes] } : {}),
       tasks: build.input.tasks,
@@ -700,6 +703,7 @@ export class QuotaOverviewService {
       : undefined;
     const build: QuotaOverviewBuild = {
       view: buildMenubarView(input),
+      localSubscriptions: collected.localSubscriptions,
       ...(collected.staleProviderIds ? { staleProviderIds: collected.staleProviderIds } : {}),
       input,
       usage: collected.usage,
@@ -1058,12 +1062,7 @@ export async function readLocalProviderAccountUsage(providerId?: string) {
     || isAppSessionBoundaryPending() || getActiveAppSession().generation !== owner.generation) {
     return projectProviderAccountUsage([], providerId, now);
   }
-  const sources = build.input.sources.filter(source => {
-    if (source.kind !== 'subscription' || source.device || source.shared) return false;
-    if (source.family !== 'claude' && source.family !== 'codex') return true;
-    return canReadSubscriptionAccountQuota(source.family === 'claude' ? 'anthropic' : 'openai',
-      source.providerId, source.localPoolAccountId ?? 'default');
-  });
+  const sources = build.localSubscriptions.filter(isReadableProviderQuotaSource);
   return projectProviderAccountUsage(sources, providerId, now, now - build.builtAtMs >= FRESH_BUILD_MS, build.staleProviderIds);
 }
 

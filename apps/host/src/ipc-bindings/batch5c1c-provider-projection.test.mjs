@@ -165,11 +165,12 @@ test('Host quota queries return named Claude and Codex pools from the read-only 
   const expected = [];
   for (const [kind, accountId, suffix, usedPercent] of [
     ['anthropic', accountPrefix + '1', 'cafecafe', 31],
+    ['anthropic', accountPrefix + '4', 'beefcafe', 42],
     ['openai', accountPrefix + '2', 'deadbeef', 27],
   ]) {
     const providerId = await createSubscriptionProvider(kind, accountId, 'Private pool name', () => suffix);
     await updatePool(kind, pool => ({
-      ...pool, disconnected: true, accounts: [{ id: accountId, paused: false, weight: 1, lastConfirmedIdentity: 'private@example.test' }],
+      ...pool, disconnected: true, accounts: [...pool.accounts.filter(account => account.id !== 'default'), { id: accountId, paused: false, weight: 1, lastConfirmedIdentity: 'private@example.test' }],
     }));
     await writeStoredAccountUsage(kind, accountId, kind === 'anthropic'
       ? { fiveHour: { utilization: usedPercent, resetsAt }, source: 'oauth-endpoint', updatedAt: now }

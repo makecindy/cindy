@@ -3,6 +3,7 @@ import { currentCopilotUsage } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isDisplayOnlyQuota } from './snapshot.js';
+import { confirmedClaudeUsageObservation, confirmedCodexBucketObservation } from '../subscription-accounts/usageView.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
 import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
@@ -121,6 +122,7 @@ export interface MenubarCollectDeps {
 }
 
 export interface MenubarCollected {
+  localSubscriptions: MenubarSubscriptionInput[];
   sources: MenubarSourceInput[];
   routes?: MenubarRouteInput[];
   tasks: MenubarTaskInput[];
@@ -326,9 +328,9 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || isDisplayOnlyQuota(source.family)))) source.consuming = true;
   }
+  const localSubscriptions = sources.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription');
   const routingSubscriptions: MenubarSubscriptionInput[] = [
-    ...sources.filter((source): source is MenubarSubscriptionInput =>
-      source.kind === 'subscription' && !source.routingAgent && !isDisplayOnlyQuota(source.family)),
+    ...localSubscriptions.filter(source => !source.routingAgent && !isDisplayOnlyQuota(source.family)),
     ...localPlanReadings.map(source => (source.family === 'zhipu' || source.family === 'mimo-token-plan') ? currentZhipuQuota(source, collectedAt) : source),
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
@@ -366,6 +368,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     : [];
   return {
     sources,
+    localSubscriptions,
     ...(staleProviderIds.size ? { staleProviderIds: [...staleProviderIds] } : {}),
     ...(routes.length > 0 ? { routes } : {}),
     tasks,
@@ -393,6 +396,7 @@ export function emptyMenubarInputs(nowMs: number, selfDeviceName: string): Menub
   const self = [{ name: selfDeviceName, isSelf: true, syncedAtMs: null }];
   return {
     sources: [],
+    localSubscriptions: [],
     tasks: [],
     usage: { days, scopes: { local: emptyScope(days, self), all: emptyScope(days, self) } },
     updatedAtMs: null,
@@ -560,11 +564,11 @@ function windowFromCodex(window: RateLimitWindow | null | undefined, nowMs: numb
   };
 }
 
-function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarWindowInput[] {
+function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number, observedAtMs: number | null): MenubarWindowInput[] {
   return [bucket?.primary, bucket?.secondary]
     .map((window) => windowFromCodex(window, nowMs))
     .filter((window): window is MenubarWindowInput => window !== null)
-    .map(window => ({ ...window, observedAtMs: bucket?.updatedAt ?? null }))
+    .map(window => ({ ...window, observedAtMs }))
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
@@ -573,7 +577,10 @@ export function codexSource(
   payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
   nowMs: number,
   modelId?: string,
+  poolReadAt?: number | null,
 ): MenubarSubscriptionInput {
+  const bucketObservation = (at: number | null | undefined) => poolReadAt === undefined
+    ? at ?? null : confirmedCodexBucketObservation(at, poolReadAt);
   const full = payload as CodexAccountUsagePayload | null;
   const appBuckets =
     full?.appServerBuckets && Object.keys(full.appServerBuckets).length > 0
@@ -583,12 +590,12 @@ export function codexSource(
         : null;
   const own = matchCodexBucketForModel(appBuckets, modelId, nowMs);
   const bucket = own ?? full?.webSnapshot ?? null;
-  const windows = codexWindows(bucket, nowMs);
+  const windows = codexWindows(bucket, nowMs, bucketObservation(bucket?.updatedAt));
   const live = Object.entries(appBuckets ?? {}).filter(([, item]) => !isCodexBucketStale(item, nowMs));
   const codexBuckets = live.some(([, item]) => item !== own)
     ? Object.fromEntries(live.map(([id, item]): [string, MenubarCodexBucketInput] => [id, {
         limitName: item.limitName ?? null,
-        ...(item === own ? {} : { windows: codexWindows(item, nowMs), updatedAtMs: item.updatedAt ?? null }),
+        ...(item === own ? {} : { windows: codexWindows(item, nowMs, bucketObservation(item.updatedAt)), updatedAtMs: item.updatedAt ?? null }),
       }]))
     : null;
   const creditsSource = bucket?.credits ? bucket : full;
@@ -605,6 +612,8 @@ export function codexSource(
     && [bucket, ...Object.values(appBuckets ?? {})].some(candidate =>
       [candidate?.primary, candidate?.secondary].some(window =>
         Number.isFinite(window?.usedPercent) && liveResetMs(window?.resetsAt, nowMs) === undefined));
+  const updatedAtMs = bucket?.updatedAt ?? full?.updatedAt ?? null;
+  const creditsAt = poolReadAt === undefined ? creditsSource?.updatedAt ?? null : poolReadAt;
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -621,9 +630,9 @@ export function codexSource(
     ...(onlyExpired ? { quotaReadStatus: 'stale' as const } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
-    ...(credits ? { codexAccountObservedAtMs: creditsSource?.updatedAt ?? null } : {}),
+    quotaObservedAtMs: creditAmount !== null || credits?.unlimited ? creditsAt : bucketObservation(updatedAtMs),
     prepaidUsd: null,
-    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
+    updatedAtMs,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
   };
 }
@@ -718,14 +727,13 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
     const view = { ...provider, customName: undefined, openAiAccount: undefined, subscriptionAccount: undefined };
     const { label: _inheritedLabel, providerName: _inheritedProviderName, ...source } =
       (pool.kind ?? provider.subscriptionAccountPool ?? provider.subscriptionPool ?? provider.id) === 'openai'
-        ? codexSource(view, codexPoolPayload(usage?.codex, account.usageUpdatedAt), nowMs)
+        ? codexSource(view, codexPoolPayload(usage?.codex, account.usageUpdatedAt), nowMs, undefined, account.usageUpdatedAt ?? null)
         : claudeSource(view, usage?.claude ?? null, nowMs);
     const identity = account.identity?.trim() || null;
     const label = account.label?.trim() || (active.length === 1 ? providerName : null) || null;
     return {
       ...source,
       localPoolAccountId: account.id,
-      ...(source.family === 'codex' ? { codexAccountObservedAtMs: account.usageUpdatedAt ?? null } : {}),
       id: account.id === 'default' ? provider.id : `${provider.id}:account:${account.id}`,
       account: identity,
       ...(label ? { label } : {}),
@@ -779,6 +787,8 @@ export function claudeSource(
   for (const scoped of snapshot?.scoped ?? []) {
     add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
   }
+  const observedAt = confirmedClaudeUsageObservation(snapshot);
+  const stale = windows.length ? observedAt === null : expired;
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -795,7 +805,8 @@ export function claudeSource(
     credits: null,
     creditsUnlimited: false,
     prepaidUsd: null,
-    ...(!windows.length && expired ? { quotaReadStatus: 'stale' as const } : {}),
+    ...(stale ? { quotaReadStatus: 'stale' as const } : {}),
+    quotaObservedAtMs: observedAt,
     updatedAtMs: snapshot?.updatedAt ?? null,
     accountKeys: identityKeys('claude', provider, ['fp', snapshot?.accountFingerprint]),
   };
