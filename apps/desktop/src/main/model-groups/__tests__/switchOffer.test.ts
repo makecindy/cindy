@@ -844,6 +844,37 @@ describe('model group session bindings', () => {
     },
   );
 
+  it.each(['account', 'ordinary', 'detached'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
+    const sessionId = 'return-to-local';
+    const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt' };
+    const row = { ...target, id: sessionId, status: 'active' as const, agentDeviceId: 'worker',
+      remoteHostId: null, orcaRole: null, sdkSessionId: 'remote-id', workingDir: '/project' };
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const deps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches, getSessionRow: async () => row, getLiveSession: () => null, closeSession: vi.fn(),
+      listMessagesForHandoff: async () => [{ role: 'user', content: 'saved history', createdAt: 1 }],
+      relocateNativeHistory: vi.fn(async () => 'copied-id'), applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: async (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    await performSessionAgentSwitch(deps, {
+      sessionId, targetAgentKind: target.agentKind, providerId: target.providerId, model: target.model, agentDeviceId: null,
+    });
+    expect(pendingSwitches.get(sessionId)?.targetAgentDeviceId).toBeNull();
+    const key = modelGroupCandidateKey({ ...target, accountId: mode === 'ordinary' ? undefined : 'next' });
+    expect(bindModelGroupSession(sessionId, { type: 'route', id: 'r' }, key)).toBe(true);
+    pendingSwitches.markModelGroupPick(sessionId, key);
+    if (mode === 'detached') unbindModelGroupSession(sessionId);
+    await applyPendingAgentSwitchIfIdle(deps, sessionId);
+    expect(deps.relocateNativeHistory).toHaveBeenCalledTimes(Number(mode !== 'account'));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+      agentDeviceId: null, sdkSessionId: mode === 'account' ? null : 'copied-id',
+    }));
+    if (mode === 'account') expect(deps.setPendingHandoff).toHaveBeenCalledWith(sessionId, expect.stringContaining('saved history'), undefined);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(mode === 'detached' ? undefined : key);
+  });
+
   it('rejects a failed detach even when a pending route was canceled', async () => {
     const id = 'failed-detach';
     const route = { agentKind: 'codex' as const, providerId: 'openai', model: 'initial' };

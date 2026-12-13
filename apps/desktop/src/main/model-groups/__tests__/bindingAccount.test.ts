@@ -48,6 +48,39 @@ for (const [agentKind, providerId, pin] of [
   ['codex', 'openai', task.subscription],
   ['acp', 'acp-plugin:test:engine', task.plugin],
 ] as const) {
+  it.each(['native', 'proxy', 'refused', 'implicit', 'other'])('binds a pending local ' + agentKind + ' account from another device (%s)', async mode => {
+    const sessionId = 'return-to-local';
+    const target = { agentKind, providerId, model: 'gpt' };
+    const route = { ...target, accountId: 'next' };
+    const source = { ...target, agentDeviceId: 'worker', sdkSessionId: mode === 'proxy' ? null : 'remote-id' };
+    task.target = source;
+    const agentDeviceId = mode === 'implicit' ? undefined : mode === 'other' ? 'other' : null;
+    let pickedKey: string | undefined;
+    const rebuild = vi.fn();
+    registerModelGroupPendingSelection({
+      hasLiveSession: () => mode === 'proxy',
+      rebuildForAccountChange: rebuild,
+      readPendingSessionTarget: () => ({ ...target, agentDeviceId, pickedKey }),
+      markPendingModelGroupPick: (_id, key) => { pickedKey = key; },
+    });
+    pin.mockImplementation(async (_id, _provider, account, options) => {
+      if (mode === 'refused' || (options.prepareChange && !await options.prepareChange())) return false;
+      task.account = account;
+      return true;
+    });
+    const receipt = await desktopModelGroupHandlers.bindSession({
+      sessionId, selection: { type: 'route', id: 'r' }, route, confirmBinding: true,
+    });
+    const saved = mode === 'native' || mode === 'proxy';
+    expect(pickedKey).toBe(saved ? modelGroupCandidateKey(route) : undefined);
+    expect(receipt).toEqual(saved ? expect.objectContaining({ deferred: false, pickedKey }) : undefined);
+    expect(task.target).toBe(source);
+    expect(task.account).toBe(saved ? 'next' : undefined);
+    expect(await readModelGroupRoutedAccount(sessionId, providerId)).toBe(task.account);
+    expect(pin).toHaveBeenCalledTimes(Number(agentDeviceId === null));
+    expect(rebuild).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['refused', undefined], ['threw', undefined], ['missing', undefined], ['saved', undefined],
     ['refused', 'previous'], ['threw', 'previous'], ['stale', 'previous'], ['saved', 'previous'],

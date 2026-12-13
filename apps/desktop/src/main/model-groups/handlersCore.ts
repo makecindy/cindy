@@ -339,7 +339,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         try {
           if (verifyAccount) {
             if (!current || !ports.pinLocalSource) return;
-            const prepareChange = current.sdkSessionId || ports.hasLiveSession(sessionId) ? async () => {
+            const returningToLocal = !!current.agentDeviceId && pending?.agentDeviceId === null && !current.remoteHostId;
+            const sdkSessionId = returningToLocal ? null : current.sdkSessionId;
+            const prepareChange = !returningToLocal && (sdkSessionId || ports.hasLiveSession(sessionId)) ? async () => {
               if (current.agentDeviceId || current.remoteHostId) return false;
               assertCurrent();
               await ports.rebuildForAccountChange(sessionId, assertCurrent);
@@ -351,7 +353,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
                 && !saved.agentDeviceId && !saved.remoteHostId;
             } : undefined;
             const pinned = await ports.pinLocalSource(sessionId, {
-              providerId, accountId, replace: true, assertCurrent, sdkSessionId: current.sdkSessionId, prepareChange,
+              providerId, accountId, replace: true, assertCurrent, sdkSessionId, prepareChange,
               onReplaced: restore => { restoreAccount = restore; },
             });
             assertCurrent();
