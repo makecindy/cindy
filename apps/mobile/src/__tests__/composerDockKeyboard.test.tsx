@@ -111,6 +111,33 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
 });
+it("preserves the latest frame and dismissal across native overlap updates with stale metrics", () => {
+  native.shown = true;
+  native.metrics = frame(350);
+  const geometry = { width: 390, height: 844, keyboardOverlap: 350 } as any;
+  const renderOverlap = (keyboardOverlap: number) => {
+    act(() => root.render(
+      <GeometryContext.Provider value={{ ...geometry, keyboardOverlap }}>
+        <Harness />
+      </GeometryContext.Provider>,
+    ));
+  };
+  renderOverlap(350);
+  for (const height of [430, 320]) {
+    emit("keyboardDidChangeFrame", frame(height));
+    expect(result.value).toBe(height);
+    renderOverlap(height);
+    expect(result.value).toBe(height);
+  }
+  emit("keyboardWillHide");
+  native.keyboard.height.value = 100;
+  renderOverlap(100);
+  expect(result.value).toBe(100);
+  emit("keyboardDidHide");
+  renderOverlap(0);
+  emit("keyboardDidChangeFrame", frame(320));
+  expect(result.value).toBe(0);
+});
 afterEach(() => {
   act(() => root.unmount());
   container.remove();

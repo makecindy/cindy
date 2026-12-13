@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import { GeometryContext } from "@/platform/AdaptiveWindowContext";
 import {
   Keyboard,
@@ -25,11 +25,18 @@ export function useComposerDockKeyboardHeight() {
   const windowOverlap = windowGeometry?.width === viewport.width && windowGeometry.height === viewport.height
     ? windowGeometry.keyboardOverlap : undefined;
   const settledHeight = useSharedValue(-1);
+  const overlapRef = useRef(windowOverlap);
+  const recomputeRef = useRef<(() => void) | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    overlapRef.current = windowOverlap;
+    recomputeRef.current?.();
+  }, [windowOverlap]);
 
   useLayoutEffect(() => {
     loadDockedKeyboardHeights();
     const overlap = (frame: KeyboardMetrics | undefined) =>
-      !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport, windowOverlap);
+      !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport, overlapRef.current);
     let shown = Keyboard.isVisible();
     let lastFrame: KeyboardMetrics | undefined = shown
       ? Keyboard.metrics() ?? undefined
@@ -64,16 +71,19 @@ export function useComposerDockKeyboardHeight() {
         settledHeight.value = 0;
       }),
     ];
-    const unsubscribe = subscribeDockedKeyboardHeights(() => {
+    const recompute = () => {
       if (lastFrame && settledHeight.value >= 0) {
         settledHeight.value = overlap(lastFrame);
       }
-    });
+    };
+    recomputeRef.current = recompute;
+    const unsubscribe = subscribeDockedKeyboardHeights(recompute);
     return () => {
+      recomputeRef.current = undefined;
       unsubscribe();
       for (const subscription of subscriptions) subscription.remove();
     };
-  }, [settledHeight, viewport.width, viewport.height, windowOverlap]);
+  }, [settledHeight, viewport.width, viewport.height]);
 
   return useDerivedValue(() => {
     const moving =
