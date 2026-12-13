@@ -27845,7 +27845,7 @@
         "cache-expired": "Caché caducada",
         "shorter": "Conversación más corta",
         "account-only": "Solo cambia la cuenta",
-        "balance": "Ajustar a la nueva configuración"
+        "recently-aligned": "Cambio reciente"
       },
       "stay": {
         "context": "Ventana de destino demasiado pequeña",

@@ -27348,7 +27348,7 @@
         "cache-expired": "キャッシュの期限切れ",
         "shorter": "短い会話",
         "account-only": "アカウントのみ変更",
-        "balance": "新しい設定に合わせて調整"
+        "recently-aligned": "最近移動済み"
       },
       "stay": {
         "context": "移動先のウィンドウが小さい",

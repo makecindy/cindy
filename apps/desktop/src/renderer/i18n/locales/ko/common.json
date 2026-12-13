@@ -27348,7 +27348,7 @@
         "cache-expired": "캐시 만료",
         "shorter": "짧은 대화",
         "account-only": "계정만 변경",
-        "balance": "새 설정에 맞춰 조정"
+        "recently-aligned": "최근 이동함"
       },
       "stay": {
         "context": "대상 컨텍스트 창이 작음",

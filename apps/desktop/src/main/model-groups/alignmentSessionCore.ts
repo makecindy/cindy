@@ -138,9 +138,11 @@ function alignmentDetails(
   const proposed = plan.moves.map(move => {
     const task = taskById.get(move.sessionId)!;
     const reasons: NonNullable<ModelGroupAlignmentTaskView['reasons']> = [];
+    if (task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS) reasons.push('recently-aligned');
     if (task.cacheExpired) reasons.push('cache-expired');
     if (tasks.some(other => other.source === task.source && other.cacheExpired === task.cacheExpired
-      && !other.running && !other.pending && other.contextTokens > task.contextTokens)) reasons.push('shorter');
+      && !other.running && !other.pending && other.targets.some(target => target.key === move.targetKey)
+      && other.contextTokens > task.contextTokens)) reasons.push('shorter');
     if (task.targets.find(target => target.key === move.targetKey)?.accountOnly) reasons.push('account-only');
     return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
   });
