@@ -15528,6 +15528,13 @@
       "remove": "Quitar",
       "removeAria": "Quitar {{platform}}",
       "empty": "Agrega un bot que ya tengas o conecta tu WeChat personal abajo, y {{name}} responderá allí.",
+      "feishuReply": {
+        "reactions": "Reacciones con emojis",
+        "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
+        "progressCard": "Tarjeta de progreso",
+        "progressCardHint": "Desactívala para ocultar el progreso y recibir el resultado en un mensaje nuevo al terminar la tarea.",
+        "saveFailed": "No se pudo guardar. Inténtalo de nuevo."
+      },
       "externalNote": "Tras la vinculación, Telegram y Feishu/Lark solo aceptan mensajes privados del propietario. Los grupos siguen la configuración de participación de cada plataforma y los permisos de herramientas de {{name}}. Las tareas separadas comparten archivos y memoria.",
       "sharedMemoryNote": "{{name}} combina información de aquí y de otras conversaciones. Para mantener los recuerdos separados, usa otro amigo.",
       "groups": {
@@ -16179,6 +16186,7 @@
             },
             "preparingImage": "🎨 Revelando la imagen, un momento~",
             "preparingFile": "📦 Empaquetando el archivo, enseguida llega~",
+            "answerBelow": "Respuesta abajo 👇",
             "fileSentOne": "🎉 ¡Archivo entregado! Échale un vistazo.",
             "filesSent_other": "🎉 Los {{count}} archivos ya están entregados~",
             "filesSent_one": "🎉 {{count}} archivo entregado~",

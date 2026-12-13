@@ -19,6 +19,8 @@ import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import {
   BOT_IM_CONNECTION_CHANGED_EVENT,
+  PERSONAL_FEISHU_CONNECTION_ID,
+  type FeishuReplySettingInput,
   BOT_IM_CONNECT_TIMEOUT_REASON,
   isBotImGroupChatId,
   type BotImChannel,
@@ -41,10 +43,12 @@ import {
   isBotImConnectionId,
   listBotImConnections,
   listBotImConnectionsForBot,
+  personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuReplySetting,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
@@ -170,7 +174,11 @@ function toView(record: BotImConnectionRecord): BotImConnectionView {
 
 export function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
   const records = botId === undefined ? listBotImConnections() : listBotImConnectionsForBot(botId);
-  return { connections: records.map(toView) };
+  const reply = botId === undefined ? personalFeishuReply() : undefined;
+  return {
+    connections: records.map(toView),
+    ...(reply ? { personalFeishuReply: reply } : {}),
+  };
 }
 
 function broadcastChanged(): void {
@@ -709,6 +717,20 @@ export async function setBotImDiscordChannelAccess(
   return listBotImDiscordChannels(id);
 }
 
+export async function setBotImFeishuReplySetting(input: FeishuReplySettingInput): Promise<{ enabled: boolean }> {
+  const { id, setting, enabled } = input;
+  const check = () => assertDesktopImWritable('feishu');
+  check();
+  const updated = await setBotImConnectionFeishuReplySetting(input, check);
+  check();
+  if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  const live = instances.get(id);
+  if (live) live.record = readBotImConnection(id) ?? live.record;
+  log.info(`bot im connection ${id}: feishu ${setting}=${enabled}`);
+  broadcastChanged();
+  return { enabled };
+}
+
 const removalDeps: ConnectionRemovalDeps = {
   read: (id) => readBotImConnection(id),
   assertWritable: (channel) => assertDesktopImWritable(channel),
@@ -866,6 +888,14 @@ export function registerBotImConnectionIpc(): void {
     const p = (payload ?? {}) as { id?: unknown; access?: unknown };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     return setBotImDiscordChannelAccess(p.id, p.access);
+  });
+  ipcMain.handle('botImConnection:set-feishu-reply-setting', (e, payload) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { id?: unknown; setting?: unknown; enabled?: unknown };
+    if (p.id !== PERSONAL_FEISHU_CONNECTION_ID && !isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled is invalid');
+    if (p.setting !== 'progressCard' && p.setting !== 'reactions') throwIpcError('INVALID_PARAMS', 'setting is invalid');
+    return setBotImFeishuReplySetting({ id: p.id, setting: p.setting, enabled: p.enabled });
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {
     assertTrustedAppRendererEvent(e);

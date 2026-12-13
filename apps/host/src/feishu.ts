@@ -4,6 +4,7 @@ import { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
+import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -70,6 +71,8 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   };
   const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
+    resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
+    reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
   });
   const attached = ports.attach(im);
