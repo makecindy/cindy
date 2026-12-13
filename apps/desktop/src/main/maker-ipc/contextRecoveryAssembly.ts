@@ -1,5 +1,6 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
+import { isAutomaticInputReplay } from './queuedInputOrigin.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
@@ -328,7 +329,12 @@ export interface RecoveryCallbackPorts {
 }
 
 export function accountSelectionRecovery(recovery: AgentInputRecovery | undefined) {
-  return { accountSelection: true as const, retryClientId: recovery?.kind === 'active-turn' ? recovery.item.clientId : undefined };
+  const item = recovery?.kind === 'active-turn' ? recovery.item : undefined;
+  return {
+    accountSelection: true as const,
+    userClientId: item && isAutomaticInputReplay(item) ? item.retrySourceClientId : item?.clientId,
+    retryClientId: item?.clientId,
+  };
 }
 
 export function contextRecoveryRebuilt(

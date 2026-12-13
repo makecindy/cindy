@@ -19,7 +19,7 @@ import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
 import { accountSelectionRecovery } from '../maker-ipc/contextRecoveryAssembly';
 import {
   createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
-  isUnsupportedRequestOptionErrorData,
+  isUnsupportedRequestOptionErrorData, type OverflowSourceMessage,
 } from '../maker-ipc/contextOverflowRollover';
 import {
   claimContextRecoveryTerminal, deferContextRecoveryTerminal, settleContextRecoveryTerminal,
@@ -2147,10 +2147,15 @@ describe('local-application visible task host', () => {
 });
 
 describe('Desktop recovery assembly ordering and fences', () => {
-  it.each(['history', 'unused', 'dismissed'])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
+  it.each(['history', 'unused', 'dismissed', 'automatic', 'automatic-omitted', 'manual', 'continue'])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
     const h = recoveryFixture();
     const id = 'account-retry';
     const text = 'failed user input';
+    const automatic = mode.startsWith('automatic') || mode === 'continue';
+    const history: OverflowSourceMessage[] = [
+      { role: 'user', content: 'previous question', clientId: 'previous', createdAt: 1 },
+      { role: 'user', content: text, clientId: 'failed', createdAt: 2 },
+    ];
     let running = false;
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (_id, _message, _opts, options) => {
       options.onVendorTurnReserved?.(1);
@@ -2160,7 +2165,10 @@ describe('Desktop recovery assembly ordering and fences', () => {
     });
     const coordinator = new AgentInputCoordinator({
       sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => running,
-      getTurnGeneration: () => 1, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
+      getTurnGeneration: () => 1, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => mode === 'continue',
+      isResumableTurnErrorCandidate: () => automatic && send.mock.calls.length === 1,
+      onResumableTurnError: () => automatic && send.mock.calls.length === 1
+        ? { error: 'turn failed', attempt: 1, maxAttempts: 2, sessionTotal: 1 } : null,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
     });
@@ -2169,10 +2177,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     Object.assign(h.bindings, {
       agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
       withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
-      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : [
-        { role: 'user', content: 'previous question', clientId: 'previous', createdAt: 1 },
-        { role: 'user', content: text, clientId: 'failed', createdAt: 2 },
-      ],
+      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
     });
     const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
     coordinator.enqueue(id, {
@@ -2184,19 +2189,43 @@ describe('Desktop recovery assembly ordering and fences', () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     running = false;
     coordinator.onTurnEvent(id, 'error', 'turn failed');
+    let failedId = 'failed';
+    if (automatic || mode === 'manual') {
+      if (automatic) expect(await coordinator.autoRetryLastError(id, 1)).toBe('resumed');
+      else await coordinator.retryLastError(id);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      const attempt = send.mock.calls[1]![3].persistUserMessage!;
+      failedId = attempt.clientId;
+      expect(failedId).not.toBe('failed');
+      if (automatic) {
+        expect(attempt.automaticReplaySourceClientId).toBe(mode === 'continue' ? undefined : 'failed');
+        if (mode !== 'automatic-omitted') history.push({
+          ...history[1]!, clientId: failedId, createdAt: 3, agentMeta: { autoResume: true },
+        });
+      } else history[1]!.clientId = failedId;
+      running = false;
+      coordinator.onTurnEvent(id, 'error', 'retry failed');
+    }
     expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
     await rollover.prepareNativeSessionRecovery(id, 'retain-route', vi.fn(), undefined,
       accountSelectionRecovery(coordinator.getProjection(id).recovery));
     expect(h.order).toContain('reset');
     expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
     if (mode === 'dismissed') coordinator.clearError(id);
+    const beforeRetry = send.mock.calls.length;
     await coordinator.retryLastError(id);
-    if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-    expect(send).toHaveBeenCalledTimes(mode === 'dismissed' ? 1 : 2);
+    if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(beforeRetry + 1));
+    else expect(send).toHaveBeenCalledTimes(beforeRetry);
     if (mode !== 'unused') {
       expect(await handoff.peek(id)).toContain(text);
-      expect(await handoff.peek(id, 'failed')).toContain('previous question');
-      expect(await handoff.peek(id, 'failed')).not.toContain(text);
+      expect(await handoff.peek(id, 'unrelated')).toContain(text);
+      if (automatic) expect(await handoff.peek(id, 'failed')).toContain(text);
+      if (mode === 'continue') expect(await handoff.peek(id, failedId)).toContain(text);
+      else {
+        if (mode !== 'dismissed') expect(send.mock.lastCall![3].retryUserClientId).toBe(failedId);
+        expect(await handoff.peek(id, failedId)).toContain('previous question');
+        expect(await handoff.peek(id, failedId)).not.toContain(text);
+      }
     }
   });
 

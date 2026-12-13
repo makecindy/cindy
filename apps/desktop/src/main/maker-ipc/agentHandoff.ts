@@ -1573,7 +1573,7 @@ export interface UserReplayHandoff {
 }
 
 export function buildUserReplayHandoff(
-  source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
+  source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string, retryClientId?: string,
 ): UserReplayHandoff | undefined {
   if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
   const dropScope = options.workStateMessages ?? source;
@@ -1590,7 +1590,7 @@ export function buildUserReplayHandoff(
       : {}),
   };
   return {
-    userClientId,
+    userClientId: retryClientId ?? userClientId,
     text: buildHandoff(
       cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
       replayOptions,

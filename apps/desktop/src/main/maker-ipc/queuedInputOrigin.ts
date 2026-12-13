@@ -4,6 +4,10 @@ import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-sh
 import { extractPlainText } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
+export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
+  return item.autoResume === true && !!item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue';
+}
+
 export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
   return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
 }

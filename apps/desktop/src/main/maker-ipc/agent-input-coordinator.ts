@@ -100,6 +100,7 @@ import {
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
   canRecoverDirectSessionOrigin,
+  isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -6635,8 +6636,7 @@ export class AgentInputCoordinator {
           expectedClearBoundaryMs: active.clearBoundaryMs,
           expectedInputGeneration: active.generation,
           ...(item.autoResume ? { autoResume: true } : {}),
-          ...(item.autoResume && item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue'
-            ? { automaticReplaySourceClientId: item.retrySourceClientId } : {}),
+          ...(isAutomaticInputReplay(item) ? { automaticReplaySourceClientId: item.retrySourceClientId } : {}),
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
