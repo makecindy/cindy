@@ -5743,3 +5743,208 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
     }
   },
 );
+
+it('fires session v2 onDrain when lane queues flush and when native core buffered bytes drop', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native-drain'), remote = generateIdentity('remote-drain');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let coreBuffered = 0;
+  let acceptWrites = false;
+  let inbound: { events: unknown[]; data: Array<{ stream: number; data: string }> } = {
+    events: [{ kind: 'open', stream: 71 }],
+    data: [{
+      stream: 71,
+      data: Buffer.from([
+        0x43,
+        ...Buffer.from(JSON.stringify({ session: ['agent-net-session-v1', 'agent-net-session-v2'] }) + '\n'),
+      ]).toString('base64url'),
+    }],
+  };
+  let laneStreamId = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: local.deviceId,
+          transportKey: local.transportKey,
+          udpPort: null,
+          features: ['stream-levels', 'stream-retired', 'probe-grants'],
+        } as T;
+      }
+      if (command.op === 'poll') {
+        const value = {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: remote.transportKey,
+            ...inbound,
+            buffered: laneStreamId > 0 && coreBuffered > 0 ? [[laneStreamId, coreBuffered]] : [],
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        };
+        inbound = { events: [], data: [] };
+        return value as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        if (bytes[0] === 0x31) laneStreamId = command.stream as number;
+        if (!acceptWrites && laneStreamId === command.stream) return 0 as T;
+        if (laneStreamId === command.stream) coreBuffered += bytes.length;
+        return bytes.length as T;
+      }
+      if (command.op === 'abandon') return 0 as T;
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: (channel) => { channels.push(channel); },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const channel = channels[0]!;
+    channel.declareSessions!(['agent-net-session-v2']);
+    const wire = channel.sessionWire!()!;
+    wire.write('normal', new Uint8Array([0x01]));
+    acceptWrites = true;
+    await vi.advanceTimersByTimeAsync(40);
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    acceptWrites = false;
+
+    let drains = 0;
+    wire.onDrain!(() => { drains += 1; });
+
+    wire.write('normal', new Uint8Array(64_000).fill(0x42));
+    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(64_000);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drains).toBe(0);
+
+    acceptWrites = true;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThanOrEqual(1);
+    const afterQueueFlush = drains;
+
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThan(afterQueueFlush);
+    expect(wire.bufferedAmount).toBe(0);
+
+    const beforeClose = drains;
+    channel.close();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBe(beforeClose);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
+it('notifies both PathRouter and active WebRTC overlay when directStalled is reported', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-stall'), remote = generateIdentity('remote-stall');
+  const { root, bootstrap } = createPrivateNetwork('Direct stall WebRTC', local);
+  const certificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity: remote,
+    role: 'member',
+  });
+  const device = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [device],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let nextStream = 0;
+  const ops: Array<{ op: string; prefer?: boolean }> = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      ops.push({ op: command.op as string, prefer: command.prefer as boolean | undefined });
+      let result: unknown;
+      if (command.op === 'identity') {
+        result = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 41000, features: ['path-routing', 'stream-levels', 'stream-retired', 'probe-grants'] };
+      }
+      if (command.op === 'poll') {
+        result = {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: remote.transportKey,
+            path: { address: '198.51.100.10', port: 41000 },
+            events: [],
+            data: [],
+            rttUs: 20_000,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        };
+      }
+      if (command.op === 'openStream') result = ++nextStream;
+      if (command.op === 'write') result = Buffer.from(command.data as string, 'base64url').length;
+      return result as T;
+    },
+    async destroy() {},
+  };
+  let socket: AgentNetSocket | undefined, transport: NativeTransport | undefined;
+  try {
+    socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => uplink,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: {
+        verifyCertificate,
+        async createTransport(options) {
+          transport = await NativeTransport.create(engine, {
+            ...options,
+            webrtcRuntime: { create: () => { throw new Error('Unexpected RTC negotiation'); } },
+          }, undefined, true);
+          return transport;
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    const overlay = transport!.webrtcOverlay!;
+    const noteDirectStall = vi.spyOn(overlay, 'noteDirectStall');
+    ops.length = 0;
+
+    socket.directStalled(remote.deviceId);
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(ops.some((entry) => entry.op === 'preferRelay' && entry.prefer === true)).toBe(true);
+    expect(ops.some((entry) => entry.op === 'probe')).toBe(true);
+    expect(noteDirectStall).toHaveBeenCalledExactlyOnceWith(remote.deviceId);
+  } finally {
+    socket?.close();
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});

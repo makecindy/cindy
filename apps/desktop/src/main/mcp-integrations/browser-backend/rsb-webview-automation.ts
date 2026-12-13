@@ -1,7 +1,9 @@
-import type {
-  BrowserActRequest,
-  BrowserControlRequest,
-  BrowserElementQuery,
+import {
+  resolveScrollDelta,
+  SCROLL_IN_PAGE_FN,
+  type BrowserActRequest,
+  type BrowserControlRequest,
+  type BrowserElementQuery,
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
@@ -159,6 +161,45 @@ function escapeSnapshotText(value: string): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface LayoutMetricsViewport {
+  clientWidth?: unknown;
+  clientHeight?: unknown;
+}
+
+interface LayoutMetricsResult {
+  cssVisualViewport?: LayoutMetricsViewport;
+  cssLayoutViewport?: LayoutMetricsViewport;
+  visualViewport?: LayoutMetricsViewport;
+  layoutViewport?: LayoutMetricsViewport;
+}
+
+export async function assertNonZeroGuestViewport(
+  send: DebuggerTransport['sendCommand'],
+): Promise<void> {
+  let raw: unknown;
+  try {
+    raw = await send('Page.getLayoutMetrics');
+  } catch {
+    return;
+  }
+  if (!raw || typeof raw !== 'object') return;
+  const metrics = raw as LayoutMetricsResult;
+  const viewport =
+    metrics.cssVisualViewport ??
+    metrics.visualViewport ??
+    metrics.cssLayoutViewport ??
+    metrics.layoutViewport;
+  if (!viewport || typeof viewport !== 'object') return;
+  const width = viewport.clientWidth;
+  const height = viewport.clientHeight;
+  if (typeof width !== 'number' || typeof height !== 'number') return;
+  if (width <= 0 || height <= 0) {
+    throw new Error(
+      `embedded browser viewport has zero size (${width}x${height}); input was not delivered`,
+    );
+  }
 }
 
 function getDebugger(wc: WebContents): DebuggerTransport {
@@ -735,6 +776,37 @@ async function callOnNode<T>(
     );
   }
   return result.result?.value as T;
+}
+
+async function scrollWithinPage(
+  send: DebuggerTransport['sendCommand'],
+  target: ResolvedNode | undefined,
+  deltaX: number,
+  deltaY: number,
+): Promise<unknown> {
+  if (target) {
+    return callOnNode(
+      send,
+      target.objectId,
+      `function(dx, dy) { return (${SCROLL_IN_PAGE_FN})(this, null, dx, dy); }`,
+      [deltaX, deltaY],
+    );
+  }
+  const evaluated = (await send('Runtime.evaluate', {
+    expression: `(${SCROLL_IN_PAGE_FN})(null, null, ${deltaX}, ${deltaY})`,
+    returnByValue: true,
+  })) as {
+    result?: { value?: unknown };
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  if (evaluated.exceptionDetails) {
+    throw new Error(
+      evaluated.exceptionDetails.exception?.description ??
+        evaluated.exceptionDetails.text ??
+        'page scroll failed',
+    );
+  }
+  return evaluated.result?.value;
 }
 
 async function withReleasedNode<T>(
@@ -2474,6 +2546,21 @@ export class RsbWebviewAutomation {
           );
           return { tabId, kind: request.kind, key: request.key };
         }
+        case 'scroll': {
+          const { direction, deltaX, deltaY } = resolveScrollDelta(request);
+          const located = Boolean(request.ref || request.selector || request.query);
+          const scrolled = located
+            ? await withReleasedNode(send, resolveTarget, (target) => scrollWithinPage(send, target, deltaX, deltaY))
+            : await scrollWithinPage(send, undefined, deltaX, deltaY);
+          return {
+            tabId,
+            kind: request.kind,
+            direction,
+            deltaX,
+            deltaY,
+            ...(scrolled && typeof scrolled === 'object' ? scrolled as Record<string, unknown> : {}),
+          };
+        }
         case 'hover': {
           return withReleasedNode(send, resolveTarget, async (target) => {
             await waitForActionable(send, target, { timeoutMs: request.timeoutMs });
@@ -2502,6 +2589,7 @@ export class RsbWebviewAutomation {
             endTarget = resolvedEnd;
             const start = await centerOfNode(send, resolvedStart);
             const end = await centerOfNode(send, resolvedEnd);
+            await assertNonZeroGuestViewport(send);
             await send('Input.dispatchMouseEvent', {
               type: 'mouseMoved',
               x: start.x,

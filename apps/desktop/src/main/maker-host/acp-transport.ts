@@ -65,6 +65,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
     }
     fireClose({
       reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
+      ...(proc.byokBindingRemoved ? { byokBindingRemoved: true } as const : {}),
       ...(sharedServiceTimeout ? { startupFailure: 'shared-service-timeout' as const } : {}),
       ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'byok-model-relay-revoked')
         ? { hostStopReason: proc.hostStopReason } : {}),

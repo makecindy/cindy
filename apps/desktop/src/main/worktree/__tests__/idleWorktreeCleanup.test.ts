@@ -303,7 +303,7 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     for (const dir of [safeWt, unpushedWt, dirtyWt, activeWt, keepWt, externalWt, symlinkTarget]) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.symlinkSync(symlinkTarget, symlinkWt, 'dir');
+    fs.symlinkSync(symlinkTarget, symlinkWt, 'junction');
 
     const porcelain = [
       porcelainEntry(repo, 'main'),
@@ -1547,5 +1547,138 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(singleTargetStatusCalls).toBe(5);
     expect(singleResult.removedCount).toBe(0);
     expect(singleResult.results.every((item) => item.skippedReason === 'dirty')).toBe(true);
+  });
+
+  function makeStuckFixture(count: number, prefix: string, mtime?: Date) {
+    const fixture = makeFixtureRepo();
+    const worktrees = Array.from({ length: count }, (_, index) => {
+      const dir = path.join(fixture.managedRoot, `${prefix}-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      if (mtime) fs.utimesSync(dir, mtime, mtime);
+      return dir;
+    });
+    const porcelain = [
+      porcelainEntry(fixture.repo, 'main'),
+      ...worktrees.map((dir, index) => porcelainEntry(dir, `cindy/${prefix}-${index}`)),
+    ].join('');
+    return { ...fixture, worktrees, porcelain };
+  }
+
+  function countingExec(
+    porcelain: string,
+    respond: (args: readonly string[], cwd: string | undefined) => Promise<{ stdout: string; stderr: string }>,
+  ) {
+    const spawns = new Map<string, number>();
+    const spawnedWorktrees = new Set<string>();
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd, opts) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+        return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      opts?.assertBeforeSpawn?.();
+      spawns.set(args[0], (spawns.get(args[0]) ?? 0) + 1);
+      if (cwd) spawnedWorktrees.add(cwd);
+      await Promise.resolve();
+      return respond(args, cwd);
+    };
+    const total = () => [...spawns.values()].reduce((sum, value) => sum + value, 0);
+    return { exec, spawns, spawnedWorktrees, total };
+  }
+
+  const timedOut = (args: readonly string[]) =>
+    new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 5000ms', timedOut: true });
+
+  const listDeps = (exec: NonNullable<IdleCleanupDeps['gitExec']>): IdleCleanupDeps => ({
+    primaryRepoResolved: true,
+    gitExec: exec,
+    readActiveSessionPaths: async () => [],
+    loadLiveSessionKeys: async () => new Set<string>(),
+    listFailedRecyclePaths: async () => [],
+    listKeptRecyclePaths: async () => [],
+    hasKeepSentinel: () => false,
+    estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+    readDefaultRef: async () => 'refs/heads/main',
+    isMacOs: false,
+  });
+
+  it('stops merge and idle git probes for every remaining worktree once the cleanup candidate scan circuit trips', async () => {
+    const stuck = makeStuckFixture(60, 'stuck', new Date(Date.UTC(2026, 9, 1)));
+    const stuckGit = countingExec(stuck.porcelain, async (args) => {
+      throw timedOut(args);
+    });
+
+    const res = await listWorktreeCleanupCandidates(stuck.repo, listDeps(stuckGit.exec));
+
+    expect(stuckGit.spawns.get('status') ?? 0).toBeLessThanOrEqual(4);
+    expect(stuckGit.spawnedWorktrees.size).toBeLessThanOrEqual(4);
+    expect(stuckGit.total()).toBeLessThanOrEqual(3 * 6);
+    expect(res.items).toHaveLength(60);
+    expect(
+      res.items.every(
+        (item) =>
+          item.category === 'caution' &&
+          item.dirtyFiles === 1 &&
+          item.merged === false &&
+          item.unpushedCommits === 1 &&
+          item.idleDays === 0,
+      ),
+    ).toBe(true);
+
+    const healthyEpoch = Math.floor(Date.UTC(2026, 10, 1) / 1000);
+    const healthyGit = countingExec(stuck.porcelain, async (args) => {
+      if (args[0] === 'log') return { stdout: `${healthyEpoch}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${healthyEpoch}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const healthy = await listWorktreeCleanupCandidates(stuck.repo, listDeps(healthyGit.exec));
+    expect(Object.fromEntries(healthyGit.spawns)).toEqual({ status: 60, 'ls-files': 60, 'merge-base': 60, log: 60, reflog: 60 });
+    expect(healthy.items.every((item) => item.category === 'safe' && item.merged && item.idleDays > 0)).toBe(true);
+  });
+
+  it('fails the candidate scan closed once merge-base alone times out consecutively while upstream and rev-list probes keep succeeding', async () => {
+    const mergeStuck = makeStuckFixture(30, 'merge');
+    const mergeGit = countingExec(mergeStuck.porcelain, async (args) => {
+      if (args[0] === 'merge-base') throw timedOut(args);
+      if (args[0] === 'rev-parse') return { stdout: 'origin/feature\n', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'log' || args[0] === 'reflog') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'fatal' });
+      return { stdout: '', stderr: '' };
+    });
+
+    const listed = await listWorktreeCleanupCandidates(mergeStuck.repo, listDeps(mergeGit.exec));
+
+    expect(mergeGit.spawns.get('merge-base') ?? 0).toBeLessThanOrEqual(4);
+    expect(listed.items).toHaveLength(30);
+    expect(listed.items.filter((item) => item.category === 'safe').length).toBeLessThanOrEqual(4);
+    expect(
+      listed.items
+        .filter((item) => item.category !== 'safe')
+        .every((item) => item.category === 'caution' && item.merged === false && item.unpushedCommits + item.dirtyFiles > 0),
+    ).toBe(true);
+  });
+
+  it('stops auto-cleanup idle probes once git log alone times out consecutively while reflog keeps answering', async () => {
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldDate = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    const recentReflog = Math.floor((nowMs - 24 * 60 * 60 * 1000) / 1000);
+    const logStuck = makeStuckFixture(16, 'log', oldDate);
+    const logGit = countingExec(logStuck.porcelain, async (args) => {
+      if (args[0] === 'log') throw timedOut(args);
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${recentReflog}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+
+    const removedCount = await runIdleWorktreeAutoCleanupIfEnabled({
+      ...listDeps(logGit.exec),
+      primaryRepoResolved: undefined,
+      listKnownBaseRepos: async () => [logStuck.repo],
+      withLock: async (_p, fn) => fn(),
+      now: () => nowMs,
+    });
+
+    expect(removedCount).toBe(0);
+    expect(logGit.spawns.get('log') ?? 0).toBeLessThanOrEqual(4);
+    expect(logGit.spawns.get('status') ?? 0).toBe(0);
   });
 });

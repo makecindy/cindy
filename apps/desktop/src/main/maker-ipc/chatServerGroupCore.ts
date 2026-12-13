@@ -39,6 +39,7 @@ export interface Room {
   assistant_device_id?: string | null;
   default_notification_scope?: 'all' | 'mentions';
   id: string; name: string; topic: string; description: string; response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential';
+  bot_reply_in_thread?: boolean;
   chat_mode?: BotGroupChatMode; topic_post_permission?: BotGroupTopicPostPermission;
   allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean; created_at: string; updated_at: string; revision: number; archived: boolean; dissolved_at?: string | null; organizer_id?: string | null; kind?: string;
   org_id?: string | null; org_name?: string | null; external?: boolean;
@@ -65,8 +66,8 @@ export const readChatMe = (request: ChatRequest) => request<ChatMe>('/me');
 export const readChatActors = (request: ChatRequest) => request<Actor[]>('/actors');
 export const groupAssistantId = (me: ChatMe) => me.capabilities?.groupAssistant === 1 && chatId.safeParse(me.groupAssistantActorId).success
   ? me.groupAssistantActorId! : null;
-export const readChatRooms = (request: ChatRequest, after?: string) =>
-  request<Room[]>(`/conversations?limit=100${after ? `&after=${after}` : ''}`);
+export const readChatRooms = (request: ChatRequest, after?: string, includeHidden = false) =>
+  request<Room[]>(`/conversations?limit=100${includeHidden ? '&includeHidden=true' : ''}${after ? `&after=${after}` : ''}`);
 export const readChatSnapshot = (request: ChatRequest, roomId: string) => request<Snapshot>(`/conversations/${roomId}/snapshot`);
 export const readChatMessages = (request: ChatRequest, roomId: string, query: URLSearchParams) =>
   request<Message[]>(`/conversations/${roomId}/messages?${query}`);
@@ -148,8 +149,11 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
     groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
     supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
+    supportsBotReplyInThread: caps?.groupBotReplyInThread === 1,
     supportsTopicMode: caps?.groupTopicMode === 1,
     supportsMessageDelete: caps?.groupMessageDelete === 1,
+    supportsOwnerTransferLeave: caps?.groupOwnerTransferLeave === 1,
+    supportsDissolveHide: caps?.groupDissolveHide === 1,
   };
 }
 
@@ -166,6 +170,8 @@ export function chatGroupPublicAddress(room: Room, supported: boolean): string |
 interface GroupCapabilities {
   supportsListRemoval: boolean;
   supportsDissolve: boolean;
+  supportsOwnerTransferLeave?: boolean;
+  supportsDissolveHide?: boolean;
   supportsMemberAvatar: boolean;
   supportsGroupAvatar?: boolean;
   supportsMessageReaders: boolean;
@@ -178,6 +184,7 @@ interface GroupCapabilities {
   groupAssistant: boolean;
   supportsPublicAddress: boolean;
   supportsGroupThreadIndex?: boolean;
+  supportsBotReplyInThread?: boolean;
   supportsTopicMode?: boolean;
   supportsMessageDelete?: boolean;
 }
@@ -368,6 +375,7 @@ export function createChatGroupProjection(ports: {
       supportsMemberInvites: !direct && supportsMemberInvites, allowMemberInvites: !direct && s.room.allow_member_invites === true,
       supportsMemberMentionAll: !direct && supportsMemberMentionAll, allowMemberMentionAll: !direct && s.room.allow_member_mention_all === true,
       supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true,
+      ...(!direct && capabilities.supportsBotReplyInThread ? { supportsBotReplyInThread: true, botReplyInThread: s.room.bot_reply_in_thread === true } : {}),
       ...(supportsTopicMode ? {
         supportsTopicMode: true,
         chatMode: s.room.chat_mode ?? 'standard',
@@ -446,7 +454,7 @@ export const groupUpdateInput = z.object({
   groupId: chatId,
   name: z.string().min(1).max(BOT_GROUP_NAME_MAX_CHARS).optional(),
   replyMode: z.enum(['all', 'mentioned']).optional(), speakingMode: z.enum(['auto', 'sequential']).optional(),
-  allowMentionAllBots: z.boolean().optional(), allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(),
+  allowMentionAllBots: z.boolean().optional(), allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
   chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
   organizerBotId: z.string().nullable().optional(), expectedRevision: z.number().int().positive().optional(),
   projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(),
@@ -462,7 +470,7 @@ export const groupActionInput = z.discriminatedUnion('type', [
   z.object({ type: z.literal('update'), name: z.string().trim().min(1).max(BOT_GROUP_NAME_MAX_CHARS),
     topic: z.string().max(250), description: z.string().max(2000), responseMode: z.enum(['all', 'mentioned']).optional(),
     speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(),
-    allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(),
+    allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
     chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   z.object({ type: z.literal('deleteMessage'), messageId: chatId }).strict(),
@@ -476,7 +484,8 @@ export const groupActionInput = z.discriminatedUnion('type', [
   ]) }).strict(),
   actorAction.extend({ type: z.literal('nickname'), nickname: z.string().trim().max(BOT_GROUP_NAME_MAX_CHARS).nullable() }).strict(),
   actorAction.extend({ type: z.literal('member'), action: z.enum(['invite', 'leave', 'remove', 'ban', 'unban', 'role']),
-    role: z.enum(['admin', 'member']).optional() }).strict(),
+    role: z.enum(['admin', 'member']).optional(),
+    transferToActorId: chatId.optional() }).strict(),
   actorAction.extend({ type: z.literal('transfer') }).strict(),
   actorAction.extend({ type: z.literal('botAccess'), access: z.enum(['none', 'chat', 'tools']),
     expectedRevision: z.number().int().positive() }).strict(),
@@ -489,13 +498,14 @@ export const groupActionInput = z.discriminatedUnion('type', [
 type GroupAction = Exclude<z.infer<typeof groupActionInput>,
   { type: 'assistantDevice' | 'cancelAssistantDeviceWait' | 'avatar' | 'groupAvatar' | 'hide' | 'retryAttachment' }>;
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
-type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsNotificationSettings' |
-  'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' | 'groupAssistant' |
-  'supportsTopicMode' | 'supportsMessageDelete'>;
+type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
+  'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
+  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete'>;
 
-function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'chatMode' | 'topicPostPermission'>,
+function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission'>,
   capabilities: ManageCapabilities): void {
   if ((settings.allowMemberInvites !== undefined && !capabilities.supportsMemberInvites)
+    || (settings.botReplyInThread !== undefined && !capabilities.supportsBotReplyInThread)
     || (settings.allowMemberMentionAll !== undefined && !capabilities.supportsMemberMentionAll)
     || (settings.allowMentionAllBots !== undefined && !capabilities.supportsMentionAudiences)
     || ((settings.chatMode !== undefined || settings.topicPostPermission !== undefined) && !capabilities.supportsTopicMode)) throw new Error('CHAT_UNAVAILABLE');
@@ -547,7 +557,7 @@ export function createChatGroupManagement(ports: {
         const patch = {
           name: input.name, responseMode: input.replyMode, speakingMode: input.speakingMode, organizerId,
           allowMentionAllBots: input.allowMentionAllBots, allowMemberMentionAll: input.allowMemberMentionAll,
-          allowMemberInvites: input.allowMemberInvites, chatMode: input.chatMode,
+          allowMemberInvites: input.allowMemberInvites, botReplyInThread: input.botReplyInThread, chatMode: input.chatMode,
           topicPostPermission: input.topicPostPermission, project,
         };
         const fields = Object.entries(patch).filter(([, value]) => value !== undefined);
@@ -580,7 +590,7 @@ export function createChatGroupManagement(ports: {
         await request(`/conversations/${room}/members`, 'POST', { operationId: randomUUID(), actorId: self, action: 'leave' });
       }
     },
-    async manage(room: string, action: GroupAction): Promise<void> {
+    async manage(room: string, action: GroupAction): Promise<unknown> {
       const route = `/conversations/${room}`;
       const capabilities = ports.capabilities();
       if (action.type === 'read') {
@@ -619,9 +629,16 @@ export function createChatGroupManagement(ports: {
         const self = ports.selfId();
         const owner = s.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
         if (!owner) throw new Error('OWNER_REQUIRED');
-        z.object({ revision: z.number().int().positive(), dissolvedAt: z.string().refine(value => Number.isFinite(Date.parse(value))), dissolvedBy: chatId })
-          .parse(await request(`${route}/dissolve`, 'POST', { operationId: randomUUID(), expectedRevision: action.expectedRevision }, owner.id));
-        return;
+        return z.object({
+          revision: z.number().int().positive(),
+          dissolvedAt: z.string().refine(value => Number.isFinite(Date.parse(value))),
+          dissolvedBy: chatId,
+          listState: z.unknown().optional(),
+        }).parse(await request(`${route}/dissolve`, 'POST', {
+          operationId: randomUUID(),
+          expectedRevision: action.expectedRevision,
+          ...(capabilities.supportsDissolveHide ? { hideFromList: true } : {}),
+        }, owner.id));
       }
       if (action.type === 'deleteMessage') {
         if (!capabilities.supportsMessageDelete) throw new Error('CHAT_UNAVAILABLE');
@@ -649,6 +666,38 @@ export function createChatGroupManagement(ports: {
         checkSettings(action, capabilities);
         if (action.assistant !== undefined && !capabilities.groupAssistant) throw new Error('CHAT_UNAVAILABLE');
       }
+      if (action.type === 'member' && action.action === 'leave' && action.transferToActorId) {
+        const self = ports.selfId();
+        if (action.actorId !== self) throw new Error('ACTOR_NOT_OWNED');
+        const s = await ports.snapshot(room);
+        const selfMember = s.members.find(member => member.state === 'joined' && member.id === self);
+        const selfIsOwner = s.members.some(member => member.state === 'joined' && member.role === 'owner' && (member.id === self || member.ownerActorId === self));
+        const hasOtherOwner = s.members.some(member => member.state === 'joined' && member.role === 'owner' && member.id !== self && member.ownerActorId !== self);
+        if (selfIsOwner && !hasOtherOwner) {
+          const recipient = s.members.find(member => member.id === action.transferToActorId && member.state === 'joined');
+          if (!recipient) throw new Error('MEMBER_NOT_FOUND');
+          if (recipient.kind !== 'human') throw new Error('HUMAN_OWNER_REQUIRED');
+          if (capabilities.supportsOwnerTransferLeave && selfMember?.role === 'owner') {
+            await request(`${route}/members`, 'POST', {
+              operationId: randomUUID(),
+              actorId: action.actorId,
+              action: 'leave',
+              transferOwnerTo: action.transferToActorId,
+            });
+            return;
+          }
+          await request(`${route}/transfer`, 'POST', { operationId: randomUUID(), actorId: action.transferToActorId }, manager(s));
+        }
+        const leaveOpId = randomUUID();
+        try {
+          await request(`${route}/members`, 'POST', { operationId: leaveOpId, actorId: action.actorId, action: 'leave' });
+        } catch (error) {
+          const status = (error as { status?: number } | null)?.status;
+          if (typeof status === 'number' && status >= 400 && status < 500) throw error;
+          await request(`${route}/members`, 'POST', { operationId: leaveOpId, actorId: action.actorId, action: 'leave' });
+        }
+        return;
+      }
       const { type, ...payload } = action;
       const patch = type === 'update' || type === 'archive';
       const suffix = patch ? '' : type === 'member' ? '/members' : type === 'botAccess' ? '/bot-access' : `/${type}`;
@@ -662,8 +711,10 @@ export function createChatGroupManagement(ports: {
       const ownCompanion = action.type === 'member' && action.action === 'remove'
         ? chatGroupOwnCompanionRemoval(s.members, ports.selfId(), action.actorId, ports.assistantActorId()) : undefined;
       const actorId = ownCompanion?.id ?? (asManager ? manager(s) : undefined);
-      await request(`${route}${suffix}`, patch ? 'PATCH' : 'POST', {
-        operationId: randomUUID(), ...payload, ...(ownCompanion ? { action: 'leave' } : {}),
+      return await request(`${route}${suffix}`, patch ? 'PATCH' : 'POST', {
+        operationId: randomUUID(),
+        ...payload,
+        ...(ownCompanion ? { action: 'leave' } : {}),
       }, actorId);
     },
   };

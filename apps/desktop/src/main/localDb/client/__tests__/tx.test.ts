@@ -784,6 +784,12 @@ describe('db worker tx handlers', () => {
         { id: 'mcp', text: JSON.stringify({ isError: true, content: [{ type: 'text',
           text: JSON.stringify({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'PRIVATE' }) }] }),
           expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' } },
+        { id: 'browser-batch', text: JSON.stringify({ isError: true, content: [
+          { type: 'text', text: JSON.stringify({ action: 'batch', ok: false, failedStep: 1, completed: 1, total: 2,
+            steps: [{ ok: true }, { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'STALE_REF', message: 'PRIVATE' } }] }) },
+          { type: 'image', data: 'PRIVATE'.repeat(2000), mimeType: 'image/png' },
+        ] }), expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'STALE_REF',
+          failedStep: 1, completed: 1, total: 2 } },
         { id: 'refused', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'STALE_SNAPSHOT',
           data: { message: 'PRIVATE' } }) + '</tool_use_error>', expected: { ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' } },
         { id: 'success', text: JSON.stringify({ ok: true }), expected: { ok: true } },

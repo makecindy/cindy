@@ -115,6 +115,10 @@ vi.mock('../BotDeleteDialog', () => ({
     bot ? <div data-testid="bot-delete-dialog">{bot.name}</div> : null,
 }));
 
+import type { Session } from '@/lib/ccAgent.types';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import * as sidebarVisibility from '../companionSidebarVisibility';
+import * as workspaceData from '../useBotWorkspaceData';
 import { TeammatesSection } from '../TeammatesSection';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
@@ -240,6 +244,59 @@ describe('one Cindy entry across devices', () => {
   const remote = (deviceId: string, deviceName: string, extra = {}) => ({
     id: 'cindy-default', deviceId, deviceName, name: 'Cindy', avatar: '🤖', avatarColor: 'violet',
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const project = (hasPendingChoice: boolean) => {
+      if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR, lastMessageRole: 'assistant', hasPendingChoice }];
+      if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR, teammateActivity: { phase: 'completed' }, hasPendingChoice })];
+    };
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      project(true);
+      const view = await renderSidebar();
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
+      project(false);
+      view.rerender(<TeammatesSection />);
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).toBeNull();
+    } finally { visible.mockRestore(); }
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('reflects a nested pending decision in the %s badge and avatar', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set(), new Map([[child.id, 'awaiting']]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      expect(container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+      expect(container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
+      const toggle = screen.getByTestId('bot-nested-toggle');
+      const childButton = { name: /Child/ };
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByRole('button', childButton)).toBeTruthy();
+      const row = screen.getByTestId('bot-nested-task-row');
+      const setData = vi.fn();
+      fireEvent.dragStart(row, { dataTransfer: { setData } });
+      expect(setData).toHaveBeenCalledWith(expect.any(String), child.id);
+      fireEvent.dragEnd(row);
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('button', childButton)).toBeNull();
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
   });
 
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
@@ -924,17 +981,17 @@ describe('TeammatesSection rows', () => {
     expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
     expect(screen.getByText(preview)).toBeTruthy();
     const taskButton = { name: (name: string) => name.includes(task.title) };
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
-
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', taskButton)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
     expect(screen.getByText(preview)).toBeTruthy();
 
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 

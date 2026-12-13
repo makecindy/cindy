@@ -6,7 +6,8 @@ import {
   isStartupResumableBotSession,
   type CompanionFailoverSnapshot,
 } from '../../../desktop/src/main/maker-ipc/automaticContinueEligibility.ts';
-import type { SavedNetworkRecoveryWait } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
+import type { createUsageLimitRecoveryStore } from '../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts';
+import type { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
 import {
   hasStartupAutoResumeStoppedIn,
   isPersistedStartupContinuation,
@@ -24,13 +25,16 @@ export interface StartupScheduledResume {
   completion: Promise<unknown>;
 }
 
+type CancelStartupWait = (id: string, assertWritable: () => void) => Promise<void>;
+
 export interface StartupResumeDispatcherPorts {
+  bindCancelStartupWait?(cancel: CancelStartupWait): void;
   coordinator(): StartupResumeCoordinator | null;
   ensureQueueRestored(sessionId: string): Promise<void>;
   isTurnRunning(sessionId: string): boolean;
   readRow(sessionId: string): Promise<SessionRowSnapshot | null>;
-  networkWaits(): { readAll(): SavedNetworkRecoveryWait[]; readAllStrict(): SavedNetworkRecoveryWait[] };
-  usageLimitWaits(): { readAllStrict(): ReadonlyArray<{ sessionId: string }> };
+  networkWaits(): Pick<ReturnType<typeof createNetworkRecoveryStore>, 'readAll' | 'readAllStrict' | 'take'>;
+  usageLimitWaits(): Pick<ReturnType<typeof createUsageLimitRecoveryStore>, 'readAllStrict' | 'take'>;
   isSharedTaskActive(sessionId: string): boolean;
   goalOwnsProbe(sessionId: string): Promise<boolean>;
   companionShadow(): ((botId: string) => boolean) | null;
@@ -52,6 +56,7 @@ export interface StartupResumeDispatcherPorts {
 }
 
 export interface StartupResumeInputQueue {
+  bindCancelStartupWait(cancel: CancelStartupWait): void;
   orcaCoordinator(): StartupResumeCoordinator | null;
   ensureQueueRestored(sessionId: string): Promise<unknown>;
   isTurnRunning(sessionId: string): boolean;
@@ -61,10 +66,11 @@ export interface StartupResumeInputQueue {
 }
 
 export type StartupResumeQueuePorts = Pick<StartupResumeDispatcherPorts,
-  'coordinator' | 'ensureQueueRestored' | 'isTurnRunning' | 'resumeScheduled' | 'enqueue' | 'releaseRestored'>;
+  'bindCancelStartupWait' | 'coordinator' | 'ensureQueueRestored' | 'isTurnRunning' | 'resumeScheduled' | 'enqueue' | 'releaseRestored'>;
 
 export function startupResumeQueuePorts(queue: StartupResumeInputQueue): StartupResumeQueuePorts {
   return {
+    bindCancelStartupWait: cancel => queue.bindCancelStartupWait(cancel),
     coordinator: () => queue.orcaCoordinator(),
     ensureQueueRestored: async (sessionId) => { await queue.ensureQueueRestored(sessionId); },
     isTurnRunning: sessionId => queue.isTurnRunning(sessionId),
@@ -112,6 +118,27 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
   };
 
   return {
+    bindSessionCancellation(cancelSession) {
+      ports.bindCancelStartupWait?.(async (id, assertWritable) => {
+        assertWritable();
+        cancelSession(id);
+        const usageStore = ports.usageLimitWaits();
+        const networkStore = ports.networkWaits();
+        const usage = usageStore.readAllStrict().find(row => row.sessionId === id);
+        const network = networkStore.readAllStrict().find(row => row.sessionId === id);
+        const interruptedAt = network?.startupInterruptedAt;
+        let stoppedAt: number | undefined;
+        if (network && interruptedAt !== undefined) {
+          const row = await ports.readRow(id);
+          assertWritable();
+          if (row?.status === 'active' && row.activeTurnStartedAt === interruptedAt
+            && (row.lastTurnEndedAt ?? 0) < interruptedAt && (row.clearedAt ?? 0) < interruptedAt
+            && (row.userSendAt ?? 0) <= network.savedAt) stoppedAt = network.autoResumeStoppedAt ?? Date.now();
+        }
+        if (usage) await usageStore.take(id, usage.id, assertWritable);
+        if (network) await networkStore.take(id, network.id, assertWritable, stoppedAt);
+      });
+    },
     async receipt(sessionId): Promise<StartupResumeReceipt | null> {
       const item = (await ports.readQueue(sessionId)).find(isPersistedStartupContinuation);
       return item ? { kind: 'queued', id: item.clientId } : null;

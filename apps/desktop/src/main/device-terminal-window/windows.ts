@@ -24,12 +24,10 @@ import type { PtySpawnFn } from '../terminal/ptyFactory.js';
 import { PtyManager } from '../terminal/ptyManager.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { markDeviceTerminalWindow } from './registry.js';
-import { isSafeSshAlias, resolveSshProgram, type SshProgram } from './sshCommand.js';
+import { resolveTerminalTarget, startDeviceTerminal, writeDeviceTerminal, resizeDeviceTerminal } from './deviceTerminalCommandsCore.js';
+import { resolveSshProgram, type SshProgram } from './sshCommand.js';
 
 const log = createLogger('device-terminal');
-
-const MAX_DIMENSION = 1000;
-const MAX_WRITE_CHARS = 1024 * 1024;
 
 type BoundTarget = DeviceTerminalTarget & { alias: string };
 
@@ -49,17 +47,6 @@ export interface DeviceTerminalWindowsOptions {
 }
 
 const available = (): boolean => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending();
-
-function parseTarget(raw: unknown): DeviceTerminalTarget | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const { deviceId, name } = raw as Record<string, unknown>;
-  if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 256) return null;
-  if (typeof name !== 'string' || name.length > 256) return null;
-  return { deviceId, name };
-}
-
-const isDimension = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_DIMENSION;
 
 export class DeviceTerminalWindows {
   private readonly entries = new Set<Entry>();
@@ -120,21 +107,21 @@ export class DeviceTerminalWindows {
 
   async open(sender: WebContents, raw: unknown): Promise<void> {
     if (!this.isOpenSender(sender) || !available()) throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
-    const target = parseTarget(raw);
-    if (!target || target.deviceId === getSelfDeviceId()) throwIpcError('INVALID_PARAMS', 'Invalid device terminal target');
+    const frame = sender.mainFrame;
     const epoch = this.epoch;
-    const alias = await readyDeviceSshAlias(target.deviceId);
-    if (!alias || !isSafeSshAlias(alias)) throwIpcError('PRECONDITION_FAILED', 'SSH_NOT_READY');
-    if (epoch !== this.epoch || !available() || sender.isDestroyed()) {
-      throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
-    }
+    const check = () => {
+      if (epoch !== this.epoch || !available() || sender.isDestroyed() || sender.mainFrame !== frame || !this.isOpenSender(sender))
+        throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
+    };
+    const target = await resolveTerminalTarget(raw, getSelfDeviceId(), readyDeviceSshAlias, check);
+    check();
     let entry = [...this.entries].find((e) => e.target?.deviceId === target.deviceId);
     if (entry) {
-      entry.target = { ...target, alias };
+      entry.target = target;
       this.publish(entry);
     } else {
       entry = [...this.entries].find((e) => !e.target) ?? this.create();
-      this.bind(entry, { ...target, alias });
+      this.bind(entry, target);
     }
     entry.controller.open(sender);
     if (this.enableSpareReplenish) void this.syncSpare();
@@ -173,36 +160,34 @@ export class DeviceTerminalWindows {
     );
     ipcMain.on(DEVICE_TERMINAL.WRITE, (event, generation, data) => {
       const entry = this.entryOrNull(event);
-      if (!entry?.ptyId || generation !== entry.generation) return;
-      if (typeof data !== 'string' || data.length === 0 || data.length > MAX_WRITE_CHARS) return;
-      this.ptys.write(entry.ptyId, data);
+      writeDeviceTerminal(entry, generation, data, (id, input) => this.ptys.write(id, input));
     });
     ipcMain.on(DEVICE_TERMINAL.RESIZE, (event, generation, cols, rows) => {
       const entry = this.entryOrNull(event);
-      if (!entry?.ptyId || generation !== entry.generation || !isDimension(cols) || !isDimension(rows)) return;
-      this.ptys.resize(entry.ptyId, cols, rows);
+      resizeDeviceTerminal(entry, generation, cols, rows, (id, width, height) => this.ptys.resize(id, width, height));
     });
   }
 
   private async start(entry: Entry, sender: WebContents, generation: unknown, cols: unknown, rows: unknown): Promise<void> {
-    if (!isDimension(cols) || !isDimension(rows)) throwIpcError('INVALID_PARAMS', 'Invalid terminal size');
-    const current = () => entry.target !== null && generation === entry.generation && available() && !sender.isDestroyed();
-    if (!current()) throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
-    const alias = await readyDeviceSshAlias(entry.target!.deviceId);
-    if (!current()) throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
-    if (!alias || !isSafeSshAlias(alias)) throwIpcError('PRECONDITION_FAILED', 'SSH_NOT_READY');
-    entry.target = { ...entry.target!, alias };
-    const program = this.program(alias);
-    if (!program) throwIpcError('PRECONDITION_FAILED', 'SSH_NOT_FOUND');
-    this.endSession(entry);
-    const id = `device-terminal-${randomUUID()}`;
-    try {
-      this.ptys.create({ id, cwd: os.homedir(), cols, rows, owner: sender, program });
-    } catch (error) {
-      log.warn('ssh spawn failed', { error: error instanceof Error ? error.message : String(error) });
-      throwIpcError('PRECONDITION_FAILED', 'SPAWN_FAILED');
-    }
-    entry.ptyId = id;
+    const frame = sender.mainFrame;
+    const check = () => {
+      if (!entry.target || generation !== entry.generation || !available() || sender.isDestroyed() ||
+          sender.mainFrame !== frame || !this.entries.has(entry) || entry.window?.webContents !== sender)
+        throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
+    };
+    await startDeviceTerminal(cols, rows, check, () => readyDeviceSshAlias(entry.target!.deviceId), alias => {
+      entry.target = { ...entry.target!, alias };
+      return this.program(alias);
+    }, () => this.endSession(entry), (program, width, height) => {
+      const id = `device-terminal-${randomUUID()}`;
+      try {
+        this.ptys.create({ id, cwd: os.homedir(), cols: width, rows: height, owner: sender, program });
+      } catch (error) {
+        log.warn('ssh spawn failed', { error: error instanceof Error ? error.message : String(error) });
+        throwIpcError('PRECONDITION_FAILED', 'SPAWN_FAILED');
+      }
+      entry.ptyId = id;
+    });
   }
 
   private create(): Entry {

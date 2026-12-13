@@ -498,6 +498,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       canRoute: async () => true,
       exists: async () => true,
     },
+    resolveBoundModelGroup: async () => ({ kind: 'follow-target' }),
+    commitBoundModelGroupDecision: () => {},
     async applyPiModelSelectionUnderLock(assertWritable, id, model, providerId, previousRoute, options) {
       piTransactions++;
       assert.equal((await storage.get(id))?.agentKind, 'pi');
@@ -1428,7 +1430,7 @@ setInterval(() => {}, 1000);
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
     assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
-    isBusy: () => false, hasPendingInput: () => false, publish() {},
+    isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
   database.queryOne = async (sql, params) => {

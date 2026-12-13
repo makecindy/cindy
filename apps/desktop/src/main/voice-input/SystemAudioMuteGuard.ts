@@ -1,6 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
 
 import { createLogger } from '../logger.js';
+import {
+  muteSystemOutputAndReadPrevious,
+  setSystemOutputMuted,
+} from '../windowsTaskbarNative.js';
 
 const log = createLogger('voice-input:system-audio');
 
@@ -12,28 +16,6 @@ type AudioSnapshot = {
   outputMuted: boolean;
   linuxSink?: LinuxSink;
 };
-
-type LoudnessModule = {
-  getMuted(): Promise<boolean>;
-  setMuted(muted: boolean): Promise<void>;
-};
-
-let loudnessCache: LoudnessModule | null | undefined;
-async function loadLoudness(): Promise<LoudnessModule | null> {
-  if (process.platform !== 'win32') return null;
-  if (loudnessCache !== undefined) return loudnessCache;
-  try {
-    const mod = await import('loudness');
-    loudnessCache =
-      (mod as { default?: LoudnessModule }).default ?? (mod as unknown as LoudnessModule);
-  } catch (err) {
-    log.warn('failed to load loudness on Windows', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    loudnessCache = null;
-  }
-  return loudnessCache;
-}
 
 const SUPPORTS_MUTE =
   process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
@@ -114,8 +96,12 @@ export class SystemAudioMuteGuard {
   private enqueue(job: () => Promise<void>): Promise<void> {
     const next = this.tail.then(job, job);
     this.tail = next.catch((error) => {
+      const cause = error instanceof Error ? error.cause : undefined;
       log.warn('system audio mute job failed', {
         error: error instanceof Error ? error.message : String(error),
+        ...(cause !== undefined
+          ? { cause: cause instanceof Error ? cause.message : String(cause) }
+          : {}),
       });
     });
     return next;
@@ -141,25 +127,12 @@ async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => vo
     if (!outputMuted) await setLinuxSinkMuted(linuxSink, true);
     return;
   }
-
-  const outputMuted = await readOutputMuted();
-  record({ outputMuted });
-  if (!outputMuted) {
-    await setOutputMuted(true);
-  }
-}
-
-async function readOutputMuted(): Promise<boolean> {
-  if (process.platform === 'darwin') {
-    const out = await runOsascript(['output muted of (get volume settings)']);
-    return out.trim() === 'true';
-  }
   if (process.platform === 'win32') {
-    const l = await loadLoudness();
-    if (!l) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
-    return l.getMuted();
+    const outputMuted = await muteSystemOutputAndReadPrevious();
+    record({ outputMuted });
+    return;
   }
-  return false;
+  record({ outputMuted: false });
 }
 
 async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<void> {
@@ -175,9 +148,7 @@ async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<vo
     return;
   }
   if (process.platform === 'win32') {
-    const l = await loadLoudness();
-    if (!l) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
-    await l.setMuted(muted);
+    await setSystemOutputMuted(muted);
     return;
   }
 }

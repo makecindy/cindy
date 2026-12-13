@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/72173f3591edd45c917dfc3a4e7e82fd583fd5ccc6a1abeb02d5818e715cd258",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/ca28d87556514ee3064471f6c48f7f928eaa24c89819d7a4ef77c001fb95b130",
   "creationInfo": {
-    "created": "2026-12-11T01:05:57Z",
+    "created": "2026-12-12T06:34:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -2952,8 +2952,8 @@
     },
     {
       "name": "@xmldom/xmldom",
-      "SPDXID": "SPDXRef-Package-0cdd2c0670a6483a",
-      "versionInfo": "0.8.13",
+      "SPDXID": "SPDXRef-Package-37bdd6f2911be735",
+      "versionInfo": "0.8.15",
       "downloadLocation": "https://github.com/xmldom/xmldom",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2963,7 +2963,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.8.13"
+          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.8.15"
         }
       ]
     },
@@ -4210,8 +4210,8 @@
     },
     {
       "name": "css-what",
-      "SPDXID": "SPDXRef-Package-cfb45ce258bc47bb",
-      "versionInfo": "6.2.2",
+      "SPDXID": "SPDXRef-Package-e3c1e27f2949f00f",
+      "versionInfo": "8.1.0",
       "downloadLocation": "https://github.com/fb55/css-what",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -4221,7 +4221,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/css-what@6.2.2"
+          "referenceLocator": "pkg:npm/css-what@8.1.0"
         }
       ]
     },
@@ -5910,8 +5910,8 @@
     },
     {
       "name": "glob",
-      "SPDXID": "SPDXRef-Package-c214157324ec02b4",
-      "versionInfo": "13.0.6",
+      "SPDXID": "SPDXRef-Package-ab2c1f348522536f",
+      "versionInfo": "13.0.7",
       "downloadLocation": "https://github.com/isaacs/node-glob",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -5921,7 +5921,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/glob@13.0.6"
+          "referenceLocator": "pkg:npm/glob@13.0.7"
         }
       ]
     },
@@ -11252,7 +11252,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0cdd2c0670a6483a"
+      "relatedSpdxElement": "SPDXRef-Package-37bdd6f2911be735"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11622,7 +11622,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-cfb45ce258bc47bb"
+      "relatedSpdxElement": "SPDXRef-Package-e3c1e27f2949f00f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12122,7 +12122,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c214157324ec02b4"
+      "relatedSpdxElement": "SPDXRef-Package-ab2c1f348522536f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

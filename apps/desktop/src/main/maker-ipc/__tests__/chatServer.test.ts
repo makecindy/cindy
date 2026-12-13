@@ -2557,8 +2557,9 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
-  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+  it.each([null, '70000000-0000-4000-8000-000000000009', execution.source_message_id])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
     const cardId = '70000000-0000-4000-8000-000000000001';
+    let savedContent: unknown[] = [];
     const members = [
       { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
       { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
@@ -2567,15 +2568,19 @@ describe('Chat Server result delivery and refresh', () => {
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
     deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
     fixture.handle.mockImplementation((route, method, body) => {
-      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, ...(threadRootId === execution.source_message_id ? { target_thread_root_id: threadRootId } : {}), requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
       if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
       if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
         id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
-        origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
+        origin: 'user', deleted: false, threadRootId: threadRootId === execution.source_message_id ? null : threadRootId, content: [{ type: 'text', text: request.excerpt }],
       } };
       if (route.endsWith('/members')) return { body: members };
       if (route.endsWith(`/executions/${execution.id}`) && method === 'POST' && body?.action === 'complete') {
-        return { body: { message: { id: cardId, revision: 1 } } };
+        savedContent = body.content;
+        return { body: { outputMessageId: cardId } };
+      }
+      if (route.endsWith(`/messages/${cardId}`) && method === 'GET') {
+        return { body: { id: cardId, authorId: botId, content: savedContent, threadRootId, revision: 1 } };
       }
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         posts.push(body); return { body: { id: cardId, revision: 1 } };
@@ -2599,12 +2604,12 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn(answer);
     await vi.advanceTimersByTimeAsync(0);
     expect(posts.filter(p => p.operationId.startsWith('task-reply:'))).toEqual([
-      expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
+      expect.objectContaining({ threadRootId: threadRootId ?? cardId, mentions: [], content: [{ type: 'text', text: 'Fixed' }] }),
     ]);
     expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
       expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
         expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
-        { type: 'text', text: '@Owner Login fixed' },
+        { type: 'text', text: 'Login fixed' },
       ] }),
     ]);
     members[0]!.state = 'left';
@@ -2820,7 +2825,8 @@ describe('Chat Server result delivery and refresh', () => {
       const view = { taskId: 'child', deviceId: null, title: 'Draft', requesterName: 'Owner', botName: 'Bot', state: 'running' as const };
       const block = groupChatContract.buildBotGroupLiveTaskCard(view,
         { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
-      const reply = { id: replyId, seq: '101', revision: 1, authorId: botId, content: [block] };
+      const reply = { id: replyId, seq: '101', revision: 1, authorId: botId, threadRootId: rootId, content: [block] };
+      deps.readInputSenderTask = vi.fn(async () => 'lane');
       const newer = Array.from({ length: 25 }, (_, i) => ({ id: `newer-${i}`, seq: String(i + 102), authorId: selfId, content: [] }));
       const older = Array.from({ length: 14 }, (_, i) => ({ ...reply, id: `old-${i}`, seq: String(i + 87) }));
       const lookups: Array<{ before: string | null; root: string | null }> = [];
@@ -2837,8 +2843,8 @@ describe('Chat Server result delivery and refresh', () => {
           threadRootId: rootId, origin: 'user', content: [{ type: 'text', text: 'Draft' }],
         } };
         if (route.endsWith('/members')) return { body: members };
-        if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { result_message_id: replyId } : {}) }] };
-        if (directReceipt && route.endsWith(`/messages/${replyId}`))
+        if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { output_message_id: replyId } : {}) }] };
+        if (route.endsWith(`/messages/${replyId}`))
           return { body: reply };
         if (route.includes('/messages?')) {
           if (status !== 'succeeded' || directReceipt) return { body: [] };
@@ -2872,7 +2878,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(pendingTaskCards.value).toEqual({});
       expect(posts.map(post => post.operationId.split(':')[0])).toEqual(
         parentStatus === 'succeeded' ? ['task-reply'] : ['failed-execution-tasks', 'task-reply']);
-      expect(posts.at(-1)?.content).toEqual([{ type: 'text', text: 'Draft ready' }]);
+      expect(posts.at(-1)).toMatchObject({ mentions: [selfId], threadRootId: rootId ?? replyId,
+        content: [{ type: 'text', text: 'Draft ready' }] });
       if (parentStatus === 'succeeded' && !directReceipt)
         expect(lookups).toEqual([{ before: null, root: rootId }, { before: '107', root: rootId }]);
     });
@@ -6345,18 +6352,18 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()).toHaveLength(2);
   });
 
-  it('rechecks a dissolved execution as soon as an already accepted heartbeat returns', async () => {
+  it('rechecks an archived execution as soon as an already accepted heartbeat returns', async () => {
     let finish!: (value: unknown) => void;
-    let hold = false, dissolved = false, laterChecks = 0;
-    fixture.handle.mockImplementation((route, _method, body) => {
+    let hold = false, archived = false, laterChecks = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1 } } };
       if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), kind: 'group' }, cursor: '1', messages: [], members: [
         { id: selfId, ownerActorId: selfId, state: 'joined', role: 'owner' },
       ] } };
-      if (route.endsWith('/dissolve')) { dissolved = true; return { body: { revision: 2, dissolvedAt: '2026-10-15T00:00:00Z', dissolvedBy: selfId } }; }
+      if (method === 'PATCH' && route === `/conversations/${roomId}`) { archived = true; return { body: { ...room(roomId), revision: 2, archived: true } }; }
       if (body?.action === 'heartbeat') {
-        if (hold && !dissolved) return new Promise(resolve => { finish = resolve; });
-        if (dissolved) { laterChecks++; return { status: 409, body: { error: { code: 'GROUP_DISSOLVED' } } }; }
+        if (hold && !archived) return new Promise(resolve => { finish = resolve; });
+        if (archived) { laterChecks++; return { status: 409, body: { error: { code: 'CONVERSATION_ARCHIVED' } } }; }
       }
       return response(route);
     });
@@ -6364,13 +6371,27 @@ describe('Chat Server result delivery and refresh', () => {
     hold = true;
     await vi.advanceTimersByTimeAsync(13000);
     expect(finish).toBeTypeOf('function');
-    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'archive', archived: true, expectedRevision: 1 } })).toMatchObject({ ok: true });
     expect(deps.abortLane).not.toHaveBeenCalled();
     finish({ body: {} });
     await vi.advanceTimersByTimeAsync(0);
     expect(laterChecks).toBe(1);
     expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
     expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an active execution immediately when the room is dissolved locally', async () => {
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), kind: 'group' }, cursor: '1', messages: [], members: [
+        { id: selfId, ownerActorId: selfId, state: 'joined', role: 'owner' },
+      ] } };
+      if (route.endsWith('/dissolve')) return { body: { revision: 2, dissolvedAt: '2026-10-15T00:00:00Z', dissolvedBy: selfId } };
+      return response(route);
+    });
+    await start();
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
   });
 
   it('does not let an earlier heartbeat failure delete a pending terminal result', async () => {
@@ -9194,6 +9215,30 @@ describe('Chat Server result delivery and refresh', () => {
       content: [{ type: 'text', text: `body ${id}` }], ...extra,
     });
 
+    it.each([true, false])('only sends bot reply position when advertised (%s)', async supported => {
+      const standard = { ...room(roomId), bot_reply_in_thread: true };
+      const members = [makeMember(selfId, 'human', 'Admin', 'admin')];
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: supported ? { groupBotReplyInThread: 1 } : {} } };
+        if (route === '/conversations?limit=100') return { body: [standard] };
+        if (route.endsWith('/snapshot')) return { body: { room: standard, members, messages: [], cursor: '1' } };
+        if (method === 'PATCH') return { body: {} };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error(detail.errorCode);
+      expect(detail.group.supportsBotReplyInThread === true).toBe(supported);
+      expect(detail.group.botReplyInThread === true).toBe(supported);
+      const result = await service.chatServer!.manage({ groupId: roomId, action: {
+        type: 'update', name: 'Group', topic: '', description: '', expectedRevision: 1, botReplyInThread: false,
+      } });
+      expect(result.ok).toBe(supported);
+      const patches = fixture.handle.mock.calls.filter(([, method]) => method === 'PATCH');
+      expect(patches).toHaveLength(supported ? 1 : 0);
+      if (supported) expect(patches[0]?.[2]).toMatchObject({ botReplyInThread: false, expectedRevision: 1 });
+    });
+
     it('projects optional title, topic settings, and role-scoped canDelete when server advertises capabilities', async () => {
       const members = [
         makeMember(ownerId, 'human', 'Owner', 'owner'),
@@ -9297,8 +9342,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(postCall?.[2]).toMatchObject({ title: 'Weekly Status Update' });
     });
 
-    it('routes companion replies for a topic root post into threadRootId = source.id without mainGroupContext leakage', async () => {
-      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'all', response_mode: 'mentioned' };
+    it.each(['topic', 'standard'])('routes companion replies for a %s root post into its assigned thread without mainGroupContext leakage', async chatMode => {
+      const topicRoom = { ...room(roomId), chat_mode: chatMode, topic_post_permission: 'all', response_mode: 'mentioned' };
       const topicRoot = makeMessage(rootMsgId, 1, selfId, {
         title: 'Release Plan',
         content: [{ type: 'text', text: '@Bot please summarize' }],

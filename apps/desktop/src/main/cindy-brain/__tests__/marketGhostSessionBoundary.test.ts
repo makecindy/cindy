@@ -357,7 +357,7 @@ describe('market Ghost session boundary', () => {
     const manualUpdate = source.slice(updateEnd, source.indexOf('\n  });', updateEnd));
     expect(manualUpdate).toContain('updateLocalFile(event.sender, captureGhostMutationOwner(),');
     const captureIndex = updateBody.indexOf('mutationOwner: ActiveAppSession');
-    const inspectIndex = updateBody.indexOf('await manager.inspect(lizFilePath)');
+    const inspectIndex = updateBody.indexOf('await inspectLocalPluginUpdate(packageInspection(mutationOwner), lizFilePath,');
     const leaseIndex = updateBody.indexOf('const releaseMutation = beginGhostMutation(mutationOwner);');
     const helperCallIndex = updateBody.indexOf('updateLocalGhostPackageLocked(');
     const ledgerBindIndex = helperBody.indexOf('const marketLedger = getPluginMarketLedger().bind(');
@@ -382,6 +382,22 @@ describe('market Ghost session boundary', () => {
     expect(captureIndex).toBeLessThan(inspectIndex);
     expect(leaseIndex).toBeGreaterThan(inspectIndex);
     expect(helperCallIndex).toBeGreaterThan(leaseIndex);
+
+    const inspectionSource = readFileSync(new URL('../localPluginPackageCore.ts', import.meta.url), 'utf8');
+    const inspectionStart = inspectionSource.indexOf('async function inspectSelected(');
+    const inspectionEnd = inspectionSource.indexOf('\n}', inspectionStart);
+    const updateInspectionStart = inspectionSource.indexOf('export async function inspectLocalPluginUpdate(');
+    const updateInspectionEnd = inspectionSource.indexOf('\n}', updateInspectionStart);
+    expect(inspectionStart).toBeGreaterThanOrEqual(0);
+    expect(inspectionEnd).toBeGreaterThan(inspectionStart);
+    expect(updateInspectionStart).toBeGreaterThan(inspectionEnd);
+    expect(updateInspectionEnd).toBeGreaterThan(updateInspectionStart);
+    const updateInspection = inspectionSource.slice(updateInspectionStart, updateInspectionEnd);
+    const inspectSelected = updateInspection.indexOf('await inspectSelected(context, file, expectedPackageSha256);');
+    expect(inspectSelected).toBeGreaterThanOrEqual(0);
+    expect(updateInspection.indexOf('context.assertOwner();')).toBeGreaterThan(inspectSelected);
+    expect(inspectionSource.slice(inspectionStart, inspectionEnd)).toContain('await manager.inspect(file, source);');
+
     expect(ledgerBindIndex).toBeGreaterThan(-1);
     expect(runtimeStopIndex).toBeGreaterThan(ledgerBindIndex);
     expect(ledgerReadIndex).toBeGreaterThan(ledgerBindIndex);
@@ -488,7 +504,10 @@ describe('market Ghost session boundary', () => {
     expect(pageSource).toBeGreaterThan(-1);
     expect(updateCommitCheck).toBeGreaterThan(pageSource);
     expect(updateCommitCheck).toBeLessThan(finalBusyCheck);
-    expect(body).toContain('const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};');
+    const archiveOptions = body.indexOf('const archiveUpdateOption = sourceArchiveOptions(expected.sourceChanged);');
+    expect(archiveOptions).toBeGreaterThan(appStop);
+    expect(updateIndex).toBeGreaterThan(archiveOptions);
+    expect(body.slice(updateIndex, commit)).toContain('...archiveUpdateOption,');
     expect(body).toContain('archivedPluginId: archiveUpdateOption.sourceStateArchiveId');
     expect(clearStaleActivity).toBeGreaterThan(confirmNamespace);
     expect(clearStaleActivity).toBeLessThan(body.indexOf('resumeAfterUpdate(result.ghost)'));

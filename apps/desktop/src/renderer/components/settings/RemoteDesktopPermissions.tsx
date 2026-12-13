@@ -6,7 +6,7 @@ import {
   desktopPermissionReady,
   type DesktopPermission,
 } from '@cindy/device-link';
-import accessibilityIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingIcon from '@/assets/system-settings/screen-recording-icon.png';
 import type { LocalDesktopPermissions } from '../../../shared/remoteDesktop';
 import { ComputerPermissionRow } from './ComputerPermissionRow';

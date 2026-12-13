@@ -338,6 +338,7 @@ export function useSessionGroupArchive({
       } else {
         const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(
           deviceId ? projectEligible.filter((member) => member.hasWorktree) : candidates,
+          'archive',
         );
         const summary = skipNotes.length
           ? t(`ccAgent.sidebar.${archiveCopy}.descriptionWithSkip`, {
