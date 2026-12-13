@@ -28,12 +28,112 @@ import {
   stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
 import { forwardNavRailWheel } from '@/components/chat/messageNavRailWheel';
+import { placeAnsweredAskUserMessages } from '@/components/chat/askUserMessagePlacement';
+import { mapServerMessages } from '@/lib/makerChatStore';
 
 function msg(
   partial: Partial<ChatMessage> & { clientId: string; role: ChatMessage['role'] },
 ): ChatMessage {
   return { content: '', ...partial } as ChatMessage;
 }
+
+function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
+  return msg({ clientId, role: 'ask_user', askUserStatus: 'answered', askUserRequestId: clientId,
+    askUserQuestions: [{ id: 'color', question: 'Which color?' }, { id: 'size', question: 'Which size?' }],
+    askUserAnswers: { color: 'Blue' }, ...extra });
+}
+
+describe('answered question navigation', () => {
+  it('shows answers in question order and attaches the assistant excerpt to the synchronous card', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Start' }),
+      msg({ clientId: 'before', role: 'assistant', content: 'Intro' }),
+      ask('card', { askUserAnswers: { size: 'Large', color: 'Blue' } }),
+      msg({ clientId: 'after', role: 'assistant', content: '**Done**' }),
+    ]);
+    expect(entries).toMatchObject([
+      { id: 'prompt', preview: 'Start', answerExcerpt: 'Intro' },
+      { id: 'card', preview: 'Blue · Large', isAnswer: true, isOwn: true, answerExcerpt: 'Done' },
+    ]);
+  });
+
+  it('places an async card after its hidden reply and keeps navigation in scroll order', () => {
+    const requestId = 'codex:thread:1';
+    const card = ask('card', { askUserRequestId: requestId, createdAt: '2026-01-01T00:00:00Z' });
+    const ordinary = msg({ clientId: 'ordinary', role: 'user', content: 'Another question' });
+    const reply = msg({ clientId: `question-reply:answered:${requestId}:digest`, role: 'user', content: '', isSyntheticTrigger: true, createdAt: '2026-01-01T00:00:01Z' });
+    const excerpt = msg({ clientId: 'after', role: 'assistant', content: 'Going with blue' });
+    const messages = [card, ordinary, reply, excerpt];
+    const ordered = placeAnsweredAskUserMessages(messages);
+    expect(ordered).toEqual([ordinary, reply, { ...card, createdAt: reply.createdAt }, excerpt]);
+    expect(placeAnsweredAskUserMessages(ordered)).toBe(ordered);
+    expect(messages[0]).toBe(card);
+    const entries = deriveNavRailEntries(ordered);
+    expect(entries).toMatchObject([
+      { id: 'ordinary', preview: 'Another question' },
+      { id: 'card', preview: 'Blue', isAnswer: true, isOwn: true, answerExcerpt: 'Going with blue' },
+    ]);
+    expect(entries[0].answerExcerpt).toBeUndefined();
+    expect(pickActiveNavId(entries.map((entry) => entry.id), 150, (index) => [40, 140][index])).toBe('card');
+  });
+
+  it.each(['visible queue', 'settled card plus visible queue', 'hidden queue', 'legacy steer', 'hidden steer'])(
+    'keeps one answer for %s and preserves follow-ups', (scenario) => {
+      const requestId = 'codex:thread:1';
+      const visible = scenario === 'visible queue' || scenario === 'settled card plus visible queue';
+      const synthetic = scenario.startsWith('hidden');
+      const steered = scenario.endsWith('steer');
+      const replyId = `question-reply:${synthetic ? 'answered:' : ''}${requestId}:digest`;
+      const messages = [
+        ask('card', { askUserRequestId: requestId, ...(scenario === 'visible queue' && { askUserStatus: 'expired' }) }),
+        msg({ clientId: replyId, role: 'user', content: '> Which color?\n\nBlue',
+          ...(synthetic && { isSyntheticTrigger: true }), ...(steered && { delivery: 'steer' }) }),
+        msg({ clientId: 'after', role: 'assistant', content: 'Got it' }),
+        msg({ clientId: `question-reply:followup:${requestId}:digest`, role: 'user', content: 'Also use navy' }),
+      ];
+      const entries = deriveNavRailEntries(placeAnsweredAskUserMessages(messages));
+      expect(entries).toMatchObject([
+        { id: visible ? replyId : 'card', preview: 'Blue', isOwn: true, isAnswer: true, answerExcerpt: 'Got it' },
+        { id: `question-reply:followup:${requestId}:digest`, preview: 'Also use navy', isOwn: true },
+      ]);
+      expect(entries[1].isAnswer).toBeUndefined();
+    },
+  );
+
+  it('keeps partial and image-only answers and filters by the recorded responder', () => {
+    const entries = deriveNavRailEntries([
+      ask('partial'),
+      ask('image', { askUserAnswers: {}, askUserImages: [{ url: 'https://example.com/photo.png', mimeType: 'image/png', originalName: 'photo.png' }] }),
+      ask('member', { askUserAnsweredBy: { kind: 'shared_member', displayName: 'Lin' } }),
+      ask('skipped', { askUserAnswers: {}, askUserSkippedKeys: ['color', 'size'] }),
+      ask('withdrawn', { askUserStatus: 'expired', askUserWithdrawalReason: 'No longer needed' }),
+      ask('expired', { askUserStatus: 'expired' }),
+      ask('pending', { askUserStatus: 'pending' }),
+      ask('blank', { askUserAnswers: { color: ' ' } }),
+    ]);
+    expect(entries).toMatchObject([
+      { id: 'partial', preview: 'Blue', isOwn: true },
+      { id: 'image', preview: '', attachmentsOnly: 1, isOwn: true },
+      { id: 'member', preview: 'Blue', isOwn: false, responderName: 'Lin' },
+    ]);
+    expect(entries.filter((entry) => entry.isOwn).map((entry) => entry.id)).toEqual(['partial', 'image']);
+  });
+
+  it('restores a saved image-only answer as an entry after reopening the conversation', () => {
+    const [saved] = mapServerMessages([{
+      id: 'row-image-answer', clientId: 'image-answer', sessionId: 'session', role: 'ask_user',
+      content: {
+        status: 'answered', questions: [{ id: 'place', question: 'Where?' }], answers: {},
+        images: [{ url: 'https://example.com/photo.png', mimeType: 'image/png', originalName: 'photo.png' }],
+      },
+      createdAt: '2026-01-01T00:00:00Z', toolUseId: null, agentMeta: null,
+    }]);
+    expect(saved.askUserStatus).toBe('answered');
+    expect(deriveNavRailEntries([saved])).toMatchObject([
+      { id: 'image-answer', preview: '', attachmentsOnly: 1, isOwn: true, isAnswer: true },
+    ]);
+  });
+});
 
 describe('deriveNavRailEntries', () => {
   it('只收真实用户提问,跳过 assistant / tool / 合成行 / 系统卡', () => {

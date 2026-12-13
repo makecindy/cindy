@@ -378,6 +378,8 @@
     "allowMemberMentionAllHint": "开启后，所有成员都可 @所有人；关闭时仅群主和管理员可用。仅群主和管理员可更改。",
     "allowMentionAllBots": "允许 @所有伙伴",
     "allowMentionAllBotsHint": "仅群主可更改。伙伴可能都会回复，大群请谨慎开启。此开关不影响 AI 代答。",
+    "botReplyInThread": "机器人在话题中回复",
+    "botReplyInThreadHint": "开启后，群 Cindy 和伙伴会在原消息下回复。已有话题内的对话不变。",
     "topicModeSection": "话题模式",
     "topicMode": "话题模式",
     "topicModeHint": "开启后，群首页按新话题排列，回复留在各自话题内，不支持将话题回复同步到群首页。",

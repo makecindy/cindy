@@ -1101,11 +1101,6 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
-    "title": "다음 자동화에 Node.js가 필요합니다",
-    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",
@@ -1277,19 +1272,6 @@
   "appBadge": {
     "attentionCount": "확인이 필요한 작업: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "터미널",
-    "openFailed": "터미널을 열 수 없습니다",
-    "ended": "SSH 연결이 종료되었습니다",
-    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
-    "reconnect": "다시 연결",
-    "retry": "다시 시도",
-    "errors": {
-      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
-      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
-      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
     "windowsready": "현재 Cindy 실행에 허용되었습니다. Cindy를 다시 시작하면 관리자 승인이 다시 필요합니다.",
@@ -1381,6 +1363,7 @@
     "directConnection": "컴퓨터에 직접 연결",
     "videoRelay": "서버 영상 중계",
     "screenshotRelay": "서버 스크린샷 중계",
+    "networkRoundTrip": "왕복 시간 {{value}} ms",
     "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
@@ -14814,6 +14797,8 @@
               "resume": "재개"
             }
           },
+          "botReplyInThread": "봇이 스레드에서 답장",
+          "botReplyInThreadHint": "그룹 Cindy와 동반자가 원본 메시지의 스레드에 답장합니다. 기존 스레드는 그대로 유지됩니다.",
           "topicModeSection": "토픽 모드",
           "topicMode": "토픽 모드",
           "topicModeHint": "메인 타임라인의 각 글이 하나의 토픽이 되며 모든 답글은 해당 토픽 안에 모입니다. 그룹 소유자와 관리자는 언제든 전환할 수 있습니다.",
@@ -18074,6 +18059,11 @@
       "oneOffBadge": "이번만",
       "oneOffDefaultUnchanged": "기본 설정 유지",
       "setAsDefault": "기본값으로 설정",
+      "isolateOnDemand": "필요할 때 생성",
+      "isolateNow": "즉시 생성",
+      "onDemandHint": "대화를 먼저 시작하고 프로젝트 작업이 필요할 때 별도의 작업 공간을 만듭니다.",
+      "immediateHint": "작업을 시작하기 전에 별도의 작업 공간을 준비합니다.",
+      "slowProjectHint": "준비에 시간이 걸리는 프로젝트입니다. 필요할 때 생성을 권장합니다.",
       "perProjectScopeHint": "프로젝트별로 저장",
       "compareExistingTitle": "기존 worktree",
       "compareExistingNote": "커밋하지 않은 변경을 유지하며 이어서 작업",
@@ -18525,6 +18515,7 @@
       "label_other": "새 메시지 {{count}}개"
     },
     "messageNavRail": {
+      "answeredQuestion": "답변한 질문",
       "onlyMine": "내 질문만 보기",
       "showAll": "모든 질문 보기",
       "you": "나",
@@ -24462,6 +24453,7 @@
       "budgetLimited": "한도 도달",
       "usageLimited": "사용량 제한",
       "capacityLimited": "모델 서비스 혼잡",
+      "waiting": "대기 중",
       "networkWaiting": "네트워크 복구 대기 중"
     },
     "turns": "{{used}} 턴",
@@ -24489,7 +24481,6 @@
     "capacityRetryAt": "{{time}}에 다시 시도",
     "usageResumeNotice": "사용량이 회복되어 목표를 재개합니다",
     "capacityRetryNotice": "모델 서비스가 혼잡했습니다. 목표를 다시 시도합니다",
-    "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다",
     "complete": {
       "record": "목표 달성 · {{turns}}턴 · {{duration}}"
     },
@@ -24516,7 +24507,9 @@
       "failed": "목표 설정에 실패했습니다",
       "set": "목표를 설정했습니다 — 자동으로 진행합니다",
       "cleared": "목표를 지웠습니다"
-    }
+    },
+    "wake": "목표 깨우기",
+    "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다"
   },
   "review": {
     "sessionTitle": "검토 · {{title}}",
@@ -27759,7 +27752,44 @@
     "mutedToast": "이 프로젝트의 알림을 껐습니다",
     "unmutedToast": "이 프로젝트의 알림을 켰습니다",
     "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
-    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요."
+    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요.",
+    "startingClone": "복제 시작 중…",
+    "shallowClone": "얕은 복제",
+    "shallowCloneHint": "최신 커밋만 가져옵니다(--depth 1). 큰 저장소를 더 빠르게 복제합니다.",
+    "importCompletedToast": "프로젝트 {{name}} 준비 완료",
+    "importStatus": {
+      "failed": "실패"
+    },
+    "importActions": {
+      "cancel": "복제 취소",
+      "cancelFailed": "복제를 취소할 수 없습니다",
+      "retry": "다시 시도",
+      "dismiss": "닫기"
+    },
+    "importProgress": {
+      "connecting": "연결 중…",
+      "cancelling": "취소 중…",
+      "phase": {
+        "enumerating": "객체 나열 중",
+        "counting": "객체 계산 중",
+        "compressing": "객체 압축 중",
+        "receiving": "수신 중",
+        "resolving": "델타 처리 중",
+        "checkout": "체크아웃 중",
+        "filtering": "파일 다운로드 중"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "5분 동안 진행이 없어 복제가 중단되었습니다.",
+      "timeout": "복제 시간이 초과되었습니다.",
+      "authFailed": "Git 인증에 실패했습니다. 자격 증명 또는 SSH 키를 확인하세요.",
+      "notFound": "저장소를 찾을 수 없거나 접근 권한이 없습니다.",
+      "networkError": "저장소를 복제하는 중 네트워크 오류가 발생했습니다.",
+      "diskFull": "디스크 공간이 부족해 저장소를 복제할 수 없습니다.",
+      "directoryNotEmpty": "대상 폴더가 이미 존재하며 비어 있지 않습니다.",
+      "tooManyImports": "동시에 실행 중인 복제가 너무 많습니다. 완료되기를 기다리거나 취소하세요.",
+      "unknown": "저장소를 복제할 수 없습니다. URL과 Git 접근 권한을 확인하세요."
+    }
   },
   "taskManagement": {
     "scope": "이 컴퓨터의 현재 계정에만 적용됩니다.",
@@ -27877,6 +27907,24 @@
       "noAttentionTasks": "확인이 필요한 작업이 없습니다",
       "notificationsMuted": "이 작업의 알림을 음소거했습니다",
       "notificationsUnmuted": "이 작업의 알림 음소거를 해제했습니다"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
     }
   },
   "cloudComputer": {

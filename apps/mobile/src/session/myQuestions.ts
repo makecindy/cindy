@@ -1,4 +1,5 @@
-import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
 import { forwardedRequestPreviewText, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import type { NormalizedRemoteMessage } from './messageNormalize';
@@ -11,6 +12,8 @@ export interface MyQuestion {
   rowKey: string;
   preview: string;
   isOwn: boolean;
+  isAnswer?: boolean;
+  responderName?: string;
   source?: Pick<NormalizedRemoteMessage, 'agentSender' | 'orcaCard' | 'sourcePlugin' | 'automationOrigin' | 'sessionOrigin' | 'sharedAuthorName' | 'hookSource'>;
   imSenderName?: string;
   attachmentsOnly?: number;
@@ -20,14 +23,39 @@ export interface MyQuestion {
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+function isVisibleUserMessage(message: NormalizedRemoteMessage): boolean {
+  return message.role === 'user' && message.kind === 'user' && !message.isSyntheticTrigger
+    && !message.systemCardType && message.source.agentMeta?.delivery !== 'steer';
+}
+
 export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): MyQuestion[] {
+  const visibleReplies = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'message' || !isVisibleUserMessage(item.message)) continue;
+    const { clientId } = item.message.source;
+    const requestId = queuedAsyncQuestionReplyRequestId(clientId);
+    if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, clientId);
+  }
+
   const questions: MyQuestion[] = [];
+  const addedCards = new Set<string>();
   for (const item of items) {
     if (item.type !== 'message') continue;
     const m = item.message;
+    if (m.kind === 'ask_user' && m.askUserCard?.status === 'answered') {
+      const { requestId, classification, answerImageCount } = m.askUserCard;
+      if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
+      const answer = answeredQuestionPreview(classification, answerImageCount ?? 0);
+      if (!answer) continue;
+      questions.push({ clientId: m.source.clientId, rowKey: item.key, isAnswer: true, ...answer,
+        ...(answer.attachmentsOnly && { attachmentKind: 'image' }) });
+      if (requestId) addedCards.add(requestId);
+      continue;
+    }
+    if (!isVisibleUserMessage(m)) continue;
+    const requestId = queuedAsyncQuestionReplyRequestId(m.source.clientId);
+    if (requestId && visibleReplies.get(requestId) !== m.source.clientId) continue;
     const meta = m.source.agentMeta;
-    if (m.role !== 'user' || m.kind !== 'user' || m.isSyntheticTrigger || m.systemCardType
-      || meta?.delivery === 'steer') continue;
     const rawHook = record(meta?.imSource) ?? record(meta?.hookSource);
     const rawSender = record(record(rawHook?.origin)?.sender);
     const hookSource = rawHook ? {
@@ -53,6 +81,7 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     const attachments = m.attachments?.length ?? 0;
     if (!preview && !attachments) continue;
     questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn,
+      ...(requestId && { isAnswer: true }),
       ...(!isOwn && { source: { agentSender: m.agentSender, orcaCard: m.orcaCard,
         sourcePlugin: m.sourcePlugin, automationOrigin: m.automationOrigin, sessionOrigin: m.sessionOrigin,
         sharedAuthorName: m.sharedAuthorName, hookSource: m.hookSource },
