@@ -3,7 +3,7 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
 import type { WorkerExecutionDevice, WorkerInfo } from './hooks/workerProjectionStore';
-import { getWorkerDisplayName, shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayNameWithCustomLabel, shouldShowWorkerLabel } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
 export type WorkerArchiveConfirm = (options: ConfirmOptions) => Promise<boolean>;
@@ -18,7 +18,7 @@ export function workerDeviceName(
 export function getWorkerArchiveDisplayName(worker: WorkerInfo, t: TFunction): string {
   return !worker.bot?.name && !BUILTIN_WORKER_ROLES.includes(worker.role) && shouldShowWorkerLabel(worker.role, worker.label)
     ? `${worker.role} #${worker.label}`
-    : getWorkerDisplayName(worker, t);
+    : getWorkerDisplayNameWithCustomLabel(worker, t);
 }
 
 export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction, target: WorkerInfo) {

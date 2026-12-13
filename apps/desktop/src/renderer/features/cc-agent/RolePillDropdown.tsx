@@ -50,7 +50,7 @@ import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePlug
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { getWorkerDisplayName, shouldShowWorkerLabel } from './workerLabel';
+import { getCustomBuiltinWorkerLabel, getWorkerDisplayName, getWorkerDisplayNameWithCustomLabel, shouldShowWorkerLabel } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
@@ -542,7 +542,7 @@ function WorkerMenuRow({
   const { t } = useTranslation();
   const displayName = getWorkerDisplayName(worker, t);
   const builtinRole = BUILTIN_WORKER_ROLES.includes(worker.role);
-  const label = builtinRole ? null : duplicateLabel;
+  const label = builtinRole ? getCustomBuiltinWorkerLabel(worker) : duplicateLabel;
   const identifier = builtinRole ? worker.label : label;
   const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
@@ -1066,7 +1066,7 @@ function WorkerTab({
   const cardHovered = useRef(false);
   const returningFocus = useRef(false);
   const detailsId = useId();
-  const displayName = getWorkerDisplayName(worker, t);
+  const displayName = getWorkerDisplayNameWithCustomLabel(worker, t);
   const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
     ? worker.label : null;
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, t) });
@@ -1753,7 +1753,7 @@ export function RolePillDropdown({
           compact
         />
         <span className="min-w-0 truncate font-medium text-[var(--text-primary)]" title={worker.label || undefined}>
-          {getWorkerDisplayName(worker, t)}
+          {getWorkerDisplayNameWithCustomLabel(worker, t)}
         </span>
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (

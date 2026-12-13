@@ -112,6 +112,37 @@ describe('RolePillDropdown worker on another computer', () => {
     })));
   });
 
+  it.each(['tabs', 'dropdown'])('keeps edited labels visible for two Workers with the same built-in role in %s', async (layout) => {
+    localStorage.setItem('orca-worker-list-layout-v1', layout);
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    confirm.mockClear();
+    const frontend = worker({ role: 'developer', label: 'frontend' });
+    const backend = worker({
+      workerId: 'worker-backend', sessionId: 'proxy-backend', role: 'developer', label: 'backend', focused: false,
+    });
+    render(<WorkerListToolbar
+      worker={frontend}
+      workers={[frontend, backend]}
+      selectedWorkerId={frontend.workerId}
+      activeWorkerCount={2}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const frontendTrigger = screen.getByRole('button', { name: '开发 #frontend' });
+    if (layout === 'dropdown') fireEvent.click(frontendTrigger);
+    const frontendRow = layout === 'dropdown'
+      ? screen.getByRole('button', { name: /^开发\s*#frontend.*claude-opus/ })
+      : frontendTrigger;
+    expect(screen.getByRole('button', { name: /^开发\s*#backend/ })).toBeTruthy();
+    fireEvent.click(within(frontendRow.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: '归档 Worker 开发 #frontend？',
+    })));
+  });
+
   it('lists the remote project, execution device and model on separate lines', async () => {
     const invoke = vi.fn(async () => ({
       id: 'remote-a', workspaceKind: 'project', projectDir: '/projects/transcription', workingDir: '/scratch/checkout',
