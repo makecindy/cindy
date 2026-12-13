@@ -57,10 +57,16 @@ function sourceRouteShortName(
 
 const agentOf = (kind: 'cc' | 'codex' | 'pi'): AgentKind => (kind === 'cc' ? 'claude-code' : kind);
 
-export function sourceRouteCatalogName(modelId: string): string | undefined {
+export function sourceRouteCatalogModel(modelId: string) {
   const registry = BUNDLED_CATALOG.modelRegistry;
-  return (findBaseModel(registry, modelId) ?? findBaseModel(registry, canonicalAutoPriorityModelId(modelId)))
-    ?.defaults.name;
+  const bareModelId = modelId.slice(modelId.lastIndexOf('/') + 1);
+  return findBaseModel(registry, modelId)
+    ?? findBaseModel(registry, bareModelId)
+    ?? findBaseModel(registry, canonicalAutoPriorityModelId(modelId));
+}
+
+export function sourceRouteCatalogName(modelId: string): string | undefined {
+  return sourceRouteCatalogModel(modelId)?.defaults.name;
 }
 
 export function sourceRouteSourceCount(route: Pick<ModelGroupRoute, 'candidates'>): number {

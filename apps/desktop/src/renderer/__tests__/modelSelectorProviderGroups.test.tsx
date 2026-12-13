@@ -4,6 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
+import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
 import { OPENAI_MARK_PATH } from '../../shared/brandMarkPaths';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { ToastContainer } from '../components/ui/toast/ToastContainer';
@@ -1249,6 +1251,20 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(within(row!).queryByText(model)).toBeNull();
     expect(brandMark(row!)).not.toBeNull();
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
+  });
+
+  it.each(['MiniMax-M4', 'byok/MiniMax-M4'])('uses the catalog brand for route model %s', (modelId) => {
+    const { container } = render(<SourceRouteModelMark modelId={modelId} />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('path[fill="currentColor"]')?.getAttribute('d')).toBe(PROVIDER_LOGO_PATHS.minimax);
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
+  });
+
+  it('keeps the route badge for a model without a catalog brand', () => {
+    const { container } = render(<SourceRouteModelMark modelId="custom/no-brand-model" />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('svg.lucide-box')).not.toBeNull();
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
   });
 
   it('传 engineMarkVendor 时用小标取代 harness 名字文本', () => {
