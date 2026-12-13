@@ -914,7 +914,7 @@ describe('session runtime fallback selection', () => {
         effortExplicit: true,
         fastExplicit: false,
       }),
-    ).toEqual({ ok: false, reason: 'effort-unavailable' });
+    ).toEqual({ ok: true, effort: null, fastMode: false });
     expect(
       resolveSessionRuntimeAxes({
         model: fixedEffortModel,
@@ -925,6 +925,36 @@ describe('session runtime fallback selection', () => {
         allowFixedEffortPlaceholder: true,
       }),
     ).toEqual({ ok: true, effort: null, fastMode: false });
+  });
+
+  it('drops an inherited effort for a model with no effort tiers instead of rejecting the switch', () => {
+    const fixedEffortModel = provider('xd', [
+      { id: 'gpt-fixed', efforts: [], fast: false },
+    ]).models.codex![0]!;
+    expect(
+      resolveSessionRuntimeAxes({
+        model: fixedEffortModel,
+        effort: 'low',
+        fastMode: false,
+        effortExplicit: true,
+        fastExplicit: false,
+      }),
+    ).toEqual({ ok: true, effort: null, fastMode: false });
+  });
+
+  it('treats an empty-string effort as unspecified instead of unavailable', () => {
+    const model = provider('xd', [
+      { id: 'gpt-main', efforts: ['medium'], fast: false },
+    ]).models.codex![0]!;
+    expect(
+      resolveSessionRuntimeAxes({
+        model,
+        effort: '' as never,
+        fastMode: false,
+        effortExplicit: true,
+        fastExplicit: false,
+      }),
+    ).toEqual({ ok: true, effort: 'medium', fastMode: false });
   });
 
   it('prefers the same model on another connected source', () => {

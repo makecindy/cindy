@@ -661,14 +661,12 @@ export function resolveSessionRuntimeAxes(params: {
 }):
   | { ok: true; effort: Effort | null; fastMode: boolean | 'ultrafast' }
   | { ok: false; reason: 'effort-unavailable' | 'fast-unavailable' } {
+  const effort = (params.effort as unknown) === '' ? null : params.effort;
   if (
     params.effortExplicit &&
-    params.effort !== null &&
-    !params.model.efforts.includes(params.effort) &&
-    !(
-      params.allowFixedEffortPlaceholder === true &&
-      params.model.efforts.length === 0
-    )
+    effort !== null &&
+    params.model.efforts.length > 0 &&
+    !params.model.efforts.includes(effort)
   ) {
     return { ok: false, reason: 'effort-unavailable' };
   }
@@ -677,7 +675,7 @@ export function resolveSessionRuntimeAxes(params: {
   }
   return {
     ok: true,
-    effort: resolveCompatibleSessionRuntimeEffort(params.model, params.effort),
+    effort: resolveCompatibleSessionRuntimeEffort(params.model, effort),
     fastMode: params.model.supportsFastMode === true && (params.fastMode !== 'ultrafast' || params.model.supportsUltrafastMode === true) ? params.fastMode : false,
   };
 }
