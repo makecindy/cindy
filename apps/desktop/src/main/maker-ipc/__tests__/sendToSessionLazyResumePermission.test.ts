@@ -2303,85 +2303,72 @@ describe('queued cold start keeps the persisted Plan', () => {
   });
 });
 
-describe('unbound Codex pre-send history wiring', () => {
-  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const order: string[] = [];
-    const assertCurrent = vi.fn();
-    const history = vi.fn(async () => ({ historyHome: 'original-home' }));
-    const rebuild = vi.fn(async (_id: string, check: () => void) => { check(); order.push('durable-handoff'); });
-    const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
-    const failover = vi.fn();
-    const prepare = vi.fn(async (id: string, deps: {
-      resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
-      await deps.rebuild(id, assertCurrent);
-      return true;
-    });
-    const pluginPrepare = vi.fn(async () => false);
-    const ports = { withRemoteAccountReads, subscriptionAccountRecoveryDeps: { rebuild },
-      readCodexThreadStorageReadOnly: history,
-      preparePluginEngineAccountForSend: pluginPrepare, readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait }, contextOverflowRolloverHolder: undefined };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('old-task')).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
-    expect(rebuild).toHaveBeenCalledExactlyOnceWith('old-task', assertCurrent);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('old-task');
-    expect(order).toEqual(['durable-handoff', 'cancel-wait']);
-    expect(failover).not.toHaveBeenCalled();
-  });
+describe('pre-send account history wiring', () => {
+  const start = registerSource.indexOf('const subscriptionAccountRecoveryDeps =');
+  const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const body = ts.transpileModule(registerSource.slice(start, end).replaceAll('export ', ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
 
-  it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const assertCurrent = vi.fn();
-    const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
-    const cancelUsageLimitWait = vi.fn();
-    const invokeRemote = vi.fn();
-    const retry = { clientId: 'retry-1', text: 'continue' };
-    const pluginPrepare = vi.fn(async (id: string, deps: {
-      invokeRemote?: unknown;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(deps.invokeRemote).toBe(invokeRemote);
-      await deps.rebuild(id, assertCurrent);
-      return true;
+  for (const engine of ['codex', 'acp']) {
+    it.each(['initial', 'retry', 'failed retry'])('forwards the ' + engine + ' recovery context and cancels the usage wait only after handoff (%s)', async mode => {
+      const id = engine + '-task';
+      const retry = mode === 'initial' ? undefined : { userClientId: 'retry-1', onHandoff: vi.fn() };
+      const signal = new AbortController().signal;
+      const assertCurrent = vi.fn();
+      const invokeRemote = vi.fn();
+      const history = vi.fn(async () => ({ historyHome: 'original-home' }));
+      const order: string[] = [];
+      const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => {
+        check();
+        await Promise.resolve();
+        if (mode === 'failed retry') throw new Error('handoff failed');
+        order.push('durable-handoff');
+      });
+      const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
+      type Recovery = { invokeRemote: unknown; rebuild(id: string, check: () => void): Promise<void> };
+      const pluginPrepare = vi.fn(async (sessionId: string, deps: Recovery) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        if (engine !== 'acp') return false;
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const prepare = vi.fn(async (sessionId: string, deps: Recovery & {
+        resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
+      }) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const failover = vi.fn();
+      const ports = {
+        withRemoteAccountReads, remoteBackgroundInvoke: invokeRemote, readSubscriptionRuntimeSession: vi.fn(),
+        readCodexThreadStorageReadOnly: history, preparePluginEngineAccountForSend: pluginPrepare,
+        prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
+        agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => signal },
+        contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
+      };
+      const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
+      if (mode === 'failed retry') {
+        await expect(run(id, retry)).rejects.toThrow('handoff failed');
+        expect(cancelUsageLimitWait).not.toHaveBeenCalled();
+      } else {
+        expect(await run(id, retry)).toBe(true);
+        expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith(id);
+        expect(order).toEqual(['durable-handoff', 'cancel-wait']);
+      }
+      expect(pluginPrepare).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledTimes(Number(engine === 'codex'));
+      if (engine === 'codex') expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
+      else expect(history).not.toHaveBeenCalled();
+      expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith(id, 'retain-route', assertCurrent, signal, retry);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(failover).not.toHaveBeenCalled();
     });
-    const prepare = vi.fn();
-    const failover = vi.fn();
-    const ports = {
-      withRemoteAccountReads,
-      subscriptionAccountRecoveryDeps: { rebuild: vi.fn(), invokeRemote, isRunning: vi.fn(), log: vi.fn() },
-      readCodexThreadStorageReadOnly: vi.fn(),
-      preparePluginEngineAccountForSend: pluginPrepare,
-      readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare,
-      prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => undefined },
-      contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
-    };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('acp-task', retry)).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith('acp-task', 'retain-route', assertCurrent, undefined, retry);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('acp-task');
-    expect(prepare).not.toHaveBeenCalled();
-    expect(failover).not.toHaveBeenCalled();
-  });
+  }
 });
 
 describe('sendToSessionInternal create non-escalating permission inheritance', () => {
