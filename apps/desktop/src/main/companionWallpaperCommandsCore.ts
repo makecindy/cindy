@@ -58,33 +58,58 @@ export function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpa
   return patch;
 }
 
-export function createCompanionWallpaperCommands(ports: {
+interface CompanionCommands {
   lock<T>(work: () => Promise<T>, assertWritable: () => void): Promise<T>;
   patch(key: string, patch: CompanionWallpaperPatch, assertWritable: () => void): Promise<CompanionWallpaperMap>;
   clear(key: string, assertWritable: () => void): Promise<CompanionWallpaperMap>;
   drop(key: string, assertWritable: () => void): Promise<CompanionWallpaperMap>;
   recycle(assertWritable: () => void): Promise<void>;
-}) {
-  return async (action: 'set-patch' | 'reset' | 'remove-wallpaper' | 'delete-entry', key: unknown, raw: unknown, assertWritable: () => void) => {
+}
+
+export function createCompanionWallpaperCommands(ports: CompanionCommands) {
+  return bindCompanionWallpaperCommands(ports);
+}
+
+export function bindCompanionWallpaperCommands(ports: Omit<CompanionCommands, 'recycle'> & Partial<Pick<CompanionCommands, 'recycle'>>) {
+  return async (action: 'set-patch' | 'reset' | 'remove-wallpaper' | 'delete-entry', key: unknown, raw: unknown,
+    assertWritable: () => void, assertDeliveryCurrent?: () => void) => {
     if (!isValidCompanionWallpaperKey(key)) throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
     const patch = action === 'set-patch' ? parseCompanionWallpaperPatch(raw) : { wallpaperId: null };
     return ports.lock(async () => {
       assertWritable();
       const map = action === 'remove-wallpaper' ? await ports.clear(key, assertWritable)
         : action === 'delete-entry' ? await ports.drop(key, assertWritable) : await ports.patch(key, patch, assertWritable);
-      if (action === 'remove-wallpaper' || action === 'delete-entry') {
-        assertWritable();
-        await ports.recycle(assertWritable);
+      if (ports.recycle && (action === 'remove-wallpaper' || action === 'delete-entry')) {
+        if (assertDeliveryCurrent) await recycleAfterCommit(ports.recycle, assertWritable, assertDeliveryCurrent);
+        else {
+          assertWritable();
+          await ports.recycle(assertWritable);
+        }
       }
-      assertWritable();
+      (assertDeliveryCurrent ?? assertWritable)();
       return map;
     }, assertWritable);
   };
 }
 
+export async function recycleAfterCommit(recycle: (check: () => void) => Promise<void>,
+  check: () => void, deliver: () => void) {
+  deliver();
+  try {
+    check();
+    await recycle(check);
+  } catch {
+    deliver();
+  }
+}
+
+export function createProfileWallpaperLock(profile: () => string) {
+  return <T>(work: () => Promise<T>, check?: () => void) => withProfileWallpaperLock(profile(), work, check);
+}
+
 export function withProfileWallpaperLock<T>(profile: string, action: () => Promise<T>, check?: () => void) {
   return withCrossProcessLock(path.join(profile, 'client-wallpaper-operation.lock'),
-    { label: 'client-wallpaper', waitMs: 12_000 }, async status => {
+    { label: 'client-wallpaper', waitMs: 12_000, beforeAttempt: check }, async status => {
       if (!status.held) throw new Error('Client wallpaper is being changed in another process');
       check?.();
       return action();
