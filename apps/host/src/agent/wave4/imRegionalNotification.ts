@@ -119,39 +119,40 @@ export function createImRegionalNotification(ports: NotificationPorts) {
     return ports.fetch(url, init, check);
   }, { ...records.secrets, write: update, removeConfirmed: name => update(name) }, undefined, account);
 
-  function capture(extra?: OverrideSettingsCommitOptions) {
+  function capture(writable: boolean, extra?: OverrideSettingsCommitOptions) {
     if (!active || locked || admission !== ports.admission()) changed();
     partition();
-    const lease = admission;
-    const admitted = captureDomainAdmission(root, lease);
+    const lease = admission ?? changed();
+    if (lease.profile !== root) changed();
+    const admitted = writable ? captureDomainAdmission(root, lease) : null;
     const original = ports.capture();
     const { signal, holdGeneration } = original;
     let revision = account.revision();
     function recipient() {
-      if (!active || signal.aborted || original.owner !== owner || !lease ||
-          ports.admission() !== lease || revision !== account.revision()) changed();
+      if (!active || signal.aborted || original.owner !== owner ||
+          ports.admission() !== lease || lease.profile !== root || revision !== account.revision()) changed();
+    }
+    function deliver() {
+      recipient();
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
+      if (original.assertDelivery) original.assertDelivery();
+      else original.assertCurrent();
     }
     function check() {
       recipient();
-      admitted();
+      (admitted ?? captureDomainAdmission(root, lease))();
       original.assertCurrent();
       extra?.assertCurrent?.();
       extra?.assertWritable?.();
       if (!Number.isSafeInteger(holdGeneration) || holdGeneration !== ports.holdGeneration()) changed();
     }
-    function deliver() {
-      recipient();
-      if (typeof lease?.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-      else admitted();
-      if (original.assertDelivery) original.assertDelivery();
-      else original.assertCurrent();
-    }
-    check();
-    const state = withConfigLock(() => core.readState());
-    check();
+    if (writable) check();
+    else deliver();
     const guard = { signal: AbortSignal.any([signal, stopped.signal]), assertCurrent: check, assertDelivery: deliver };
     return {
-      state, deliver,
+      deliver,
+      readState: () => withConfigLock(() => core.readState()),
       run<T>(action: (scope: NotificationGuard) => T) {
         return requests.run({ check, refresh() { revision = account.revision(); } }, () => action(guard));
       },
@@ -160,11 +161,11 @@ export function createImRegionalNotification(ports: NotificationPorts) {
 
   const tests = new Map<string, string>();
   async function invoke(channel: string, args: readonly unknown[], operationId?: string) {
-    const op = capture();
+    const op = capture(channel !== 'wecomGroupNotification:get-state');
     const result = await op.run(async guard => {
       const [first, second] = args;
       switch (channel) {
-        case 'wecomGroupNotification:get-state': return op.state;
+        case 'wecomGroupNotification:get-state': return op.readState();
         case 'wecomGroupNotification:clear': return withConfigLock(() => core.clear(guard));
         case 'wecomGroupNotification:set-enabled':
           if (typeof first !== 'boolean') throw new TypeError('Invalid switch');
@@ -176,8 +177,9 @@ export function createImRegionalNotification(ports: NotificationPorts) {
           const digest = createHash('sha256').update(JSON.stringify([channel, first, save ? second : null])).digest('hex');
           if (tests.has(operationId)) {
             if (tests.get(operationId) !== digest) changed();
-            return { status: 'unknown', state: op.state };
+            return { status: 'unknown', state: op.readState() };
           }
+          op.readState();
           if (tests.size >= 4096) throw new Error('Notification history full');
           tests.set(operationId, digest);
           if (save && typeof second === 'string') return core.saveAndTest(first, second, undefined, guard);
@@ -206,15 +208,20 @@ export function createImRegionalNotification(ports: NotificationPorts) {
       await core.drain();
       holders.delete(key);
     },
-    readState() { const op = capture(); op.deliver(); return op.state; },
+    readState() {
+      const op = capture(false);
+      const state = op.readState();
+      op.deliver();
+      return state;
+    },
     inspectEnabledPreference() {
-      const op = capture();
+      const op = capture(false);
       const value = withConfigLock(() => core.inspectEnabledPreference());
       op.deliver();
       return value;
     },
     commitEnabledPreference(value: boolean | null, options: OverrideSettingsCommitOptions) {
-      const op = capture(options);
+      const op = capture(true, options);
       const result = op.run(() => withConfigLock(() => core.commitEnabledPreference(value, options)));
       op.deliver();
       return result;
@@ -222,7 +229,7 @@ export function createImRegionalNotification(ports: NotificationPorts) {
     invoke: (...args: Parameters<typeof invoke>) => account.track(invoke(...args)),
     publishMarkdown(markdown: string) {
       return account.track((async () => {
-        const op = capture();
+        const op = capture(true);
         await op.run(guard => core.publishMarkdown(markdown, guard));
         op.deliver();
       })());
