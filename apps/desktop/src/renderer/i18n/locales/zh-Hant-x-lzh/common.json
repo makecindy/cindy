@@ -27333,6 +27333,7 @@
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之設未明，請於差事中察所用模型。",
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "智慧模型",
       "routeDefault": "路定",

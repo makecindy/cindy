@@ -2940,6 +2940,8 @@ it.each([
       const writeModel = vi.fn(async () => { await db.exec('UPDATE sessions SET model=? WHERE id=?', [b.model, task.taskId]); return true; });
       const pick = compile(callback + '\nreturn switchTaskByModelGroup;', {
         ...modelRoute, useCallback: (fn: unknown) => fn, sessionId: task.taskId, session: a,
+        getDataOwnerGeneration: ownerContext.activeDataOwnerId,
+        isDataOwnerGenerationCurrent: (id: string) => id === ownerContext.activeDataOwnerId(),
         pluginEngineTask: true, pluginEngineAgentDeviceId: a.agentDeviceId,
         modelGroupsConfig, findModelGroupRoute, hasPendingAgentSwitchOperation: () => false,
         t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
@@ -2951,8 +2953,11 @@ it.each([
         modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
         stageSessionModelGroup: async (id: string, selection: unknown, deferSelection: unknown) =>
           ({ staged: (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true }),
-        bindModelGroupSession: async (id: string, selection: unknown, picked: typeof result, opts: object) =>
-          handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts }),
+        bindModelGroupSession: async (id: string, selection: typeof route, picked: typeof result, opts: object) => {
+          await handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts });
+          const saved = readModelGroupSessionBinding(id);
+          return saved?.selection.id === selection.id && saved.pickedKey === modelGroupCandidateKey(picked.route);
+        },
       });
       expect(await pick(route)).toBe(true);
       if (!immediate) {

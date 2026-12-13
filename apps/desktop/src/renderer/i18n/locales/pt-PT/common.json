@@ -27813,6 +27813,7 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Gerido por «{{name}}»",
       "detach": "Desassociar",
+      "bindingUnconfirmed": "Não foi possível confirmar o encaminhamento inteligente. Verifique o modelo nesta tarefa.",
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",

@@ -415,9 +415,11 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
 export function unbindModelGroupSession(
   sessionId: string,
   now: number = Date.now(),
-  options?: { pendingChoiceChanged?: boolean },
+  options?: { pendingChoiceChanged?: boolean; throwOnFailure?: boolean },
 ): boolean {
-  return persistDetachedSession(sessionId, now, options?.pendingChoiceChanged === true) === 'removed';
+  const result = persistDetachedSession(sessionId, now, options?.pendingChoiceChanged === true);
+  if (result === 'failed' && options?.throwOnFailure) throwIpcError('PRECONDITION_FAILED', 'The route could not be detached');
+  return result === 'removed';
 }
 
 function persistDetachedSession(sessionId: string, now: number, pendingChoiceChanged = false): 'failed' | 'removed' | 'detached' {

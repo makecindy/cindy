@@ -27451,6 +27451,7 @@
       "quotaOf": "Kuota: {{name}}",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
+      "bindingUnconfirmed": "Perutean cerdas tidak dapat dikonfirmasi. Periksa model dalam tugas ini.",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Model cerdas",
       "routeDefault": "Bawaan rute",

@@ -806,6 +806,26 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
+  it('rejects a failed detach even when a pending route was canceled', async () => {
+    const id = 'failed-detach';
+    const route = { agentKind: 'codex' as const, providerId: 'openai', model: 'initial' };
+    expect(bindModelGroupSession(id, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
+    const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined, runtime: () => { throw new Error('unexpected runtime'); },
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null, routeNotePorts: {} as never, cancelDeferredRouteChoice: async () => true,
+    });
+    const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => { throw new Error('full'); });
+    try {
+      await expect(handlers.unbindSession({ sessionId: id })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(readModelGroupSessionBinding(id)?.selection.id).toBe('old');
+      await expect(handlers.unbindSession({ sessionId: id })).resolves.toMatchObject({ unbound: true });
+      expect(readModelGroupSessionBinding(id)).toBeNull();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {
     const sessionId = 'detached-task';
     expect(unbindModelGroupSession(sessionId)).toBe(false);

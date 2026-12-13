@@ -27333,6 +27333,7 @@
       "quotaOf": "한도: {{name}}",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
+      "bindingUnconfirmed": "스마트 라우팅 설정을 확인하지 못했습니다. 이 작업의 모델을 확인하세요.",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",

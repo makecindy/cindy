@@ -27814,6 +27814,7 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
+      "bindingUnconfirmed": "Não foi possível confirmar o roteamento inteligente. Verifique o modelo nesta tarefa.",
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",

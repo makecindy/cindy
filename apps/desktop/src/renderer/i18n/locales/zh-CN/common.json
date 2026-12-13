@@ -27332,6 +27332,7 @@
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
+      "bindingUnconfirmed": "未能确认智能路由设置，请在任务中检查当前模型。",
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "智能模型",
       "routeDefault": "路由默认",

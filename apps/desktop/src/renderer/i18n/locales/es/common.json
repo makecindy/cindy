@@ -27813,6 +27813,7 @@
       "quotaOf": "Cuota: {{name}}",
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
+      "bindingUnconfirmed": "No se pudo confirmar el enrutamiento inteligente. Comprueba el modelo de esta tarea.",
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Predet. de ruta",
