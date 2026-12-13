@@ -2816,7 +2816,6 @@ export async function readSubscriptionPoolResetAt(
   const modelForSupport = provider === 'openai' ? keys.modelId ?? undefined : undefined;
   const active = members.flatMap((account, index) =>
     current.has(account.id) && infos[index].auth.authenticated && !infos[index].unavailable
-      // 与实际切号一致:已确认没有该任务模型权限的账号不参与全池重置时间计算,否则会掩盖其余账号较早的重置。
       && !(modelForSupport && state.codexModels.has(account.id)
         && state.codexModels.get(account.id)?.failedAt === undefined
         && !codexAccountSupportsModel(state, account.id, modelForSupport))
@@ -2826,7 +2825,6 @@ export async function readSubscriptionPoolResetAt(
   if (accountProfileGroups(state, provider, active, (entry) => entry.accountKey).length < 2) return null;
   const now = Date.now();
   const normalizedModel = provider === 'openai' ? keys.modelId?.replace(/^chatgpt\//, '') : keys.modelId ?? undefined;
-  // 实际切号对 OpenAI(含 Pi)一律按 codex 原生额度桶判定,这里保持一致。
   const agent = provider === 'openai' ? 'codex' : 'claude-code';
   let earliest: number | null = null;
   for (const entry of active) {
