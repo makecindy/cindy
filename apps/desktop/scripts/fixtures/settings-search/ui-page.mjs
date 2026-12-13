@@ -61,6 +61,7 @@ export default {
       const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
       const openAssistant = panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') });
       const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      const back = page.getByRole('button', { name: await ui.t('settings.back'), exact: true });
       const checkClosed = async () => {
         await drawer.waitFor({ state: 'hidden' });
         await community.press('Tab');
@@ -70,6 +71,10 @@ export default {
           focused: Boolean(root.querySelector('aside[aria-hidden="true"] :focus')),
         }));
         assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
+        assert.ok(await back.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }), 'Back must remain reachable after tabbing past the last settings control');
       };
       await checkClosed();
       await openAssistant.click();
