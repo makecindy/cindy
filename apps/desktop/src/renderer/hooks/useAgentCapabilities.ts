@@ -381,11 +381,14 @@ async function fetchCapabilities(
     if (canProbeModelCatalogTransport(dl, deviceId)) {
       const startOwner = getDataOwnerGeneration();
       const status = await probeModelCatalogTransportReady(dl, deviceId);
+      if (!isDataOwnerGenerationCurrent(startOwner)) {
+        return null;
+      }
       const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
       if (refreshedCache) return refreshedCache;
       const activeInflight = inflight.get(key);
       if (activeInflight) return activeInflight;
-      if (!isDataOwnerGenerationCurrent(startOwner) || (deviceGen.get(deviceId) ?? 0) !== startGen) {
+      if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
         return null;
       }
       if (status !== 'ready') {

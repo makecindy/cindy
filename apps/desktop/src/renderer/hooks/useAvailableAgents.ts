@@ -262,15 +262,21 @@ function remoteRosterKeys(): Set<string> {
   return keys;
 }
 
-function notifyRosterChanged(deviceId?: string, force = false): void {
+function notifyRosterChanged(deviceId?: string, force = false, visited?: Set<string>): void {
   if (deviceId && !parseModelCatalogKey(deviceId)) {
     for (const key of remoteRosterKeys()) {
       const route = parseModelCatalogKey(key);
-      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) notifyRosterChanged(key, force);
+      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+        notifyRosterChanged(key, force, visited);
+      }
     }
   }
   if (deviceId && !remoteRosterKeys().has(deviceId)) return;
   const key = cacheKeyOf(deviceId);
+  if (visited) {
+    if (visited.has(key)) return;
+    visited.add(key);
+  }
   if (deviceId && isKnownTargetReachable(deviceId) === false) {
     agentsCacheGeneration.set(key, currentAgentsCacheGeneration(key) + 1);
     agentsCache.delete(key);
@@ -279,6 +285,7 @@ function notifyRosterChanged(deviceId?: string, force = false): void {
     for (const listener of rosterListeners.get(key) ?? []) listener(false);
     return;
   }
+  pendingRecoveryKeys.delete(key);
   if (!invalidateAgentsCache(key, force)) return;
   if (deviceId) refreshRemoteCapabilitiesOnce(deviceId);
   else refreshLocalCapabilitiesOnce();
@@ -326,12 +333,7 @@ function ensureRosterSource(key: string): void {
     const wasOnline = deviceOnline.get(snapshot.deviceId);
     deviceOnline.set(snapshot.deviceId, snapshot.online);
     if (snapshot.online && wasOnline !== true) {
-      for (const candidate of remoteRosterKeys()) {
-        if (modelCatalogTransportDeviceId(candidate) === snapshot.deviceId) {
-          pendingRecoveryKeys.delete(candidate);
-        }
-      }
-      notifyRosterChanged(snapshot.deviceId);
+      notifyRosterChanged(snapshot.deviceId, false, new Set<string>());
     }
   });
   const offStatus = dl.onStatusChanged?.(({ status, directDataDeviceIds: nextDirect }) => {
@@ -342,14 +344,14 @@ function ensureRosterSource(key: string): void {
     relayStatus = status;
     directDataDeviceIds = new Set(nextDirect ?? []);
     const becameOnline = status === 'online' && prevStatus !== 'online';
+    const recovered = new Set<string>();
     for (const candidate of remoteRosterKeys()) {
       const target = modelCatalogTransportDeviceId(candidate);
       const gainedDirect = directDataDeviceIds.has(target) && !prevDirect.has(target);
       const readyForPending = pendingRecoveryKeys.has(candidate)
         && (status === 'online' || directDataDeviceIds.has(target));
       if (becameOnline || gainedDirect || readyForPending) {
-        pendingRecoveryKeys.delete(candidate);
-        notifyRosterChanged(candidate, true);
+        notifyRosterChanged(candidate, true, recovered);
       }
     }
   });
@@ -358,33 +360,33 @@ function ensureRosterSource(key: string): void {
     controlRevision += 1;
     disabledControlDeviceIds = new Set(event.disabledControlDeviceIds ?? []);
     if (event.enabled) {
+      const recovered = new Set<string>();
       for (const candidate of remoteRosterKeys()) {
         if (modelCatalogTransportDeviceId(candidate) === event.deviceId) {
-          pendingRecoveryKeys.delete(candidate);
-          notifyRosterChanged(candidate, true);
+          notifyRosterChanged(candidate, true, recovered);
         }
       }
     }
   });
   const offReopened = dl.onPeerLinkReopened?.((event) => {
     syncTransportOwner();
+    const recovered = new Set<string>();
     for (const candidate of remoteRosterKeys()) {
       if (modelCatalogTransportDeviceId(candidate) === event.deviceId && pendingRecoveryKeys.has(candidate)) {
-        pendingRecoveryKeys.delete(candidate);
-        notifyRosterChanged(candidate, true);
+        notifyRosterChanged(candidate, true, recovered);
       }
     }
   });
   const offDisconnected = remoteProjectsStore.subscribe(() => {
     syncTransportOwner();
+    const recovered = new Set<string>();
     for (const candidate of remoteRosterKeys()) {
       const disconnected = isModelCatalogTargetDisconnected(candidate);
       const prev = knownDisconnected.get(candidate) ?? false;
       if (disconnected === prev) continue;
       knownDisconnected.set(candidate, disconnected);
       if (!disconnected && pendingRecoveryKeys.has(candidate)) {
-        pendingRecoveryKeys.delete(candidate);
-        notifyRosterChanged(candidate, true);
+        notifyRosterChanged(candidate, true, recovered);
       }
     }
   });

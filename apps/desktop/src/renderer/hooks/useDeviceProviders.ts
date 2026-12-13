@@ -224,6 +224,9 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
   if (!dl) throw new Error('device-link IPC not available');
   if (canProbeModelCatalogTransport(dl, deviceId)) {
     const status = await probeModelCatalogTransportReady(dl, deviceId);
+    if (!isDataOwnerGenerationCurrent(startOwner)) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
     const refreshedCache = getCachedDeviceProviders(deviceId);
     if (refreshedCache) return refreshedCache;
     const activeInflight = inflight.get(deviceId);
