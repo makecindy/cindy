@@ -3721,7 +3721,9 @@ assertRouteCurrent();
       && !isLikelyValidThreadId(opts.resumeSessionId)) {
       throw new AgentStartupStoppedError(new Error('Native history requires a valid Codex thread id'));
     }
-    const signal = this.routeResolutionAbort.signal;
+    const signal = opts.startupSignal
+      ? AbortSignal.any([this.routeResolutionAbort.signal, opts.startupSignal])
+      : this.routeResolutionAbort.signal;
     const shouldLockThreadArchive = Boolean(
       opts.resumeSessionId
       && !opts.remoteHostId
@@ -5244,8 +5246,8 @@ assertRouteCurrent();
     };
     const getSessionHost = async (): Promise<AppServerHost> => {
       if (opts.remoteHostId) return await this.getHost(opts.remoteHostId, credentialMode);
-      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startupRouteSignal);
-      startupRouteSignal.throwIfAborted();
+      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startup.signal);
+      startup.signal.throwIfAborted();
       if (!routeSelection.isCurrent()) throw new CodexRouteSelectionChangedError();
       acquireHostBindingLeaseIfNeeded();
       return await this.getHost(opts.remoteHostId, credentialMode, {
@@ -8075,8 +8077,8 @@ assertRouteCurrent();
       return pending;
     };
 
-    const ensureSchedulerMcpForResumedThread = (): Promise<void> | null => {
-      if (reviewMode || !threadMayHaveRollout) return null;
+    const ensureSchedulerMcpForResumedThread = (signal: AbortSignal): Promise<void> | null => {
+      if (reviewMode || !threadMayHaveRollout || signal.aborted) return null;
       const config = currentThreadWorkspaceConfig().config;
       if ((typeof config?.['mcp_servers.cindy_scheduler.url'] !== 'string' &&
           typeof config?.['mcp_servers.cindy_scheduler.command'] !== 'string') ||
@@ -8094,11 +8096,11 @@ assertRouteCurrent();
             if (seenCursors.size >= 5) throw new Error('Codex MCP status pagination exceeded five pages');
             const remainingMs = deadline - Date.now();
             if (remainingMs <= 0) return false;
-            const status: CodexMcpServerStatusListResponse = await host.request<CodexMcpServerStatusListResponse>(
+            const status: CodexMcpServerStatusListResponse = await awaitCodexRouteSelection(host.request<CodexMcpServerStatusListResponse>(
               Method.McpServerStatusList,
               { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId, serverName: 'cindy_scheduler' },
               { timeoutMs: remainingMs },
-            );
+            ), signal);
             const scheduler = status.data.find((server) => server.name === 'cindy_scheduler');
             if (scheduler && Object.hasOwn(scheduler.tools, 'list_tools') &&
               Object.hasOwn(scheduler.tools, 'call_tool')) return true;
@@ -8111,20 +8113,22 @@ assertRouteCurrent();
         try {
           available = await hasScheduler(Date.now() + 10_000);
         } catch (error) {
+          if (signal.aborted) return;
           log.warn('scheduler MCP verification failed', {
             threadId,
             error: error instanceof Error ? error.message : String(error),
           });
           return;
         }
-        if (available) return;
+        if (available || signal.aborted) return;
         log.warn('expected scheduler MCP is missing from Codex thread; cold-resuming', { threadId });
         await ensureContextLimitForNextTurn(undefined, true, false);
         const startupDeadline = Date.now() + 10_000;
-        while (!closed && Date.now() < startupDeadline) {
+        while (!closed && !signal.aborted && Date.now() < startupDeadline) {
           try {
             available = await hasScheduler(startupDeadline);
           } catch (error) {
+            if (signal.aborted) return;
             log.warn('scheduler MCP verification after cold resume failed', {
               threadId,
               error: error instanceof Error ? error.message : String(error),
@@ -8137,7 +8141,7 @@ assertRouteCurrent();
             await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remainingMs)));
           }
         }
-        if (!available) {
+        if (!available && !signal.aborted) {
           log.warn('scheduler MCP remains unavailable after Codex thread cold resume', { threadId });
         }
       };
@@ -14728,10 +14732,17 @@ assertRouteCurrent();
     };
 
     if (opts.resumeSessionId && threadMayHaveRollout) {
-      const schedulerRefresh = ensureSchedulerMcpForResumedThread();
+      const schedulerRefresh = ensureSchedulerMcpForResumedThread(startup.signal);
       if (schedulerRefresh) await schedulerRefresh;
     }
-    await reportExpectedRuntimeMcpAvailability();
+    if (!startup.signal.aborted) {
+      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal).catch((error: unknown) => {
+        if (!startup.signal.aborted) throw error;
+      });
+    }
+    if (startup.signal.aborted) {
+      log.info('Codex startup cancelled after thread dispatch; skipped post-start MCP checks', { threadId });
+    }
     return handle;
   }
 

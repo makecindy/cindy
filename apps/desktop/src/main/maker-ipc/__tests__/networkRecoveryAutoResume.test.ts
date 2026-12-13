@@ -982,6 +982,7 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
     },
     steerToAgent: async () => {},
     abortSession: async () => {},
+    closeSessionForRebuild: async () => {},
     ...overrides,
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }

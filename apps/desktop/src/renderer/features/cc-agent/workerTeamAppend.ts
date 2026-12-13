@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
+import { isOrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import { workingDirComparisonKey } from '../../../shared/workingDir';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
 import type { WorkerTeamAppend } from './workerTeamDraft';
@@ -32,6 +33,7 @@ export function snapshotWorkerTeamAppend(
         && session.deviceLinkDeviceId === execution.deviceId && session.orcaRemoteLead
         && session.orcaRemoteLead.leadSessionId === worker.leadSessionId);
       const session = execution ? undefined : findLeadDeviceSession(worker.sessionId);
+      const permissionMode = (remoteSession ?? session)?.permissionMode ?? (execution ? undefined : worker.permissionMode);
       const lead = session?.workspaceKind === 'dialogue' && worker.leadSessionId
         ? findLeadDeviceSession(worker.leadSessionId) : undefined;
       const workingDir = session?.workingDir || (execution ? undefined : worker.workingDir);
@@ -53,6 +55,7 @@ export function snapshotWorkerTeamAppend(
         modelLabel: worker.modelGroupRouteName,
         effort: worker.effort,
         executionDeviceId: worker.executionDevice?.deviceId ?? null,
+        ...(isOrcaWorkerPermissionMode(permissionMode) ? { permissionMode } : {}),
         projectLabel: usesTaskDirectory ? t('orca.teamView.taskDirectory') : projectPath ? pathBasename(projectPath) : undefined,
         projectPath,
         avatar: worker.bot && { ...worker.bot, deviceId: worker.executionDevice?.deviceId },

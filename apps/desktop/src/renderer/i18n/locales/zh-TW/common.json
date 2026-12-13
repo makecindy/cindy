@@ -5542,8 +5542,15 @@
         "begin": "開始授權",
         "retry": "重新授權",
         "connecting": "正在連線機器人…",
-        "cardActionHint": "掃碼建立的機器人預設只訂閱訊息事件，卡片按鈕需要另外在開放平台新增事件訂閱",
-        "cardActionHintAction": "開啟開放平台 ↗"
+        "cardActionHint": "傳送卡片需要卡片權限，使用按鈕還需設定卡片回呼。",
+        "cardActionHintAction": "開啟 {{service}} 開發者後台"
+      },
+      "cardSetup": {
+        "permission": "開通卡片權限",
+        "callback": "設定卡片回呼",
+        "version": "管理版本",
+        "releaseHint": "依後台提示發布新版本，如需審核請等待通過。",
+        "permissionStep": "傳送卡片還需開通「建立與更新卡片」（cardkit:card:write）權限。"
       }
     },
     "wechatBot": {
@@ -24231,6 +24238,7 @@
       "memberPermissionLabel": "權限：{{mode}}",
       "removeSelectedMember": "移除這個成員",
       "selectMember": "選取一個成員，在這裡設定",
+      "addMemberToEdit": "新增成員後可編輯設定",
       "selectMemberHint": "你可以在這裡修改任務、模型、權限、專案和執行裝置。點選畫布空白處可取消選取。",
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
@@ -24239,6 +24247,11 @@
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
+      "hardLimitWithResolution": "目前已有 {{active}} 人，上限是 {{limit}} 人。可歸檔成員，或在設定中調高上限。",
+      "reachesHardLimit": "新增後將達到 {{count}} 人上限。",
+      "overHardLimit": "還可新增 {{available}} 人，請減少 {{excess}} 人。可歸檔成員，或在設定中調高上限。",
+      "submitDeviceOffline": "{{name}} 已離線",
+      "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",
       "start_one": "開啟協同 · {{count}} 人",
