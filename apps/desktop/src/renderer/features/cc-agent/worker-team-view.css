@@ -83,7 +83,7 @@
 
 .worker-team-device {
   --device-surface: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
-  --device-background: linear-gradient(var(--device-surface) 0 0), var(--canvas-surface);
+  --device-background: rgb(from var(--device-surface) r g b / 1);
   --device-columns: min(var(--requested-columns), var(--canvas-columns));
   grid-column: span var(--device-columns);
   background: var(--device-background);
