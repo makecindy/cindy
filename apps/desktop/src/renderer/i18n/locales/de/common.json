@@ -24264,7 +24264,7 @@
       "taskComputer": "Computer, auf dem die Aufgabe läuft"
     },
     "teamView": {
-      "appendTitle": "Teammitglieder hinzufügen",
+      "appendTitle": "Mitglieder hinzufügen",
       "alreadyOnTeam": "Bereits im Team",
       "existingCount_one": "{{count}} im Team",
       "appendCount_one": "{{count}} hinzuzufügen",

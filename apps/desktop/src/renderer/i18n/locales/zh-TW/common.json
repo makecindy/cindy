@@ -24203,7 +24203,7 @@
       "invalidMember": "請檢查標示的成員設定。",
       "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
-      "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先封存現有成員騰出名額。",
+      "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",
