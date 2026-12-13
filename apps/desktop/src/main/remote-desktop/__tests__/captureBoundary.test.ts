@@ -2942,6 +2942,11 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   );
 
   h.logWarn.mockClear();
+  h.lockState.mockReset();
+  h.lockState
+    .mockResolvedValueOnce('unavailable')
+    .mockResolvedValueOnce('locked')
+    .mockResolvedValue('locked');
   h.source = Promise.resolve([
     {
       id: 'screen:1',
@@ -2949,6 +2954,9 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
       thumbnail: { isEmpty: () => false, toJPEG: () => Buffer.from('black-frame') },
     },
   ]);
+  await expect(h.deps.frame('1', false, 'lease')).resolves.toBe(
+    Buffer.from('black-frame').toString('base64'),
+  );
   await expect(h.deps.frame('1', false, 'lease')).rejects.toThrow(
     'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
   );
@@ -3127,12 +3135,18 @@ it('falls back to display capture on unlocked Windows when native cursor overlay
   const retryCmd = h.owner.send.mock.lastCall[1];
   expect(retryCmd).toMatchObject({
     op: 'offer',
-    nativeCapture: false,
+    nativeCapture: true,
     cursorOverlay: false,
     sourceId: 'screen:1',
   });
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), retryCmd.id, 'fallback-answer');
   await expect(fallbackOffer).resolves.toBe('fallback-answer');
+  h.owner.send.mockClear();
+  h.powerHandlers.get('lock-screen')!();
+  expect(h.owner.send).toHaveBeenCalledWith(
+    DESKTOP_LOCAL.COMMAND,
+    expect.objectContaining({ op: 'capture-reset', lease: h.lease }),
+  );
 
   h.logWarn.mockClear();
   h.lockState.mockResolvedValue('locked');

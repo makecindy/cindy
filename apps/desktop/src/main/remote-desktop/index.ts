@@ -1072,7 +1072,7 @@ async function offer(
             remaining: settings?.audio && !nativeAudio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
             used: false,
           };
-          nativeDisplay = null;
+          nativeDisplay = lease.display.id;
           nativeOverlay = false;
           nativeSettings = settings;
           nativeAudioActive = nativeAudio;
@@ -1083,7 +1083,7 @@ async function offer(
               id: randomUUID(),
               op: 'offer',
               sourceId: source.id,
-              nativeCapture: false,
+              nativeCapture: true,
               continuousNativeCapture: false,
               nativeAudio,
               cursorOverlay: false,
@@ -1626,12 +1626,13 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       return null;
     }
     const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
-    const checkWindowsLockedFrame = async () => {
-      if (process.platform !== 'win32') return;
+    const checkWindowsLockedFrame = async (): Promise<boolean> => {
+      if (process.platform !== 'win32') return true;
       const windowsSupport = await readWindowsDesktopSupport();
       if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
-      if (windowsSupport !== 'ready')
-        await diagnoseWindowsCaptureFailure('frame', windowsSupport, frameCurrent);
+      if (windowsSupport === 'ready') return true;
+      const info = await diagnoseWindowsCaptureFailure('frame', windowsSupport, frameCurrent);
+      return info.lockState === 'unlocked';
     };
     let available: DesktopCapturerSource[];
     try {
@@ -1656,8 +1657,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           windowsFrameLockChecked.transition !== sessionTransition)
       ) {
         const checkedTransition = sessionTransition;
-        await checkWindowsLockedFrame();
-        if (lease) windowsFrameLockChecked = { lease, transition: checkedTransition };
+        if ((await checkWindowsLockedFrame()) && lease)
+          windowsFrameLockChecked = { lease, transition: checkedTransition };
       }
       return frame;
     }
