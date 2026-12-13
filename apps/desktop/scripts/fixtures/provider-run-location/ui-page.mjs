@@ -54,8 +54,8 @@ export default {
       return;
     }
     if (ui.case.startsWith('recovery-')) {
-      const accounts = page.getByTestId('subscription-accounts');
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      const visibleAccount = page.getByTestId('subscription-accounts').getByText('alex@example.com', { exact: true }).filter({ visible: true });
+      await visibleAccount.waitFor();
       await ui.capture('01-local-connected');
       await page.evaluate(() => {
         const f = window.providerSourcesFixture;
@@ -109,7 +109,8 @@ export default {
         await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
         await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.finish(true));
       }
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      await actions.getByRole('button', { name: await ui.t('settings.providers.button.disconnect'), exact: true }).waitFor();
+      await visibleAccount.waitFor();
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
       const recovered = await page.evaluate(() => window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: 'openai' }));
       assert.deepEqual(recovered.accounts.map(a => a.id), ['default']);
