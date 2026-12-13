@@ -75,6 +75,7 @@ import type { BotDelegationView } from '../../../../../shared/botDelegation';
 import { isActiveWorkerStatus } from '../../../../../shared/orca-worker-status';
 import { shouldShowOpenPathError } from '../../../../../shared/openPathResult';
 import { registerEmbeddedSidebarHost } from '../../lib/embeddedSidebarHost';
+import { BotTaskModelMetadata } from './BotTaskModelMetadata';
 import { canToggleTaskArchive, useBotInboxArchive } from './useBotInboxArchive';
 
 function BotTaskDetailSnoozeButton({
@@ -689,6 +690,7 @@ export function BotTaskDetailPane({
           data-testid="bot-detail-metadata"
           className="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-11 leading-[1.45]"
         >
+          {taskItem ? <BotTaskModelMetadata session={taskItem.session} deviceId={viewedDeviceId} /> : null}
           <dt className="text-[var(--text-tertiary)]">{t('bots.workspace.metaSource')}</dt>
           <dd className="min-w-0">
             <button
