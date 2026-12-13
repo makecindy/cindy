@@ -2242,25 +2242,33 @@ export class AgentInputCoordinator {
     }
   }
 
-  async enqueueDurably(sessionId: string, item: AgentInputQueuedMessage, ownerIsCurrent: () => boolean = () => true, onQueueOwned?: () => void, beforeNewInput?: () => void): Promise<void> {
+  async enqueueDurably(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    ownerIsCurrent: () => boolean = () => true,
+    onQueueOwned?: () => void,
+    options?: { beforeNewInput?: () => void; inputIsCurrent?: () => boolean },
+  ): Promise<void> {
     const state = this.getState(sessionId);
     const generation = state.generation;
     await this.ensureQueueRestored(sessionId);
     const current = () => ownerIsCurrent() && this.states.get(sessionId) === state;
-    if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+    if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence
+      || options?.inputIsCurrent?.() === false) throw new Error('Durable input is unavailable');
     const lock = `durable-input:${item.clientId}`;
     this.setInteractionLock(sessionId, lock, true);
     let admitted: AgentInputQueuedMessage | undefined;
     try {
       let duplicate = false;
-      this.enqueue(sessionId, item, { beforeNewInput, onDuplicate: () => { duplicate = true; } });
+      this.enqueue(sessionId, item, { beforeNewInput: options?.beforeNewInput, onDuplicate: () => { duplicate = true; } });
       const queued = state.pendingQueue.find(entry => entry.clientId === item.clientId);
       if (queued) {
         if (!duplicate) admitted = queued;
         onQueueOwned?.();
       }
       await this.deps.awaitQueuePersistence(sessionId);
-      if (!current() || !state.pendingQueue.some(queued => queued.clientId === item.clientId)) {
+      if (!current() || options?.inputIsCurrent?.() === false
+        || !state.pendingQueue.some(queued => queued.clientId === item.clientId)) {
         throw new Error('Durable input was cancelled');
       }
     } catch (error) {
