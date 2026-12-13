@@ -386,6 +386,7 @@ export function ChatGroupBotControls({
               <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.model.label`)}</span>
               <ModelSelector
                 purpose="im-config"
+                deviceId={modelDeviceId ?? undefined}
                 remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: modelDeviceId }}
                 fastModeConfigurable={false}
                 unifiedAgents={pickerAgents}

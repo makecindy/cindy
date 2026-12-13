@@ -116,6 +116,7 @@ export interface FeishuReplyFileScope {
 export interface FeishuBotMcpHostDeps {
   readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
+  hasScheduledCardDelivery?(session: FeishuBotHostSession): boolean;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
     chatId: string,
@@ -214,6 +215,7 @@ export interface SlackHookMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
   getBridge(): SlackToolBridgeLike | null;
+  isSupersededByPlugin?: (workingDir?: string) => boolean;
   workingDir?: string;
   logger?: LiziMcpLogger;
 }
@@ -224,6 +226,7 @@ export interface DedicatedScheduleSessionRequest {
   useWorktree?: boolean | 'auto';
   workingDir?: string;
   baseRef?: string;
+  expectedRepo?: string;
   modelGroup?: string;
   modelRoute?: {
     agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -239,7 +242,7 @@ export interface DedicatedScheduleSessionRequest {
 export interface ProvisionedDedicatedScheduleSession {
   sessionId: string;
   title: string | null;
-  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreeStatus?: 'ready' | 'skipped-non-git' | 'skipped-repo-mismatch';
   worktreePath?: string | null;
   commit?: () => Promise<void> | void;
   rollback: () => Promise<void>;
@@ -254,7 +257,7 @@ export interface SchedulerMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
-  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;
@@ -321,7 +324,17 @@ export interface MemoryMcpDeps {
   searchProviders?: (query: string, opts: { type?: 'user' | 'feedback' | 'project' | 'reference'; limit?: number },
     context: LiziMcpSessionContext | undefined) => Promise<MemoryProviderHit[] | MemoryProviderSearchResult> | undefined;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
-  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: { key: string; title: string; action: 'created' | 'updated' }) => void);
+  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    action: 'created' | 'updated';
+    scope?: 'user' | 'project';
+  }) => void);
+  beginRead?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    scope?: 'user' | 'project';
+  }) => void);
 
   getManager(): import('@cindy/maker-core').MakerMemoryManager;
   workdir: string;
@@ -477,6 +490,51 @@ export interface ResolvedBrowserScreenshot {
   mimeType: 'image/png' | 'image/jpeg';
 }
 
+export interface BrowserRenderShotSpec {
+  name?: string;
+  viewport: { width: number; height: number };
+  deviceScaleFactor: number;
+  fullPage: boolean;
+  selector?: string;
+  scrollY?: number;
+  colorScheme?: 'light' | 'dark';
+  waitMs: number;
+  type: 'png' | 'jpeg';
+  quality?: number;
+}
+
+export type BrowserRenderSource =
+  | { kind: 'html'; htmlBytes: Uint8Array }
+  | { kind: 'loopback-url'; url: string };
+
+export interface BrowserRenderScreenshotInput {
+  source: BrowserRenderSource;
+  shots: BrowserRenderShotSpec[];
+  timeoutMs: number;
+  fontTimeoutMs: number;
+}
+
+export interface BrowserRenderShotOutput {
+  name?: string;
+  buffer: Buffer;
+  mimeType: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  truncated?: boolean;
+  contentSize?: { width: number; height: number };
+}
+
+export interface BrowserRenderScreenshotOutput {
+  shots: BrowserRenderShotOutput[];
+  fontsReady: boolean;
+  blockedRequests: number;
+}
+
+export type RenderHtmlScreenshotFn = (
+  input: BrowserRenderScreenshotInput,
+) => Promise<BrowserRenderScreenshotOutput>;
+
 export type BrowserBackendKind = 'external' | 'rsb-webview' | 'user-browser';
 
 export interface BrowserBackendCapabilities {
@@ -504,6 +562,9 @@ export interface BrowserMcpDeps {
     result: BrowserControlResult,
   ): Promise<ResolvedBrowserScreenshot>;
   compressInlineImage?: CompressInlineImageFn;
+  renderHtmlScreenshot?: RenderHtmlScreenshotFn;
+  writeRenderOutput?: import('./cindy-docs/types.js').WriteDocsOutputFn;
+  getSessionContext?(): LiziMcpSessionContext;
   setBackend?(backend: BrowserBackendKind): Promise<BrowserBackendKind>;
   backendCapabilities?(): BrowserBackendCapabilities;
   supportsResourceDownloads?(): boolean;

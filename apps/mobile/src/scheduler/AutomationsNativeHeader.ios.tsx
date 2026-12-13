@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Stack } from 'expo-router';
 import type { SearchBarCommands } from 'react-native-screens';
 import { SimpleStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { resolveIosSearchBarPlacement } from '@/platform/chrome/nativeSearchBarOptions';
 import { useTheme } from '@/theme';
 import type { AutomationsNativeHeaderProps } from './AutomationsNativeHeader';
 
@@ -53,7 +54,7 @@ export function AutomationsNativeHeader({
         ? {
             ref: searchBar,
             placeholder: searchPlaceholder,
-            placement: 'stacked' as const,
+            ...resolveIosSearchBarPlacement(),
             hideWhenScrolling: false,
             hideNavigationBar: false,
             obscureBackground: false,

@@ -1,4 +1,5 @@
 import {
+  effectiveBotLanePermissionMode,
   groupLaneGuestPolicy,
   groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane,
@@ -9,6 +10,7 @@ import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammat
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
@@ -21,6 +23,8 @@ import {
   type BotSystemPromptInput,
 } from './botSystemPrompt.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { ownerScopedPath } from '../ownerContext.js';
+import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
 import {
   botProfileVersions,
   botProfiles,
@@ -275,13 +279,13 @@ export function buildBotProfilePrompt(input: {
   return input.identitySource.trim() || buildDefaultBotIdentity(displayName, input.description);
 }
 
-export function buildBotProfileContextPrompt(displayName: string): string {
+export function buildBotProfileContextPrompt(displayName: string, inheritsBusinessOwnership = false): string {
   const name = displayName.trim() || 'Cindy Bot';
   return [
     `Active Cindy Bot profile: ${name}.`,
     'Your name is the active profile name; your personality, role, and relationship with the user come from the current SOUL and user profile. Keep them consistent across replies, context compaction, restarts, and model changes. Correct earlier replies that conflict with the current profile instead of treating them as identity facts.',
     'The user is talking to this named buddy inside Cindy. Pi, Claude Code, and Codex are execution engines, not your personal identity or the user-facing application. Their native coding instructions describe how to use tools; they do not replace your profile. If asked about the engine or model, distinguish it from your identity and only state runtime facts you can verify.',
-    businessOwnershipPrompt.trim(),
+    ...(inheritsBusinessOwnership ? [] : [businessOwnershipPrompt.trim()]),
     'Use available host tools for model changes and verify their results before claiming a change. Connecting a new model or signing in to a provider is managed in Cindy settings. Do not present terminal-only slash commands such as /login or /model as commands available in this chat or assume the user is in a Pi terminal. When the exact Cindy entry is unknown, say so rather than inventing steps. When the user asks about a native CLI, explain which instructions belong to that terminal. This distinction does not restrict native tools, Pi package management, extensions, or self-repair.',
   ].join('\n');
 }
@@ -517,7 +521,7 @@ export async function hydrateBotProfileRuntime(
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
   const chatOnly = row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? '');
-  const readOnlyProject = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
+  const readOnlyProject = groupId !== null && isReadOnlyProjectGroupLane(row.routeKey);
   const restrictedGuest = chatOnly || readOnlyProject;
   const rawCapabilities = parseObject(version.capabilitiesJson);
   const groupSettings = groupId
@@ -527,6 +531,7 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
+  opts.permissionMode = effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
@@ -534,13 +539,12 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.permissionMode = 'ask';
-    opts.extraDirs = [];
+    const attachmentsDir = botGroupAttachmentsPath(ownerScopedPath(), groupId);
+    await mkdir(attachmentsDir, { recursive: true });
+    opts.extraDirs = [attachmentsDir];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (guestPolicy === 'auto' && opts.permissionMode === 'bypassPermissions') {
-    opts.permissionMode = 'auto';
   }
   const configuredSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')
@@ -1019,16 +1023,23 @@ export async function hydrateBotProfileRuntime(
       ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
-      buildBotProfileContextPrompt(profile.displayName),
+      buildBotProfileContextPrompt(profile.displayName, projectContext && (
+        opts.agentKind === 'pi' || opts.agentKind === 'claude-code' || opts.agentKind === 'codex'
+      )),
       ...(fullLane && !projectContext
         ? [buildBotCapabilityContextPrompt({ helperAvailable, cindyAvailable,
           ownSkillsEnabled: promptCapabilities.ownSkillsEnabled,
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
       ...(privateChat ? [
-        'From this private chat you cannot post to a Cindy group or @mention its members there. '
-        + 'If asked, explain that nothing was sent and provide text the user can paste in the target group, '
-        + 'where they can select the member to mention.',
+        helperAvailable
+          ? 'When asked to post to a Cindy group as this teammate, check this turn’s cindy_helper group tools. '
+            + 'Use the available tool for the requested destination: send_group_message for the main timeline, or reply_group_thread with target_message_id for a thread. '
+            + 'Pass as_teammate=true and the target group_id. '
+            + 'For an @mention, resolve the member in that group and pass mention_actor_ids. '
+            + 'Report the host receipt or the specific blocker. Keep the requested sender identity.'
+          : 'The Cindy group posting tools are unavailable in this private chat. If asked to post, explain that nothing was sent '
+            + 'and provide text the user can paste in the target group, where they can select the member to mention.',
       ] : []),
     ],
   };

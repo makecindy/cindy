@@ -1,3 +1,4 @@
+import type { TurnModelChange } from '@cindy/maker-shared/model-route';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
@@ -54,6 +55,7 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
+  orcaFollowUpEvent?: true;
   orca?: true;
 }
 
@@ -93,10 +95,11 @@ export interface CcMeta {
   imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
-  modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  modelChange?: TurnModelChange;
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   assistantPhase?: string;
   pluginProgressInputId?: string;
   agentMessageId?: string;
@@ -126,6 +129,7 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -196,6 +200,7 @@ export interface CcMeta {
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   botStarterOptions?: string[];
+  botOpening?: { botId: string; invitationId: string; text: string };
   botDirectMessage?: import('../../shared/botDirectMessage').BotDirectMessageMeta;
 
   botGroup?: {
@@ -239,6 +244,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;
@@ -272,6 +278,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;
@@ -332,7 +339,7 @@ export interface SessionRuntimeProfileProjection {
 export interface SessionRuntimePendingProjection {
   generation: number;
   source: 'agent' | 'fallback';
-  profile: SessionRuntimeProfileProjection;
+  profile: SessionRuntimeProfileProjection & { agentDeviceId?: string | null };
 }
 
 export type MessageRole =

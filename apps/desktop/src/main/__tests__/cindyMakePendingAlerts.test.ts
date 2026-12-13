@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -40,7 +41,8 @@ describe('Cindy Make pending-alert recovery', () => {
       drizzle: {
         select: (fields: Record<string, unknown>) => ({
           from: () => ({
-            innerJoin: () => ({ where: 'role' in fields ? state.makeRows : state.errorRows }),
+            innerJoin: () => ({ where: 'role' in fields ? state.makeRows : () => sql`select 1` }),
+            where: () => ({ all: state.errorRows }),
           }),
         }),
       },

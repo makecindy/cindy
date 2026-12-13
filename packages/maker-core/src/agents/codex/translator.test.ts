@@ -89,6 +89,18 @@ async function collect(queue: AsyncQueue<AgentEvent>): Promise<AgentEvent[]> {
   return out;
 }
 
+it('attributes only the unclassified terminal disconnect corroborated by the proxy', () => {
+  const message = 'stream disconnected before completion: The response stream failed before completion.';
+  const generic = { message, codexErrorInfo: 'other' as const };
+  expect(classifyCodexError(generic).data).not.toHaveProperty('reason');
+  expect(classifyCodexError(generic, undefined, true).data).toMatchObject({ reason: 'upstream-server-error' });
+  for (const error of [
+    { ...generic, additionalDetails: 'HTTP 401' }, { ...generic, message: 'usage limit reached' },
+    { ...generic, codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 529 } } },
+    { ...generic, message: 'stream disconnected before completion: stream closed before response.completed' },
+  ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();

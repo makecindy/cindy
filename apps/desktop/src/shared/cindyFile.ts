@@ -1,4 +1,5 @@
 import type { AppearanceResourceDefinition } from './appearanceDefinition';
+import type { DataOwnerPushStamp } from './dataOwnerPush';
 
 export const CINDY_PACKAGE_MANIFEST = 'cindy.json';
 export const CINDY_PACKAGE_FORMAT_VERSION = 2;
@@ -10,15 +11,32 @@ export interface CindyThemePackageManifest {
   resources?: AppearanceResourceDefinition[];
 }
 
+export interface PendingCindyFileInstall {
+  id: string;
+  filePath: string;
+  owner: DataOwnerPushStamp;
+}
+
+export type CindyFileOpenRequest = string | { pendingInstallId: string };
+
 export type CindyFileOpenResult =
   | { type: 'plugin' }
   | { type: 'theme'; names: string[] }
-  | { type: 'unsupported' | 'invalid' | 'failed' };
+  | { type: 'unsupported' | 'invalid' | 'failed' | 'cancelled' };
 
 export class CindyFileError extends Error {
   constructor(public readonly code: 'unsupported' | 'invalid') {
     super(code);
   }
+}
+
+const REMOTE_CACHE_BASENAME_RE = /^[a-f0-9]{20}-v2-[a-f0-9]{20}-(.+)$/;
+
+export function isCindyPackageFilePath(value: string): boolean {
+  const rawBase = value.split(/[\\/]/).pop() ?? '';
+  const base = REMOTE_CACHE_BASENAME_RE.exec(rawBase)?.[1] ?? rawBase;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && base.slice(dot).toLowerCase() === '.cindy';
 }
 
 export function isCindyPackagePath(value: unknown): value is string {

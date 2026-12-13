@@ -280,9 +280,9 @@ describe('legacy machine-wide setting migration', () => {
       value: { enabled: false },
       isCustomized: true,
     });
-    await expect(resetChatEmbeddingSettings(orgContext)).rejects.toThrow(
-      /migration is still pending/,
-    );
+    await expect(resetChatEmbeddingSettings(orgContext)).rejects.toMatchObject({
+      code: 'CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED',
+    });
     expect(fs.existsSync(path.join(harness.root, 'chat-embedding-settings.json'))).toBe(true);
   });
 

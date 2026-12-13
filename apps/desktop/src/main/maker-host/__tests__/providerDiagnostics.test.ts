@@ -816,6 +816,83 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 }, 10_000);
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
+  it.each([
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
+    [403, '403 invalid token', 'AUTH_INVALID', undefined],
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', 'ValidationException'],
+    [403, '403 invalid token', 'AUTH_INVALID', 'AccessDeniedException'],
+  ])('retains internal Bedrock reason classification for HTTP %s (%#)', async (status, message, code, errorCode) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: `${message} private prompt Bearer test-redaction-placeholder-token`,
+        diagnostics: [{ type: 'bedrock_response_failure', details: {
+          requestId, ...(errorCode ? { status, errorCode } : {}),
+        } }] }),
+    }) as never);
+    try {
+      const result = await runProviderProbe({ agent: 'pi', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' });
+      expect(result).toMatchObject({ ok: false, status, code });
+      expect(result.detail).toContain(`providerRequest=${requestId}`);
+      expect(JSON.stringify(result)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+    } finally { sdk.mockRestore(); }
+  });
+
+  it('retains textual status fallback when a Bedrock receipt omits HTTP status', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: '401 private prompt',
+        diagnostics: [{ type: 'bedrock_response_failure', details: {
+          requestId: '12345678-1234-1234-1234-123456789abc' } }] }),
+    }) as never);
+    try {
+      expect(await runProviderProbe({ agent: 'pi', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' })).toMatchObject({ ok: false, status: 401,
+        code: 'AUTH_INVALID', detail: 'providerRequest=12345678-1234-1234-1234-123456789abc' });
+    } finally { sdk.mockRestore(); }
+  });
+
+  it('keeps unstructured Bedrock failures private and does not contaminate later probes', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple')
+      .mockImplementationOnce(() => ({ result: async () => ({ stopReason: 'error',
+        errorMessage: 'private prompt Bearer test-redaction-placeholder-token',
+        diagnostics: [{ type: 'bedrock_response_failure', details: { status: '403',
+          errorCode: 'private-code', requestId: 'private-id' } }] }) }) as never)
+      .mockImplementationOnce(() => ({ result: async () => ({ stopReason: 'stop' }) }) as never);
+    try {
+      const spec = { agent: 'pi' as const, baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' as const };
+      expect(await runProviderProbe(spec)).toMatchObject({ ok: false, code: 'UNKNOWN', status: undefined,
+        detail: 'Native provider probe failed' });
+      expect(await runProviderProbe(spec)).toMatchObject({ ok: true });
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|private-code|private-id|test-redaction-placeholder-token/);
+    } finally { sdk.mockRestore(); }
+  });
+
+  it.each([
+    [403, 'AccessDeniedException', 'AUTH_FORBIDDEN'],
+    [429, 'ThrottlingException', 'RATE_LIMITED'],
+    [503, 'ServiceUnavailableException', 'UPSTREAM_ERROR'],
+  ])('classifies structured Bedrock HTTP %s without exposing SDK error text', async (status, errorCode, code) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: 'private prompt Bearer test-redaction-placeholder-token',
+        diagnostics: [{ type: 'bedrock_response_failure', details: { status, errorCode, requestId, body: 'private response' } }] }),
+    }) as never);
+    try {
+      const result = await runProviderProbe({ agent: 'claude-code', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' });
+      expect(result).toMatchObject({ ok: false, code, status, detail: expect.stringContaining(`errorCode=${errorCode}`) });
+      expect(result.detail).toContain(`providerRequest=${requestId}`);
+      expect(JSON.stringify(result)).not.toMatch(/private|test-redaction-placeholder-token/);
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|private response|test-redaction-placeholder-token/);
+    } finally { sdk.mockRestore(); }
+  });
+
   it('reports an Unknown name field rejection as wire incompatible', async () => {
     const r = await runProviderProbe(
       { agent: 'claude-code', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k' },

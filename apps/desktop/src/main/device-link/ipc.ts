@@ -18,6 +18,7 @@ import {
 } from '@cindy/device-link';
 import { confirmRemoteSkillMutation, isRemoteSkillApproval } from './remoteSkillConfirmation';
 import { t } from '../i18n.desktop';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { ipcMain, shell, clipboard, dialog, BrowserWindow } from 'electron';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
@@ -56,6 +57,7 @@ import {
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
+import { registerRemoteControlConsentIpc } from './remoteControlConsentPrompt.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -101,6 +103,7 @@ import {
   getUntrustedTransportDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
+  confirmMemberSettings,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
   setRemoteTerminalEnabled,
@@ -230,7 +233,7 @@ export interface DeviceLinkIpcDeps {
   getState(): DeviceLinkState;
   getPeerLinks(): DeviceLinkPeerLinksSnapshot;
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
-  setEnabled(enabled: boolean): Promise<void>;
+  setEnabled(enabled: boolean): Promise<void | string>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
@@ -255,8 +258,8 @@ export interface DeviceLinkIpcDeps {
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   disconnectAll(): void;
-  revoke(deviceId: string): Promise<void>;
-  restore(deviceId: string): Promise<void>;
+  revoke(deviceId: string): Promise<void | string>;
+  restore(deviceId: string): Promise<void | string>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
   clearDeviceResponsiveness?(deviceId: string): void;
   broadcast(channel: string, payload: unknown): void;
@@ -455,12 +458,12 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
 export async function handleSetEnabled(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
-): Promise<{ remoteControlEnabled: boolean }> {
+): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> {
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  await deps.setEnabled(enabled);
-  return { remoteControlEnabled: enabled };
+  const id = await deps.setEnabled(enabled);
+  return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
 export async function handleSetRemoteTerminalEnabled(
@@ -1104,23 +1107,23 @@ export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
 export async function handleRevoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.revoke(deviceId);
-  return { ok: true };
+  const id = await deps.revoke(deviceId);
+  return id ? { ok: false, pending: true, confirmationId: id } : { ok: true };
 }
 
 export async function handleRestore(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
-): Promise<{ ok: true }> {
+): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
-  await deps.restore(deviceId);
-  return { ok: true };
+  const id = await deps.restore(deviceId);
+  return id ? { ok: false, pending: true, confirmationId: id } : { ok: true };
 }
 
 export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
@@ -1293,7 +1296,9 @@ export async function handleInvoke(
   let result: InvokeResultPayload;
   try {
     const background = scheduling && typeof scheduling === 'object'
-      && 'background' in scheduling && scheduling.background === true;
+      && 'background' in scheduling && typeof scheduling.background === 'boolean'
+      ? scheduling.background
+      : undefined;
     const probePreSend =
       probeAdmission.capturedCloseEpoch !== undefined && deps.getCloseEpoch
         ? () => {
@@ -1304,7 +1309,7 @@ export async function handleInvoke(
         : undefined;
     probePreSend?.();
     const invokeOpts = {
-      ...(background ? { background: true } : {}),
+      ...(background !== undefined ? { background } : {}),
       ...(probePreSend ? { preSend: probePreSend } : {}),
     };
     result = Object.keys(invokeOpts).length > 0
@@ -2186,6 +2191,7 @@ export async function retryUnsubscribeAfterWindowGone(
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
   registerSshAccessIpc();
+  registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
@@ -2255,12 +2261,14 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
           const detail = facts.kind === 'uninstall'
             ? t(facts.linkOnly ? 'skillhub.management.unlinkDescription' : 'skillhub.management.trashDescription')
             : t('skillhub.remote.confirm.installDescription');
-          const { response } = await dialog.showMessageBox(parent, {
-            type: 'warning', title: message, message, detail,
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')],
-            defaultId: 1, cancelId: 1, noLink: true,
+          return confirmInWindow(parent, {
+            title: message,
+            message,
+            detail,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+            confirmVariant: facts.kind === 'uninstall' ? 'destructive' : 'default',
           });
-          return response === 0;
         },
       }, operationId);
     } finally {
@@ -2384,8 +2392,12 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       return handler(...args);
     };
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, () => handleGetState(deps));
-  ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown) => {
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown, id?: unknown) => {
     assertTrustedAppRendererEvent(e);
+    if (enabled === 'confirm-published') {
+      requireDeviceLinkCapability();
+      return confirmMemberSettings(id).then(status => ({ pending: Boolean(status) }));
+    }
     return gated(handleSetEnabled)(deps, enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {

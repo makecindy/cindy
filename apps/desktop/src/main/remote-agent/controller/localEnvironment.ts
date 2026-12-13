@@ -1,7 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  readProjectCoreMemoryIndex, resolveMemoryScopeKey,
+  loadMemoryContext, resolveMemoryScopeKey,
   type Logger, type MakerMemoryManager, type PiExtraSpawnConfig, type StartSessionOptions,
 } from '@cindy/maker-core';
 import type { LocalMcpTarget } from './router.js';
@@ -50,23 +50,21 @@ export async function prepareRemoteMemorySnapshot(
     const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
     requireCurrent();
     opts.makerMemoryScopeKey = scopeKey;
-    if (opts.makerMemoryIndexSnapshot === undefined) {
-      try {
-        const manager = readManager();
-        opts.makerMemoryProjectDir = manager?.getProjectMemoryDirectory(scopeKey);
-        if (opts.makerMemoryProjectDir) {
-          opts.makerMemoryIndexSnapshot = await readProjectCoreMemoryIndex(opts.makerMemoryProjectDir);
-          requireCurrent();
-        } else {
-          const store = await manager?.getStore(scopeKey);
-          requireCurrent();
-          opts.makerMemoryIndexSnapshot = await store?.getIndex() ?? '';
-        }
-      } catch (error) {
+    try {
+      const manager = readManager();
+      opts.makerMemoryProjectDir ??= manager?.getProjectMemoryDirectory(scopeKey);
+      if (opts.makerMemoryProjectDir || opts.makerMemoryIndexSnapshot === undefined) {
+        const memory = await loadMemoryContext({
+          manager, scopeKey, snapshot: opts.makerMemoryIndexSnapshot,
+          projectDirectory: opts.makerMemoryProjectDir,
+        });
         requireCurrent();
-        log.warn('remote agent: memory index unavailable; starting without it', { error: String(error) });
-        opts.makerMemoryIndexSnapshot = '';
+        opts.makerMemoryIndexSnapshot = memory.index;
       }
+    } catch (error) {
+      requireCurrent();
+      log.warn('remote agent: memory index unavailable; starting without it', { error: String(error) });
+      opts.makerMemoryIndexSnapshot = '';
     }
   }
 }

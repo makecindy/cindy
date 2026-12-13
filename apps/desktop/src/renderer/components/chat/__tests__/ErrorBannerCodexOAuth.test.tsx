@@ -423,11 +423,12 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     { update: false, reason: 'acp-agent-exited', prefix: '' },
     { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
     { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
-  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+  ].flatMap(row => [false, true].map(inputNotDispatched => ({ ...row, inputNotDispatched }))))('shows only confirmed update cause in the live summary ($prefix$reason, unsent=$inputNotDispatched)', ({ update, reason, prefix, inputNotDispatched }) => {
     render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
-      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} inputNotDispatched={inputNotDispatched} onRetry={vi.fn()} />);
     expect(screen.getByText(update
-      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : inputNotDispatched
+        ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
@@ -477,6 +478,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
 
     expect(screen.getByText('chat.errorBanner.codexResumeNotReady')).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('explains the unavailable Pi gateway source after %s', code => {
+    const error = `${code}: pi not authenticated: cindy_gateway_key_unavailable`;
+    const { rerender } = render(
+      <MemoryRouter><ErrorBanner error={error} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>,
+    );
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorMessageCard message={error} /></MemoryRouter>);
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorBanner error={error + '_unknown'} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.messageNotSent')).toBeTruthy();
+    expect(screen.queryByText('newChat.sourceDisconnected.description')).toBeNull();
   });
 
   it.each([
@@ -537,6 +551,50 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
   });
+
+  it.each([
+    [{ providerId: 'openai' }, true],
+    [{}, false],
+    [{ providerId: 'custom-key' }, false],
+    [{ providerId: 'openai', remoteHostId: 'ssh-host' }, false],
+    [{ providerId: 'openai', deviceLinkDeviceId: 'device-1' }, false],
+    [{ providerId: 'openai', agentDeviceId: 'share:fixture' }, false],
+  ] as const)('routes recovery for an unsent Codex input to its model source (%j)', (source, localAction) => {
+    function Location() {
+      return <output>{useLocation().search}</output>;
+    }
+    const onRetry = vi.fn();
+    render(<MemoryRouter><ErrorBanner error="LAZY_CREATE_FAILED: codex not authenticated: no_oauth"
+      agentKind="codex" queuedSendRecovery inputNotDispatched retryText="original message" onRetry={onRetry}
+      getRecoveryClientId={() => 'original-id'} {...source} errorSourceProviderId={'providerId' in source ? source.providerId : null}
+      failedLocalCodexProviderId={localAction ? 'openai' : undefined} /><Location /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
+    const settings = screen.queryByRole('button', { name: 'logic.confirm.goToSettings' });
+    if (localAction) {
+      fireEvent.click(settings!);
+      expect(screen.getByText('?tab=providers&connect=openai')).toBeTruthy();
+    } else {
+      expect(settings).toBeNull();
+    }
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
+  });
+
+  it.each([{}, { providerId: 'openai', agentDeviceId: 'other-computer' }])(
+    'keeps the original authorization guidance after switching to local OpenAI (%j)', original => {
+      const props = { agentKind: 'codex', error: 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
+        inputNotDispatched: true, queuedSendRecovery: true, retryText: 'original', onRetry: vi.fn(),
+        failedLocalCodexProviderId: undefined } as const;
+      const first = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
+      first.unmount();
+      render(<MemoryRouter><ErrorBanner {...props} providerId="openai" errorSourceProviderId="openai" /></MemoryRouter>);
+      expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    },
+  );
 
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =
@@ -1446,6 +1504,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
 
+  it('does not resume the turn from retry while a plugin group switch is still continuing it', async () => {
+    let finishSwitch!: (switched: boolean) => void;
+    const onSwitch = vi.fn(() => new Promise<boolean>(resolve => { finishSwitch = resolve; }));
+    const retry = vi.fn();
+    render(<ErrorBanner error="Something went wrong" retryText="retry this turn" onRetry={retry} agentKind="acp"
+      providerGroupSwitch={{ label: 'providerGroup.pluginSwitchContinue', onSwitch }} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'providerGroup.pluginSwitchContinue' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' })));
+    await act(async () => finishSwitch(true));
+    expect(onSwitch).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it.each([['failed-before-switch'], [null]] as const)(
     'captures recovery clientId (%s) before awaiting model group switch',
     async (initialRecoveryId) => {
@@ -1825,6 +1896,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
+  });
+
+  it('localizes MODEL_IMAGE_INPUT_UNSUPPORTED cleanly without leaking raw marker text', () => {
+    render(
+      <ErrorBanner
+        error="[MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model."
+        agentKind="codex"
+        retryText="describe the screenshot"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED')).toBeTruthy();
+    expect(screen.queryByText(/MODEL_IMAGE_INPUT_UNSUPPORTED\]/)).toBeNull();
   });
 });
 

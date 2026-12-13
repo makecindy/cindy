@@ -219,6 +219,9 @@ static void Cleanup(void *);
 @property(nonatomic, strong) id willClose;
 @property(nonatomic) napi_threadsafe_function callback;
 @property(nonatomic) uint32_t serial;
+@property(nonatomic) BOOL multiTouchTainted;
+@property(nonatomic) BOOL scrollActive;
+@property(nonatomic) NSTimeInterval lastMultiTouchTimestamp;
 - (void)finish;
 @end
 
@@ -239,6 +242,8 @@ static uint32_t nextScrollWatcherSerial = 0;
   self.monitor = nil;
   self.resign = nil;
   self.willClose = nil;
+  self.multiTouchTainted = NO;
+  self.scrollActive = NO;
   if (self.callback) napi_release_threadsafe_function(self.callback, napi_tsfn_release);
   self.callback = nullptr;
 }
@@ -267,21 +272,74 @@ static napi_value WatchScrollPhase(napi_env env, napi_callback_info info) {
   watcher.callback = callback;
   napi_unref_threadsafe_function(env, callback);
   __weak CindyScrollWatcher *weak = watcher;
-  watcher.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+  watcher.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:
+      NSEventMaskScrollWheel | NSEventMaskGesture | NSEventMaskMagnify | NSEventMaskRotate
       handler:^NSEvent *(NSEvent *event) {
     CindyScrollWatcher *strong = weak;
     if (!strong) return event;
     NSWindow *w = strong.window;
-    if (!w || event.window != w || !event.hasPreciseScrollingDeltas) return event;
+    if (!w || event.window != w) return event;
+    NSEventType eventType = event.type;
+    if (eventType == NSEventTypeGesture) {
+      NSSet<NSTouch *> *all = [event touchesMatchingPhase:NSTouchPhaseAny inView:nil];
+      if (!all.count) return event;
+      NSUInteger indirectCount = 0;
+      NSUInteger activeIndirect = 0;
+      BOOL cancelled = NO;
+      for (NSTouch *touch in all) {
+        if (touch.type != NSTouchTypeIndirect) continue;
+        indirectCount += 1;
+        if (touch.phase == NSTouchPhaseCancelled) cancelled = YES;
+        if (touch.phase & NSTouchPhaseTouching) activeIndirect += 1;
+      }
+      if (!indirectCount) return event;
+      if (cancelled || activeIndirect > 2) {
+        strong.multiTouchTainted = YES;
+        strong.lastMultiTouchTimestamp = event.timestamp;
+        if (strong.scrollActive) {
+          strong.scrollActive = NO;
+          [strong emitPhase:"cancel"];
+        }
+      } else if (activeIndirect == 0) {
+        strong.multiTouchTainted = NO;
+      }
+      return event;
+    }
+    if (eventType == NSEventTypeMagnify || eventType == NSEventTypeRotate) {
+      strong.multiTouchTainted = YES;
+      strong.lastMultiTouchTimestamp = event.timestamp;
+      if (strong.scrollActive) {
+        strong.scrollActive = NO;
+        [strong emitPhase:"cancel"];
+      }
+      return event;
+    }
+    if (eventType != NSEventTypeScrollWheel || !event.hasPreciseScrollingDeltas) return event;
     NSEventPhase phase = event.phase;
     NSEventPhase momentum = event.momentumPhase;
     if (phase == NSEventPhaseBegan) {
-      [strong emitPhase:"begin"];
+      if (strong.multiTouchTainted && event.timestamp - strong.lastMultiTouchTimestamp > 1.0) {
+        strong.multiTouchTainted = NO;
+      }
+      if (strong.multiTouchTainted || ![NSEvent isSwipeTrackingFromScrollEventsEnabled]) {
+        strong.scrollActive = NO;
+        [strong emitPhase:"cancel"];
+      } else {
+        strong.scrollActive = YES;
+        [strong emitPhase:"begin"];
+      }
     } else if (phase == NSEventPhaseEnded) {
-      [strong emitPhase:"end"];
+      if (strong.scrollActive) {
+        strong.scrollActive = NO;
+        [strong emitPhase:"end"];
+      } else {
+        [strong emitPhase:"cancel"];
+      }
     } else if (phase == NSEventPhaseCancelled) {
+      strong.scrollActive = NO;
       [strong emitPhase:"cancel"];
     } else if (momentum == NSEventPhaseBegan) {
+      strong.scrollActive = NO;
       [strong emitPhase:"momentum-begin"];
     } else if (momentum == NSEventPhaseEnded || momentum == NSEventPhaseCancelled) {
       [strong emitPhase:"momentum-end"];
@@ -290,7 +348,11 @@ static napi_value WatchScrollPhase(napi_env env, napi_callback_info info) {
   }];
   watcher.resign = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResignKeyNotification
       object:window queue:nil usingBlock:^(NSNotification *) {
-    [weak emitPhase:"cancel"];
+    CindyScrollWatcher *strong = weak;
+    if (!strong) return;
+    strong.multiTouchTainted = NO;
+    strong.scrollActive = NO;
+    [strong emitPhase:"cancel"];
   }];
   uint32_t serial = watcher.serial;
   watcher.willClose = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification

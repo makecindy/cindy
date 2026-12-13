@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
@@ -70,10 +71,14 @@ export function createHostCompanionAssembly(ports: {
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
+  const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
+  let binding = Symbol();
   let heldReads: HostCompanionReadSource | null = null;
   let attachmentStage = createCompanionAttachmentStage();
   let readAuthority = createHostCompanionAuthority();
@@ -92,6 +97,7 @@ export function createHostCompanionAssembly(ports: {
     && next.holdGeneration === scope.holdGeneration;
 
   const stop = () => {
+    binding = Symbol();
     heldReads = null;
     const previous = bound;
     bound = null;
@@ -109,6 +115,31 @@ export function createHostCompanionAssembly(ports: {
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     readAuthority: () => readAuthority,
+    captureSyncBinding() {
+      const original = bound;
+      if (!original || !isCurrent(original.scope)) throwIpcError('PRECONDITION_FAILED', 'Companion unavailable');
+      const { scope, runtime } = original;
+      const authorized = captureReplyIdentity(() => binding, () => readAuthority, () => readAuthority.capabilityRevision);
+      function assertDeliveryCurrent() {
+        const next = capture(true);
+        if (!authorized() || !next || next.snapshot !== scope.snapshot || next.device !== scope.device ||
+          next.endpoint !== scope.endpoint || next.realm !== scope.realm || next.owner !== scope.owner ||
+          (bound !== null && bound !== original) ||
+          (bound === original && !ports.input.isHeldForDesktop() && !runtime.ready()))
+          throwIpcError('PRECONDITION_FAILED', 'Companion binding retired');
+      }
+      return {
+        runtime, snapshot: scope.snapshot, realm: scope.realm, owner: scope.owner,
+        assertDeliveryCurrent,
+        observeWrite<T>(observe: (write: SyncWrite) => SyncWrite, run: () => Promise<T>) {
+          return observeSync.run(observe, run);
+        },
+        assertCurrent() {
+          assertDeliveryCurrent();
+          if (original !== bound || !isCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Companion writer retired');
+        },
+      };
+    },
     captureWriteReplyScope() {
       return captureReplyIdentity(() => readAuthority, () => readAuthority.capabilityRevision, () => {
         const { owner, realm, device, endpoint, authenticated, authClosed } = ports.facts();
@@ -198,6 +229,7 @@ export function createHostCompanionAssembly(ports: {
         },
         log: ports.log,
       });
+      const writeSync = local.host.writeCloudSync;
       const runtime = startHostCompanionRuntime({
         entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current, readAuthority,
         request: (...args) => ports.request(scope, ...args),
@@ -210,13 +242,18 @@ export function createHostCompanionAssembly(ports: {
           for (const profile of profiles) if (profile.canonicalSessionId) knownSessions.set(profile.canonicalSessionId, profile.id);
           return profiles;
         },
-        host: local.host, deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
+        host: { ...local.host, writeCloudSync: writeSync && ((...args) => {
+          const observe = observeSync.getStore();
+          return (observe ? observe(writeSync) : writeSync)(...args);
+        }) },
+        deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint, undefined, attachmentStage)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
-        async removeRetired(botId, assertRetired) {
-          await local.removeRetired(botId, assertRetired);
+        accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
+        async removeRetired(botId, disposition, assertRetired) {
+          await local.removeRetired(botId, disposition, assertRetired);
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
@@ -253,8 +290,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       throw new Error('session is not active');
     const { botId } = stored;
     const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
-      && stored.profileStatus === 'active' && stored.profileHidden == null && task.hiddenAt == null && task.status === 'active';
+      && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
     const storedKind = task.agentKind;
@@ -263,11 +301,12 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const groupLane = task.source === 'bot' && !!botId && stored.role === 'group' && stored.archivedAt == null
       && task.status === 'active' && stored.profileStatus === 'active';
     return {
-      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady, groupLane,
+      id: task.id, status: task.status, source: task.source, parentSessionId: task.parentSessionId, botId, companionEligible, companionReady, groupLane,
       groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
-      projectDir: task.projectDir,
+      projectDir: task.projectDir, worktreePath: task.worktreePath,
+      activeTurnStartedAt: task.activeTurnStartedAt, lastTurnEndedAt: task.lastTurnEndedAt,
       ...(groupLane ? { companion: { taskProjectDir: task.projectDir ?? (task.workspaceKind === 'project' ? task.workingDir : null) } } : {}),
       providerId: task.providerId, sdkSessionId: task.sdkSessionId,
       effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,

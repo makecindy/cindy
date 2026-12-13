@@ -14,16 +14,18 @@ import {
   taskActionInputGuard,
   type TaskActionDeliveryGuard,
 } from '../../maker-ipc/taskActionAuthorization.js';
-import { validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
+import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
   extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
+  sender: { inboundAccessBlock?: () => 'remote-control' | null; legacyPeer?: boolean } = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -58,6 +60,7 @@ function createRoundTripFixture(
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
       currentActionSummary: null, gracefulStopState: 'none',
     }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async (id) => ({
       sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
@@ -100,7 +103,8 @@ function createRoundTripFixture(
         chatMessage: { clientId: queuedMessageId, role: 'user', content: message, createdAt: new Date(0).toISOString() },
         createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: currentPermissionMode, userPrompt: '' },
         ...(remoteSender?.kind === 'session'
-          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle } }
+          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle,
+            ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}) } }
           : remoteSender?.kind === 'plugin'
             ? { sourcePlugin: remoteSender.sourcePlugin }
             : {}),
@@ -197,10 +201,15 @@ function createRoundTripFixture(
       { controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
       () => receiver({}, args[0]),
     );
+    if (sender.legacyPeer && (args[0] as { action?: string }).action === 'task-action-capability') {
+      const { taskActionLease: _lease, ...legacy } = result as Record<string, unknown>;
+      return { ok: true, result: legacy };
+    }
     return { ok: true, result };
   };
   const remote = createRemoteSessionControl({
     captureAccess: () => () => {},
+    ...(sender.inboundAccessBlock ? { inboundAccessBlock: sender.inboundAccessBlock } : {}),
     resolveSender: async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' }),
     invoke,
   });
@@ -216,6 +225,41 @@ function createRoundTripFixture(
 }
 
 describe('createRemoteSessionControl', () => {
+  it.each(['steer', 'queue-update'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, sessionControlVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      const input = { deviceId, sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'ping' };
+      const result = action === 'steer' ? await remote.steerSession(input)
+        : await remote.updateQueuedMessage({ ...input, queuedMessageId: 'q-1' });
+      expect(result).toMatchObject({ ok: false, errorCode: action === 'steer' ? 'DELIVERY_UNKNOWN' : 'REMOTE_RESULT_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+      if (receiptId) releaseRemoteTaskActionReceipt(receiptId);
+    }
+  });
+
   it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
@@ -315,6 +359,43 @@ describe('createRemoteSessionControl', () => {
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
       })).toEqual({ ok: true, queuedMessageId: 'q-1' });
       expect(f.getQueue()).toHaveLength(0);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('steers one way when this computer does not accept replies, and stops before an older target', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const steer = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'check logs' };
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control' });
+      expect(await current.remote.steerSession(steer)).toMatchObject({ ok: true });
+      expect(current.getSteeredItem()?.origin).toMatchObject({ senderSessionId: 'macbook-1::lead-1', replyUnavailable: true });
+
+      const legacy = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control', legacyPeer: true });
+      expect(await legacy.remote.steerSession(steer)).toEqual({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE,
+      });
+      expect(legacy.getSteeredItem()).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('refreshes queued reply availability on leased edits in both directions', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      let acceptsReplies = false;
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => acceptsReplies ? null : 'remote-control' });
+      const edit = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1' };
+      expect(await current.remote.steerSession({ ...edit, message: 'initial prompt' })).toMatchObject({ ok: true });
+      const initial = current.getSteeredItem()!;
+      current.setQueue([{ ...initial, clientId: edit.queuedMessageId, chatMessage: { ...initial.chatMessage, clientId: edit.queuedMessageId } }]);
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies blocked' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: true });
+      acceptsReplies = true;
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies restored' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: undefined });
     } finally {
       setRemoteBotSessionLookup(null);
     }

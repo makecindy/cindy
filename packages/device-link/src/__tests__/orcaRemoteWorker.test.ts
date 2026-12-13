@@ -109,10 +109,19 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
   });
 
+  it('preserves optional hidden flag only when true', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: true })).toEqual({
+      ...base,
+      hidden: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: false })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
     ['unsafe bot id', { ...base, botId: '../bot' }],
     ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
+    ['non-boolean hidden', { ...base, hidden: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],
@@ -131,6 +140,10 @@ describe('execution host model discovery', () => {
   it('preserves remote scopes and rejects malformed inputs before discovery', () => {
     expect(parseOrcaRemoteWorkerModelsRequest({})).toEqual({});
     expect(parseOrcaRemoteWorkerModelsRequest({ agent: 'pi', agentDeviceId: 'provider-pc' })).toEqual({ agent: 'pi', agentDeviceId: 'provider-pc' });
+    expect(parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true }))
+      .toEqual({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true });
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ snapshotOnly: 'true' })).toThrow(/INVALID_PARAMS/);
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ omitLocations: 1 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 42 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agent: 'unknown' })).toThrow(/INVALID_PARAMS/);
   });

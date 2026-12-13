@@ -61,14 +61,21 @@ export function BotGroupAvatar({ deviceId, identity, size, online }: {
   return <RemoteCompanionAvatar avatar={identity.avatar} imageUrl={identity.avatarUrl} deviceId={deviceId} name={identity.name} online={online} size={size} framed />;
 }
 
-export function BotGroupDuoAvatar({ deviceId, members, online, variant = 'row', working = false }: {
+export function BotGroupDuoAvatar({ deviceId, members, online, variant = 'row', working = false, picture }: {
   deviceId: string; members: readonly BotGroupIdentity[]; online: boolean; variant?: keyof typeof DUO_SIZES; working?: boolean;
+  picture?: { name: string; url: string | null };
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { box, avatar } = DUO_SIZES[variant];
   const [first, second] = members;
   const frame = { width: box, height: box };
+  if (picture?.url) {
+    return <View style={frame} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <RemoteCompanionAvatar imageUrl={picture.url} deviceId={deviceId} name={picture.name} online={online} size={box} framed />
+      <CompanionPresenceRing active={working} />
+    </View>;
+  }
   if (!first) {
     return <View style={[frame, styles.duoEmpty]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <Users size={iconSize.md} color={colors.textTertiary} />

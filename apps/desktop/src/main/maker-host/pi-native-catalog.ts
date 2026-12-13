@@ -285,11 +285,20 @@ export function buildPiNativeProvidersFromConfigs(
     const savedRuntime = cfg.runtimes.pi;
     if (!savedRuntime) continue;
     const resolvedProvider = resolvedCatalog?.providers.find(p => p.id === runtimeCustomProviderId(cfg.id));
-    const rt = { ...savedRuntime, models: savedRuntime.models.map(model => {
+    const openCodeInferenceBase = savedRuntime.catalogPresetId === 'opencode'
+      ? 'https://opencode.ai/inference/openai/v1'
+      : savedRuntime.catalogPresetId === 'opencode-go' ? 'https://opencode.ai/inference/go/openai/v1' : undefined;
+    const rt = { ...savedRuntime, models: savedRuntime.models.flatMap(model => {
       const resolved = resolvedProvider?.models.pi?.find(item => item.id === model.id);
-      return resolved?.selectedInterface ? { ...model, api: resolved.api, piApi: resolved.piApi,
-        route: resolved.route, selectedInterface: resolved.selectedInterface } : model;
+      if (openCodeInferenceBase && resolved?.interfaceUnavailable) return [];
+      const restoredOpenCodeRoute = openCodeInferenceBase && resolved?.route?.baseUrl === openCodeInferenceBase &&
+        !savedRuntime.requestPath && !model.route && !model.api && !model.piApi;
+      return resolved && (resolved.selectedInterface || restoredOpenCodeRoute)
+        ? [{ ...model, api: resolved.api, piApi: resolved.piApi,
+            route: resolved.route, selectedInterface: resolved.selectedInterface }]
+        : [model];
     }) };
+    if (savedRuntime.models.length > 0 && rt.models.length === 0) continue;
 
     const authMethod = cfg.auth?.method ?? 'apiKey';
     if (authMethod === 'oauth' && (!cfg.auth?.oauth || !oauthProxyEndpoint)) {

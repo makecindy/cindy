@@ -11,6 +11,10 @@ const sessionsSource = readFileSync(
   resolve(__dirname, '..', 'localDb', 'ipc', 'sessions.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
+const sessionRecordsCoreSource = readFileSync(
+  resolve(__dirname, '..', 'localDb', 'ipc', 'sessionRecordsExecutionCore.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
 function handlerBody(channel: string, nextChannel: string): string {
   const start = registerSource.search(
@@ -176,31 +180,42 @@ describe('device-link auto-title wiring', () => {
     expect(start).toBeGreaterThan(-1);
     const body = registerSource.slice(start, registerSource.indexOf('\n  };', start));
     expect(body).toMatch(/if \(!isDeviceLinkInvoke\(\)\) return noop;/);
-    expect(body).toMatch(/eligible = true;/);
+    expect(body).toMatch(/createAsyncAutoTitleCommitter\(/);
+    expect(body).toMatch(/isSessionAutoTitleEligible\(sid\)/);
   });
 });
 
 describe('user rename notification ordering', () => {
   it('三条改名出口都在写库**之前**记号', () => {
-    for (const [note, write] of [
+    for (const [source, note, write] of [
       [
+        sessionsSource,
         "if (typeof p.title === 'string') noteUserTitleWritten(sid, titleOwner);",
         'await withStatusWriteLock(',
       ],
       [
-        'if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());',
+        sessionRecordsCoreSource,
+        'if (patch.title !== undefined) effects.titleWritten(sessionId);',
         'withStatusWriteLock(db, sessionId, patch.status, async () => {',
       ],
       [
+        sessionsSource,
         'for (const change of changes) noteUserTitleWritten(change.sessionId, titleOwner);',
         "dbClient.tx('sessions.renameTitles'",
       ],
     ] as const) {
-      const noteAt = sessionsSource.indexOf(note);
+      const noteAt = source.indexOf(note);
       expect(noteAt).toBeGreaterThan(-1);
-      const writeAt = sessionsSource.indexOf(write, noteAt);
+      const writeAt = source.indexOf(write, noteAt);
       expect(writeAt).toBeGreaterThan(noteAt);
     }
+    const patcherStart = sessionsSource.indexOf('export const patchSessionMetaInDb = createSessionPatcher');
+    expect(patcherStart).toBeGreaterThan(-1);
+    const patcherEnd = sessionsSource.indexOf('\n});', patcherStart);
+    expect(patcherEnd).toBeGreaterThan(patcherStart);
+    expect(sessionsSource.slice(patcherStart, patcherEnd)).toContain(
+      'titleWritten: id => noteUserTitleWritten(id, readCurrentDbClientSnapshot()),',
+    );
     expect(sessionsSource).toMatch(new RegExp([
       String.raw`if \(!preSend\) markTitles\(\);`,
       String.raw`const applied = await \(preSend\s*\? dbClient\.tx\(`,

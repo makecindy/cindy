@@ -62,6 +62,42 @@ afterEach(() => {
 });
 
 describe('usePluginListScrollRestoration', () => {
+  it('replaces stale cached row sizes with live heights when remounting', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'MAIN' ? 600 : 80;
+    });
+    const staleCache = emptyPluginGridCache();
+    staleCache.measurements = [
+      { index: 0, key: 0, start: 0, size: 150, end: 150, lane: 0 },
+      { index: 1, key: 1, start: 150, size: 80, end: 230, lane: 0 },
+      { index: 2, key: 2, start: 230, size: 80, end: 310, lane: 0 },
+      { index: 3, key: 3, start: 310, size: 150, end: 460, lane: 0 },
+    ];
+    function StaleHarness() {
+      const listRef = useRef<HTMLElement | null>(null);
+      return (
+        <main data-testid="stale-list" ref={listRef}>
+          <PluginVirtualGrid
+            count={10}
+            scrollRef={listRef}
+            cache={staleCache}
+            renderItem={(index) => <div data-testid={`stale-${index}`} />}
+          />
+        </main>
+      );
+    }
+    const view = render(<StaleHarness />);
+    const rows = screen.getByTestId('stale-list').querySelectorAll<HTMLElement>('[data-index]');
+    expect(rows[1]!.style.transform).toBe('translateY(80px)');
+    expect(rows[4]!.style.transform).toBe('translateY(320px)');
+    view.unmount();
+    act(() => { vi.runOnlyPendingTimers(); });
+  });
+
   it('measures visible rows when a cached grid is activated again', () => {
     vi.useFakeTimers();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

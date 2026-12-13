@@ -49,6 +49,7 @@ vi.mock('electron', () => ({
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../lifecycle.js', () => ({ trackIsolatedRenderer: native.isolated }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), error: vi.fn() }) }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow: native.dialog }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean } | null) => window?.trusted === true,
 }));
@@ -74,7 +75,7 @@ function windowFixture() {
 describe('Host SSH window authorization', () => {
   it('requires a visible trusted window and defaults to declining a fingerprint', async () => {
     const { source, window } = windowFixture();
-    native.dialog.mockClear().mockResolvedValue({ response: 0 });
+    native.dialog.mockClear().mockResolvedValue(false);
     const signal = new AbortController().signal;
     await expect(runSshWindowRequest(null, first, signal)).resolves.toBeNull();
     source.trusted = false;
@@ -82,20 +83,25 @@ describe('Host SSH window authorization', () => {
     expect(native.dialog).not.toHaveBeenCalled();
     source.trusted = true;
     await expect(runSshWindowRequest(window, first, signal)).resolves.toBe(false);
-    expect(native.dialog).toHaveBeenCalledWith(window, expect.objectContaining({
-      defaultId: 0, cancelId: 0,
-      detail: 'settings.remote.hostKey.firstCheck',
-      message: expect.stringContaining(first.fingerprint),
-    }));
+    expect(native.dialog).toHaveBeenCalledWith(
+      window,
+      expect.objectContaining({
+        detail: 'settings.remote.hostKey.firstCheck',
+        message: expect.stringContaining(first.fingerprint),
+        confirmText: 'settings.remote.hostKey.trustFingerprint',
+        cancelText: 'settings.remote.add.cancel',
+      }),
+      expect.any(AbortSignal),
+    );
   });
 
-  it('discards a native confirmation after a main frame navigation', async () => {
+  it('discards a confirmation after a main frame navigation', async () => {
     const { source, window } = windowFixture();
-    let confirm!: (answer: { response: number }) => void;
+    let confirm!: (answer: boolean) => void;
     native.dialog.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
     const pending = runSshWindowRequest(window, { ...first, previous: 'SHA256:' + 'b'.repeat(43) }, new AbortController().signal);
     source.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-    confirm({ response: 1 });
+    confirm(true);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 

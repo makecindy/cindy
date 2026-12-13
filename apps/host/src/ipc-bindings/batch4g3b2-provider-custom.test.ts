@@ -19,6 +19,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -312,6 +313,26 @@ function captureOutput(t: TestContext) {
   }
   return output;
 }
+
+test('Host settings snapshots preserve catalog capacity and refresh the exact connection budget', async t => {
+  const f = await createFixture(t);
+  for (const id of ['fixture-a', 'fixture-b']) {
+    await f.invoke('maker:provider:custom:create', connection({ id }), { codex: KEY_1 });
+  }
+  const budgets = async () => (await f.config.publicViewsReadOnly())
+    .filter(provider => ['fixture-a', 'fixture-b'].includes(provider.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(provider => {
+      const model = provider.models.codex!.find(entry => entry.id === 'fixture-model')!;
+      return [model.contextWindow, model.contextWindowOverride];
+    });
+  const initial = await budgets();
+  assert.deepEqual(initial, [[8192, undefined], [8192, undefined]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', 525_000);
+  assert.deepEqual(await budgets(), [[8192, 525_000], initial[1]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', null);
+  assert.deepEqual(await budgets(), initial);
+});
 
 test('1. create stores keys and headers only encrypted, refreshes the catalog, and walks Codex prepare → finalize', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);

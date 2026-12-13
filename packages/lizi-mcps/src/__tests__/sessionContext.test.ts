@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +24,16 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
     throw new Error('Expected first MCP content block to be text');
   }
   return JSON.parse(block.text);
+}
+
+const memoryScopesFor = (scopeKey: string) => scopeKey.startsWith('bot:')
+  ? { user: null, project: scopeKey }
+  : { user: 'user:account', project: scopeKey };
+
+function openedMemoryScopes(getStore: { mock: { calls: unknown[][] }; mockClear(): unknown }): string[] {
+  const keys = [...new Set(getStore.mock.calls.map(([key]) => String(key)))].sort();
+  getStore.mockClear();
+  return keys;
 }
 
 function tools(server: unknown) {
@@ -968,12 +979,14 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('lets cindy_memory resolve the workingDir from the bound Claude session', async () => {
+    const workingDir = path.resolve(path.sep, 'claude-repo');
     const getStore = vi.fn(async (_workdir: string) => ({
       list: vi.fn(async () => []),
     }));
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
       .find((p) => p.name === 'cindy_memory');
@@ -981,7 +994,7 @@ describe('dynamic lizi MCP session context', () => {
 
     const cfg = provider.toClaudeSdkConfig({
       agentKind: 'claude-code',
-      workingDir: '/claude-repo',
+      workingDir,
       vendorOptions: {},
     }) as { type: 'sdk'; instance: unknown };
 
@@ -991,14 +1004,15 @@ describe('dynamic lizi MCP session context', () => {
     });
 
     expect(parse(result as never)).toMatchObject({ ok: true, data: [] });
-    expect(getStore).toHaveBeenLastCalledWith('/claude-repo');
+    expect(openedMemoryScopes(getStore)).toEqual([workingDir, 'user:account']);
   });
 
   it('lets cindy_memory resolve the current Codex workingDir dynamically', async () => {
+    const workingDir = path.resolve(path.sep, 'repo');
     const getStore = vi.fn(async (workdir: string) => {
       if (!workdir) throw new Error('MakerMemoryManager.getStore: absWorkdir required');
       return {
-        list: vi.fn(async () => [
+        list: vi.fn(async () => workdir !== workingDir ? [] : [
           {
             filename: 'project_codex-memory.md',
             frontmatter: {
@@ -1015,6 +1029,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
       .find((p) => p.name === 'cindy_memory');
@@ -1035,12 +1050,12 @@ describe('dynamic lizi MCP session context', () => {
       ok: false,
       code: 'INTERNAL',
     });
-    expect(getStore).toHaveBeenLastCalledWith('');
+    expect(openedMemoryScopes(getStore)).toEqual(['']);
 
     const withCtx = await runWithLiziMcpSessionContext(
       {
         agentKind: 'codex',
-        workingDir: '/repo',
+        workingDir,
         sessionId: 'codex-current-session',
         vendorOptions: {},
       },
@@ -1055,6 +1070,7 @@ describe('dynamic lizi MCP session context', () => {
       ok: true,
       data: [
         {
+          scope: 'project',
           filename: 'project_codex-memory.md',
           type: 'project',
           title: 'Codex memory',
@@ -1064,7 +1080,7 @@ describe('dynamic lizi MCP session context', () => {
         },
       ],
     });
-    expect(getStore).toHaveBeenLastCalledWith('/repo');
+    expect(openedMemoryScopes(getStore)).toEqual([workingDir, 'user:account']);
   });
 
   it('scopes cindy_memory stores by remoteHostId for SSH remote session contexts', async () => {
@@ -1074,6 +1090,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
       .find((p) => p.name === 'cindy_memory');
@@ -1097,19 +1114,20 @@ describe('dynamic lizi MCP session context', () => {
       () => tools(server).call_tool.handler({ name: 'memory_list', args: {} }),
     );
     expect(parse(remote as never)).toMatchObject({ ok: true, data: [] });
-    expect(getStore).toHaveBeenLastCalledWith('ssh:my-ssh-host:/home/me/proj');
+    expect(openedMemoryScopes(getStore)).toEqual(['ssh:my-ssh-host:/home/me/proj', 'user:account']);
 
+    const localWorkingDir = path.resolve(path.sep, 'home', 'me', 'proj');
     const local = await runWithLiziMcpSessionContext(
       {
         agentKind: 'claude-code',
-        workingDir: '/home/me/proj',
+        workingDir: localWorkingDir,
         sessionId: 'local-session',
         vendorOptions: {},
       },
       () => tools(server).call_tool.handler({ name: 'memory_list', args: {} }),
     );
     expect(parse(local as never)).toMatchObject({ ok: true, data: [] });
-    expect(getStore).toHaveBeenLastCalledWith('/home/me/proj');
+    expect(openedMemoryScopes(getStore)).toEqual([localWorkingDir, 'user:account']);
   });
 
   it('uses the host-owned Bot memory scope instead of the route workdir', async () => {
@@ -1119,6 +1137,7 @@ describe('dynamic lizi MCP session context', () => {
     const getManager = () => ({
       isEnabled: () => true,
       getStore,
+      memoryScopesFor,
     }) as never;
     const provider = createLiziMcpProviders({ memory: { getManager } })
       .find((p) => p.name === 'cindy_memory');
@@ -1137,7 +1156,7 @@ describe('dynamic lizi MCP session context', () => {
     });
 
     expect(parse(result as never)).toMatchObject({ ok: true, data: [] });
-    expect(getStore).toHaveBeenLastCalledWith('bot:release-helper');
+    expect(openedMemoryScopes(getStore)).toEqual(['bot:release-helper']);
   });
 
   it('passes host-owned Bot identity to session_search without exposing it as tool input', async () => {

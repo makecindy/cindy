@@ -7,7 +7,7 @@ import { reconcileMobileMessageRenderItems } from '../session/messageRenderRecon
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
-import { attachCompanionStartedTasks, companionConversationItems } from '../session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
   return { id: `id-${index}`, clientId: `client-${index}`, sessionId: 'session', role, content, toolUseId,
@@ -36,6 +36,35 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
   const render = () => buildMobileHistoryRenderItems({ view, snapshot: view.getSnapshot(), messages: [], streaming, sessionId: 'session' });
   return { view, details, expanded, render };
 }
+
+it('keeps a hidden wake-up as a timing boundary in live and reloaded companion history', async () => {
+  const commentary = { assistantPhase: 'commentary' as const };
+  const rows = [
+    row(0, 'user', 'Start check'),
+    { ...row(5, 'assistant', 'Checking'), agentMeta: commentary },
+    row(300, 'user', '[UI_ACTION_TRIGGER] Wake up'),
+    { ...row(305, 'assistant', 'Checking again'), agentMeta: commentary },
+    { ...row(310, 'assistant', 'Done'), agentMeta: { turnCompleted: true } },
+  ];
+  const { view } = harness(rows);
+  const render = (messages: RemoteMessage[]) => {
+    const window = buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session', keepHiddenTurnBoundaries: true } },
+    });
+    return companionProcessItems(window.items, false).map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs] : item.key);
+  };
+  const expected = ['message-client-0', [Date.parse(rows[0]!.createdAt), 5_000],
+    [Date.parse(rows[2]!.createdAt), 10_000], 'message-client-310'];
+  try {
+    expect(render(rows)).toEqual(expected);
+    await view.refresh();
+    expect(render([])).toEqual(expected);
+  } finally {
+    view.setActive(false);
+  }
+});
 
 describe('remote history preserves original folding', () => {
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
@@ -342,6 +371,19 @@ describe('remote history preserves original folding', () => {
     }
   });
 
+  it('matches shifted rows by key when earlier messages appear during a reply', () => {
+    const question = row(2, 'user', 'Next question');
+    const live = { ...row(3, 'assistant', 'First token'), agentMeta: { isStreaming: true } };
+    const previous = buildMobileMessageRenderItems([question, live], { isSessionStreaming: true });
+    const next = buildMobileMessageRenderItems([
+      row(0, 'user', 'Earlier question'), row(1, 'assistant', 'Earlier answer'),
+      question, { ...live, content: 'First token and second token' },
+    ], { isSessionStreaming: true });
+    const items = reconcileMobileMessageRenderItems(previous, next);
+    expect(items[2]).toBe(previous[0]);
+    expect(items[3]).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
+  });
+
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {
     let reads = 0;
     const old = row(0, 'user', 'Earlier question');
@@ -362,9 +404,13 @@ describe('remote history preserves original folding', () => {
       return result;
     };
     const first = render(live);
+    const historyKey = first.items[0]!.key;
+    const readHistoryKey = vi.fn(() => historyKey);
+    Object.defineProperty(first.items[0]!, 'key', { get: readHistoryKey, enumerable: true });
     reads = 0;
     const next = render({ ...live, content: 'First token and second token' });
     expect(reads).toBe(0);
+    expect(readHistoryKey).not.toHaveBeenCalled();
     expect(next.items[0]).toBe(first.items[0]);
     expect(next.items.at(-1)).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
     render(live, 'zh-CN');
@@ -500,6 +546,7 @@ describe('remote history preserves original folding', () => {
     expect(work.children[0]).toMatchObject({ type: 'message', message: { body: 'Checking' } });
     const actions = work.children.find((item) => item.type === 'work_group');
     if (actions?.type !== 'work_group') throw new Error('Missing action details');
+    expect(actions.deferred?.timelineBoundaries?.map(({ lastMessageId }) => lastMessageId)).toEqual([rows[2].id]);
     actions.deferred!.setVisible!(true, false);
     await vi.waitFor(() => expect([...view.getSnapshot().details.values()].some((state) => state.complete)).toBe(true));
     expect(outline(render())).toEqual(outline(buildMobileMessageRenderItems(rows)));
@@ -878,4 +925,85 @@ it('relocates an async ask_user when streaming prefix cache spans its reply', ()
     .filter((item) => item.type === 'message')
     .map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : '');
   expect(afterIds).toEqual(['user:u0', 'assistant:a0', 'user:u1', 'ask_user:ask1', 'assistant:stream']);
+});
+
+
+it('does not close a running root turn when expanding subagent user details', async () => {
+  const report = { ...row(1, 'assistant', '## Summary\n\n- First result\n- Second result'), agentMeta: { turnCompleted: true } };
+  const agent = { ...call(2, 'Agent', 'agent-1'), content: { toolName: 'Agent', toolUseId: 'agent-1', input: { description: 'Inspect' } } };
+  const rows = [
+    row(0, 'user', 'Investigate'),
+    report,
+    agent,
+    { ...row(3, 'user', 'Child request'), agentMeta: { parentUuid: 'agent-1' } },
+    { ...row(4, 'assistant', 'Child progress'), agentMeta: { parentUuid: 'agent-1', isStreaming: true } },
+  ];
+  const { view, details, render } = harness(rows, true, true);
+  const finalKeys = (items: readonly MobileMessageRenderItem[]): string[] => items.flatMap(item => {
+    if (item.type === 'message') return item.message.isTurnFinalAssistant ? [item.message.key] : [];
+    if (item.type === 'work_group') return finalKeys(item.children);
+    if (item.type === 'subagent_group') return finalKeys(item.childItems);
+    return [];
+  });
+  try {
+    await view.refresh();
+    const collapsed = render();
+    expect(finalKeys(collapsed)).toEqual([]);
+    expect(details).not.toHaveBeenCalled();
+    const card = collapsed.find(item => item.type === 'subagent_group');
+    if (card?.type !== 'subagent_group' || !card.deferred) throw new Error('Missing deferred subagent');
+    card.deferred.toggle();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(card.deferred!.key!)?.complete).toBe(true));
+    expect(finalKeys(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }))).toEqual([]);
+    expect(finalKeys(render())).toEqual([]);
+  } finally {
+    view.setActive(false);
+  }
+});
+
+it('propagates hasRunningTools and host workLines onto reopened folded work groups before details load', async () => {
+  const bgTool = {
+    ...row(1, 'tool_use', { toolUseId: 'bg-1', toolName: 'Bash', input: { command: 'grep -rn timeout .' } }),
+    toolUseId: 'bg-1',
+  };
+  const answer = row(2, 'assistant', '我已经先给出结论。');
+  const rows: RemoteMessage[] = [row(0, 'user', 'check'), bgTool, answer];
+  const projected = projectHistoryView(rows, true);
+  const work = projected[1];
+  if (work?.type !== 'work') throw new Error('Expected work item');
+  work.summary.lines = [{
+    kind: 'tool',
+    key: 'm1',
+    toolName: 'Bash',
+    descriptor: { kind: 'command', toolName: 'Bash', command: 'grep -rn timeout .' },
+    status: 'running',
+  }];
+
+  const details = vi.fn(async () => ({ version: 1 as const, messages: [], nextCursor: null, hasMore: false }));
+  const view = new HistoryViewController<RemoteMessage>({
+    page: async () => ({ version: 1, items: projected, nextCursor: null, hasMore: false }),
+    details,
+    expanded: async () => {},
+  });
+  view.setActive(true);
+  try {
+    await view.refresh();
+    const items = buildMobileHistoryRenderItems({
+      view,
+      snapshot: view.getSnapshot(),
+      messages: [],
+      streaming: true,
+      sessionId: 's1',
+    });
+    const group = items[1];
+    expect(group?.type).toBe('work_group');
+    if (group?.type !== 'work_group') throw new Error('Expected work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+    expect(group.deferred?.hasRunningTools).toBe(true);
+    expect(group.deferred?.lines?.map((line) => line.key)).toEqual(['m1']);
+    expect(details).not.toHaveBeenCalled();
+  } finally {
+    view.setActive(false);
+  }
 });

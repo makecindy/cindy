@@ -461,5 +461,45 @@ describe('model harness choices', () => {
     expect(
       resolveHostRoutedPluginHarnessModelId(grokEngine, multiRuntimeEntry, 'codex', 'gpt-x'),
     ).toBe('gpt-x');
+
+    const hybridAntigravity = {
+      ...grokEngine,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      standaloneProvider: true as const,
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' as const }] },
+      hostModelRouting: { protocols: ['google-generative-ai' as const] },
+    };
+    const geminiCaps = {
+      pi: { outboundApi: 'google-generative-ai', nativeApi: 'google-generative-ai', wireModelId: 'gemini-4-neon' },
+      codex: { outboundApi: 'google-generative-ai', nativeApi: 'google-generative-ai', wireModelId: 'gemini-4-neon' },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [hybridAntigravity, grokEngine],
+        { providerId: 'google-gemini-api', capabilities: geminiCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([hybridAntigravity]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [hybridAntigravity],
+        { providerId: 'my-openrouter', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      resolveHostRoutedPluginHarnessModelId(
+        hybridAntigravity,
+        { modelId: 'gemini-4-neon', capabilities: geminiCaps },
+        'pi',
+        'gemini-4-neon',
+      ),
+    ).toBe('gemini-4-neon');
   });
 });

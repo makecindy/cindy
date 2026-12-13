@@ -26,7 +26,7 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
           encodeURIComponent(chatId) + '/members/is_in_chat' });
         if ((response.data as { is_in_chat?: boolean })?.is_in_chat !== true) throw new Error('BOUND_SCOPE_UNAVAILABLE');
       }
-      await applyCardKit({ callApi: async args => {
+      await applyCardKit({ getCardSetupApp: () => im.getCardSetupApp?.(), callApi: async args => {
         await check(); assertCurrent(); return im.callApi(args);
       } }, req.op === 'create' ? await target() : { chatId }, state, req, save, assertCurrent,
         state.submissions.filter(s => s.once).map(s => s.action), state.sequence);

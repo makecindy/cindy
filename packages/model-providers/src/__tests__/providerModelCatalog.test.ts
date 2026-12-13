@@ -11,6 +11,17 @@ import { BUNDLED_CATALOG } from '../builtin.js';
 import { modelProtocolComparison } from '../modelProtocol.js';
 
 describe("standard provider catalog", () => {
+  it('hides retired MiMo China API candidates while preserving exact metadata lookup', () => {
+    const upstream = 'https://api.xiaomimimo.com/v1';
+    const candidates = providerModelsForRoute(upstream, 'openai-chat');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5-pro');
+    expect(providerModelRecord('mimo-v2.5', upstream, 'openai-chat')).toMatchObject({
+      contextWindow: 1_048_576,
+      execution: { pi: { compat: { requiresReasoningContentOnAssistantMessages: true } } },
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];

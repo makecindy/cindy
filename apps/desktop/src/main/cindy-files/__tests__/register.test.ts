@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -32,18 +34,20 @@ vi.mock('../../local-themes/omarchy', async (original) => ({
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {}, info() {} }) }));
 vi.mock('../../appSessionState', () => ({
+  onAppSessionInvalidated: vi.fn(),
   activeOwnerScopeKey: () => `local:owner:${state.generation}`,
   isAppSessionBoundaryPending: () => state.pending,
 }));
 
-import * as reader from '../reader';
 import { registerCindyFileIpc } from '../register';
+import { peekPendingCindyInstall, queuePendingCindyInstall } from '../../cindy-brain/openFileInstall';
 import { loadLocalThemesSync } from '../../local-themes/loader';
 import { broadcastLocalThemes, registerLocalThemesIpc } from '../../local-themes/register';
 import { importThemePackageFromTask } from '../../local-themes/agent';
 
 let root: string;
-const event = { sender: { id: 1 } };
+const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
+const event = { sender, get senderFrame() { return sender.mainFrame; } };
 const invoke = (file: unknown) => state.handlers.get('cindy-files:open')!(event, file);
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-file-ipc-')));
@@ -112,7 +116,9 @@ describe('Cindy file IPC', () => {
     state.guard.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
     await expect(invoke('/tmp/a.cindy')).rejects.toThrow('Untrusted sender');
     expect(state.guard).toHaveBeenCalledWith(event);
-    for (const value of [null, {}, 'relative.cindy', '/tmp/not-a-package.txt', '/tmp/a\0.cindy']) {
+    const systemDir = process.platform === 'win32' ? (process.env.SystemRoot ?? 'C:\\Windows') : '/etc';
+    const blockedPackage = path.join(systemDir, 'blocked.cindy');
+    for (const value of [null, {}, 'relative.cindy', '/tmp/not-a-package.txt', '/tmp/a\0.cindy', '/tmp/.cindy', blockedPackage]) {
       expect(await invoke(value)).toEqual({ type: 'invalid' });
     }
     expect(fs.existsSync(state.home)).toBe(false);
@@ -126,6 +132,42 @@ describe('Cindy file IPC', () => {
     expect(loadLocalThemesSync().themes.map(theme => theme.id)).toEqual(['mist-local']);
   });
 
+  it('only imports a pending theme once the intended main window and account can claim it', async () => {
+    const source = await file(themePackage);
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const targetWindow = { isDestroyed: () => false, webContents: sender };
+    queuePendingCindyInstall(source, targetWindow as never, owner, () => state.pending ? null : owner);
+    const request = { pendingInstallId: peekPendingCindyInstall(event.sender.id)!.id };
+    const open = state.handlers.get('cindy-files:open')!;
+    state.guard.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
+    await expect(invoke(request)).rejects.toThrow('Untrusted sender');
+    expect(await open({ sender: { id: 2 } }, request)).toEqual({ type: 'cancelled' });
+    state.pending = true;
+    expect(await invoke(request)).toEqual({ type: 'cancelled' });
+    expect(fs.existsSync(state.home)).toBe(false);
+    state.pending = false;
+    expect(await invoke(request)).toEqual({ type: 'theme', names: ['Mist'] });
+    expect(await invoke(request)).toEqual({ type: 'cancelled' });
+  });
+
+  it.each(['navigation', 'replacement'])('retires the selected package after %s', async change => {
+    const source = await file(themePackage);
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    expect(queuePendingCindyInstall(source, { webContents: sender, isDestroyed: () => false } as never, owner, () => owner)).toBe(true);
+    const id = peekPendingCindyInstall(sender.id)!.id;
+    if (change === 'navigation') {
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.mainFrame = {};
+      sender.emit('did-navigate');
+    } else {
+      fs.renameSync(source, source + '.old');
+      fs.copyFileSync(source + '.old', source);
+    }
+    expect(await invoke({ pendingInstallId: id })).toEqual({ type: 'cancelled' });
+    expect(fs.existsSync(state.home)).toBe(false);
+    expect(state.send).not.toHaveBeenCalled();
+  });
+
   it('delegates plugins and distinguishes unsupported from corrupted files without writes', async () => {
     expect(await invoke(await file({ 'ghost.json': { id: 'legacy' } }))).toEqual({ type: 'plugin' });
     expect(await invoke(await file({ 'cindy.json': { formatVersion: 1, type: 'future' } }))).toEqual({ type: 'unsupported' });
@@ -136,12 +178,11 @@ describe('Cindy file IPC', () => {
 
   it('drops a pending import when its application session changes', async () => {
     const source = await file(themePackage);
-    const inspected = await reader.inspectCindyFile(source);
-    let finish!: (result: typeof inspected) => void;
-    vi.spyOn(reader, 'inspectCindyFile').mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { promise, resolve } = Promise.withResolvers<string>();
+    vi.spyOn(fsPromises, 'realpath').mockReturnValueOnce(promise);
     const pending = invoke(source);
     state.generation++;
-    finish(inspected);
+    resolve(source);
     expect(await pending).toEqual({ type: 'failed' });
     expect(fs.existsSync(state.home)).toBe(false);
     expect(state.otherSend).not.toHaveBeenCalled();

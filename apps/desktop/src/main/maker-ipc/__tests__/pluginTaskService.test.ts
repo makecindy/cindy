@@ -1177,6 +1177,7 @@ it('keeps a restored follow-up unconfirmed across link expiry and settles only p
   type Item = Parameters<AgentInputCoordinator['enqueue']>[1];
   let snapshot: Item[] = [];
   const queueDeps: AgentInputCoordinatorDeps = {
+    closeSessionForRebuild: async () => {},
     isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
     getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
     sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
@@ -1982,6 +1983,7 @@ describe('plugin ordinary task receipts', () => {
     let settlement: Promise<void> | undefined;
     let original!: Item;
     const deps: AgentInputCoordinatorDeps = {
+      closeSessionForRebuild: async () => {},
       isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
       getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
       steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
@@ -2916,6 +2918,7 @@ it.each([
     const route = { type: 'route' as const, id: 'new-route' };
     await store.write(task.taskId, { kind: 'route', selection: { type: 'route', id: 'old-route' }, options: {} });
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('No route runtime needed for binding'); },
       routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
@@ -2944,6 +2947,7 @@ it.each([
         t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
+        noteSafetyRefusalModelSwitched: vi.fn(),
         toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
         isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
         modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',

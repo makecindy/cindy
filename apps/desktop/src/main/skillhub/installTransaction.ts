@@ -17,7 +17,7 @@ import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { registryService, type StoredInstall } from './registry/index.js';
 import { acquireSharedSkillMutationLease, isSkillMutationToken, type SkillMutationRelease } from './sharedMutationLease.js';
 import {
-  inspectLearnLegacyInstall, inspectLearnTargetIdentity, learnProjectionIdentity, settleLearnLegacyInstall,
+  inspectLearnLegacyInstall, inspectLearnTargetIdentity, learnLegacyBackupLocations, learnProjectionIdentity, settleLearnLegacyInstall,
   stageLearnLegacyInstall, validLearnLegacyInstall,
   type LearnLegacyInstall,
 } from './learnLegacyInstall.js';
@@ -63,6 +63,24 @@ function receiptPaths(receipt: InstallReceipt) {
     stage: path.join(dir, '.xdt-installing-' + receipt.token),
     backup: path.join(dir, '.xdt-replacing-' + receipt.token),
   };
+}
+
+function backupArchivePath(name: string, token: string) {
+  return path.join(getUserDataDir(), 'skillhub', 'backups', name, token);
+}
+
+function committedBackupPath(receipt: InstallReceipt): string | undefined {
+  const legacy = receipt.legacyLearn && learnLegacyBackupLocations(
+    receipt.legacyLearn, receipt.target, receipt.name, receipt.token, receipt.owner,
+  );
+  if (!legacy && (!receipt.original || receipt.skipBackup)) return;
+  const adjacent = legacy?.adjacent ?? receiptPaths(receipt).backup;
+  const archive = legacy?.archive ?? backupArchivePath(receipt.name, receipt.token);
+  const source = fs.lstatSync(adjacent, { bigint: true });
+  for (let dir = path.dirname(archive); ; dir = path.dirname(dir)) {
+    const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (stat) return stat.dev === source.dev ? archive : adjacent;
+  }
 }
 
 function checkJournalRoot() {
@@ -200,7 +218,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     else if (atBackup) {
       const previousBackup = backupPath;
       backupPath ??= backup;
-      const dest = path.join(getUserDataDir(), 'skillhub', 'backups', name, token);
+      const dest = backupArchivePath(name, token);
       try {
         for (const dir of [path.join(getUserDataDir(), 'skillhub'), path.dirname(path.dirname(dest)), path.dirname(dest)]) {
           installIdentity(dir, true);
@@ -253,7 +271,7 @@ export async function runInstallTransaction(
   materialize: (stage: string, check: () => void) => Promise<void>,
   metadata: (folderHash: string, previous?: StoredInstall) => StoredInstall,
   { name, skipBackup = false, cloudUserId, onCommit, preserveLearnLegacy = false }: {
-    name: string; skipBackup?: boolean; cloudUserId?: string; onCommit?: () => void;
+    name: string; skipBackup?: boolean; cloudUserId?: string; onCommit?: (backupPath: string | undefined) => void;
     preserveLearnLegacy?: boolean;
   },
 ): Promise<string | undefined> {
@@ -310,9 +328,10 @@ export async function runInstallTransaction(
         if (fs.realpathSync.native(registryPath) !== target) throw new Error('Skill registry path changed');
         receipt.registryPath = registryPath;
       }
+      const committedBackup = onCommit && preserveLearnLegacy ? committedBackupPath(receipt) : undefined;
       save({ ...receipt, entry }, check);
       receipt.entry = entry;
-      onCommit?.();
+      onCommit?.(committedBackup);
       return entry;
     }, guard.registryAlternates, guard.beforeRegistryPrepare).then(() => settle(receipt, lease, guard.settle, guard.check));
     return backupPath;

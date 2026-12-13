@@ -5,6 +5,7 @@ import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 export type AutoResumeOutcome = 'succeeded' | 'failed';
 
 export interface SuppressedTurnError extends TurnStallDiagnostics {
+  errorInstanceId?: string;
   message?: string;
   reason?: string;
   sdkError?: string;
@@ -49,7 +50,7 @@ export interface AutoResumeBookkeepingDeps {
   finalizeBotGroupSuppressedTerminal?: (terminal: BotGroupLaneTerminal) => void;
   markOutcome: (sessionId: string, clientId: string, outcome: AutoResumeOutcome) => void;
   rollbackGuardPendingResume: (sessionId: string, attemptToken?: number) => void;
-  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number, persistId?: string) => void;
+  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string) => void;
   onAutoResumeFailed?: (sessionId: string, attemptToken?: number) => void;
   log?: (message: string, fields?: Record<string, unknown>) => void;
 }
@@ -110,12 +111,13 @@ export class AutoResumeBookkeeping {
         this.deps.persistSuppressedError(sessionId, previous.detail);
       }
     }
-    const d = (data ?? {}) as { message?: unknown; reason?: unknown; sdkError?: unknown };
+    const d = (data ?? {}) as SuppressedTurnError;
     this.suppressedErrors.set(sessionId, {
       attemptToken,
       deferredOwner,
       detail: {
         ...snapshotTurnStallDiagnostics(d),
+        ...(typeof d.errorInstanceId === 'string' ? { errorInstanceId: d.errorInstanceId } : {}),
         ...(typeof d.message === 'string' ? { message: d.message } : {}),
         ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
         ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),
@@ -467,6 +469,7 @@ export class AutoResumeBookkeeping {
       surfaceError ? detail?.message : undefined,
       token,
       surfaceError ? persistedErrorId : undefined,
+      ...(surfaceError && detail?.errorInstanceId ? [detail.errorInstanceId] as const : []),
     );
     this.deps.log?.('auto-resume bookkeeping failed', {
       sessionId,

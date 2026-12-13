@@ -12,7 +12,7 @@ import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import type { LearnRunPublic } from '../../../shared/learnTypes';
 import { useLearnRun } from './useLearnRun';
 import { LearnReviewPanel } from './LearnReviewPanel';
-import { learnApiFor } from './learnTransport';
+import { isLearnResultUnknown, learnApiFor, readLearnRunAfterUnknown } from './learnTransport';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -33,7 +33,7 @@ export function LearnStatusCard({ data, contextSessionId }: LearnStatusCardProps
   const { sessionId: routeSessionId } = useParams<{ sessionId: string }>();
   const cardSessionId = contextSessionId ?? routeSessionId;
   const runId = typeof data?.runId === 'string' ? data.runId : undefined;
-  const run = useLearnRun(runId, cardSessionId);
+  const [run, reconcileRun] = useLearnRun(runId, cardSessionId);
   const [reviewOpen, setReviewOpen] = useState(false);
 
   const isOriginCard = !!run && run.originSessionId === cardSessionId && run.sessionId !== cardSessionId;
@@ -72,10 +72,16 @@ export function LearnStatusCard({ data, contextSessionId }: LearnStatusCardProps
       : run.error;
 
   const handleCancel = async (): Promise<void> => {
+    const api = learnApiFor(cardSessionId, { pinAction: true });
     try {
-      await learnApiFor(cardSessionId).cancel({ runId });
+      await api.cancel({ runId });
     } catch (err) {
-      toast.error(t(mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.toast.failed' })));
+      const current = await readLearnRunAfterUnknown(api, err, runId);
+      if (current) reconcileRun(current);
+      if (current?.status === 'cancelled') return;
+      toast.error(t(isLearnResultUnknown(err)
+        ? 'scheduler.toast.runOutcomeUnknown'
+        : mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.toast.failed' })));
     }
   };
 

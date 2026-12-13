@@ -18,7 +18,8 @@ const mocks = vi.hoisted(() => ({
   resolveReplyInput: vi.fn(),
   deliveryFailure: vi.fn(),
 }));
-vi.mock('../../feishu/notificationOrigin', () => ({ readFeishuReplyInput: mocks.replyInput, hasFeishuOutputAssociation: mocks.hasFeishuAssociation }));
+vi.mock('../replyInput', () => ({ readChannelReplyInput: mocks.replyInput }));
+vi.mock('../../feishu/notificationOrigin', () => ({ hasFeishuOutputAssociation: mocks.hasFeishuAssociation }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 vi.mock('../../../localDb/client/current', () => {
   const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mocks.limit }), innerJoin: () => ({ where: () => ({ limit: mocks.limit }) }) }) }) } };
@@ -45,6 +46,8 @@ vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => ()
 vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() }));
 
 import { createImOrchestrator } from '../orchestrator';
+import { buildWecomAdapter } from '../../wecom/adapter';
+import { encodeWecomGroupLane, type WecomIM } from '@cindy/im';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   withChannelTurnSource,
@@ -225,6 +228,41 @@ describe('background output route recovery', () => {
       mocks.current.mockReturnValue(false);
       expect(await authorize(payload)).toBe(false);
     } finally { output.unregister(); realpath.mockRestore(); }
+  });
+
+  it.each(['group', 'direct'] as const)('restores only the original WeCom %s for a task report', async kind => {
+    const im = { getStatus: mocks.status, getOwnerUserId: () => 'user-1' } as unknown as WecomIM;
+    const adapter = buildWecomAdapter(im, null, {} as ImChannelAdapter['config'], { companionBotId: 'buddy' });
+    const output = createImOrchestrator(adapter, { instanceKey: 'wecom#cold' });
+    const request = { sessionId: session.id, clientId: 'original-input' };
+    const direct = kind === 'direct';
+    if (direct) mocks.replyInput.mockResolvedValue({ im: 'wecom', wecomDirectReply: {
+      botContextId: 'bot', companionId: 'buddy', userId: 'user-1',
+    } });
+    try {
+      for (const current of [true, false]) {
+        mocks.attach.mockClear();
+        mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }]).mockResolvedValueOnce(current
+          ? [{ botId: 'buddy', role: direct ? 'canonical' : 'channel', routeKey: direct ? null : 'im:wecom:bot:g:wrk-chat' }] : []);
+        const publish = withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+        if (direct && !current) await expect(publish).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        else await publish;
+        if (current) expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session,
+          direct ? 'user-1' : encodeWecomGroupLane('wrk-chat'), expect.objectContaining({ attached: false }), 'other-task');
+        else expect(mocks.attach).not.toHaveBeenCalled();
+        if (current) {
+          const { finalRouteCurrent } = mocks.attach.mock.lastCall![2];
+          mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([]);
+          expect(await finalRouteCurrent()).toBe(false);
+          if (direct) {
+            mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+            mocks.replyInput.mockResolvedValueOnce(null);
+            expect(await finalRouteCurrent()).toBe(false);
+            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId);
+          }
+        }
+      }
+    } finally { output.unregister(); }
   });
 
   it('restores a dedicated companion output before the first incoming chat message', async () => {

@@ -28,8 +28,8 @@ export function IssueTrackerFeatureLayout() {
   const hasItems = items.length > 0;
 
   const startIssueChat = useCallback(() => {
-    prefillIssueCommandDraft();
-    navigate('/cc-agent/new');
+    const state = prefillIssueCommandDraft();
+    navigate('/cc-agent/new', { state });
   }, [navigate]);
 
   return (
