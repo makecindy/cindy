@@ -3730,6 +3730,7 @@ export function ChatInput({
       isRestoringRef.current = true;
       try {
         const draft = storageKey !== undefined ? getComposerDraft(storageKey) : undefined;
+        setVoiceInputDraftDecoration(editor, '', null);
         restoreComposerDocument(
           editor,
           draft?.text ? normalizeRestoredComposerDraft(draft.text) : undefined,
