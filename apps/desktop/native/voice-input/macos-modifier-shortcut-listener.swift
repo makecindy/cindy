@@ -95,7 +95,7 @@ enum RegisteredHotKey {
     if modifiers & UInt32(shiftKey) != 0 { requiredModifiers.insert(.shift) }
     if modifiers & UInt32(optionKey) != 0 { requiredModifiers.insert(.option) }
     if modifiers & UInt32(controlKey) != 0 { requiredModifiers.insert(.control) }
-    _ = NSApplication.shared
+    let application = NSApplication.shared
     let target = GetApplicationEventTarget()
     var events = [
       EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -114,7 +114,7 @@ enum RegisteredHotKey {
       exit(3)
     }
     emitJson(["type": "ready"])
-    RunApplicationEventLoop()
+    application.run()
     exit(0)
   }
 }
