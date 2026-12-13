@@ -24,6 +24,7 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess';
@@ -152,6 +153,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
     onPayload(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   appearanceSettings: appearanceSnapshot,
+  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab): Promise<{ ok: true; deviceId: string }> =>
+    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab),
   localThemes: {
     listSync: (): LocalThemesResult => {
       try {

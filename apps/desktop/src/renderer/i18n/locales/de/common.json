@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Beende die ältere Version von Cindy vollständig. Falls die Übergabe weiterhin nicht gelingt, starte den Computer neu und versuche es erneut.",
+    "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
+    "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
+    "WRITER_STILL_RUNNING": "Ein anderer Cindy-Prozess verwendet dieses Profil. Beende ihn vollständig und versuche es erneut.",
+    "HANDOVER_UNVERIFIED": "Cindy konnte die Übergabe nicht bestätigen. Schließe die ältere App und prüfe den Profilordner, bevor du es erneut versuchst."
+  },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
     "note": "Scanne den QR-Code oder öffne die Google-Seite. Sobald Antigravity den Zugriff bestätigt, wird die Aufgabe fortgesetzt.",
@@ -2536,6 +2543,19 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "limitedAppearance": {
+        "label": "Oberflächeneffekte",
+        "mascot": "Festtagskatze",
+        "options": {
+          "off": "Keine",
+          "christmas": "Weiße Weihnacht"
+        },
+        "menu": {
+          "hideMascot": "Katze ausblenden",
+          "closeAll": "Alles ausschalten",
+          "openSettings": "Zu den Darstellungseinstellungen"
+        }
+      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",
@@ -11055,10 +11075,12 @@
         "stars_one": "{{count}} Stern",
         "stars_other": "{{count}} Sterne",
         "textOptional": "Rezensionstext (optional)",
+        "howWasIt": "Wie lief es?",
+        "experiencePrompt": "Wofür hast du das Plugin genutzt? Was lief gut oder war schwierig? (optional)",
         "submit": "Rezension senden",
         "update": "Rezension aktualisieren",
         "cancel": "Abbrechen",
-        "action": "Bewerten",
+        "action": "Rezension schreiben",
         "distribution": "Bewertungsverteilung",
         "open": "Plugin bewerten",
         "collapse": "Rezension schließen",
@@ -14007,6 +14029,7 @@
       "mask": {
         "toolAccess": "Tool-Zugriff",
         "catchup": {
+          "mentionedYou": "Du wurdest erwähnt",
           "title": "Erwähnungen von mir",
           "me": "Ich",
           "markAll": "Alle als gelesen markieren",
@@ -16574,8 +16597,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Neustart — ich habe unsere bisherige Unterhaltung gelöscht. Lass uns von vorn anfangen!",
-          "help": "🤖 Das kann ich für dich tun:\n\n/new         Neu anfangen (löscht den aktuellen Gesprächskontext)\n/project     In einem Projektordner arbeiten (läuft hier im Bot, übernimmt nicht den Desktop)\n/model       Modell wechseln\n/permission  Berechtigungsmodus anpassen (auto / bypass / ask usw.)\n/ctr         Ein Projekt der Desktop-App fernsteuern (während der Steuerung erneut senden, um die Aufgabe zu wechseln)\n/exctr       Fernsteuerung beenden und zu unserem Privatchat zurückkehren\n/help        Anzeigen, was ich kann\n\nLäuft etwas, das du stoppen willst? Sende einfach `!stop` – ich breche die aktuelle Ausführung sofort ab und verwerfe auch wartende Nachrichten. Die Aufgabe bleibt erhalten, du kannst sie fortsetzen.\n\nAnsonsten schreib mir einfach – ich höre zu~",
+          "new": "🌱 Neue Aufgabe erstellt. Bisherige Nachrichten bleiben in der vorherigen Aufgabe erhalten.",
+          "help": "🤖 Das kann ich für dich tun:\n\n/new         Neue Aufgabe erstellen (bisherige Nachrichten bleiben erhalten)\n/project     In einem Projektordner arbeiten (läuft hier im Bot, übernimmt nicht den Desktop)\n/model       Modell wechseln\n/permission  Berechtigungsmodus anpassen (auto / bypass / ask usw.)\n/ctr         Ein Projekt der Desktop-App fernsteuern (während der Steuerung erneut senden, um die Aufgabe zu wechseln)\n/exctr       Fernsteuerung beenden und zu unserem Privatchat zurückkehren\n/help        Anzeigen, was ich kann\n\nLäuft etwas, das du stoppen willst? Sende einfach `!stop` – ich breche die aktuelle Ausführung sofort ab und verwerfe auch wartende Nachrichten. Die Aufgabe bleibt erhalten, du kannst sie fortsetzen.\n\nAnsonsten schreib mir einfach – ich höre zu~",
           "unknownCommand": "Den Befehl `{{cmd}}` kenne ich nicht 🤔\nDiese Befehle verstehe ich: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Fernsteuerung beendet – wir sind zurück in unserem Privatchat. Sende /ctr, wenn du die Desktop-App wieder steuern willst",
           "detachedByRevoke": "⚠️ Du hast die Fernsteuerung in der Desktop-App beendet. Neue Nachrichten landen wieder in unserem Privatchat.",
@@ -18654,6 +18677,7 @@
       "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
+      "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
       "chooseAnotherModel": "Anderes Modell wählen",
       "replyFailed": "Antwort konnte nicht abgeschlossen werden",
       "queuedSendRecovery": "Deine Nachricht wurde nicht gesendet. Wähle „Erneut versuchen“, um sie unverändert zu senden. Eine neue Nachricht ersetzt sie.",
@@ -20773,6 +20797,7 @@
         "delete": "Löschen",
         "pin": "Anheften",
         "unpin": "Lösen",
+        "markAsUnread": "Als ungelesen markieren",
         "muteNotifications": "Benachrichtigungen stummschalten",
         "unmuteNotifications": "Benachrichtigungen erlauben",
         "archived": "Archiviert",
@@ -24239,7 +24264,8 @@
       "companionModel": "Eigenes Modell des Freundes",
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
-      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
+      "taskComputer": "Computer, auf dem die Aufgabe läuft"
     },
     "teamView": {
       "localComputerDescription": "Lokal · Dieser Computer",
@@ -27969,6 +27995,7 @@
       "footerOpenProject": "Aufgaben anzeigen",
       "footerBack": "Zurück",
       "footerClose": "Schließen",
+      "footerSwitchStatus": "Umschalten",
       "sections": {
         "projects": "Projekte",
         "tasks": "Aufgaben",

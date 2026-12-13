@@ -78,6 +78,8 @@ import {
 import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
+import { WinterSnow } from '@/components/xmas/WinterDecor';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
@@ -804,6 +806,7 @@ export function NewMakerDraftRoute() {
 
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
@@ -2327,6 +2330,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       effortsUnknown: model ? model.effortsUnknown === true : true,
+      preferModelDefault: !effectiveRemoteHostId && !draftModelChosenByUser && !savedDraft.defaultTupleCustomized,
     });
   }, [
     sshCodexDraftHostId,
@@ -2340,6 +2344,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     modelPresetVersion,
     localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
+    effectiveRemoteHostId,
+    draftModelChosenByUser,
+    savedDraft.defaultTupleCustomized,
   ]);
 
   const resolveDraftFast = useCallback(
@@ -5423,6 +5430,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ? wtDefaultSource.sourceBranch
       : '');
   const wtSourceReady = wtBranchPreferenceReady && !!wtEffectiveSourceBranch;
+  const draftLeadWorktreePath = wtExistingWorktree?.path;
+  const localTeamLeadProject = useMemo(() => ({
+    workingDir: effectiveWorkingDir,
+    worktreePath: draftLeadWorktreePath,
+    projects: projectPickerOptions,
+  }), [effectiveWorkingDir, draftLeadWorktreePath, projectPickerOptions]);
+
   const wtRef = useRef({
     enabled: effectiveWtEnabledForDraft,
     onDemand: wtOnDemand,
@@ -9448,10 +9462,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         <div
           data-testid="create-agent-shell"
           className={cn(
+            christmasActive && 'winter-panel',
             'relative flex h-full w-full items-center justify-center overflow-x-hidden overflow-y-auto px-3 py-8',
             'app-wallpaper-surface bg-[var(--surface)]',
           )}
         >
+          {christmasActive && <WinterSnow />}
           {pageDragOver && (
             <div
               className="pointer-events-none absolute inset-0 z-float"
@@ -9620,7 +9636,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               <ThemeBrandLockup
                 theme={activeColorTheme}
                 testId="create-agent-brand-lockup"
-                className={cn('mb-3.5', isDraftNarrow && 'order-1')}
+                className={cn('mb-3.5', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo', isDraftNarrow && 'order-1')}
               />
 
               <div
@@ -9937,6 +9953,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             leadName: deriveOptimisticSessionTitle({ text: composerDocPlainText(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text) }) || t('ccAgent.common.newSession'),
             newTask: {
               draftKey: NEW_MAKER_DRAFT_KEY,
+              leadProject: !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId ? localTeamLeadProject : undefined,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>

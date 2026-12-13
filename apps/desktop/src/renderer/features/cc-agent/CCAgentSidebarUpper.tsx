@@ -131,6 +131,8 @@ import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   clearSystemSessionAttention,
+  registerActiveViewedSession,
+  releaseManualUnreadHold,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
@@ -753,11 +755,27 @@ export function CCAgentSidebarUpper() {
   const filesMatch = useMatch('/cc-agent/files/:sessionId');
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTask, provisionalDraftTaskId);
   const routeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
+  const { search } = useLocation();
   const activeSessionId =
     routeSessionId === 'new' && provisionalDraftId ? provisionalDraftId : routeSessionId;
   const filesSessionId = filesMatch?.params.sessionId;
   const viewedBotSessionId = useViewedBotSessionId();
   const viewedSessionId = activeSessionId ?? filesSessionId;
+  const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
+  const rawRouteDeviceId = viewedSessionId ? new URLSearchParams(search).get('device') : null;
+  const activeViewedDeviceId = activeViewedSessionId
+    ? rawRouteDeviceId === 'local'
+      ? undefined
+      : rawRouteDeviceId ??
+        (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
+          ? getSessionDeviceId(viewedSessionId) ??
+            remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId
+          : undefined)
+    : undefined;
+  useEffect(() => {
+    if (!activeViewedSessionId) return;
+    return registerActiveViewedSession(activeViewedSessionId, activeViewedDeviceId);
+  }, [activeViewedSessionId, activeViewedDeviceId]);
   const viewedDetailSource = useViewedSessionSource(viewedSessionId);
   const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
     ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
@@ -774,7 +792,6 @@ export function CCAgentSidebarUpper() {
   }, [scheduleSessionIndex, remoteScheduleIndex]);
   const navigate = useNavigate();
 
-  const { search } = useLocation();
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
   const filesSession = useMemo(
     () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId),
@@ -973,6 +990,7 @@ export function CCAgentSidebarUpper() {
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
+                viewedSessionDeviceId={activeViewedDeviceId}
                 attentionSessionId={viewedSessionId ?? viewedBotSessionId}
                 filter={filter}
                 hiddenProjects={hiddenProjects}
@@ -1003,6 +1021,7 @@ export function CCAgentSidebarUpper() {
               sessions={visibleSessionsWithRemote}
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
+              viewedSessionDeviceId={activeViewedDeviceId}
               attentionSessionId={viewedSessionId ?? viewedBotSessionId}
               notifications={railNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
@@ -1030,6 +1049,7 @@ interface ExpandedProps {
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
+  viewedSessionDeviceId: string | undefined;
   attentionSessionId: string | undefined;
   filter: ReturnType<typeof useSidebarFilter>;
   hiddenProjects: UseHiddenProjectsReturn;
@@ -1075,6 +1095,7 @@ function ExpandedView({
   activeSessionId,
   viewedSessionId,
   viewedSessionSource,
+  viewedSessionDeviceId,
   attentionSessionId,
   filter,
   hiddenProjects,
@@ -1384,6 +1405,7 @@ function ExpandedView({
     attentionSessionId,
     {
       viewedSessionSource,
+      viewedSessionDeviceId,
       onSessionDone: handleSessionDone,
       onSessionError: handleSessionError,
       onSessionNeedsReply: handleSessionNeedsReply,
@@ -1416,14 +1438,16 @@ function ExpandedView({
   }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
-  const markAutomationSessionRunsRead = useStableCallback((sessionId: string) => {
-      const info =
-        remoteProjectsStore.getSessionScheduleInfo(sessionId) ??
-        scheduleSessionIndex.get(sessionId);
+  const markAutomationSessionRunsRead = useStableCallback(
+    (sessionId: string, deviceId?: string | null) => {
+      const info = deviceId
+        ? remoteProjectsStore.getSessionScheduleInfo(sessionId, deviceId)
+        : scheduleSessionIndex.get(sessionId);
       const successUnreadRunIds = info ? unreadSuccessScheduleRunIds(info) : [];
       if (successUnreadRunIds.length === 0) return;
-      void markScheduleRunsReadAndSync(successUnreadRunIds, getSessionDeviceId(sessionId));
-    });
+      void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
+    },
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
     sessions,
     runningSessionIds,
@@ -1435,6 +1459,7 @@ function ExpandedView({
       notifications: sidebarNotifications,
       attentionKinds,
       urgentSessionIds: urgentSet,
+      remoteUnreadScheduleRows,
       remotePhaseOf: (sessionId, deviceId) =>
         getRemoteSessionActivity(sessionId, deviceId)?.phase,
     });
@@ -2327,6 +2352,8 @@ function ExpandedView({
   const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const viewedSessionDeviceIdRef = useRef(viewedSessionDeviceId);
+  viewedSessionDeviceIdRef.current = viewedSessionDeviceId;
   const urgentSetRef = useRef(urgentSet);
   urgentSetRef.current = urgentSet;
   const attentionKindsRef = useRef(attentionKinds);
@@ -2598,10 +2625,15 @@ function ExpandedView({
   const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
-    markAutomationSessionRunsRead(viewedSessionId);
-    clearSystemSessionAttention(viewedSessionId);
+    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
+    if (viewedSessionDeviceId) {
+      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
+    } else {
+      clearSystemSessionAttention(viewedSessionId);
+    }
   }, [
     viewedSessionId,
+    viewedSessionDeviceId,
     activeSessionRemoteReceiptKey,
     activeRemoteAttentionRev,
     markAutomationSessionRunsRead,
@@ -2644,13 +2676,14 @@ function ExpandedView({
         setSelectionAnchorSessionId(action.anchorId);
         return;
       }
-      const target = sessionsByIdRef.current.get(id);
+      const target = modifiers?.session ?? sessionsByIdRef.current.get(id);
+      const targetDeviceId = target?.deviceLinkDeviceId ?? undefined;
       if (action.kind === 'open-new-window') {
         if (target && isRemoteSessionWriteBlocked(target)) {
           toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
           return;
         }
-        void openTargetInNewWindow(id, target?.deviceLinkDeviceId);
+        void openTargetInNewWindow(id, targetDeviceId);
         return;
       }
       if (action.clearSelection) {
@@ -2675,15 +2708,20 @@ function ExpandedView({
         ),
       );
       if (target && target.source !== 'plugin-page') {
-        clearNotification(id);
-        markAutomationSessionRunsRead(id);
-        clearSystemSessionAttention(id);
+        releaseManualUnreadHold(id, targetDeviceId);
+        clearNotification(id, targetDeviceId);
+        markAutomationSessionRunsRead(id, targetDeviceId);
+        if (targetDeviceId) {
+          clearSystemSessionAttention(id, 'passive', targetDeviceId);
+        } else {
+          clearSystemSessionAttention(id);
+        }
       }
       if (target?.orcaRole === 'lead') {
         const worker = pendingOrcaWorkerQuestion(id);
         if (worker) {
           makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
-          const search = target.deviceLinkDeviceId ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString() : '';
+          const search = targetDeviceId ? new URLSearchParams({ device: targetDeviceId }).toString() : '';
           navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
           return;
         }
@@ -2691,9 +2729,23 @@ function ExpandedView({
           makerChatStore.setAskUserViewerState(id, 'expanded');
         }
       }
-      if (id === activeSessionIdRef.current) return;
+      if (id === activeSessionIdRef.current && targetDeviceId === viewedSessionDeviceIdRef.current) {
+        return;
+      }
       if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${id}`);
-      navigate(await resolveSessionRoute(id, target));
+      if (targetDeviceId) {
+        remoteProjectsStore.pinSessionOrigin(targetDeviceId, id);
+      }
+      const route = await resolveSessionRoute(
+        id,
+        target,
+        targetDeviceId ? { remote: true } : undefined,
+      );
+      const nextRoute =
+        targetDeviceId && route.startsWith('/cc-agent/') && !/[?&]device=/.test(route)
+          ? `${route}${route.includes('?') ? '&' : '?'}device=${encodeURIComponent(targetDeviceId)}`
+          : route;
+      navigate(nextRoute);
     },
   );
 
@@ -3754,7 +3806,9 @@ function ExpandedView({
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
-              clearNotification(id);
+              const targetDeviceId = sessionsByIdRef.current.get(id)?.deviceLinkDeviceId;
+              releaseManualUnreadHold(id, targetDeviceId);
+              clearNotification(id, targetDeviceId);
               navigate('/cc-agent/' + encodeURIComponent(id));
             }} />
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
@@ -4067,6 +4121,7 @@ interface CollapsedProps {
   sessions: Session[];
   activeSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
+  viewedSessionDeviceId: string | undefined;
   attentionSessionId: string | undefined;
   notifications: ReadonlySet<string>;
   manualPinnedOrder: readonly string[];
@@ -4085,6 +4140,7 @@ function CollapsedView({
   sessions,
   activeSessionId,
   viewedSessionSource,
+  viewedSessionDeviceId,
   attentionSessionId,
   notifications,
   manualPinnedOrder,
@@ -4105,7 +4161,11 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
-  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, { viewedSessionSource });
+  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, {
+    viewedSessionSource,
+    viewedSessionDeviceId,
+    registerViewed: false,
+  });
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
   const handleOpenNewInNewWindow = useStableCallback(() => {
@@ -4468,7 +4528,18 @@ function RailPanels({
 
   const handlePanelSessionClick = useStableCallback(
     (id: string, modifiers?: SessionClickModifiers) => {
-      onSessionClick(id, resolveRailPanelClickModifiers(modifiers));
+      const resolved = resolveRailPanelClickModifiers(modifiers);
+      const nextModifiers = modifiers?.session
+        ? resolved
+          ? { ...resolved, session: modifiers.session }
+          : {
+              shiftKey: false,
+              metaKey: false,
+              ctrlKey: false,
+              session: modifiers.session,
+            }
+        : resolved;
+      onSessionClick(id, nextModifiers);
     },
   );
 

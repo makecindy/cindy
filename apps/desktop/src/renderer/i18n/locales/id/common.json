@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
+    "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
+    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+  },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
     "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",
@@ -2533,6 +2540,19 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "limitedAppearance": {
+        "label": "Efek antarmuka",
+        "mascot": "Kucing liburan",
+        "options": {
+          "off": "Tidak ada",
+          "christmas": "Natal bersalju"
+        },
+        "menu": {
+          "hideMascot": "Sembunyikan kucing",
+          "closeAll": "Matikan semua",
+          "openSettings": "Buka pengaturan tampilan"
+        }
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -11039,10 +11059,12 @@
         "rating": "Penilaian",
         "stars_other": "{{count}} bintang",
         "textOptional": "Teks ulasan (opsional)",
+        "howWasIt": "Bagaimana pengalamanmu?",
+        "experiencePrompt": "Kamu memakainya untuk apa? Apa yang membantu atau menyulitkan? (opsional)",
         "submit": "Kirim ulasan",
         "update": "Perbarui ulasan",
         "cancel": "Batal",
-        "action": "Beri ulasan",
+        "action": "Tulis ulasan",
         "distribution": "Distribusi penilaian",
         "open": "Ulas Plugin",
         "collapse": "Sembunyikan ulasan",
@@ -13991,6 +14013,7 @@
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {
+          "mentionedYou": "Menyebut Anda",
           "title": "Sebutan untukmu",
           "me": "Kamu",
           "markAll": "Tandai semua sudah dibaca",
@@ -16557,8 +16580,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Mulai baru — obrolan sebelumnya sudah dihapus. Ayo mulai dari awal~",
-          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buka arsip baru (hapus konteks obrolan saat ini)\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
+          "new": "🌱 Tugas baru sudah dibuat. Pesan sebelumnya tetap tersimpan di tugas lama.",
+          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buat tugas baru dan simpan riwayat pesan di tugas lama\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
           "unknownCommand": "Perintah `{{cmd}}` tidak dikenali 🤔\nYang bisa dipahami: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Ambil alih selesai, kita kembali ke DM. Kirim /ctr lagi kalau mau mengendalikan desktop dari jarak jauh",
           "detachedByRevoke": "⚠️ Kamu mengakhiri ambil alih di desktop. Pesan berikutnya kembali ke DM kita.",
@@ -18673,6 +18696,7 @@
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
+      "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
@@ -20755,6 +20779,7 @@
         "delete": "Hapus",
         "pin": "Sematkan",
         "unpin": "Lepas sematan",
+        "markAsUnread": "Tandai belum dibaca",
         "muteNotifications": "Bisukan notifikasi",
         "unmuteNotifications": "Izinkan notifikasi",
         "archived": "Arsipkan",
@@ -24200,7 +24225,8 @@
       "companionModel": "Model bawaan rekan",
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
-      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
+      "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
       "localComputerDescription": "Lokal · Komputer ini",
@@ -27930,6 +27956,7 @@
       "footerOpenProject": "Lihat Tugas",
       "footerBack": "Kembali",
       "footerClose": "Tutup",
+      "footerSwitchStatus": "Ganti",
       "sections": {
         "projects": "Proyek",
         "tasks": "Tugas",
