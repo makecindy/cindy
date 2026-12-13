@@ -2,6 +2,7 @@ import type { WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
 import { coldStartRelayKey, getColdStartScope, getColdStartValue } from './mobileColdStartCache';
@@ -46,23 +47,51 @@ export interface NewSessionPreferencePatch {
   modelGroupForDevice?: { deviceId: string; selection: NewSessionModelGroupSelection | null };
 }
 
+let cachedPreferences: {
+  accountKey: string;
+  relayGeneration: number;
+  preferences: NewSessionStoredPreferences;
+} | null = null;
+
+subscribeMobileAuthOwner(() => {
+  cachedPreferences = null;
+});
+
+export function peekNewSessionPreferences(): NewSessionStoredPreferences | null {
+  if (!cachedPreferences) return null;
+  const owner = getMobileAuthOwner();
+  if (
+    cachedPreferences.accountKey !== owner.accountKey
+    || cachedPreferences.relayGeneration !== getSelfHostedRelayRouteGeneration()
+  ) {
+    return null;
+  }
+  return cachedPreferences.preferences;
+}
+
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
   const owner = getMobileAuthOwner();
   await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
   const relayGeneration = getSelfHostedRelayRouteGeneration();
   const preferences = await loadNewSessionPreferences(owner.accountKey);
-  return isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()
-    ? preferences
-    : {
-        ...preferences,
-        workingDirByDevice: {},
-        worktreeModeByProject: {},
-        workspaceKindByDevice: {},
-        remoteAgentByDevice: {},
-        pluginEngineByDevice: {},
-        runtimeByDevice: {},
-        modelGroupByDevice: {},
-      };
+  if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+    cachedPreferences = {
+      accountKey: owner.accountKey,
+      relayGeneration,
+      preferences,
+    };
+    return preferences;
+  }
+  return {
+    ...preferences,
+    workingDirByDevice: {},
+    worktreeModeByProject: {},
+    workspaceKindByDevice: {},
+    remoteAgentByDevice: {},
+    pluginEngineByDevice: {},
+    runtimeByDevice: {},
+    modelGroupByDevice: {},
+  };
 }
 
 function workingDirStorageKey(accountId: string): string {
@@ -325,6 +354,13 @@ async function writeNewSessionPreferences(
   if (modelGroupDeviceId && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
     await AsyncStorage.setItem(modelGroupStorageKey(owner.accountKey), JSON.stringify(next.modelGroupByDevice ?? {})).catch(() => undefined);
   }
+  if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+    cachedPreferences = {
+      accountKey: owner.accountKey,
+      relayGeneration,
+      preferences: next,
+    };
+  }
 }
 
 function withModelGroupSelection(
@@ -380,7 +416,9 @@ function withRemoteAgentPick(
 
 export function clearNewSessionPreferences(): Promise<void> {
   const owner = getMobileAuthOwner();
+  cachedPreferences = null;
   const next = writeChain.then(async () => {
+    cachedPreferences = null;
     await AsyncStorage.removeItem(STORAGE_KEY);
     if (owner.accountKey) {
       await AsyncStorage.removeItem(workingDirStorageKey(owner.accountKey));
