@@ -28,6 +28,7 @@ import {
   channelGuestForceConfirmToolCall,
   sharedTaskGuestForceConfirmToolCall,
 } from '../im/shared/channelToolPolicy';
+import { sanitizeModelGroupReservePercent } from '../../shared/modelGroups.js';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -115,6 +116,7 @@ export interface RemoteAgentWireStartOptions {
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
 }
 
 export interface RemoteAgentWireAncestorFile {
@@ -283,6 +285,8 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
+  const reservePercent = sanitizeModelGroupReservePercent(opts.subscriptionReservePercent);
+  if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;
@@ -318,6 +322,8 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
+  const reservePercent = sanitizeModelGroupReservePercent(value.subscriptionReservePercent);
+  if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;

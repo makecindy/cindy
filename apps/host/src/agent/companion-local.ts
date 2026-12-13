@@ -77,7 +77,7 @@ interface HostCompanionLocalPorts {
     listDevices: CompanionCloudHostPorts['listDevices'];
     receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
     homeLink?: CompanionCloudHostPorts['homeLink'];
-    uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
+    uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void, settle?: () => Promise<void>): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
   closeSession(id: string): Promise<unknown>;
@@ -283,13 +283,18 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       owner.assertCurrent();
       return chain;
     },
-    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void) => {
+    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void, settle?: () => Promise<void>) => {
       const saved = await readCompanionActorProfile(actor.externalId);
+      await settle?.();
       assertCurrent();
       if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
-      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent,
+      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
         readAvatar: hostBlobStore.readFile,
-        uploadAvatar: image => ports.coordination!.uploadAvatar(image, assertCurrent) });
+        uploadAvatar: async image => {
+          await settle?.();
+          assertCurrent();
+          return ports.coordination!.uploadAvatar(image, assertCurrent, settle);
+        } });
     } : undefined,
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),

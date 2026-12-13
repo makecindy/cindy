@@ -74,7 +74,7 @@ import {
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
 import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
+import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -113,6 +113,7 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import { useSidebarSessionId } from './sidebarSessionSelection';
 import {
   HomeActiveSelectionContext,
   isSessionRowActive,
@@ -623,28 +624,16 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
-  const activeSelection = useMemo<HomeActiveSelection>(
-    () => ({
-      highlightSidebarSelection: props.highlightSidebarSelection,
-      sessionId: props.currentSessionId || undefined,
-      deviceId: props.currentDeviceId || undefined,
-      botId: props.currentBotId || undefined,
-      groupId: props.currentGroupId || undefined,
-    }),
-    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
-  );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
-      <HomeActiveSelectionContext.Provider value={activeSelection}>
         <HomeRosterProvider key={accountGeneration}>
           <HomeScreenContent {...props} />
         </HomeRosterProvider>
-      </HomeActiveSelectionContext.Provider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -653,7 +642,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const residentList = useResidentHomeList(embedded);
   const teammatesSectionContext = useHomeTeammatesSectionContext();
   const [teammatesRefreshKey, setTeammatesRefreshKey] = useState(0);
-  const activeHomeSelection = useHomeActiveSelection();
   const rememberTask = rememberRecentTask;
   const viewSession = getHomeViewSession();
   const [restoredView] = useState(() => viewSession.has('preferencesHydrated'));
@@ -2614,6 +2602,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pluginSources: pluginFilter,
   });
   const searchQuery = indexedSearch.query;
+  const sidebarSessionId = useSidebarSessionId(currentSessionId ?? '', currentDeviceId ?? '',
+    highlightSidebarSelection === true, shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
+  const activeSelection = useMemo<HomeActiveSelection>(() => ({
+    highlightSidebarSelection,
+    sessionId: sidebarSessionId || undefined,
+    deviceId: currentDeviceId || undefined,
+    botId: currentBotId || undefined,
+    groupId: currentGroupId || undefined,
+  }), [sidebarSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection]);
   const normalizedSearchQuery = searchQuery.trim();
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
@@ -3092,7 +3089,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.rows],
   );
-  const sharedRows = shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) ? [] : filteredSharedRows;
+  const sharedRows = shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status)
+    ? EMPTY_SHARED_ROWS
+    : filteredSharedRows;
   const contentFilterCount = activeContentFilterCount(contentFilters);
   const filteredHome = useMemo(
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
@@ -4432,6 +4431,87 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       && before.every((item, index) => item.deviceId === after[index]?.deviceId
         && item.deviceName === after[index]?.deviceName),
   );
+  const teammatesShowFooter = sharedRows.length === 0 && !isBlockHomeRow(sections[0]?.data[0]);
+  const toggleSharedCollapsed = useCallback(() => {
+    if (swipeRegistry.closeOpenRow()) return;
+    runDisclosure(() => setSharedCollapsed((value) => !value));
+  }, [runDisclosure, setSharedCollapsed, swipeRegistry]);
+  const listHeaderComponent = useMemo(
+    () => (
+      <HomeListHeader
+        viewMode={teammatesViewMode}
+        onChangeViewMode={handleChangeTeammatesViewMode}
+        showCollapsedAvatars={showCollapsedTeammateAvatars}
+        onChangeShowCollapsedAvatars={handleChangeShowCollapsedTeammateAvatars}
+        context={teammatesSectionContext}
+        active={active}
+        refreshKey={teammatesRefreshKey}
+        push={guardedPush}
+        swipeRegistry={swipeRegistry}
+        visible={teammatesSectionVisible}
+        query={searchQuery}
+        showFooter={teammatesShowFooter}
+        runDisclosure={runDisclosure}
+        prepareDisclosure={prepareListDisclosure}
+        activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
+        activeTasksByGroup={teammateTaskGrouping.byGroupId}
+        cloudTeammateIds={cloudTeammateIds}
+        cindyTeammateIds={cindyTeammateIds}
+        onOpenTask={openTeammateTask}
+        onNestedTaskKeys={updateNestedTaskKeys}
+        sharedRows={sharedRows}
+        sharedCollapsed={sharedCollapsed}
+        onToggleSharedCollapsed={toggleSharedCollapsed}
+        expandedAutomationGroups={expandedAutomationGroups}
+        onToggleAutomationGroup={toggleAutomationGroup}
+        onOpenSession={openSession}
+        onOpenAutomationGroup={openAutomationGroup}
+        sessionSwipeControls={sessionSwipeControls}
+        onArchiveSession={archiveSession}
+        onShowSessionOptions={showSessionOptions}
+        onToggleSessionPinned={toggleSessionPinned}
+        styles={styles}
+        colors={colors}
+        t={t}
+      />
+    ),
+    [
+      teammatesViewMode,
+      handleChangeTeammatesViewMode,
+      showCollapsedTeammateAvatars,
+      handleChangeShowCollapsedTeammateAvatars,
+      teammatesSectionContext,
+      active,
+      teammatesRefreshKey,
+      guardedPush,
+      swipeRegistry,
+      teammatesSectionVisible,
+      searchQuery,
+      teammatesShowFooter,
+      runDisclosure,
+      prepareListDisclosure,
+      teammateTaskGrouping.byTeammateKey,
+      teammateTaskGrouping.byGroupId,
+      cloudTeammateIds,
+      cindyTeammateIds,
+      openTeammateTask,
+      updateNestedTaskKeys,
+      sharedRows,
+      sharedCollapsed,
+      toggleSharedCollapsed,
+      expandedAutomationGroups,
+      toggleAutomationGroup,
+      openSession,
+      openAutomationGroup,
+      sessionSwipeControls,
+      archiveSession,
+      showSessionOptions,
+      toggleSessionPinned,
+      styles,
+      colors,
+      t,
+    ],
+  );
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
@@ -4448,94 +4528,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           restoreListPosition();
         }}
         sections={sections}
-        ListHeaderComponent={<>
-        <HomeTeammatesSection
-          viewMode={teammatesViewMode}
-          onChangeViewMode={handleChangeTeammatesViewMode}
-          showCollapsedAvatars={showCollapsedTeammateAvatars}
-          onChangeShowCollapsedAvatars={handleChangeShowCollapsedTeammateAvatars}
-          context={teammatesSectionContext}
-          active={active}
-          refreshKey={teammatesRefreshKey}
-          push={guardedPush}
-          swipeRegistry={swipeRegistry}
-          visible={teammatesSectionVisible}
-          query={searchQuery}
-          showFooter={sharedRows.length === 0 && !isBlockHomeRow(sections[0]?.data[0])}
-          runDisclosure={runDisclosure}
-          prepareDisclosure={prepareListDisclosure}
-          activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
-          activeTasksByGroup={teammateTaskGrouping.byGroupId}
-          cloudTeammateIds={cloudTeammateIds}
-          cindyTeammateIds={cindyTeammateIds}
-          onOpenTask={openTeammateTask}
-          onNestedTaskKeys={updateNestedTaskKeys}
-        />
-        {sharedRows.length > 0 ? <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
-          <HomeReadingRow
-            accessibilityRole="button"
-            accessibilityLabel={t('sharedTask.title')}
-            accessibilityState={{ expanded: !sharedCollapsed }}
-            onPress={() => {
-              if (swipeRegistry.closeOpenRow()) return;
-              runDisclosure(() => setSharedCollapsed(value => !value));
-            }}
-            onPressIn={prepareListDisclosure}
-            rowStyle={styles.projectRow}
-            style={({ pressed }) => pressed && styles.pressed}
-            testID="home.sharedHeader"
-          >
-            <DisclosureChevron open={!sharedCollapsed} color={colors.textSecondary} size={iconSize.xl} />
-            <Text style={styles.projectTitle} numberOfLines={1}>{t('sharedTask.title')}</Text>
-            <Text style={styles.projectCount} numberOfLines={1}>{sharedRows.length}</Text>
-          </HomeReadingRow>
-          {sharedCollapsed ? null : <DisclosureItem exit>{sharedRows.map((row, index) => {
-            if (row.item) {
-              const content = <HomeSessionRow
-                key={row.key}
-                hideDivider={index === sharedRows.length - 1}
-                item={row.item}
-                sharedRole={row.role}
-                expandedAutomationGroups={expandedAutomationGroups}
-                onToggleAutomationGroup={toggleAutomationGroup}
-                onOpenSession={openSession}
-                onOpenAutomationGroup={openAutomationGroup}
-                swipe={sessionSwipeControls}
-                testID="home.sharedSessionRow"
-              />;
-              if (row.item.automationGroup || !conversationSearchAllowsLocalWrites(row.item)) return content;
-              return <SwipeableSessionRow key={row.key} session={row.item.session as RemoteSession}
-                onMarkRead={sessionSwipeControls.onMarkRead} registry={swipeRegistry} onArchive={archiveSession} onShowOptions={showSessionOptions} onTogglePin={toggleSessionPinned}
-                testID="home.sharedSessionRow.swipe">{content}</SwipeableSessionRow>;
-            }
-            return <HomeReadingRow
-            key={row.key}
-            accessibilityRole="button"
-            accessibilityLabel={row.task.title + ', ' + t('sharedTask.roleHost')}
-            onPress={() => guardedPush({ pathname: '/shared-session', params: { sharedTaskId: row.task.sharedTaskId } })}
-            rowStyle={styles.sessionListRow}
-            style={({ pressed }) => [styles.sessionListRowSingleLine, pressed && styles.pressed]}
-            testID="home.sharedOwnerRow"
-          >
-            <View style={[styles.sessionIconCell, styles.sessionIconCellSingleLine]}>
-              <FileText color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.thin} />
-            </View>
-            <View style={[styles.sharedRoleSlot, styles.sharedRoleSlotSingleLine]} testID={`home.sharedRoleSlot.owned.${row.task.sessionId}`}>
-              <Crown
-                accessible={false}
-                color={colors.warningFg}
-                size={iconSize.md}
-                strokeWidth={iconStroke.thin}
-              />
-            </View>
-            <View style={[styles.sessionListContent, index === sharedRows.length - 1 && styles.sessionListContentNoDivider]}>
-              <View style={styles.sessionTitleRow}>
-                <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
-              </View>
-            </View>
-          </HomeReadingRow>; })}</DisclosureItem>}
-        </DisclosureItem> : null}
-        </>}
+        ListHeaderComponent={listHeaderComponent}
         style={styles.homeList}
         keyExtractor={(item) => item.key}
         initialNumToRender={Platform.OS === 'android' && groupByProject ? 4 : HOME_LIST_INITIAL_RENDER_COUNT}
@@ -4844,6 +4837,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   </>);
   return (
+    <HomeActiveSelectionContext.Provider value={activeSelection}>
     <View
       ref={homeRootRef}
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
@@ -5001,7 +4995,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       {residentList.enabled ? (
         <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
-          <HomeActiveSelectionContext.Provider value={activeHomeSelection}>
+          <HomeActiveSelectionContext.Provider value={activeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
@@ -5332,6 +5326,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         visible={renameSessionTarget !== null}
       />}</MountOnFirstOpen>
     </View>
+    </HomeActiveSelectionContext.Provider>
   );
 }
 
@@ -7067,6 +7062,219 @@ function pruneHomeDeviceConnectionStates(
   }
   return changed ? next : current;
 }
+
+const EMPTY_SHARED_ROWS: readonly SharedHomeRow[] = [];
+const MemoHomeTeammatesSection = memo(HomeTeammatesSection);
+
+interface HomeSharedTasksSectionProps {
+  sharedRows: readonly SharedHomeRow[];
+  sharedCollapsed: boolean;
+  onToggleSharedCollapsed: () => void;
+  prepareDisclosure: () => void;
+  expandedAutomationGroups: string[];
+  onToggleAutomationGroup: (key: string) => void;
+  onOpenSession: (item: RemoteSessionListItem, fromFork?: boolean) => void;
+  onOpenAutomationGroup: (group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }) => void;
+  sessionSwipeControls: SessionSwipeControls;
+  swipeRegistry: ReturnType<typeof createSwipeRowRegistry>;
+  onArchiveSession: (session: RemoteSession) => void;
+  onShowSessionOptions: (session: RemoteSession) => void;
+  onToggleSessionPinned: (session: RemoteSession) => void;
+  push: ReturnType<typeof useTaskListNavigation>;
+  styles: ReturnType<typeof useHomeStyles>;
+  colors: ThemeColors;
+  t: TFunction;
+}
+
+const HomeSharedTasksSection = memo(function HomeSharedTasksSection({
+  sharedRows,
+  sharedCollapsed,
+  onToggleSharedCollapsed,
+  prepareDisclosure,
+  expandedAutomationGroups,
+  onToggleAutomationGroup,
+  onOpenSession,
+  onOpenAutomationGroup,
+  sessionSwipeControls,
+  swipeRegistry,
+  onArchiveSession,
+  onShowSessionOptions,
+  onToggleSessionPinned,
+  push,
+  styles,
+  colors,
+  t,
+}: HomeSharedTasksSectionProps) {
+  if (sharedRows.length === 0) return null;
+  return (
+    <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
+      <HomeReadingRow
+        accessibilityRole="button"
+        accessibilityLabel={t('sharedTask.title')}
+        accessibilityState={{ expanded: !sharedCollapsed }}
+        onPress={onToggleSharedCollapsed}
+        onPressIn={prepareDisclosure}
+        rowStyle={styles.projectRow}
+        style={({ pressed }) => pressed && styles.pressed}
+        testID="home.sharedHeader"
+      >
+        <DisclosureChevron open={!sharedCollapsed} color={colors.textSecondary} size={iconSize.xl} />
+        <Text style={styles.projectTitle} numberOfLines={1}>{t('sharedTask.title')}</Text>
+        <Text style={styles.projectCount} numberOfLines={1}>{sharedRows.length}</Text>
+      </HomeReadingRow>
+      {sharedCollapsed ? null : (
+        <DisclosureItem exit>
+          {sharedRows.map((row, index) => {
+            if (row.item) {
+              const content = (
+                <HomeSessionRow
+                  key={row.key}
+                  hideDivider={index === sharedRows.length - 1}
+                  item={row.item}
+                  sharedRole={row.role}
+                  expandedAutomationGroups={expandedAutomationGroups}
+                  onToggleAutomationGroup={onToggleAutomationGroup}
+                  onOpenSession={onOpenSession}
+                  onOpenAutomationGroup={onOpenAutomationGroup}
+                  swipe={sessionSwipeControls}
+                  testID="home.sharedSessionRow"
+                />
+              );
+              if (row.item.automationGroup || !conversationSearchAllowsLocalWrites(row.item)) return content;
+              return (
+                <SwipeableSessionRow
+                  key={row.key}
+                  session={row.item.session as RemoteSession}
+                  onMarkRead={sessionSwipeControls.onMarkRead}
+                  registry={swipeRegistry}
+                  onArchive={onArchiveSession}
+                  onShowOptions={onShowSessionOptions}
+                  onTogglePin={onToggleSessionPinned}
+                  testID="home.sharedSessionRow.swipe"
+                >
+                  {content}
+                </SwipeableSessionRow>
+              );
+            }
+            return (
+              <HomeReadingRow
+                key={row.key}
+                accessibilityRole="button"
+                accessibilityLabel={row.task.title + ', ' + t('sharedTask.roleHost')}
+                onPress={() => push({ pathname: '/shared-session', params: { sharedTaskId: row.task.sharedTaskId } })}
+                rowStyle={styles.sessionListRow}
+                style={({ pressed }) => [styles.sessionListRowSingleLine, pressed && styles.pressed]}
+                testID="home.sharedOwnerRow"
+              >
+                <View style={[styles.sessionIconCell, styles.sessionIconCellSingleLine]}>
+                  <FileText color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.thin} />
+                </View>
+                <View style={[styles.sharedRoleSlot, styles.sharedRoleSlotSingleLine]} testID={`home.sharedRoleSlot.owned.${row.task.sessionId}`}>
+                  <Crown
+                    accessible={false}
+                    color={colors.warningFg}
+                    size={iconSize.md}
+                    strokeWidth={iconStroke.thin}
+                  />
+                </View>
+                <View style={[styles.sessionListContent, index === sharedRows.length - 1 && styles.sessionListContentNoDivider]}>
+                  <View style={styles.sessionTitleRow}>
+                    <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
+                  </View>
+                </View>
+              </HomeReadingRow>
+            );
+          })}
+        </DisclosureItem>
+      )}
+    </DisclosureItem>
+  );
+});
+
+type HomeListHeaderProps = Parameters<typeof HomeTeammatesSection>[0] & HomeSharedTasksSectionProps;
+
+export const HomeListHeader = memo(function HomeListHeader({
+  viewMode,
+  onChangeViewMode,
+  showCollapsedAvatars,
+  onChangeShowCollapsedAvatars,
+  context,
+  active,
+  refreshKey,
+  push,
+  swipeRegistry,
+  visible,
+  query,
+  showFooter,
+  runDisclosure,
+  prepareDisclosure,
+  activeTasksByTeammate,
+  activeTasksByGroup,
+  cloudTeammateIds,
+  cindyTeammateIds,
+  onOpenTask,
+  onNestedTaskKeys,
+  sharedRows,
+  sharedCollapsed,
+  onToggleSharedCollapsed,
+  expandedAutomationGroups,
+  onToggleAutomationGroup,
+  onOpenSession,
+  onOpenAutomationGroup,
+  sessionSwipeControls,
+  onArchiveSession,
+  onShowSessionOptions,
+  onToggleSessionPinned,
+  styles,
+  colors,
+  t,
+}: HomeListHeaderProps) {
+  return (
+    <>
+      <MemoHomeTeammatesSection
+        viewMode={viewMode}
+        onChangeViewMode={onChangeViewMode}
+        showCollapsedAvatars={showCollapsedAvatars}
+        onChangeShowCollapsedAvatars={onChangeShowCollapsedAvatars}
+        context={context}
+        active={active}
+        refreshKey={refreshKey}
+        push={push}
+        swipeRegistry={swipeRegistry}
+        visible={visible}
+        query={query}
+        showFooter={showFooter}
+        runDisclosure={runDisclosure}
+        prepareDisclosure={prepareDisclosure}
+        activeTasksByTeammate={activeTasksByTeammate}
+        activeTasksByGroup={activeTasksByGroup}
+        cloudTeammateIds={cloudTeammateIds}
+        cindyTeammateIds={cindyTeammateIds}
+        onOpenTask={onOpenTask}
+        onNestedTaskKeys={onNestedTaskKeys}
+      />
+      <HomeSharedTasksSection
+        sharedRows={sharedRows}
+        sharedCollapsed={sharedCollapsed}
+        onToggleSharedCollapsed={onToggleSharedCollapsed}
+        prepareDisclosure={prepareDisclosure}
+        expandedAutomationGroups={expandedAutomationGroups}
+        onToggleAutomationGroup={onToggleAutomationGroup}
+        onOpenSession={onOpenSession}
+        onOpenAutomationGroup={onOpenAutomationGroup}
+        sessionSwipeControls={sessionSwipeControls}
+        swipeRegistry={swipeRegistry}
+        onArchiveSession={onArchiveSession}
+        onShowSessionOptions={onShowSessionOptions}
+        onToggleSessionPinned={onToggleSessionPinned}
+        push={push}
+        styles={styles}
+        colors={colors}
+        t={t}
+      />
+    </>
+  );
+});
 
 function useHomeStyles(scope?: WallpaperScope) {
   const { selected } = useWallpaper(scope);
