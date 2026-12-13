@@ -1,13 +1,31 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { createSerializedConnectionLifecycle } from '../connectionLifecycle.js';
 import { createRegionalClientGate, quiesceRegionalSessions, type RegionalPlatform, type RegionalProxy } from '../regionalClientHandoff.js';
 import { createRegionalOwnership, type RegionalEvidence } from '../regionalOwnershipCore.js';
 
 const roots: string[] = [];
-afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const dir of roots.splice(0)) {
+    try {
+      for (const file of readdirSync(dir).filter(name => name.endsWith('.sqlite'))) {
+        const probe = createSqliteExclusiveFileLock(join(dir, file), path =>
+          new Database(path, { fileMustExist: true, timeout: 0 }));
+        try {
+          expect(probe.tryAcquire(), 'regional lock still held at teardown').toBe(true);
+        } finally {
+          probe.release();
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 const deferred = () => Promise.withResolvers<void>();
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -103,10 +121,11 @@ it('reserves one credential identity across personal and teammate connections an
   for (const file of readdirSync(profile)) {
     expect(file + readFileSync(join(profile, file)).toString('latin1')).not.toMatch(/private|secret-connection/);
   }
+  expect((await gate.handover('finish', 1)).phase).toBe('drained');
 });
 
 it('closes regional admission synchronously and releases only after every original connection proves closed', async () => {
-  const { gate, host, h, net, personal, lifecycle } = fixture();
+  const { gate, host, h, hostState, net, personal, lifecycle } = fixture();
   await gate.reclaim('boot', 0);
   let stale: (() => void) | undefined;
   gate.run('wecom', check => { stale = check; });
@@ -139,10 +158,12 @@ it('closes regional admission synchronously and releases only after every origin
   expect(gate.counts()).toMatchObject({ live: 0, inflight: 0, closes: 3 });
   expect([...net.live.values()].every(n => n === 0)).toBe(true);
   expect((await host.take(h, 'handoff', 2)).lease).toBeDefined();
+  hostState.drained = true;
+  expect(host.abort(h, 'handoff', 2).phase).toBe('abort');
 });
 
 it('quarantines an unconfirmed close, keeps the lock and retries through the same handle', async () => {
-  const { gate, host, h, personal, lifecycle } = fixture();
+  const { gate, host, h, hostState, personal, lifecycle } = fixture();
   await gate.reclaim('boot', 0);
   personal.dingtalk.fail = 1;
   await expect(gate.handover('handoff', 1)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
@@ -161,6 +182,8 @@ it('quarantines an unconfirmed close, keeps the lock and retries through the sam
   expect((await retried).phase).toBe('drained');
   expect(gate.counts().live).toBe(0);
   expect((await host.take(h, 'handoff', 2)).receipt.phase).toBe('take');
+  hostState.drained = true;
+  expect(host.abort(h, 'handoff', 2).phase).toBe('abort');
 });
 
 it('keeps the old end running when a required port is missing', async () => {
@@ -225,6 +248,7 @@ it('reclaims under a new generation only after the host aborts and releases the 
   expect(gate.run('wechat', check => { check(); return 'fresh'; })).toBe('fresh');
   await expect(gate.reclaim('back', 2)).rejects.toThrow();
   expect(net.peak).toBe(1);
+  expect((await gate.handover('finish', receipt.epoch)).phase).toBe('drained');
 });
 
 it('fences a failed reclaim, closes what started and returns to the prior holder state', async () => {
@@ -238,6 +262,7 @@ it('fences a failed reclaim, closes what started and returns to the prior holder
   personal.wechat.startError = false;
   expect((await gate.reclaim('retry', 1)).epoch).toBe(2);
   expect(gate.phase()).toBe('local');
+  expect((await gate.handover('finish', 2)).phase).toBe('drained');
 });
 
 it('lets inbound work queued during close finish and stops late sessions before releasing', async () => {
