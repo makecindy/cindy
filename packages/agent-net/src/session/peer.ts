@@ -93,7 +93,7 @@ export class SessionPeer {
       onError: (error) => this.dispose(error.message),
       ...(openBody ? { openBody } : {}),
       onProgress: (id, received, total) => this.progress(id, received >= total),
-      onInlineResultStarted: id => this.resultStarted(this.pending.get(id)),
+      onInlineResult: id => this.resultStarted(id),
     });
     options.wire.onData((lane, bytes) => { this.receivedAt = performance.now(); this.lanes.receive(lane, bytes); });
     options.wire.onBody?.((key, bytes) => { this.receivedAt = performance.now(); this.lanes.receiveBody(key, bytes); });
@@ -181,11 +181,13 @@ export class SessionPeer {
     entry.resolve(failure('INVOKE_TIMEOUT', message));
   }
 
-  private resultStarted(entry: Pending | undefined): void {
+  private resultStarted(id: string, entry = this.pending.get(id)): void {
     if (!entry?.onResultStarted) return;
     const notify = entry.onResultStarted;
     entry.onResultStarted = undefined;
-    notify();
+    queueMicrotask(() => {
+      if (this.pending.get(id) === entry) notify();
+    });
   }
 
   private progress(id: string, complete: boolean): void {
@@ -194,8 +196,9 @@ export class SessionPeer {
     const first = entry.progressAt === undefined;
     entry.progressAt = performance.now();
     entry.complete ||= complete;
-    if (first && !complete) this.resultStarted(entry);
-    if (!first || !entry.timer) return;
+    if (!first) return;
+    this.resultStarted(id, entry);
+    if (!entry.timer) return;
     clearTimeout(entry.timer);
     const check = () => {
       const idle = performance.now() - (entry.complete ? Math.max(entry.progressAt!, this.receivedAt) : entry.progressAt!);
