@@ -77,6 +77,7 @@ import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
 import { CODEX_HISTORY_OVERSIZED_REASON, CODEX_LIVE_TAIL_OVERSIZED_BYTES } from '@cindy/maker-core';
 import { createHostContextRecoveryRollover } from './context-recovery-assembly.ts';
+import { accountSelectionRecovery } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
 import { markCodexPlanInterrupted, writeCodexPlanUpdate } from '../../../desktop/src/main/localDb/codexPlanState.ts';
@@ -5946,6 +5947,22 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   releaseSteer();
   assert.equal(await steered, true, 'the steer is accepted');
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
+});
+
+test('context recovery assembly: account selection leaves the failed turn for one explicit retry', { timeout: 30_000 }, async t => {
+  const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
+  const id = 'account-retry';
+  const first = await r.overflow(id, 'retry this input');
+  const { queue, maker } = r.h;
+  await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
+  await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
+    accountSelectionRecovery(queue.projection(id).recovery));
+  assert.equal(queue.projection(id).recovery?.item.clientId, id + '-input');
+  assert.match(await r.handoffs.peek(id), /retry this input/);
+  await queue.retryLastError(id);
+  await waitFor(() => maker.getSession(id) && maker.getSession(id) !== first && maker.getSession(id).sent.length);
+  assert.equal(maker.getSession(id).sent.length, 1);
+  assert.equal(maker.getSession(id).sent[0].split('retry this input').length, 2);
 });
 
 test('context recovery assembly: onRebuilt changes nothing once the runtime is closing, the task is closed or the owner changed', { timeout: 30_000 }, async t => {

@@ -31,7 +31,7 @@ import {
   localMakerDeltaBatcher,
 } from './localDeltaBroadcast.js';
 import { bindSessionUsageAccount } from '../usage/sessionUsageOwner.js';
-import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, clearNativeSessionRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
+import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, clearNativeSessionRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt, accountSelectionRecovery } from './contextRecoveryAssembly.js';
 import { desktopContextRecoveryAbortSignal } from './contextRecoveryAssembly.desktop.js';
 import { createSessionContextWindowBudgetReconcile } from './sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
@@ -6947,11 +6947,12 @@ const subscriptionAccountRecoveryDeps = {
     const live = getMaker().getSession(id);
     return isSessionInTurn(id) || !!live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0;
   },
-  rebuild: async (id: string, assertCurrent: () => void) => {
+  rebuild: async (id: string, assertCurrent: () => void,
+    retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4]) => {
     const recovery = contextOverflowRolloverHolder;
     if (!recovery) throw new Error('Subscription account recovery is not ready');
     await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent,
-      agentInputCoordinatorHolder?.getInputAbortSignal(id));
+      agentInputCoordinatorHolder?.getInputAbortSignal(id), retry);
   },
   moveRoute: async (id: string, providerId: string, assertCurrent: () => void, fromProviderId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -6997,12 +6998,7 @@ async function prepareSessionAccountsAndHistory(
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
-    rebuild: async (id: string, assertCurrent: () => void) => {
-      const recovery = contextOverflowRolloverHolder;
-      if (!recovery) throw new Error('Subscription account recovery is not ready');
-      await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent,
-        agentInputCoordinatorHolder?.getInputAbortSignal(id), retry);
-    },
+    rebuild: (id: string, assertCurrent: () => void) => subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent, retry),
   } : subscriptionAccountRecoveryDeps;
   const pluginSwitched = await preparePluginEngineAccountForSend(sessionId, {
     readSession: readSubscriptionRuntimeSession,
@@ -13318,7 +13314,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasLiveSession: id => !!maker.getSession(id),
     rebuildForAccountChange: async (id, assertCurrent) => {
       if (subscriptionAccountRecoveryDeps.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Task is busy');
-      await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent);
+      await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent,
+        accountSelectionRecovery(agentInputCoordinatorHolder?.getProjection(id).recovery));
     },
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),
@@ -23719,14 +23716,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clearUnusedNativeSessionInDb: (...args) => clearUnusedNativeSessionInDb(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
     }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
-    setPendingHandoff: (sessionId, handoff, expectedGeneration) =>
-      agentHandoffPending.set(sessionId, handoff, expectedGeneration),
+    setPendingHandoff: (...args) => agentHandoffPending.set(...args),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
-    onRebuilt: sessionId => contextRecoveryRebuilt({
+    onRebuilt: (sessionId, source) => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
       resetWireNotes: id => wireNoteMemory.reset(id),
-    }, sessionId),
+    }, sessionId, source),
     getRecoveryAbortSignal: (sessionId, claim) => desktopContextRecoveryAbortSignal({
       getCoordinator: () => agentInputCoordinatorHolder,
       resetWireNotes: id => wireNoteMemory.reset(id),

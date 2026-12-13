@@ -3,6 +3,7 @@ import { handoffPreviewText } from './agentHandoff.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
+import type { AgentInputRecovery } from '../../shared/agentInputQueue.js';
 
 export interface ReadContextRecoveryPorts {
   getDbClient: typeof import('../localDb/client/current.js').getDbClient;
@@ -326,11 +327,15 @@ export interface RecoveryCallbackPorts {
   persistSkippedOversizedInput?(sessionId: string, clientId: string): void;
 }
 
+export function accountSelectionRecovery(recovery: AgentInputRecovery | undefined) {
+  return { accountSelection: true as const, retryClientId: recovery?.kind === 'active-turn' ? recovery.item.clientId : undefined };
+}
+
 export function contextRecoveryRebuilt(
-  ports: RecoveryCallbackPorts, sessionId: string,
+  ports: RecoveryCallbackPorts, sessionId: string, source?: 'account-selection',
 ): void {
   const coordinator = ports.getCoordinator();
-  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+  if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
   ports.resetWireNotes(sessionId);

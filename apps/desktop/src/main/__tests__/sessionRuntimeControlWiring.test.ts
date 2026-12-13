@@ -15,6 +15,8 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import * as schema from '../localDb/schema';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
+import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
+import { accountSelectionRecovery } from '../maker-ipc/contextRecoveryAssembly';
 import {
   createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
@@ -2145,6 +2147,59 @@ describe('local-application visible task host', () => {
 });
 
 describe('Desktop recovery assembly ordering and fences', () => {
+  it.each(['history', 'unused', 'dismissed'])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
+    const h = recoveryFixture();
+    const id = 'account-retry';
+    const text = 'failed user input';
+    let running = false;
+    const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (_id, _message, _opts, options) => {
+      options.onVendorTurnReserved?.(1);
+      await options.persistUserMessage?.onPersisted?.();
+      running = true;
+      return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
+    });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => running,
+      getTurnGeneration: () => 1, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
+      createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    });
+    const handoff = createAgentHandoffPendingRegistry(async () => null);
+    Object.assign(h.row, { sdkSessionId: 'old-account', contextTokens: mode === 'unused' ? 0 : 12, botRole: null });
+    Object.assign(h.bindings, {
+      agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
+      withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
+      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : [
+        { role: 'user', content: 'previous question', clientId: 'previous', createdAt: 1 },
+        { role: 'user', content: text, clientId: 'failed', createdAt: 2 },
+      ],
+    });
+    const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
+    coordinator.enqueue(id, {
+      clientId: 'failed', text, persistedContent: text, model: 'm', effort: 'medium', permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId: 'failed', role: 'user', content: text, isStreaming: false, createdAt: '2026-01-01T00:00:00Z' },
+      createOpts: { agentKind: 'codex', workingDir: '/fixture', model: 'm', effort: 'medium', permissionMode: 'default',
+        userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+    });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    running = false;
+    coordinator.onTurnEvent(id, 'error', 'turn failed');
+    expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
+    await rollover.prepareNativeSessionRecovery(id, 'retain-route', vi.fn(), undefined,
+      accountSelectionRecovery(coordinator.getProjection(id).recovery));
+    expect(h.order).toContain('reset');
+    expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
+    if (mode === 'dismissed') coordinator.clearError(id);
+    await coordinator.retryLastError(id);
+    if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send).toHaveBeenCalledTimes(mode === 'dismissed' ? 1 : 2);
+    if (mode !== 'unused') {
+      expect(await handoff.peek(id)).toContain(text);
+      expect(await handoff.peek(id, 'failed')).toContain('previous question');
+      expect(await handoff.peek(id, 'failed')).not.toContain(text);
+    }
+  });
+
   it.each(['current', 'instance removed', 'generation advanced'] as const)(
     'hands off a claimed oversized terminal without attributing a stale turn (%s)',
     async (mode) => {
