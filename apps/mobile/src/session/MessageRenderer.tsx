@@ -26,7 +26,7 @@ import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
-import { RichContentContext } from './richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
@@ -878,10 +878,7 @@ export function MessageRenderer({
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
-  useEffect(() => () => richContent?.clear(), [richContent]);
-  useEffect(() => {
-    if (!historyActive) richContent?.clearPending();
-  }, [historyActive, richContent]);
+  useMessageRichContentLifecycle(richContent, historyActive, companion);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
