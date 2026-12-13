@@ -160,6 +160,10 @@ export interface NetworkSlotDeps {
             | 'NETWORK'
             | 'BROKER_FORBIDDEN';
           detail?: string;
+          accountId?: string;
+          accountLabel?: string | null;
+          isDefault?: boolean;
+          otherConnectedCount?: number;
         }
     >;
     invalidateAccessToken(instanceKey: string, secretKey: string, accountId: string): void;
@@ -245,6 +249,36 @@ function parseRequestHeaders(raw: unknown): { headers: Record<string, string> } 
     headers[name] = value;
   }
   return { headers };
+}
+
+function formatOauthExpiredMessage(
+  secretLabel: string,
+  info: {
+    accountId?: string;
+    accountLabel?: string | null;
+    isDefault?: boolean;
+    otherConnectedCount?: number;
+  },
+): string {
+  if (!info.accountId) {
+    return `凭证「${secretLabel}」的账号授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号`;
+  }
+  const rolePrefix = info.isDefault ? '默认账号' : '账号';
+  const trimmedLabel =
+    typeof info.accountLabel === 'string' && info.accountLabel.trim().length > 0
+      ? info.accountLabel.trim()
+      : null;
+  const accountDesc = trimmedLabel
+    ? `${rolePrefix}「${trimmedLabel}」`
+    : `${rolePrefix}（记录 ${info.accountId.slice(0, 8)}）`;
+  const otherConnected = info.otherConnectedCount ?? 0;
+  if (otherConnected > 0) {
+    const actionHint = info.isDefault
+      ? '请到主界面侧边栏「插件」的本插件详情页切换默认账号或重新连接该账号'
+      : '请改用已连接账号，或到主界面侧边栏「插件」的本插件详情页重新连接该账号';
+    return `凭证「${secretLabel}」的${accountDesc}授权已失效（当前仍有 ${otherConnected} 条已连接账号）——${actionHint}`;
+  }
+  return `凭证「${secretLabel}」的${accountDesc}授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号`;
 }
 
 const RESPONSE_HEADER_WHITELIST = [
@@ -2010,7 +2044,7 @@ export class GhostNetworkSlot {
           case 'NO_ACCOUNT':
             return { error: `凭证「${secret.label}」尚未连接账号(或指定的账号不存在)——请到主界面侧边栏「插件」的本插件详情页点「连接账号」完成授权` };
           case 'AUTH_EXPIRED':
-            return { error: `凭证「${secret.label}」的账号授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号` };
+            return { error: formatOauthExpiredMessage(secret.label, result) };
           case 'BROKER_FORBIDDEN':
             return { error: `凭证「${secret.label}」当前身份无权使用授权 broker` };
           case 'NETWORK':

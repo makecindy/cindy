@@ -235,4 +235,119 @@ describe('networkSlot · oauth 凭证注入', () => {
     expect(init.headers.Authorization).toBeUndefined();
     expect(getFreshAccessToken).not.toHaveBeenCalled();
   });
+
+  it('AUTH_EXPIRED 携带失效账号信息时指明具体记录并提示切换默认账号或重连(#14555)', async () => {
+    const { slot: labeledDefaultSlot, fetchImpl: labeledFetch } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: 'acc-work',
+          accountLabel: 'work@example.com',
+          isDefault: true,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const labeledRes = await labeledDefaultSlot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(labeledRes.ok).toBe(false);
+    if (!labeledRes.ok) {
+      expect(labeledRes.message).toContain('默认账号「work@example.com」');
+      expect(labeledRes.message).toContain('1 条已连接账号');
+      expect(labeledRes.message).toContain('切换默认账号');
+      expect(labeledRes.message).toContain('重新连接');
+    }
+    expect(labeledFetch).not.toHaveBeenCalled();
+
+    const { slot: unlabeledDefaultSlot } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: '12345678-aaaa-bbbb',
+          accountLabel: null,
+          isDefault: true,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const unlabeledRes = await unlabeledDefaultSlot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(unlabeledRes.ok).toBe(false);
+    if (!unlabeledRes.ok) {
+      expect(unlabeledRes.message).toContain('默认账号（记录 12345678）');
+      expect(unlabeledRes.message).toContain('切换默认账号');
+    }
+
+    const { slot: explicitSlot } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: 'acc-old',
+          accountLabel: 'old@example.com',
+          isDefault: false,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const explicitRes = await explicitSlot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      authAccount: 'acc-old',
+    });
+    expect(explicitRes.ok).toBe(false);
+    if (!explicitRes.ok) {
+      expect(explicitRes.message).toContain('账号「old@example.com」');
+      expect(explicitRes.message).toContain('改用已连接账号');
+      expect(explicitRes.message).not.toContain('切换默认账号');
+    }
+  });
+
+  it('失效默认与已连接账号并存时不静默切号，手动切默认后不删旧记录即恢复(#14555)', async () => {
+    const data = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-expired-1',
+        accounts: [
+          { id: 'acc-expired-1', label: null, status: 'expired', createdAt: 1 },
+          { id: 'acc-live-2', label: null, status: 'connected', createdAt: 2 },
+        ],
+      })],
+      ['g-oauth\u0000acct-rt-acc-live-2', 'rt-live'],
+    ]);
+    const vault = {
+      read: (id: string, key: string) => data.get(`${id}\u0000${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\u0000${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\u0000${key}`); },
+    };
+    const tokenFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ access_token: 'at-live-2', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const manager = new GhostOauthAccountManager({ vault, fetchImpl: tokenFetch, openExternal: vi.fn() });
+    const apiFetch = vi.fn(async () => fakeResponse(200, '{"ok":true}'));
+    const { slot } = makeSlot({ fetchImpl: apiFetch, oauthTokens: manager });
+
+    const beforeSwitch = await slot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(beforeSwitch.ok).toBe(false);
+    if (!beforeSwitch.ok) {
+      expect(beforeSwitch.message).toContain('默认账号（记录 acc-expi）');
+      expect(beforeSwitch.message).toContain('1 条已连接账号');
+      expect(beforeSwitch.message).toContain('切换默认账号');
+    }
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    expect(manager.setDefaultAccount('g-oauth', 'acct', 'acc-live-2')).toBe(true);
+    const afterSwitch = await slot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(afterSwitch.ok).toBe(true);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [, init] = apiFetch.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(init.headers.Authorization).toBe('Bearer at-live-2');
+    expect(manager.listAccounts('g-oauth', 'acct')).toHaveLength(2);
+  });
 });
