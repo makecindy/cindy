@@ -13,7 +13,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.ts';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { createImportProjectOperations } from './import-project-operations.ts';
 
-for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
+for (const revokeAt of ['beforeTemporary', 'beforePublish', ...(process.platform === 'win32' ? [] : ['replaceParent']), 'prepare', 'preSend', 'directory', 'committedHold', 'committedOwner', 'committedLease', 'never']) {
   test('project schedule persists only with current authorization through ' + revokeAt, async t => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'schedule-admit-')));
     const project = path.join(dir, 'repo');
@@ -50,7 +50,16 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
       profileDir: dir, lockRoot: dir,
       capture() {
         const check = () => { if (!valid) throw Error('withdrawn'); };
-        return { client, lease: { profile: dir, assertCurrent: check, assertReply: check } };
+        const committed = () => revokeAt.startsWith('committed') &&
+          reader.prepare('SELECT count(*) FROM schedules').pluck().get() === 1;
+        const assertReply = () => {
+          check();
+          if (committed() && revokeAt !== 'committedHold') throw Error(revokeAt);
+        };
+        return { client, lease: { profile: dir, assertReply, assertCurrent() {
+          assertReply();
+          if (committed()) throw Error('hold advanced');
+        } } };
       },
       pin: directory => ({ identity: String(identity.ino), assertCurrent() {
         const actual = fs.statSync(directory, { bigint: true });
@@ -69,10 +78,47 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
     await scheduler.stop();
     assert.equal(reader.prepare('SELECT status FROM schedule_runs').pluck().get(), 'interrupted');
     const loader = ops.projectAutomation({ storage, scheduler, logger: {} });
+    let temporaryWrites = 0;
+    let publications = 0;
+    const early = ['beforeTemporary', 'beforePublish', 'replaceParent'].includes(revokeAt);
+    if (early) {
+      const mkdir = fs.promises.mkdir.bind(fs.promises);
+      const write = fs.promises.writeFile.bind(fs.promises);
+      const rename = fs.promises.rename.bind(fs.promises);
+      t.mock.method(fs.promises, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+        const result = await mkdir(...args);
+        if (path.basename(String(args[0])) === 'automations' && revokeAt === 'beforeTemporary') valid = false;
+        return result;
+      });
+      t.mock.method(fs.promises, 'writeFile', async (...args: Parameters<typeof write>) => {
+        await write(...args);
+        if (path.basename(String(args[0])).startsWith('schedules.json.tmp.')) {
+          temporaryWrites++;
+          if (revokeAt === 'beforePublish') valid = false;
+          if (revokeAt === 'replaceParent') {
+            const folder = path.join(project, '.cindy', 'automations');
+            fs.renameSync(folder, folder + '.old');
+            fs.mkdirSync(folder);
+          }
+        }
+      });
+      t.mock.method(fs.promises, 'rename', async (...args: Parameters<typeof rename>) => {
+        if (path.basename(String(args[1])) === 'schedules.json') publications++;
+        return rename(...args);
+      });
+    }
     const job = loader.upsertSchedule(project, { id: 'daily', name: 'Daily', prompt: 'test', manual: true, cronExpr: '0 1 * * *' });
+    if (early) {
+      await assert.rejects(job, revokeAt === 'replaceParent' ? /directory changed/ : /withdrawn/);
+      assert.deepEqual([temporaryWrites, publications], [revokeAt === 'beforeTemporary' ? 0 : 1, 0]);
+      assert.deepEqual(fs.readdirSync(path.join(project, '.cindy', 'automations')), []);
+      assert.equal(reader.prepare('SELECT count(*) FROM schedules').pluck().get(), 0);
+      await ops.drain();
+      return;
+    }
     await Promise.race([entered.promise, job.then(() => { throw Error('storage barrier missed'); })]);
     const success = revokeAt === 'never';
-    valid = success || revokeAt === 'directory';
+    valid = success || revokeAt === 'directory' || revokeAt.startsWith('committed');
     const configuration = path.join(project, '.cindy', 'automations', 'schedules.json');
     if (revokeAt === 'directory') {
       fs.renameSync(project, project + '.old');
@@ -80,7 +126,12 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
       fs.writeFileSync(configuration, 'replacement');
     }
     release.resolve();
-    if (success) {
+    if (revokeAt.startsWith('committed')) {
+      if (revokeAt === 'committedHold') assert.equal((await job).inserted, 1);
+      else await assert.rejects(job, new RegExp(revokeAt));
+      assert.equal(JSON.parse(fs.readFileSync(configuration, 'utf8')).schedules[0].id, 'daily');
+      await ops.drain();
+    } else if (success) {
       assert.equal((await job).inserted, 1);
       assert.deepEqual(await loader.pendingImports(), []);
       const consent = () => reader.prepare('SELECT config_hash,consented_at FROM project_automation_consents').all();
@@ -98,7 +149,7 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
       await ops.drain();
     }
     const count = reader.prepare('SELECT count(*) FROM schedules').pluck().get();
-    assert.equal(count, success ? 1 : 0);
+    assert.equal(count, success || revokeAt.startsWith('committed') ? 1 : 0);
     t.diagnostic('independent SQLite schedule count = ' + count);
   });
 }
@@ -216,9 +267,27 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
     sessionCreated() {}, sendProgress(view) { if (view.status === 'done') finished.resolve(); },
     async media() { throw Error('unexpected media'); }, async codex() { throw Error('unexpected Codex'); },
     async modelProvider() { return 'test'; },
-  }, process.execPath, root, [adapter]);
+  }, undefined, root, [adapter]);
   const resetEpoch = () => setCurrentDbClient(client, 'first');
   if (mode === 'complete') {
+    const { ownerScopedUserDataPath } = await import('../../../desktop/src/main/appSessionState.ts');
+    const receipt = ownerScopedUserDataPath('session-imports', 'expired.json');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const content = JSON.stringify({ keys: [], abandoned: ['unfinished'], view: {
+      requestId: 'expired', status: 'done', items: [], finishedAt: Date.now() - 9 * 86400_000,
+    } });
+    fs.writeFileSync(receipt, content);
+    const tx = client.tx.bind(client);
+    client.tx = async (...args: Parameters<typeof client.tx>) => {
+      const result = await tx(...args);
+      if (args[0] === 'sessionImport.execute' && (args[1] as { action: string }).action === 'abort') generation++;
+      return result;
+    };
+    await assert.rejects(imports.status('expired'), /withdrawn/);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), content);
+    client.tx = tx;
+    assert.equal(await imports.status('expired'), null);
+    assert.equal(fs.existsSync(receipt), false);
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     scanPause = { entered: entered.resolve, wait: release.promise };
     const stale = imports.scan(true);
@@ -462,4 +531,363 @@ test('checkout and branch sync receipts require live admission before delivery w
   await ops.drain();
   await assert.rejects(checkout({}, lookup), /unavailable/i);
   assert.equal(pins, executions + 1);
+});
+
+for (const operation of ['checkout', 'sync'] as const) {
+  test(operation + ' delivers the committed Git result across hold and refuses another write', async t => {
+    const { execFileSync } = await import('node:child_process');
+    const { randomUUID } = await import('node:crypto');
+    const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+    const { pinImportProjectDirectory } = await import('../agent/import-project-sources.ts');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-git-result-')));
+    const repo = path.join(root, 'project');
+    const origin = path.join(root, 'origin');
+    const db = new Database(path.join(root, 'owner.db'));
+    let ops: ReturnType<typeof createImportProjectOperations> | undefined;
+    t.after(async () => { await ops?.drain(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+    fs.mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    const commit = (cwd: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
+    commit(repo);
+    git(repo, 'branch', 'feature');
+    git(root, 'clone', '--quiet', '--local', repo, origin);
+    commit(origin);
+    const next = git(origin, 'rev-parse', 'HEAD');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'));
+    const committed = operation === 'checkout' ? () => fs.readFileSync(path.join(repo, '.git/HEAD'), 'utf8').trim() === 'ref: refs/heads/feature'
+      : () => fs.readFileSync(path.join(repo, '.git/refs/heads/main'), 'utf8').trim() === next;
+    const grant = await captureProjectRoot(repo);
+    const pin = (dir: string) => {
+      assert.equal(dir, grant.path);
+      return pinImportProjectDirectory(grant, () => assert.equal(db.open, true));
+    };
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    let readWhileHeld = false;
+    ops = createImportProjectOperations({ profileDir: root, lockRoot: root, pin, pinGit: pin,
+      capture: () => ({ client, lease: { profile: root, assertCurrent() { if (committed()) throw Error('profile held'); },
+        assertReply() { if (committed()) readWhileHeld = true; } } }) });
+    const { checkout, sync } = ops.worktree({ getCallerScope: () => 'owner', listActivity: async () => [], isDeviceLinkInvoke: () => false,
+      assertTrustedAppRendererEvent() {} });
+    if (operation === 'checkout') {
+      const before = await checkout({}, { baseRepo: repo, branch: 'feature', action: 'status' });
+      assert.ok('status' in before);
+      const req = { baseRepo: repo, branch: 'feature', action: 'switch', operationId: randomUUID(), strategy: 'carry',
+        expected: before.status.current, fingerprint: before.status.fingerprint };
+      let reply = await checkout({}, req);
+      const lookup = { ...req, action: 'result' };
+      while ('pending' in reply) reply = await checkout({}, lookup);
+      assert.equal(reply.receipt?.to, 'feature');
+      assert.deepEqual(await checkout({}, lookup), reply);
+      await assert.rejects(checkout({}, { ...req, operationId: randomUUID() }), /profile held/);
+    } else {
+      const req = { baseRepo: repo, branch: 'main', waitForResult: true };
+      let reply = await sync({}, req);
+      while ('pending' in reply) reply = await sync({}, { ...req, operationId: reply.operationId });
+      assert.equal(reply.updated, 1);
+      assert.throws(() => sync({}, req), /profile held/);
+    }
+    assert.ok(committed());
+    assert.ok(readWhileHeld);
+  });
+}
+
+test('captured project directory keeps its original file target across directory and symlink replacement', async t => {
+  const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+  const { pinImportProjectDirectory } = await import('../agent/import-project-sources.ts');
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-directory-')));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  for (const kind of ['directory', 'link']) {
+    const root = path.join(temp, 'project-' + kind);
+    const other = path.join(temp, 'other-' + kind);
+    fs.mkdirSync(root);
+    fs.mkdirSync(other);
+    const pin = pinImportProjectDirectory(await captureProjectRoot(root), () => {});
+    try {
+      const logical = path.join(root, 'file');
+      const bound = pin.pathFor(logical);
+      fs.writeFileSync(bound, 'original');
+      if (process.platform === 'win32') {
+        assert.throws(() => fs.renameSync(root, root + '.old'));
+        continue;
+      }
+      fs.renameSync(root, root + '.old');
+      if (kind === 'directory') fs.mkdirSync(root);
+      else fs.symlinkSync(other, root);
+      fs.writeFileSync(logical, 'replacement');
+      assert.throws(() => pin.pathFor(logical));
+      assert.equal(fs.readFileSync(bound, 'utf8'), 'original');
+      assert.equal(fs.readFileSync(logical, 'utf8'), 'replacement');
+    } finally { pin.close(); }
+  }
+});
+
+
+test('standalone import worker inspects an existing directory and a missing entry exits without a result', async t => {
+  const { once } = await import('node:events');
+  const { build } = await import('esbuild');
+  const { startHostImportProbe } = await import('../agent/import-project-probe.ts');
+  const { hostRuntimeLayout } = await import('../runtime-layout.mjs');
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'session-import-bin-')));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const { fileURLToPath, pathToFileURL } = await import('node:url');
+  const layoutEntry = fileURLToPath(new URL('../runtime-layout.mjs', import.meta.url));
+  const bundledLayout = path.join(temp, 'bin', 'layout.mjs');
+  await build({ entryPoints: [layoutEntry], outfile: bundledLayout, platform: 'node', format: 'esm',
+    define: { __CINDY_HOST_RELEASE__: JSON.stringify({ platform: process.platform, arch: process.arch, modules: process.versions.modules, version: 'test' }) } });
+  const entry = (await import(pathToFileURL(bundledLayout).href)).hostRuntimeLayout().sessionImportProbe;
+  assert.equal(entry, path.join(temp, 'bin', 'session-import-probe.cjs'));
+  const source = hostRuntimeLayout().sessionImportProbe;
+  await build({ entryPoints: [source], outfile: entry,
+    platform: 'node', target: 'node22', bundle: true, format: 'cjs' });
+  const child = startHostImportProbe(entry);
+  try {
+    const response = new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', () => reject(Error('import probe exited')));
+      child.on('message', info => {
+        if (info && typeof info === 'object' && !('partial' in info)) {
+          try { assert.deepEqual(info, { exists: true, worktreeRoot: null }); resolve(); }
+          catch (error) { reject(error); }
+        }
+      });
+    });
+    child.postMessage(temp);
+    await response;
+  } finally { child.kill(); await child.closed; }
+  const missing = startHostImportProbe(path.join(temp, 'missing.cjs'));
+  const replies: unknown[] = [];
+  missing.on('message', reply => replies.push(reply));
+  const [code] = await once(missing, 'exit');
+  await missing.closed;
+  assert.equal(code, 1);
+  assert.deepEqual(replies, []);
+});
+
+for (const outcome of ['withdrawn', 'denied']) {
+  test('Codex import preserves the original rollout when replacement is ' + outcome, async t => {
+    const { copyNativeFile } = await import('../../../desktop/src/main/session-import/sources/codex.ts');
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'import-codex-rollout-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const source = path.join(temp, 'source.jsonl'), target = path.join(temp, 'saved.jsonl');
+    const original = Buffer.from([0, 13, 10, 255]);
+    fs.writeFileSync(source, 'replacement');
+    fs.writeFileSync(target, original);
+    const rename = fs.promises.rename;
+    let valid = true, attempts = 0;
+    t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+      const originalDir = fs.statSync(temp, { bigint: true });
+      const destDir = fs.statSync(path.dirname(to), { bigint: true });
+      if (from.endsWith('.tmp') && path.basename(to) === path.basename(target)
+        && originalDir.dev === destDir.dev && originalDir.ino === destDir.ino) {
+        if (++attempts === 1) throw Object.assign(Error('busy'), { code: 'EPERM' });
+        if (outcome === 'denied') throw Object.assign(Error('denied'), { code: 'EACCES' });
+        valid = false;
+      }
+      return rename(from, to);
+    });
+    await assert.rejects(copyNativeFile(source, target, () => {
+      if (!valid) throw Error('withdrawn');
+    }), new RegExp(outcome));
+    assert.equal(attempts, 2);
+    assert.deepEqual(fs.readFileSync(target), original);
+    assert.deepEqual(fs.readdirSync(temp).sort(), ['saved.jsonl', 'source.jsonl']);
+  });
+}
+
+test('Host session import keeps registered project images and refuses an unregistered image', { timeout: 20_000 }, async t => {
+  const { createHostImportProjectSources } = await import('../agent/import-project-sources.ts');
+  const { SOURCE_ADAPTERS } = await import('../../../desktop/src/main/session-import/sources/index.ts');
+  const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+  const { recordProjectRoot } = await import('../../../desktop/src/main/projectDirectoryStore.ts');
+  const { hostBlobStore } = await import('../media-store.ts');
+  const { configureUserDataDir } = await import('../../../desktop/src/main/userDataPath.ts');
+  const { commitVolatileAppSession, getActiveDataOwnerPushStamp } = await import('../../../desktop/src/main/appSessionState.ts');
+  const { setCurrentDbClient, clearCurrentDbClient } = await import('../../../desktop/src/main/localDb/client/current.ts');
+  const { getTableConfig } = await import('drizzle-orm/sqlite-core');
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'import-picture-')));
+  const project = path.join(profile, 'project');
+  const dbFile = path.join(profile, 'account.db');
+  const sql = new Database(dbFile);
+  const client = createDbClientForHandle({ db: sql, drizzle: drizzle(sql, { schema }) });
+  const oldHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = path.join(profile, 'dsh');
+  t.after(() => {
+    if (oldHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = oldHome;
+    clearCurrentDbClient(client);
+    if (sql.open) sql.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  for (const adapter of SOURCE_ADAPTERS) {
+    if (adapter.id !== 'deepseek') t.mock.method(adapter, 'list', async () => ({ sessions: [], internalCount: 0, unreadableCount: 0 }));
+  }
+  for (const table of [schema.sessions, schema.messages, schema.sessionImports, schema.sessionPrRefs, schema.ghostCards, schema.mediaBlobs, schema.mediaRefs]) {
+    const { name, columns } = getTableConfig(table);
+    sql.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  }
+  sql.exec('CREATE UNIQUE INDEX msgs ON messages(session_id,client_id)');
+  configureUserDataDir(profile);
+  commitVolatileAppSession('cloud', 'images');
+  setCurrentDbClient(client, 'images');
+  fs.mkdirSync(project);
+  const lease = { profile, assertCurrent: () => assert.ok(sql.open), release() {} };
+  await recordProjectRoot(await captureProjectRoot(project), lease.assertCurrent);
+  const ops = createHostImportProjectSources({ profileDir: profile, admission: () => lease, authority: {
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0, assertWritable: lease.assertCurrent,
+  } });
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6g2AAAAAASUVORK5CYII=', 'base64');
+  for (const [id, directory] of [['allowed', project], ['unregistered', profile]]) {
+    const file = path.join(directory, 'image.png');
+    fs.writeFileSync(file, image);
+    const location = path.join(process.env.DSH_HOME, 'sessions', id);
+    fs.mkdirSync(location, { recursive: true });
+    const records = [{ type: 'session', id, cwd: project, version: 1 }, { type: 'user/message', seq: 1, data: {
+      content: [{ type: 'text', text: id }, { type: 'image', attachment: { path: file, mimeType: 'image/png' } }],
+    } }];
+    fs.writeFileSync(path.join(location, 'session.jsonl'), records.map(row => JSON.stringify(row)).join('\n') + '\n');
+  }
+  const done = Promise.withResolvers<void>();
+  const imports = ops.sessionImport({ listProviders: async () => [], codexAuthInjection: () => { throw Error('unexpected Codex route'); },
+    sendProgress(view) { if (view.status === 'done') done.resolve(); }, sessionCreated() {} });
+  try {
+    const job = await imports.start(['deepseek:allowed', 'deepseek:unregistered']);
+    await done.promise;
+    const view = await imports.status(job.requestId);
+    assert.deepEqual(view?.items.map(item => item.status), ['ready', 'failed']);
+  } finally { await ops.drain(); }
+  sql.close();
+  const reopened = new Database(dbFile, { readonly: true });
+  try {
+    const messages = reopened.prepare("SELECT content FROM messages WHERE role='user'").pluck().all();
+    assert.equal(messages.length, 1);
+    const { url } = JSON.parse(String(messages[0])).images[0];
+    const { absPath, hash } = hostBlobStore.resolveSafe(url);
+    assert.deepEqual(fs.readFileSync(absPath), image);
+    assert.deepEqual(reopened.prepare('SELECT hash FROM media_refs').pluck().all(), [hash]);
+  } finally { reopened.close(); }
+});
+
+test('registered project dispatch skips instead of falling through when authorization capture fails', async () => {
+  const { bindProjectDispatch, runRegisteredProject } = await import('../agent/import-project-dispatch.ts');
+  const scheduler = {} as Scheduler;
+  let fires = 0;
+  let closed = 0;
+  let allowCapture = false;
+  const release = bindProjectDispatch(scheduler, directory => {
+    if (!allowCapture) throw Object.assign(Error('Project resource unavailable'), { code: 'PRECONDITION_FAILED' });
+    return {
+      identity: directory,
+      assertCurrent() {},
+      pathFor: file => file,
+      close() { closed += 1; },
+    };
+  });
+  const runner = {
+    async fire() {
+      fires += 1;
+      return { sessionId: 's1', resultText: 'ok' };
+    },
+  };
+  const ctx = { runId: 'r1', firedAt: 1, signal: new AbortController().signal };
+  const baseSchedule = { id: 'sch-1', source: 'project', workingDir: '/tmp/project' } as Parameters<typeof runRegisteredProject>[2];
+  try {
+    const failedCapture = runRegisteredProject(scheduler, runner, baseSchedule, ctx);
+    assert.notEqual(failedCapture, null);
+    assert.deepEqual(await failedCapture, { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' });
+    assert.equal(fires, 0);
+
+    const missingDir = runRegisteredProject(scheduler, runner, { ...baseSchedule, workingDir: undefined }, ctx);
+    assert.notEqual(missingDir, null);
+    assert.deepEqual(await missingDir, { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' });
+    assert.equal(fires, 0);
+
+    allowCapture = true;
+    const allowed = runRegisteredProject(scheduler, runner, baseSchedule, ctx);
+    assert.notEqual(allowed, null);
+    assert.deepEqual(await allowed, { sessionId: 's1', resultText: 'ok' });
+    assert.equal(fires, 1);
+    assert.equal(closed, 1);
+  } finally {
+    release();
+  }
+  assert.equal(runRegisteredProject(scheduler, runner, baseSchedule, ctx), null);
+});
+
+test('checkout and branch sync succeed on a repository with a populated submodule while writable', { timeout: 30_000 }, async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { randomUUID } = await import('node:crypto');
+  const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+  const { pinImportProjectDirectory } = await import('../agent/import-project-sources.ts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-submodule-git-')));
+  const submoduleSource = path.join(root, 'sub-origin');
+  const repo = path.join(root, 'project');
+  const origin = path.join(root, 'origin');
+  const db = new Database(path.join(root, 'owner.db'));
+  let ops: ReturnType<typeof createImportProjectOperations> | undefined;
+  t.after(async () => { await ops?.drain(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const commit = (cwd: string, message: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', message);
+  fs.mkdirSync(submoduleSource);
+  git(submoduleSource, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(submoduleSource, 'sub.txt'), 'sub\n');
+  git(submoduleSource, 'add', 'sub.txt');
+  commit(submoduleSource, 'sub-init');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'init');
+  git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', submoduleSource, 'deps/sub');
+  git(repo, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'add-submodule');
+  git(repo, 'branch', 'feature');
+  git(root, 'clone', '--quiet', '--local', repo, origin);
+  commit(origin, 'upstream');
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'));
+  const grant = await captureProjectRoot(repo);
+  const pin = (dir: string) => {
+    assert.equal(dir, grant.path);
+    return pinImportProjectDirectory(grant, () => assert.equal(db.open, true));
+  };
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  ops = createImportProjectOperations({
+    profileDir: root,
+    lockRoot: root,
+    pin,
+    pinGit: pin,
+    capture: () => ({ client, lease: { profile: root, assertCurrent() {}, assertReply() {} } }),
+  });
+  const { checkout, sync } = ops.worktree({
+    getCallerScope: () => 'owner',
+    listActivity: async () => [],
+    isDeviceLinkInvoke: () => false,
+    assertTrustedAppRendererEvent() {},
+  });
+  const before = await checkout({}, { baseRepo: repo, branch: 'feature', action: 'status' });
+  assert.ok('status' in before);
+  const switchReq = {
+    baseRepo: repo,
+    branch: 'feature',
+    action: 'switch',
+    operationId: randomUUID(),
+    strategy: 'carry',
+    expected: before.status.current,
+    fingerprint: before.status.fingerprint,
+  };
+  let switched = await checkout({}, switchReq);
+  while ('pending' in switched) switched = await checkout({}, { ...switchReq, action: 'result' });
+  assert.equal(switched.receipt?.to, 'feature');
+  assert.equal(switched.status.current, 'feature');
+
+  const undoReq = { baseRepo: repo, action: 'undo', receiptId: switched.receipt!.id, operationId: randomUUID() };
+  let undone = await checkout({}, undoReq);
+  while ('pending' in undone) undone = await checkout({}, { ...undoReq, action: 'result' });
+  assert.equal(undone.undoApplied, true);
+  assert.equal(undone.status.current, 'main');
+
+  const syncReq = { baseRepo: repo, branch: 'main', waitForResult: true };
+  let synced = await sync({}, syncReq);
+  while ('pending' in synced) synced = await sync({}, { ...syncReq, operationId: synced.operationId });
+  assert.equal(synced.updated, 1);
+  assert.equal(synced.status.blocked, undefined);
 });
