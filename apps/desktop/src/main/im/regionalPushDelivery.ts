@@ -79,24 +79,35 @@ export function createRegionalPushDelivery(ports: RegionalPushDeliveryPorts) {
     if (closed || !connection || typeof document !== 'string' || !document || !target) return null;
     const owner = ownerStamp(stamp);
     if (!owner || !sameOwner(owner, currentOwner()) || !alive(target)) return null;
+    let page: number;
+    try { page = target.pageGeneration(); } catch { return null; }
     let documents = connections.get(connection);
     if (documents?.has(document)) return null;
-    if (!documents) { documents = new Map(); connections.set(connection, documents); open.add(documents); }
+    if (!documents) { documents = new Map(); connections.set(connection, documents); }
     const map = documents;
     let unwatch = () => {};
+    let retired = false;
     const entry: Entry = {
       owner,
-      page: target.pageGeneration(),
+      page,
       target,
       retire() {
         if (map.get(document) !== entry) return;
+        retired = true;
         map.delete(document);
         if (!map.size) open.delete(map);
         unwatch();
       },
     };
     map.set(document, entry);
-    unwatch = target.watchGone(() => entry.retire());
+    open.add(map);
+    try {
+      unwatch = target.watchGone(() => entry.retire());
+    } catch {
+      entry.retire();
+      return null;
+    }
+    if (retired) { unwatch(); return null; }
     return { retire: () => entry.retire() };
   }
 

@@ -130,10 +130,58 @@ describe('regional IM push delivery to the original document', () => {
     expect(delivery.size()).toBe(0);
     expect(a.listenerCount('did-start-navigation')).toBe(0);
     expect(delivery.register(connection, 'doc-a2', stamp(), target(a))).not.toBeNull();
+    expect(delivery.size()).toBe(1);
     a.navigations += 1;
     expect(delivery.receive(connection, frame('doc-a2'))).toBe(false);
     expect(delivery.size()).toBe(0);
     expect(a.mainFrame.sent).toEqual([]);
+  });
+
+  it('re-registering on a connection after its last document retired restores size and close cleanup', () => {
+    const { delivery, stamp, frame } = setup();
+    const connection = {};
+    const first = new FakeContents(1);
+    const replacement = new FakeContents(2);
+    delivery.register(connection, 'doc-first', stamp(), target(first));
+    first.navigate();
+    expect(delivery.size()).toBe(0);
+    expect(delivery.register(connection, 'doc-next', stamp(), target(replacement))).not.toBeNull();
+    expect(delivery.size()).toBe(1);
+    expect(delivery.receive(connection, frame('doc-next'))).toBe(true);
+    expect(replacement.mainFrame.sent).toHaveLength(1);
+    delivery.close();
+    expect(delivery.size()).toBe(0);
+    expect(replacement.listenerCount('did-start-navigation')).toBe(0);
+    expect(replacement.listenerCount('destroyed')).toBe(0);
+    expect(delivery.receive(connection, frame('doc-next'))).toBe(false);
+  });
+
+  it('cleans up open tracking and listeners if watchGone retires synchronously or throws', () => {
+    const { delivery, stamp, frame } = setup();
+    const connection = {};
+    const a = new FakeContents(1);
+    let unwatched = 0;
+    const syncGone: RegionalPushDocumentTarget = {
+      contents: a,
+      frame: a.mainFrame,
+      pageGeneration: () => a.navigations,
+      watchGone(onGone) {
+        onGone();
+        return () => { unwatched += 1; };
+      },
+    };
+    expect(delivery.register(connection, 'doc-sync', stamp(), syncGone)).toBeNull();
+    expect(delivery.size()).toBe(0);
+    expect(unwatched).toBe(1);
+    expect(delivery.receive(connection, frame('doc-sync'))).toBe(false);
+    const throwing: RegionalPushDocumentTarget = {
+      contents: a,
+      frame: a.mainFrame,
+      pageGeneration: () => a.navigations,
+      watchGone() { throw new Error('watch failed'); },
+    };
+    expect(delivery.register(connection, 'doc-throw', stamp(), throwing)).toBeNull();
+    expect(delivery.size()).toBe(0);
   });
 
   it('drops and retires destroyed, detached or failing frames and destroyed webContents', () => {

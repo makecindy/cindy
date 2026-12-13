@@ -93,7 +93,7 @@ export function redactPushText(value: string): string {
     .replace(/(?:proxy-)?authorization["']?\s*[=:]\s*(?:(?:bearer|basic|token|digest)\s+)?(?:"[^"]*"|'[^']*'|\S+)/gi, '[redacted]')
     .replace(/\bbearer\s+[\w.~+/=-]+/gi, '[redacted]')
     .replace(/(?:set-)?cookie["']?\s*[=:][^\r\n]*/gi, '[redacted]')
-    .replace(/[\w-]*(?:key|secret|token|scode|webhook|password|passwd|pwd|ticket|qrcode|code|signature|credential|session)[\w-]*["']?\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)/gi, '[redacted]')
+    .replace(/[\w-]*(?:key|secret|token|scode|webhook|password|passwd|pwd|ticket|qrcode|code|signature|credential|session|cookie|authorization)[\w-]*["']?\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)/gi, '[redacted]')
     .slice(0, TEXT_LIMIT);
 }
 
