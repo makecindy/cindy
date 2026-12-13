@@ -964,6 +964,24 @@ describe('persistent task inbox ingress', () => {
     } finally { db.close(); }
   });
 
+  it('requeues a committed IM claim when authority is lost after the write', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const identity = { source: 'imessage:connection', messageId: 'lost-after-claim', authority: 'current-binding' };
+      const assertAuthorized = () => {
+        const current = db.sqlite.prepare('SELECT phase FROM agent_input_queue_snapshots WHERE source = ? AND message_id = ?')
+          .get(identity.source, identity.messageId) as { phase?: string } | undefined;
+        if (current?.phase === 'claimed') throw new Error('IM connection closed');
+      };
+      const receipt = await prepareImInputReceipt(identity, 'task', assertAuthorized);
+      if (receipt.kind !== 'ready') throw new Error('expected ready');
+      await expect(receipt.beforeProviderStart()).rejects.toMatchObject({ committed: true });
+      expect(await getTaskInboxIngress().read(identity.source, identity.messageId)).toMatchObject({ phase: 'pending' });
+      expect(await prepareImInputReceipt(identity, 'task', () => {})).toMatchObject({ kind: 'ready', clientId: receipt.clientId });
+    } finally { db.close(); }
+  });
+
   it('does not claim a cancelled entry or change another source authority', async () => {
     const db = connect(':memory:', true);
     try {

@@ -7,6 +7,13 @@ export type InboxDeliveryReader = (sessionId: string, clientId: string) => Promi
 export const readInboxDeliveryReceipt: InboxDeliveryReader = async (sessionId, clientId) =>
   (await readInputDeliveryReceipts(sessionId, [clientId]))[0]?.state ?? 'unknown';
 
+export class TaskInboxTransitionError extends Error {
+  constructor(readonly committed: boolean, cause: unknown) {
+    super('Task inbox authorization changed after the write', { cause });
+    this.name = 'TaskInboxTransitionError';
+  }
+}
+
 export interface InboxTarget { sessionId: string; clientId: string }
 
 export interface InboxIngressRecord {
@@ -281,7 +288,7 @@ export class TaskInboxIngress {
       target_client_id = CASE WHEN ? = 'pending' THEN NULL ELSE COALESCE(?, target_client_id) END
       WHERE source = ? AND message_id = ? AND authority = ? AND phase = ? AND ${BODY} = ?`,
     [phase, encode(payload), phase, target?.sessionId ?? null, phase, target?.clientId ?? null, row.source, row.messageId, row.authority, row.phase, row.payload], check);
-    check();
+    try { check(); } catch (error) { throw new TaskInboxTransitionError(result.changes === 1, error); }
     return result.changes === 1;
   }
 

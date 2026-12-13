@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getTaskInboxIngress, type InboxIngressRecord, type TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
+import { getTaskInboxIngress, TaskInboxTransitionError, type InboxIngressRecord, type TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
 import type { ImInputReceipt } from './types.js';
 
 export async function prepareImInputReceipt(identity: { source: string; messageId: string; authority: string },
@@ -32,20 +32,34 @@ export async function prepareStoredImInputReceipt(inbox: TaskInboxIngress, initi
     row = { ...row, payload };
   }
   let started = false;
+  const release = async () => {
+    if (started && await inbox.requeueClaim(row, row.payload)) {
+      row = { ...row, phase: 'pending' };
+      started = false;
+    }
+  };
   return {
     kind: 'ready', clientId,
     async beforeProviderStart() {
       assertAuthorized();
       if (started) return;
-      if (!await inbox.claim(row, assertAuthorized, row.payload, { sessionId, clientId })) throw new Error('IM input reservation no longer current');
+      try {
+        if (!await inbox.claim(row, assertAuthorized, row.payload, { sessionId, clientId })) throw new Error('IM input reservation no longer current');
+      } catch (error) {
+        if (error instanceof TaskInboxTransitionError && error.committed) {
+          row = { ...row, phase: 'claimed' };
+          started = true;
+          await release();
+        }
+        throw error;
+      }
       row = { ...row, phase: 'claimed' };
       started = true;
-    },
-    async notDispatched() {
-      if (started && await inbox.requeueClaim(row, row.payload, assertAuthorized)) {
-        row = { ...row, phase: 'pending' };
-        started = false;
+      try { assertAuthorized(); } catch (error) {
+        await release();
+        throw error;
       }
     },
+    notDispatched: release,
   };
 }
