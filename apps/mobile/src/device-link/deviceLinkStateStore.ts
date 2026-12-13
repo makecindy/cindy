@@ -3,6 +3,7 @@ import type {
   DeviceLinkConnectionIssue,
   DeviceLinkStatus,
   PresenceSnapshot,
+  Topic,
 } from '@cindy/device-link';
 import * as DeviceLinkModule from './DeviceLinkContext';
 import type {
@@ -20,6 +21,7 @@ export interface DeviceLinkStateSnapshot {
   availabilityVersion?: number;
   presenceVersion?: number;
   rosterVersion?: number;
+  subscriptionVersion?: number;
   recoveringDeviceIds?: ReadonlySet<string>;
   providerShareCatalogVersions?: Readonly<Record<string, number>>;
   lastPresenceSnapshot?: PresenceSnapshot | null;
@@ -29,6 +31,7 @@ export interface DeviceLinkStateSnapshot {
   getPresenceSnapshots?: () => readonly PresenceSnapshot[];
   getDevicePresenceEpoch?: (deviceId: string) => number;
   getConnectionEpoch?: (deviceId: string) => number;
+  getSubscriptionIdentity?: (deviceId: string, topics: readonly Topic[]) => number | null;
 }
 
 export interface DeviceLinkStateStore {
@@ -190,6 +193,15 @@ function stringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolea
   if (a.size !== b.size) return false;
   for (const item of a) {
     if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function topicsEqual(a: readonly Topic[], b: readonly Topic[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
   }
   return true;
 }
@@ -431,6 +443,31 @@ export function useDeviceLinkPeerDetail(deviceId?: string): DeviceLinkPeerDetail
     devicePresenceEpoch: deviceId ? (link.getDevicePresenceEpoch?.(deviceId) ?? 0) : 0,
     peerSnapshot,
   }, peerDetailEqual);
+}
+
+export function useDeviceLinkSubscriptionIdentity(
+  deviceId: string | undefined,
+  topics: readonly Topic[],
+): number | null {
+  const store = useContext(DeviceLinkStateStoreContext);
+  const topicsRef = useRef<readonly Topic[]>(topics.slice());
+  if (!topicsEqual(topicsRef.current, topics)) {
+    topicsRef.current = topics.slice();
+  }
+  const stableTopics = topicsRef.current;
+  const read = useCallback((): number | null => {
+    if (!store || !deviceId || stableTopics.length === 0) return null;
+    return store.getSnapshot().getSubscriptionIdentity?.(deviceId, stableTopics) ?? null;
+  }, [store, deviceId, stableTopics]);
+  const storeIdentity = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    read,
+    read,
+  );
+  if (store !== null) return storeIdentity;
+  const link = readFallbackLink();
+  if (!deviceId || stableTopics.length === 0) return null;
+  return link.getSubscriptionIdentity?.(deviceId, stableTopics) ?? null;
 }
 
 export function useDeviceLinkPeerRecovery(deviceId?: string): DeviceLinkPeerRecoveryState {
