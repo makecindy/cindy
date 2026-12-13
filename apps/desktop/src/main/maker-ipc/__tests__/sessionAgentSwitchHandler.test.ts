@@ -11,6 +11,7 @@ import {
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
+  prepareFailedLocalModelChoiceWithdrawal,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
   settleSystemRouteSwitchIntent,
@@ -102,6 +103,50 @@ describe('persistent local manual model choices', () => {
     targetAgentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai',
     targetAgentDeviceId: null, rememberLocalSelection: true as const, sameAgentSelection: true,
   };
+
+  const unavailable = '[MODEL_SELECTION_UNAVAILABLE] Select an available model';
+  const blockedQueue = {
+    pendingQueue: [{ clientId: 'queued-1' }],
+    recovery: { kind: 'queue-head' as const, clientId: 'queued-1' },
+    error: unavailable,
+  };
+
+  it('removes the failed local choice when withdrawing the only blocked message', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const registry = createPendingAgentSwitchRegistry(store);
+    await registry.set('s1', { ...local, preparation: 'failed', preparationError: unavailable });
+
+    await expect(prepareFailedLocalModelChoiceWithdrawal(registry, 's1', 'queued-1', blockedQueue)?.()).resolves.toBe(true);
+    expect(await store.read('s1')).toBeNull();
+    const restarted = createPendingAgentSwitchRegistry(store);
+    await restarted.restore!('s1');
+    expect(restarted.get('s1')).toBeUndefined();
+  });
+
+  it('retains the choice for queued messages that remain and for unrelated errors', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const registry = createPendingAgentSwitchRegistry(store);
+    await registry.set('s1', { ...local, preparation: 'failed', preparationError: unavailable });
+
+    expect(prepareFailedLocalModelChoiceWithdrawal(registry, 's1', 'queued-1', {
+      ...blockedQueue, pendingQueue: [...blockedQueue.pendingQueue, { clientId: 'queued-2' }],
+    })).toBeUndefined();
+    expect(prepareFailedLocalModelChoiceWithdrawal(registry, 's1', 'queued-1', {
+      ...blockedQueue, error: 'Network interrupted',
+    })).toBeUndefined();
+    expect(await store.read('s1')).not.toBeNull();
+  });
+
+  it('does not erase a newer choice staged during queue withdrawal', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const registry = createPendingAgentSwitchRegistry(store);
+    await registry.set('s1', { ...local, preparation: 'failed', preparationError: unavailable });
+    const clearFailed = prepareFailedLocalModelChoiceWithdrawal(registry, 's1', 'queued-1', blockedQueue);
+    await registry.set('s1', { ...local, model: 'gpt-5.4' });
+
+    await expect(clearFailed?.()).resolves.toBe(false);
+    expect((await store.read('s1'))?.choice).toMatchObject({ kind: 'manual', intent: { model: 'gpt-5.4' } });
+  });
 
   it('restores only the latest choice for its owner, then clears it on send', async () => {
     let owner = 'first-owner';

@@ -1,5 +1,6 @@
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
+import type { AgentInputProjection } from '../../shared/agentInputQueue.js';
 
 import { CredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../provider-group/failurePolicy.js';
@@ -477,6 +478,26 @@ export interface PendingAgentSwitchRegistry {
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
+}
+
+export function prepareFailedLocalModelChoiceWithdrawal(
+  pending: PendingAgentSwitchRegistry,
+  sessionId: string,
+  clientId: string,
+  queue: Pick<AgentInputProjection, 'recovery' | 'error'> & { pendingQueue: readonly { clientId: string }[] },
+): (() => Promise<boolean>) | undefined {
+  const intent = pending.get(sessionId);
+  const revision = pending.revision?.(sessionId);
+  if (!intent?.rememberLocalSelection || !intent.persistedModelChoice || intent.preparation !== 'failed'
+    || !queue.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]') || queue.error !== intent.preparationError
+    || queue.pendingQueue.length !== 1 || queue.pendingQueue[0]?.clientId !== clientId
+    || queue.recovery?.kind !== 'queue-head' || queue.recovery.clientId !== clientId
+    || revision === undefined) return undefined;
+
+  return async () => {
+    if (pending.get(sessionId) !== intent) return false;
+    return typeof await pending.clearIfRevision?.(sessionId, revision) === 'number';
+  };
 }
 
 export function projectPendingAgentSwitchIntent(
