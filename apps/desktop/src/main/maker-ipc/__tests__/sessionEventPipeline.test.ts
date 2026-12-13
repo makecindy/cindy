@@ -2027,7 +2027,7 @@ describe('production Session event pipeline', () => {
       expect(effects.fn('isSuccessfulCodexDoneEventData')).toHaveBeenCalledWith({
         raw: { id: 'turn', status },
       });
-      expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'failed-row');
+      expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'failed-row', []);
       expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
       await h.dispose();
     },
@@ -2040,12 +2040,28 @@ describe('production Session event pipeline', () => {
       h.emit(event('text', { text: 'Working on the remaining changes' }, { source }));
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('partial-row');
       h.emit(event('done', { status: 'cancelled' }, { source }));
-      expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'partial-row');
+      expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'partial-row', []);
       expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
       expect(effects.fn('onTurnErrorEvent')).not.toHaveBeenCalled();
       await h.dispose();
     },
   );
+
+  it('passes the consumed completion wake to the failed seal so a cancelled turn closes it', async () => {
+    const h = harness();
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([
+      'bot-delegation-completion:wake',
+      'human',
+    ]);
+    h.emit(event('text', { text: 'Working on the remaining changes' }, { source: 'claude-code' }));
+    effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('partial-row');
+    h.emit(event('done', { status: 'cancelled' }, { source: 'claude-code' }));
+    expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'partial-row', [
+      'bot-delegation-completion:wake',
+      'human',
+    ]);
+    await h.dispose();
+  });
 
   it.each([
     {

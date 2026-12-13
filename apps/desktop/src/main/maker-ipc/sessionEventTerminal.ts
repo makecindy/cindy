@@ -240,7 +240,7 @@ export function finishSessionTerminalEvent(
         isSuccessfulAssistantReplyDoneData(event.data) &&
         (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
       if (!isSuccessfulDone) {
-        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId);
+        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId, prepared.botTaskResultInputIds);
       } else if (!isPairedFailedTurnDone) {
         const nativeForkAnchor = eventAgentMeta?.nativeForkAnchor;
         void markAssistantTurnCompleted(

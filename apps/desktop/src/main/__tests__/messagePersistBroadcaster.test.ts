@@ -4263,6 +4263,18 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     );
   });
 
+  it('失败或取消的 seal 也给正文之后才到达的完成唤醒盖轮次边界印记', async () => {
+    dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:late' }]);
+    await markAssistantTurnFailed(SESSION, 'assistant-row', ['bot-delegation-completion:late']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:late', {
+      botCompletionRoundEnded: true,
+    });
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'assistant-row', {
+      turnCompleted: false,
+    });
+  });
+
   it('正文之前到达的完成唤醒不盖轮次边界印记', async () => {
     dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
     dbQuery.mockResolvedValueOnce([]);

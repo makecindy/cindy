@@ -610,7 +610,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           turnCompleted: completed,
         });
         if (!patched) return false;
-        if (completed && taskResultInputIds !== undefined) {
+        if (taskResultInputIds !== undefined) {
           const lateWakes = await findLateCompletionWakes(sessionId, clientId, taskResultInputIds).catch(() => []);
           for (const wakeId of lateWakes) {
             const closed = await patchMessageAgentMetaWithResult(sessionId, wakeId, {
@@ -636,8 +636,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function markAssistantTurnFailed(
     sessionId: string,
     clientId: string | undefined,
+    taskResultInputIds?: readonly string[],
   ): Promise<boolean> {
-    return markAssistantTurnBoundary(sessionId, clientId, false);
+    return markAssistantTurnBoundary(sessionId, clientId, false, undefined, taskResultInputIds);
   }
 
   function markCompletionWakeRoundEnded(
