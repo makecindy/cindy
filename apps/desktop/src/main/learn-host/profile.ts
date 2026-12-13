@@ -43,19 +43,31 @@ function isContainedWithin(candidate: string, root: string): boolean {
   );
 }
 
-async function resolveScopedMemoryDirectory(root: string, name: string): Promise<string | null> {
+type ScopedDirectoryFs = {
+  lstat(path: string): Promise<Pick<Awaited<ReturnType<typeof fs.lstat>>, 'isDirectory' | 'isSymbolicLink'>>;
+  realpath(path: string): Promise<string>;
+};
+
+export async function resolveScopedMemoryDirectory(
+  root: string,
+  name: string,
+  directoryFs: ScopedDirectoryFs = fs,
+): Promise<string | null> {
   const memoryRoot = path.join(root, 'maker-memory');
   try {
-    const memoryRootStat = await fs.lstat(memoryRoot);
+    const memoryRootStat = await directoryFs.lstat(memoryRoot);
     if (!memoryRootStat.isDirectory() || memoryRootStat.isSymbolicLink()) return null;
-    const realMemoryRoot = await fs.realpath(memoryRoot);
-    if (!isContainedWithin(realMemoryRoot, root)) return null;
+    const realMemoryRoot = await directoryFs.realpath(memoryRoot);
+    const matchesMemoryRoot = process.platform === 'win32'
+      ? realMemoryRoot.toLowerCase() === memoryRoot.toLowerCase()
+      : realMemoryRoot === memoryRoot;
+    if (!matchesMemoryRoot || !isContainedWithin(realMemoryRoot, root)) return null;
     if (name === '') return realMemoryRoot;
 
     const scopedDir = path.join(realMemoryRoot, name);
-    const scopedDirStat = await fs.lstat(scopedDir);
+    const scopedDirStat = await directoryFs.lstat(scopedDir);
     if (!scopedDirStat.isDirectory() || scopedDirStat.isSymbolicLink()) return null;
-    const realScopedDir = await fs.realpath(scopedDir);
+    const realScopedDir = await directoryFs.realpath(scopedDir);
     const actualParent = path.dirname(realScopedDir);
     const actualName = path.basename(realScopedDir);
     const matchesScopedDir = process.platform === 'win32'

@@ -18,7 +18,7 @@ vi.mock('../../maker-host/memory-settings-store', () => ({
   readMemorySettings: () => ({ maker: true }),
 }));
 
-import { collectLearnProfile } from '../profile';
+import { collectLearnProfile, resolveScopedMemoryDirectory } from '../profile';
 
 const execFileAsync = promisify(execFile);
 let fixture: string;
@@ -37,6 +37,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(fixture, { recursive: true, force: true });
 });
 
@@ -124,6 +125,30 @@ it('does not read project memories through a linked memory root', async () => {
 
   expect(profile.used).toBe(false);
   expect(profile.block).not.toContain('foreign linked root convention');
+});
+
+it('does not read project memories when the memory root becomes a link after lstat', async () => {
+  await writeProject(repo, 'canonical source convention');
+  const foreign = await writeProject(repo, 'foreign swapped root convention', path.join(owner, 'other'));
+  const realOwner = await fs.realpath(owner);
+  const memoryRoot = path.join(realOwner, 'maker-memory');
+  const realLstat = fs.lstat.bind(fs);
+  const directoryFs = {
+    lstat: async (target: string) => {
+      const result = await realLstat(target);
+      if (target === memoryRoot) {
+        await fs.rm(memoryRoot, { recursive: true, force: true });
+        await fs.symlink(path.dirname(foreign), memoryRoot, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return result;
+    },
+    realpath: fs.realpath.bind(fs),
+  };
+
+  const resolved = await resolveScopedMemoryDirectory(realOwner, memoryScopeDirName(repo), directoryFs);
+
+  expect(await fs.realpath(memoryRoot)).toBe(await fs.realpath(path.dirname(foreign)));
+  expect(resolved).toBeNull();
 });
 
 it('keeps root and account memories while excluding merged, neighboring, other-account and local SSH sources', async () => {
