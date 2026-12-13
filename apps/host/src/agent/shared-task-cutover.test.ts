@@ -363,3 +363,36 @@ test('final hold check retains the lease and retries disconnect before client re
     { attempts: 2, stopped: false, held: true, order: ['confirmed', 'lease-released', 'resume'] });
   assert.match(result, /transfer interrupted/);
 });
+
+test('stop releases the Host lease after a confirmed disconnect even when dispose fails', async t => {
+  const f = fixture(t);
+  const acquire = f.input.acquire;
+  f.input.acquire = async check => {
+    const lease = await acquire(check);
+    return { ...lease, release() { lease.release(); f.state.events.push('lease-released'); } };
+  };
+  const runtime = await cutoverSharedTasks(f.input);
+  t.mock.method(SharedTaskHost.prototype, 'dispose', async () => { throw Error('journal write failed'); });
+  await assert.rejects(runtime.stop(), /journal write failed/);
+  assert.deepEqual(f.state.events.slice(-2), ['host-close', 'lease-released']);
+  assert.ok(f.writer.tryAcquire());
+});
+
+test('stop retains the Host lease while the disconnect is unconfirmed', async t => {
+  const f = fixture(t);
+  const acquire = f.input.acquire;
+  f.input.acquire = async check => {
+    const lease = await acquire(check);
+    return { ...lease, release() { lease.release(); f.state.events.push('lease-released'); } };
+  };
+  let attempts = 0;
+  f.input.connection.close = async () => {
+    if (++attempts === 1) throw Error('disconnect incomplete');
+    f.state.events.push('confirmed');
+  };
+  const runtime = await cutoverSharedTasks(f.input);
+  await assert.rejects(runtime.stop(), /disconnect incomplete/);
+  assert.equal(f.state.events.includes('lease-released'), false);
+  await runtime.stop();
+  assert.deepEqual(f.state.events.slice(-2), ['confirmed', 'lease-released']);
+});

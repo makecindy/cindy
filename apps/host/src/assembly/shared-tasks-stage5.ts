@@ -321,7 +321,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
       },
     });
     return {
-      stop, rollback,
+      stop, rollback, released: () => !lock.isHeld(),
       'maker:shared-task': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, false,
         () => executeSharedTaskHostCommand(raw, { available: () => link.hasCapability(SHARED_TASK_CAPABILITY), host: () => authority })),
       'shared-task:account': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, true, receipt => isSharedTaskSettingsCommand(raw)

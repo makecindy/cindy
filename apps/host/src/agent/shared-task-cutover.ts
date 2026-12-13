@@ -92,7 +92,7 @@ export async function cutoverSharedTasks(input: SharedTaskCutover) {
     try {
       surrendered();
       admission.assertCurrent();
-      const { stop, rollback, ...runtime } = await startHostSharedTasks({
+      const { stop, rollback, released, ...runtime } = await startHostSharedTasks({
         ...r, admission, assertOwner: () => starting ? surrendered() : retained(),
         async connect(check) {
           surrendered();
@@ -104,7 +104,14 @@ export async function cutoverSharedTasks(input: SharedTaskCutover) {
       surrendered();
       admission.assertCurrent();
       starting = false;
-      return { ...runtime, async stop() { await stop(); admission.release(); } };
+      return { ...runtime, async stop() {
+        try { await stop(); } finally {
+          if (released()) {
+            admission.release();
+            hostLease = false;
+          }
+        }
+      } };
     } catch (error) {
       await abortStart?.();
       admission.release();
