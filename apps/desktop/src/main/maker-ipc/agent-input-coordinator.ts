@@ -72,6 +72,7 @@ import { isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
+import { classifyChildTaskTerminalFailure, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 import {
   classifyNetworkRecoveryReason,
   type NetworkRecoveryErrorSignals,
@@ -1344,6 +1345,7 @@ export class AgentInputCoordinator {
   >();
   private readonly restoredQueueSessions = new Set<string>();
   private readonly restoredUsageLimitRecoveries = new WeakSet<object>();
+  private readonly childTaskRecoveryFailureKinds = new WeakMap<object, ChildTaskTerminalFailureKind | null>();
   private readonly quotaScheduleOrigins = new WeakMap<object, NonNullable<AgentInputQueuedMessage['origin']>>();
   private readonly acceptedHistoryReplays = new WeakSet<AgentInputQueuedMessage>();
   private readonly persistedBatchFollowers = new WeakMap<AgentInputQueuedMessage, QueuedReplayBatch>();
@@ -5169,7 +5171,7 @@ export class AgentInputCoordinator {
       if (directGroupOnlyItem) {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
-        this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        this.setActiveTurnRecovery(state, directGroupOnlyItem, { failure: { ...signals, message } });
         if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
           this.safetyRefusalRecoveries.add(state.recovery);
         }
@@ -5207,6 +5209,7 @@ export class AgentInputCoordinator {
             scheduledNetwork ||
             scheduledRestart,
           persistedFailure: true,
+          failure: { ...signals, message },
         });
         if (active && (activePastDispatchHooks || pendingSteerWorkerItem) &&
           state.recovery?.kind === 'active-turn' && meta?.sessionInstanceId &&
@@ -9002,7 +9005,12 @@ export class AgentInputCoordinator {
   private setActiveTurnRecovery(
     state: SessionInputState,
     item: AgentInputQueuedMessage | null | undefined,
-    opts?: { allowSchedulerAutoResume?: boolean; persistedFailure?: boolean; undispatched?: true },
+    opts?: {
+      allowSchedulerAutoResume?: boolean;
+      persistedFailure?: boolean;
+      undispatched?: true;
+      failure?: InterruptedTurnErrorSignals;
+    },
   ): 'kept' | 'dropped-scheduler' | 'no-item' {
     state.errorCanContinue = false;
     if (!item) {
@@ -9016,6 +9024,11 @@ export class AgentInputCoordinator {
     }
     state.recovery = { kind: 'active-turn', item };
     if (opts?.undispatched) this.undispatchedActiveTurnRecoveries.add(state.recovery);
+    if (opts?.failure) {
+      const failureKind = isSafetyRefusalTurnFailure(opts.failure.message, opts.failure)
+        ? null : classifyChildTaskTerminalFailure(opts.failure);
+      this.childTaskRecoveryFailureKinds.set(state.recovery, failureKind);
+    }
     return 'kept';
   }
 
@@ -9673,6 +9686,13 @@ export class AgentInputCoordinator {
       this.restoredUsageLimitRecoveries.has(recovery))) return recovery.item.clientId;
   }
 
+  getRecoveryFailureKind(sessionId: string): ChildTaskTerminalFailureKind | null {
+    const state = this.states.get(sessionId);
+    if (!state?.recovery || state.error === null) return null;
+    const kind = this.childTaskRecoveryFailureKinds.get(state.recovery);
+    return kind === undefined ? classifyChildTaskTerminalFailure({ message: state.error, reason: state.errorReason }) : kind;
+  }
+
   snapshotUsageLimitRecovery(sessionId: string, token: number): UsageLimitRecoverySnapshot | null {
     const state = this.states.get(sessionId);
     if (!state || !isUsageLimitCandidateCurrent(state, token) || !state.error || !state.recovery) return null;
@@ -9680,9 +9700,11 @@ export class AgentInputCoordinator {
     const item = recovery.kind === 'active-turn' ? recovery.item
       : state.pendingQueue.find(item => item.clientId === recovery.clientId);
     const batch = recovery.kind === 'active-turn' ? this.persistedBatchFollowers.get(recovery.item) : undefined;
+    const childTaskFailureKind = this.childTaskRecoveryFailureKinds.get(recovery);
     return item && !item.sharedTaskAuthor
       ? { kind: state.recovery.kind, item: sanitizeQueuedMessageForPersistence({ ...item,
         origin: item.origin ?? this.quotaScheduleOrigins.get(item) }), error: state.error,
+        ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
         ...(batch?.followers.length ? { batch: { source: batch.source,
           followers: batch.followers.map(member => sanitizeQueuedMessageForPersistence(member)) } } : {}) } : null;
   }
@@ -9714,6 +9736,10 @@ export class AgentInputCoordinator {
     state.usageLimitWait = { token, resumeAt: null, recovery: state.recovery };
     this.accountLimitRecoveries.add(state.recovery);
     this.restoredUsageLimitRecoveries.add(state.recovery);
+    const failureKind = snapshot.childTaskFailureKind === undefined
+      ? classifyChildTaskTerminalFailure({ message: snapshot.error, usageLimit: true })
+      : snapshot.childTaskFailureKind;
+    this.childTaskRecoveryFailureKinds.set(state.recovery, failureKind);
     this.emit(sessionId);
     return token;
   }
@@ -9825,6 +9851,7 @@ export class AgentInputCoordinator {
     const batch = recovery.kind === 'active-turn'
       ? this.persistedBatchFollowers.get(recovery.item)
       : undefined;
+    const childTaskFailureKind = this.childTaskRecoveryFailureKinds.get(recovery);
     return item && !item.sharedTaskAuthor
       ? {
           kind: recovery.kind,
@@ -9833,6 +9860,7 @@ export class AgentInputCoordinator {
             origin: item.origin ?? this.quotaScheduleOrigins.get(item),
           }),
           error,
+          ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
           ...(state.networkRecoveryWait?.sleepHeld ? { sleepHeld: true } : {}),
           ...(errorReason ? { errorReason } : {}),
           ...(batch?.followers.length
@@ -9896,6 +9924,9 @@ export class AgentInputCoordinator {
     const token = ++this.networkRecoveryWaitSeq;
     state.networkRecoveryWait = { token, expiresAt: null, reason: null, recovery: state.recovery, ...(snapshot.sleepHeld ? { sleepHeld: true } : {}) };
     this.restoredUsageLimitRecoveries.add(state.recovery);
+    if (snapshot.childTaskFailureKind !== undefined) {
+      this.childTaskRecoveryFailureKinds.set(state.recovery, snapshot.childTaskFailureKind);
+    }
     this.emit(sessionId);
     return token;
   }
@@ -10542,6 +10573,7 @@ export class AgentInputCoordinator {
           scheduledNetwork ||
           scheduledRestart,
         persistedFailure: true,
+        failure: { ...terminalEvent.signals, message: terminalEvent.message },
       });
       if (state.recovery && isSafetyRefusalTurnFailure(terminalEvent.message, terminalEvent.signals)) {
         this.safetyRefusalRecoveries.add(state.recovery);

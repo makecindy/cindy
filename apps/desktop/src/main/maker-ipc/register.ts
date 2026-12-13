@@ -2407,6 +2407,7 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   }
   if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null)) {
     coordinator.cancelUsageLimitWait(sessionId, token);
+    settleTerminalChildTaskFailure(sessionId);
   }
 }
 
@@ -2809,8 +2810,8 @@ async function hasStartupAutoResumeStopped(sessionId: string): Promise<boolean> 
   return hasStartupAutoResumeStoppedIn(networkRecoveryStore.readAll(), sessionId, getSessionRowSnapshot);
 }
 
-async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait): Promise<boolean> {
-  if (!record.sleepHeld && Date.now() >= record.expiresAt) return false;
+async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait, settleExpiredFailure = false): Promise<boolean> {
+  if (!settleExpiredFailure && !record.sleepHeld && Date.now() >= record.expiresAt) return false;
   const row = await getSessionRowSnapshot(record.sessionId);
   if (
     !row ||
@@ -2937,7 +2938,9 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   if (!record || (record.remoteRead && coordinator.hasActiveDispatchedTurn(sessionId))) return;
   const scope = activeOwnerScopeKey();
   const generation = coordinator.getGeneration(sessionId);
-  const valid = await isSavedNetworkRecoveryWaitValid(record);
+  const settleExpiredFailure = record.childTaskFailureKind != null && record.reason === 'network' &&
+    record.startupInterruptedAt === undefined && !record.remoteRead && !record.endedRemoteRun;
+  const valid = await isSavedNetworkRecoveryWaitValid(record, settleExpiredFailure);
   if (scope !== activeOwnerScopeKey() || networkRecoverySuspended || savedNetworkRecoveryWaits.has(sessionId)) {
     return;
   }
@@ -3001,6 +3004,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
     })
   ) {
     coordinator.cancelNetworkRecoveryWait(sessionId, token);
+    if (settleExpiredFailure) settleTerminalChildTaskFailure(sessionId);
   }
 }
 
@@ -7982,7 +7986,7 @@ function settleUndispatchedChildTaskFailureFromProjection(sessionId: string): vo
   const coordinator = agentInputCoordinatorHolder;
   const failedClientId = coordinator?.getRecoveryClientIdForFailureFallback(sessionId);
   if (!failedClientId) return;
-  const failureKind = classifyChildTaskTerminalFailure(coordinator?.getProjection(sessionId).error);
+  const failureKind = coordinator?.getRecoveryFailureKind(sessionId);
   if (!failureKind) return;
   dispatchChildTaskUndispatchedFailure(sessionId, failedClientId, failureKind, db);
 }

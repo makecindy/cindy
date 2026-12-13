@@ -22967,6 +22967,36 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(sent.h.coordinator.restoreAutoResumeRecovery('usage-wait-dispatched', sentClientId, null)).toBe(false);
   });
 
+  it.each(['structured', 'legacy'] as const)(
+    'retains quota classification after restart and a rejected continuation (%s)',
+    async format => {
+      const sid = 'restored-quota-receipt';
+      const original = createHarness();
+      original.coordinator.enqueue(sid, makeItem('quota-input', 'work'));
+      await flush();
+      original.setRunning(false);
+      original.coordinator.onTurnEvent(sid, 'error', 'Provider rejected the turn', { codexErrorInfo: 'usageLimitExceeded' });
+      const token = original.onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
+      const snapshot = original.coordinator.snapshotUsageLimitRecovery(sid, token)!;
+      expect(snapshot.childTaskFailureKind).toBe('quota-exceeded');
+      const onAutoResumeDispatchFailed = vi.fn();
+      const restarted = createHarness({ onAutoResumeDispatchFailed });
+      const restored = restarted.coordinator.restoreUsageLimitRecovery(sid, {
+        ...snapshot, ...(format === 'legacy' ? { childTaskFailureKind: undefined } : {}),
+      }, 0)!;
+      expect(restarted.coordinator.armUsageLimitWait(sid, restored, 9_000_000)).toBe(true);
+      restarted.onDiscardedQueuedMessage.mockImplementation((id, item) => {
+        restarted.coordinator.restoreAutoResumeRecovery(id, item.clientId, null);
+      });
+      restarted.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[MODEL_SELECTION_UNAVAILABLE] No model'));
+      expect(await restarted.coordinator.continueAfterUsageLimitReset(sid, restored, INFO)).toBe('resumed');
+      await flush();
+      expect(onAutoResumeDispatchFailed).toHaveBeenCalledOnce();
+      expect(restarted.coordinator.getRecoveryClientIdForFailureFallback(sid)).toBe('quota-input');
+      expect(restarted.coordinator.getRecoveryFailureKind(sid)).toBe('quota-exceeded');
+    },
+  );
+
   it.each(['before persistence', 'after persistence', 'accepted'] as const)(
     'settles a quota continuation only after a definite send failure (%s)',
     async outcome => {

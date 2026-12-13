@@ -1033,10 +1033,41 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it('settles a classified network failure that expired while Desktop was closed without restarting the turn', async () => {
+    const sessionId = 'expired-model-recovery';
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const h = createHarness();
+    const now = h.getNow();
+    const record: SavedNetworkRecoveryWait = {
+      id: 'wait', sessionId, kind: 'active-turn', item: makeQueuedItem('failed-input'),
+      error: 'Provider rejected the turn', childTaskFailureKind: 'model-unavailable',
+      reason: 'network', firstFailedAt: now - 100, expiresAt: now - 1, savedAt: now - 100,
+      route: 'local', onlineAttempts: 0,
+    };
+    const validate = vi.fn(async () => true);
+    const settle = vi.fn(() => coordinator.getRecoveryFailureKind(sessionId));
+    const wiring = loadNetworkRecoverySettingsWiring({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner',
+      savedNetworkRecoveryWaits: new Map(), app: { isPackaged: true }, networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => [record] }, isSavedNetworkRecoveryWaitValid: validate,
+      getSessionRowSnapshot: async () => ({ status: 'active' }),
+      readInterruptedTurnAutoResumeSettings: () => ({ enabled: true }),
+      parseOrcaRemoteLead: () => null, isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
+      networkRecoveryAutoResume: h.service, settleTerminalChildTaskFailure: settle,
+    });
+    await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+    expect(validate).toHaveBeenCalledExactlyOnceWith(record, true);
+    expect(settle).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(settle).toHaveReturnedWith('model-unavailable');
+    expect(h.deps.arm).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    h.service.dispose();
+  });
+
   it.each(['undispatched', 'runtime'] as const)('settles a %s model failure once when offline recovery expires', async stage => {
     const sessionId = 'offline-child';
     const item = makeQueuedItem('failed-input');
-    const error = stage === 'runtime' ? 'model_not_found' : '[MODEL_SELECTION_UNAVAILABLE] Model unavailable';
+    const error = stage === 'runtime' ? 'Provider rejected the turn' : '[MODEL_SELECTION_UNAVAILABLE] Model unavailable';
     const onDispatched = vi.fn();
     const onUsageLimitedTurnError = vi.fn();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
@@ -1064,13 +1095,18 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       item.createOpts.agentKind = 'acp';
       await coordinator.enqueue(sessionId, item);
       await vi.waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
-      coordinator.onTurnEvent(sessionId, 'error', error, { reason: 'acp-request-failed' });
+      coordinator.onTurnEvent(sessionId, 'error', error, { reason: 'acp-request-failed', sdkError: 'model_not_found' });
       const candidate = onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
       token = coordinator.promoteUsageLimitCandidateToNetworkRecovery(sessionId, candidate)!;
       expect(token).toEqual(expect.any(Number));
       lease = coordinator.leaseTerminalFailureRecovery(sessionId);
       expect(lease).not.toBeNull();
       expect(coordinator.getRecoveryClientIdForFailureFallback(sessionId)).toBeUndefined();
+      const snapshot = coordinator.snapshotNetworkRecovery(sessionId, token)!;
+      expect(snapshot.childTaskFailureKind).toBe('model-unavailable');
+      const restarted = new AgentInputCoordinator(createCoordinatorDeps());
+      expect(restarted.restoreNetworkRecovery(sessionId, JSON.parse(JSON.stringify(snapshot)), 0)).toEqual(expect.any(Number));
+      expect(restarted.getRecoveryFailureKind(sessionId)).toBe('model-unavailable');
     } else {
       token = coordinator.restoreNetworkRecovery(sessionId, { kind: 'queue-head', item, error }, 0)!;
     }

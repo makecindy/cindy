@@ -22,6 +22,10 @@ import { waitForPendingTeammateTaskCreation } from './teammateRefusalReceipt.js'
 
 export type ChildTaskTerminalFailureKind = 'model-unavailable' | 'quota-exceeded';
 
+export function readSavedChildTaskFailureKind(value: unknown): ChildTaskTerminalFailureKind | null | undefined {
+  if (value === null || value === 'model-unavailable' || value === 'quota-exceeded') return value;
+}
+
 export const CHILD_TASK_FAILURE_CLIENT_ID_PREFIX = 'child-task-failure:';
 
 const MODEL_UNAVAILABLE_CODES = new Set([
