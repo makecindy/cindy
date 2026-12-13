@@ -7,7 +7,7 @@ import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomatio
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
-import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
+import { beginScheduledGroupOutput, beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
 import {
@@ -180,6 +180,7 @@ const ALLOWED_EFFORT = new Set<string>([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 
 const ACTIVE_YIELD_WINDOW_MS = 10 * 60_000;
@@ -1069,6 +1070,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
+      holder.closeGroupOutput?.();
       holder.releaseAgentSwitchLock?.();
       holder.releaseAgentSwitchLock = undefined;
       await this.clearSchedulerRunContext(holder);
@@ -1172,22 +1174,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (restore && target && target.status !== 'deleted') {
-        const restoreOutcome = await this.runtime.restoreScheduledTarget(
+        await this.runtime.restoreScheduledTarget(
           schedule.targetSessionId,
           target,
           ctx.signal,
+          { onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive },
         );
-        if (restoreOutcome === 'archived') {
-          return {
-            outcome: {
-              sessionId: schedule.targetSessionId,
-              skipped: true,
-              resultText: 'Scheduled target archived during preparation',
-            },
-            target,
-            confirmedSessionId,
-          };
-        }
       }
       return { outcome: null, target, confirmedSessionId };
     };
@@ -1235,6 +1227,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           };
         }
       }
+    }
+
+    if (holder.cindyGroupDelivery?.hasTarget) {
+      holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
     }
 
     if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
@@ -1493,20 +1489,30 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
       }
       throwIfFireAborted(ctx.signal, 'credential switch setup');
-      const [initialMeta, initialRow] = await Promise.all([
+      const readBoundSession = () => Promise.all([
         this.deps.maker.getSessionMeta(sessionId).catch(() => null),
         this.runtime.getSessionRowSnapshot(sessionId),
       ]);
+      let [initialMeta, initialRow] = await readBoundSession();
+      if (initialRow?.status === 'archived' && schedule.source !== 'bot'
+        && !this.runtime.isManagedScheduledTarget(initialRow)
+        && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
+        await this.runtime.restoreScheduledTarget(sessionId, initialRow, ctx.signal, {
+          routeLockHeld: !!holder.releaseAgentSwitchLock,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
+        [initialMeta, initialRow] = await readBoundSession();
+        throwIfFireAborted(ctx.signal, 'bound target restoration');
+        if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
+          throw new Error('Scheduled target became unavailable during preparation');
+        }
+      }
       if (primaryHostTargetIsRemote(schedule, initialRow) || primaryHostTargetIsRemote(schedule, resolvedSelection)) {
         return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', sessionId);
       }
-      const archived = !initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted';
-      if (archived) {
+      if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
         holder.releaseAgentSwitchLock?.();
         holder.releaseAgentSwitchLock = undefined;
-        if (initialRow?.status === 'archived' && schedule.source !== 'bot' && !this.runtime.isManagedScheduledTarget(initialRow)) {
-          return { sessionId, skipped: true, resultText: 'Scheduled target archived during preparation' };
-        }
         if (schedule.persistentSession && this.scheduler) {
           this.deps.logger.info?.(
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
@@ -4739,6 +4745,7 @@ function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
 
 interface EphemeralSessionHolder {
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
+  closeGroupOutput?: () => void;
   cindyGroupDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginCindyGroupDelivery']>>>;
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;

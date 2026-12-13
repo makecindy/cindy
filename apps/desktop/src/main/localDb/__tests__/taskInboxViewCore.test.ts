@@ -1,10 +1,11 @@
+import * as groupStore from '../../scheduler-host/cindyGroupDeliveryStore';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import * as schema from '../schema.js';
@@ -68,6 +69,27 @@ function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnaps
 }
 
 describe('projectTaskInboxView', () => {
+  it('uses one group delivery snapshot for a page and keeps a typed sentinel visible', async () => {
+    const delivery = vi.spyOn(groupStore, 'readGroupRunDeliveries').mockReturnValue(id =>
+      id.startsWith('quiet-') ? { text: 'SILENT' } : undefined);
+    try {
+      const rows = [
+        makeRow('group-a', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-a' }),
+        makeRow('group-b', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-b' }),
+        makeRow('typed', { listPreview: 'NO_REPLY' }),
+      ];
+      const deps = { now: () => NOW, readActivity: async (id: string) => idleActivity(id) };
+      const page = await projectTaskInboxView(rows, { view: 'all' }, deps);
+      expect(page.tasks.map(task => [task.id, task.preview]).sort())
+        .toEqual([['group-a', undefined], ['group-b', undefined], ['typed', 'NO_REPLY']]);
+      expect(delivery).toHaveBeenCalledTimes(1);
+      await projectTaskInboxView([rows[2]], { view: 'all' }, deps);
+      expect(delivery).toHaveBeenCalledTimes(1);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
   it('uses the latest live or saved activity for both time filters and task ordering', async () => {
     const rows = [
       makeRow('live'),
@@ -90,6 +112,33 @@ describe('projectTaskInboxView', () => {
     expect(recent.tasks[0]?.lastActivityAt).toBe(new Date(NOW - 60_000).toISOString());
     const idle = await projectTaskInboxView(rows, { view: 'all', idleAtLeastMinutes: 30 }, deps);
     expect(idle.tasks.map((task) => task.id)).toEqual(['quiet']);
+  });
+
+  it('counts handled IM tasks alongside archived tasks until the conversation resumes', async () => {
+    const handled = {
+      ...makeRow('im', { source: 'feishu', inboxHandledAt: H1 }),
+      imBotContextId: 'app', imUserId: 'user',
+    };
+    const archived = makeRow('archived', { status: 'archived', archivedAt: NOW - 1000 });
+    const deps = { now: () => NOW, readActivity: async (id: string) => idleActivity(id), archivedCount: 1 };
+    const all = await projectTaskInboxView([handled], { view: 'all' }, deps);
+    expect(all).toMatchObject({ counts: { archived: 2, inbox: 0 }, tasks: [] });
+    const done = await projectTaskInboxView([handled, archived], { view: 'archived' }, deps);
+    expect(done.counts.archived).toBe(2);
+    expect(done.tasks.map(task => task.id)).toEqual(['archived', 'im']);
+    expect(done.tasks[1]).not.toHaveProperty('archived');
+    const running = await projectTaskInboxView([handled], { view: 'working', activeWithinMinutes: 5 }, {
+      ...deps,
+      readActivity: async (id: string) => idleActivity(id, {
+        source: 'live', phase: 'running', currentTurnActive: true, lastActivityAtMs: NOW - 60_000,
+      }),
+    });
+    expect(running).toMatchObject({
+      counts: { archived: 1, working: 1 },
+      tasks: [{ id: 'im', section: 'working', idleMinutes: 1 }],
+    });
+    const resumed = await projectTaskInboxView([{ ...handled, lastActivityAt: NOW }], { view: 'inbox' }, deps);
+    expect(resumed).toMatchObject({ counts: { archived: 1, inbox: 1 }, tasks: [{ id: 'im' }] });
   });
 
   it('classifies following, projectMuted, turnInboxPolicy, scheduleUnread, canonical, and snoozed accurately', async () => {

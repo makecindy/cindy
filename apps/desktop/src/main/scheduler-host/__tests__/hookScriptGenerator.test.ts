@@ -795,19 +795,19 @@ describe('hook installation ownership and admission', () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, () => {
+  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, async () => {
     const directory = path.join(root, 'Project');
     mkdirSync(directory);
     const script = path.join(directory, 'Check.mjs');
     writeFileSync(script, 'process.exit(2)\n');
     const pinned = pinHookDirectory(path.join(root, 'project'));
     try {
-      expect(pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
-      expect(pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
+      expect(await pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
+      expect(await pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
       expect(readFileSync(script, 'utf8')).toBe('process.exit(2)\n');
-      pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
+      await pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
       expect(readFileSync(script, 'utf8')).toBe('process.exit(0)\n');
-      expect(pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
+      expect(await pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
       expect(readFileSync(path.join(directory, 'new.mjs'), 'utf8')).toBe('process.exit(0)\n');
     } finally {
       pinned.close();
