@@ -23,16 +23,23 @@ type Sharing = Parameters<typeof registerMarketShareOwner>;
 type Lifecycle = ReturnType<typeof createAccountLifecycleFlows>;
 type Lease = NonNullable<ReturnType<LifecycleFlowPorts['admission']>> & { assertDeliveryCurrent?(): void };
 
-export interface AccountMarketOwnerPorts extends Omit<LifecycleFlowPorts, 'admission' | 'withVaultLock' | 'consumeRestoredNotice'> {
+type Branch = 'reloadProfile' | 'commitSignOut' | 'qrBaseUrl' | 'deviceName';
+export interface AccountMarketOwnerPorts extends Omit<LifecycleFlowPorts, 'admission' | 'withVaultLock' | 'consumeRestoredNotice' | Branch>,
+  Partial<Pick<LifecycleFlowPorts, Branch>> {
   admission(): Lease | null;
   buildRegion: AuthRegion;
-  publishAccessToken(account: Account, token: string): void;
-  consumeRestoredNotice(account: Account): boolean;
-  market(account: Account): {
-    service: Pick<OwnerMarket, 'consumeRemovalNotice'> & Partial<OwnerMarket>;
+  withRefreshFlight?(account: Account, renew: () => Promise<boolean>): Promise<boolean>;
+  publishAccessToken?(account: Account, token: string): void;
+  consumeRestoredNotice?(account: Account): boolean;
+  market?(account: Account): {
+    service: Partial<OwnerMarket>;
     revision: string;
     serverRoot: string;
   };
+}
+
+function unavailable(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Account service unavailable');
 }
 
 function changed(): never {
@@ -47,7 +54,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
   const { store } = ports;
   const profile = realpathSync.native(ports.profileDir);
   const vaultLock = hostAccountVaultLock(profile);
-  const flights = new Map<string, Promise<boolean>>();
+  const flights = new Map<string, { lease: Lease; waiters: Set<Scope>; result: Promise<boolean> }>();
   const lifetime = new AbortController();
   let marketTail = Promise.resolve();
 
@@ -81,7 +88,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       if (ports.profileHoldGeneration() !== hold) changed();
     };
     reply();
-    return { account, delivery, reply, write, writable, sessionControl: { profile, current: () => delivery } };
+    return { account, lease, delivery, reply, write, writable, sessionControl: { profile, current: () => delivery } };
   }
 
   function requestScope(ctx: HostIpcHandlerContext) {
@@ -112,6 +119,8 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
   const original = () => operations.getStore() ?? changed();
   const flows = createAccountLifecycleFlows({
     ...ports,
+    qrBaseUrl: realm => ports.qrBaseUrl?.(realm) ?? unavailable(),
+    deviceName: () => ports.deviceName?.() ?? unavailable(),
     admission: () => original().delivery,
     assertWritable: () => original().write(),
     withVaultLock: task => vaultLock(async () => {
@@ -123,7 +132,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       const beforePublish = () => { check(); scope.write(); };
       return vaultLock(async () => {
         beforePublish();
-        await ports.reloadProfile(account, beforePublish);
+        await (ports.reloadProfile ?? unavailable())(account, beforePublish);
       });
     },
     commitSignOut(account, clear) {
@@ -131,7 +140,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       scope.write();
       let open = true;
       try {
-        ports.commitSignOut(account, () => {
+        (ports.commitSignOut ?? unavailable())(account, () => {
           if (!open) changed();
           open = false;
           scope.write();
@@ -139,7 +148,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
         });
       } finally { open = false; }
     },
-    consumeRestoredNotice: () => ports.consumeRestoredNotice(original().account),
+    consumeRestoredNotice: () => (ports.consumeRestoredNotice ?? unavailable())(original().account),
   });
 
   function saved(account: Account) {
@@ -153,8 +162,8 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
     return session.refreshToken;
   }
 
-  async function renew(scope: Scope) {
-    const { account, write } = scope;
+  async function renew(account: Account, write: Check) {
+    const publish = ports.publishAccessToken ?? unavailable();
     const { realm } = account;
     return vaultLock(async () => {
       write();
@@ -194,7 +203,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       write();
       if (result.realm !== realm || saved(account) !== expected) changed();
       write();
-      ports.publishAccessToken(account, result.sessionToken);
+      publish(account, result.sessionToken);
       return true;
     });
   }
@@ -202,26 +211,41 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
   async function refresh(scope: Scope) {
     scope.write();
     const { id, realm, epoch, passportId } = scope.account;
-    const key = JSON.stringify([id, realm, epoch, passportId]);
+    const key = JSON.stringify([id, realm, epoch, passportId, ports.profileHoldGeneration()]);
     let pending = flights.get(key);
+    if (pending && pending.lease !== scope.lease) changed();
     if (!pending) {
-      pending = renew(scope).finally(() => flights.delete(key));
+      const waiters = new Set([scope]);
+      const write = () => {
+        for (const waiter of waiters) if (permitted(waiter.write)) return;
+        changed();
+      };
+      const run = () => renew(scope.account, write);
+      const result = Promise.resolve().then(() => {
+        write();
+        return ports.withRefreshFlight ? ports.withRefreshFlight(scope.account, run) : run();
+      }).finally(() => flights.delete(key));
+      pending = { lease: scope.lease, waiters, result };
       flights.set(key, pending);
     }
-    const refreshed = await pending;
-    scope.write();
-    return refreshed;
+    pending.waiters.add(scope);
+    try {
+      const refreshed = await pending.result;
+      scope.reply();
+      return refreshed;
+    } finally { pending.waiters.delete(scope); }
   }
 
   function ownerMarket(request: HostIpcHandlerContext) {
     const scope = requestScope(request);
     const { account } = scope;
-    const { service, revision, serverRoot } = ports.market(account);
+    const market = ports.market ?? unavailable();
+    const { service, revision, serverRoot } = market(account);
     const ledger = pluginMarketLedgerRevision();
     if (!revision || !serverRoot) changed();
     const verify = () => {
       scope.reply();
-      const now = ports.market(account);
+      const now = market(account);
       if (now.service !== service || now.revision !== revision || now.serverRoot !== serverRoot ||
           pluginMarketLedgerRevision() !== ledger) changed();
     };
@@ -237,7 +261,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
     function bind<K extends keyof OwnerMarket>(key: K) {
       return (...args: Parameters<OwnerMarket[K]>): Promise<Awaited<ReturnType<OwnerMarket[K]>>> => {
         const run = () => runMarketOperation(authority, () => {
-          const method = service[key] ?? changed();
+          const method = service[key] ?? unavailable();
           write();
           return Reflect.apply(method, service, args);
         });
@@ -258,11 +282,44 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
     };
   }
 
+  const unresolvedContact = new WeakSet<object>();
   return {
     async invokeLifecycle(...args: Parameters<Lifecycle['invoke']>) {
       const scope = requestScope(args[2]);
       scope.write();
-      return operations.run(scope, () => flows.invoke(...args));
+      if ((args[0].startsWith('auth:account-deletion:') && !ports.commitSignOut) ||
+          (args[0] === 'auth:contact-change:confirm' && !ports.reloadProfile) ||
+          (args[0] === 'auth:qr-handoff:create' && (!ports.qrBaseUrl || !ports.deviceName))) unavailable();
+      if (args[0] === 'auth:qr-handoff:create') {
+        ports.qrBaseUrl!(scope.account.realm);
+        scope.write();
+      }
+      const doc = ports.document(args[2]) ?? changed();
+      const confirming = args[0] === 'auth:contact-change:confirm';
+      if (confirming && unresolvedContact.has(doc.signal)) {
+        args[2].registerReplyCheck?.(() => permitted(scope.reply));
+        return { success: false, code: 'CONTACT_CHANGE_TICKET_INVALID' };
+      }
+      if (confirming) unresolvedContact.add(doc.signal);
+      return operations.run(scope, async () => {
+        const result = await flows.invoke(...args);
+        if (confirming && result && typeof result === 'object' && 'code' in result &&
+            ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE', 'AUTH_REQUEST_FAILED'].includes(String(result.code))) {
+          try {
+            scope.write();
+            await flows.invoke('auth:contact-change:cancel', [], args[2]);
+            await vaultLock(async () => {
+              scope.write();
+              await ports.reloadProfile!(scope.account, scope.write);
+            });
+          } catch { scope.reply(); }
+          scope.reply();
+        } else if (confirming || (args[0] === 'auth:contact-change:verify-current-code' &&
+            result && typeof result === 'object' && 'success' in result && result.success === true)) {
+          unresolvedContact.delete(doc.signal);
+        }
+        return result;
+      });
     },
     async consumeRestoredNotice(request: HostIpcHandlerContext) {
       const scope = requestScope(request);
@@ -270,14 +327,14 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       scope.write();
       const notice = await vaultLock(() => {
         scope.write();
-        return ports.consumeRestoredNotice(scope.account);
+        return (ports.consumeRestoredNotice ?? unavailable())(scope.account);
       });
       scope.reply();
       return notice;
     },
     async refreshAuthSession(request: HostIpcHandlerContext) {
       const scope = requestScope(request);
-      request.registerReplyCheck?.(() => permitted(scope.write));
+      request.registerReplyCheck?.(() => permitted(scope.reply));
       return refresh(scope);
     },
     ownerMarket,
