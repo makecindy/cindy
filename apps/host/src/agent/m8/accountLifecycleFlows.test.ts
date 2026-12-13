@@ -602,6 +602,23 @@ test('a cancelled deletion status cannot authorize local sign-out', async t => {
   assert.equal(f.state.cleared, 0);
 });
 
+test('a confirmed cancellation releases the deletion reservation without resubmitting', async t => {
+  const f = await fixture(t);
+  const input = await f.deletion();
+  f.state.drop.add(remove);
+  f.state.deletion = 'cancelled';
+  await declined(f.call('auth:account-deletion:confirm', [input]));
+  f.state.drop.clear();
+  await declined(f.call('auth:account-deletion:confirm', [input]));
+  assert.equal(f.count(remove), 1);
+  assert.equal(f.count(status), 1);
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge', [], f.b), { success: true });
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge'), { success: true });
+  assert.equal(f.count(challenge), 3);
+  assert.equal(f.account(), 'A');
+  assert.equal(f.state.cleared, 0);
+});
+
 for (const when of ['after confirmation', 'before cleanup', 'after sign-out']) {
   test('the successor session is never cleared when switching ' + when, async t => {
     const f = await fixture(t);

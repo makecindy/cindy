@@ -118,7 +118,9 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
   const store = guardedStore(ports.store);
   let contactGeneration = 0;
   let target: string | undefined;
-  let challenge: { id: string; receipt: string; dispatched: boolean; confirmed?: AccountDeletionStatus } | undefined;
+  let challenge: {
+    id: string; receipt: string; dispatched: boolean; cancelled?: boolean; confirmed?: AccountDeletionStatus;
+  } | undefined;
   const decide = createLifecycleQrDecisions(deliver);
   const submitted = new Map<string, boolean>();
 
@@ -225,6 +227,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
   async function confirm(input: { challengeId: string; code: string }) {
     const item = receiptFor(input.challengeId);
     if (item.confirmed) return item.confirmed;
+    if (item.cancelled) reject();
     const auth = client();
     let result: AccountDeletionStatus | undefined;
     if (!item.dispatched) {
@@ -244,8 +247,12 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
       assertLifecycleWriteCurrent();
       result = await auth.getAccountDeletionStatus(item.receipt);
     }
+    if (result.status === 'cancelled') {
+      item.dispatched = false;
+      item.cancelled = true;
+    }
     deliver();
-    if (result.status === 'cancelled' || receiptFor(input.challengeId) !== item) reject();
+    if (item.cancelled || receiptFor(input.challengeId) !== item) reject();
     item.confirmed = result;
     return result;
   }
