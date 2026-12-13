@@ -93,22 +93,25 @@ async function host(t: TestContext) {
     },
   };
   const checks: (() => boolean)[] = [];
-  const context = (name: string): HostIpcHandlerContext => ({
+  const revoked = new Set<string>();
+  const context = (name: string, signal?: AbortSignal): HostIpcHandlerContext => ({
     caller: 'local', nativeHostInstance: 'host-a', callerDocument: name, owner: state.owner,
-    signal: new AbortController().signal,
-    assertCallerAuthorized() { if (!state.authorized) throw new Error('caller retired'); },
+    signal: signal ?? new AbortController().signal,
+    assertCallerAuthorized() { if (!state.authorized || revoked.has(name)) throw new Error('caller retired'); },
     registerReplyCheck: check => checks.push(check),
   });
   const hold = () => { state.held = true; state.writable = false; state.hold++; };
   const unhold = () => { state.held = false; state.writable = true; };
   const account = () => { state.owner = { dataOwnerId: 'B', ownerGeneration: state.owner.ownerGeneration + 1 }; };
-  return { dir, root, occupancy, state, window, open, navigate, windows, context, hold, unhold, account, checks };
+  return { dir, root, occupancy, state, revoked, window, open, navigate, windows, context, hold, unhold, account, checks };
 }
 
 type Host = Awaited<ReturnType<typeof host>>;
 type Bridge = ReturnType<typeof createWave4CredentialsSshBridge>;
 const invoke = (h: Host, bridge: Bridge, channel: keyof Bridge['handlers'], name: string, ...args: unknown[]) =>
   bridge.handlers[channel](args, h.context(name));
+const invokeWithSignal = (h: Host, bridge: Bridge, channel: keyof Bridge['handlers'], name: string, signal: AbortSignal, ...args: unknown[]) =>
+  bridge.handlers[channel](args, h.context(name, signal));
 
 test('registers exactly the bridged keys and fails closed when no original executor is injected', async t => {
   const h = await host(t);
@@ -467,9 +470,10 @@ async function cloudLogin(t: TestContext) {
       return null;
     },
   } });
-  const call = (name: string, channel: keyof Bridge['handlers'], payload: unknown) => invoke(h, bridge, channel, name, payload);
-  async function start() {
-    await call('opener', 'cloud-login-window:open', { deviceId });
+  const call = (name: string, channel: keyof Bridge['handlers'], payload: unknown, signal?: AbortSignal) =>
+    signal ? invokeWithSignal(h, bridge, channel, name, signal, payload) : invoke(h, bridge, channel, name, payload);
+  async function start(openSignal?: AbortSignal) {
+    await call('opener', 'cloud-login-window:open', { deviceId }, openSignal);
     const { generation: epoch } = await call('login', 'cloud-login-window:ready', {}) as { generation: number };
     const { handle } = await call('login', 'cloud-login-window:start', { generation: epoch }) as { handle: string };
     const prepared = await call('login', 'cloud-login-window:dispatch', { generation: epoch, handle,
@@ -477,8 +481,9 @@ async function cloudLogin(t: TestContext) {
     assert.equal(prepared.state.step, 'verification-code');
     return { epoch, handle };
   }
-  const verify = (epoch: number, handle: string, name = 'login') => call(name, 'cloud-login-window:dispatch', { generation: epoch, handle,
-    action: { type: 'verify-code', kind: 'phone', identifier: 'fixture', code: '123456' } }) as Promise<{ complete: boolean; errorCode?: string }>;
+  const verify = (epoch: number, handle: string, name = 'login', signal?: AbortSignal) =>
+    call(name, 'cloud-login-window:dispatch', { generation: epoch, handle,
+      action: { type: 'verify-code', kind: 'phone', identifier: 'fixture', code: '123456' } }, signal) as Promise<{ complete: boolean; errorCode?: string }>;
   return { h, bridge, call, start, verify, hooks, counts, cloud, loginWindow,
     writes: () => server.prepare('SELECT device FROM verified').all().length };
 }
@@ -486,7 +491,9 @@ async function cloudLogin(t: TestContext) {
 test('cloud login verification is a one-shot receipt bound to the login window', async t => {
   const f = await cloudLogin(t);
   await assert.rejects(f.call('login', 'cloud-login-window:ready', { extra: true }), /INVALID_PARAMS/);
-  const { epoch, handle } = await f.start();
+  const openSignal = new AbortController();
+  const { epoch, handle } = await f.start(openSignal.signal);
+  openSignal.abort();
   await assert.rejects(f.call('opener', 'cloud-login-window:poll', { generation: epoch, handle }));
   assert.equal((await f.verify(epoch, handle)).complete, true);
   assert.equal(f.writes(), 1);
@@ -495,22 +502,34 @@ test('cloud login verification is a one-shot receipt bound to the login window',
   assert.equal(f.counts.completed, 1);
 });
 
-for (const scenario of ['post-commit hold', 'pre-send hold', 'post-commit navigation', 'post-commit account'] as const) {
+for (const scenario of [
+  'post-commit hold', 'pre-send hold', 'pre-send caller revoked', 'pre-send host account',
+  'pre-send signal abort', 'pre-send window navigation',
+  'post-commit caller revoked', 'post-commit navigation', 'post-commit account',
+] as const) {
   test('cloud login verification with ' + scenario, async t => {
     const f = await cloudLogin(t);
     const { epoch, handle } = await f.start();
+    const requestSignal = new AbortController();
     if (scenario === 'post-commit hold') f.hooks.afterCommit = () => f.h.hold();
     if (scenario === 'pre-send hold') f.hooks.beforeSend = () => f.h.hold();
+    if (scenario === 'pre-send caller revoked') f.hooks.beforeSend = () => { f.h.state.authorized = false; };
+    if (scenario === 'pre-send host account') f.hooks.beforeSend = () => f.h.account();
+    if (scenario === 'pre-send signal abort') f.hooks.beforeSend = () => requestSignal.abort();
+    if (scenario === 'pre-send window navigation') f.hooks.beforeSend = () => { f.h.navigate('login'); };
+    if (scenario === 'post-commit caller revoked') f.hooks.afterCommit = () => { f.h.state.authorized = false; };
     if (scenario === 'post-commit navigation') f.hooks.afterCommit = () => { f.loginWindow.revision++; f.h.navigate('login'); };
     if (scenario === 'post-commit account') f.hooks.afterCommit = () => { f.cloud.generation++; };
-    const response = f.verify(epoch, handle);
+    const response = f.verify(epoch, handle, 'login', requestSignal.signal);
+    const preSend = scenario.startsWith('pre-send');
     if (scenario === 'post-commit hold') assert.equal((await response).complete, true);
     else if (scenario === 'pre-send hold') {
       const value = await response;
       assert.equal(value.complete, false);
       assert.ok(value.errorCode);
     } else await assert.rejects(response);
-    assert.equal(f.writes(), scenario === 'pre-send hold' ? 0 : 1);
+    assert.equal(f.writes(), preSend ? 0 : 1);
+    assert.equal(f.counts.sent, preSend ? 0 : 1);
     assert.equal(f.counts.completed, Number(scenario === 'post-commit hold'));
   });
 }
@@ -556,7 +575,8 @@ async function cloudSettings(t: TestContext) {
     const { operationId } = session;
     const reply = (result: object) => ({ requestId: body.requestId, status: 'complete', result: { ok: true, ...result } });
     if (command.kind === 'read') {
-      return send(reply({ settings: { domain: 'memory', revision: 'r1', status: 'ready', operationId, value: settingsValue,
+      session.operationId = randomUUID();
+      return send(reply({ settings: { domain: 'memory', revision: 'r1', status: 'ready', operationId: session.operationId, value: settingsValue,
         defaults: settingsValue, isCustomized: false, customizedKeys: [] } }));
     }
     const saved = reply({ receipt: { status: 'saved', saved: true, operationId, domain: 'memory', revision: 'r2',
@@ -596,13 +616,14 @@ async function cloudSettings(t: TestContext) {
     keepAlive: () => () => {},
   } });
   t.after(() => bridge.dispose());
-  const call = (name: string, channel: keyof Bridge['handlers'], payload: unknown) => invoke(h, bridge, channel, name, payload);
+  const call = (name: string, channel: keyof Bridge['handlers'], payload: unknown, signal?: AbortSignal) =>
+    signal ? invokeWithSignal(h, bridge, channel, name, signal, payload) : invoke(h, bridge, channel, name, payload);
   async function prepare(name: string) {
     const { handle } = cloudClientOpenSchema.parse(await call(name, c.open, { deviceId }));
     const read = await call(name, c.read, { handle, domains: ['memory'] }) as { settings: { operationId: string } }[];
     const operationId = read[0]!.settings.operationId;
     return { handle, operationId,
-      save: () => call(name, c.save, { handle, change: { operationId, domain: 'memory', set: { maker: false }, expectedRevision: 'r1' } }),
+      save: (signal?: AbortSignal) => call(name, c.save, { handle, change: { operationId, domain: 'memory', set: { maker: false }, expectedRevision: 'r1' } }, signal),
       receipt: (from = name) => call(from, c.receipt, { handle, operationId }) };
   }
   return { h, bridge, hooks, identity, prepare, call, errors: () => assert.deepEqual(failures, []),
@@ -625,21 +646,52 @@ test('cloud settings receipts are one-shot per original window and survive a pos
   f.errors();
 });
 
-for (const reason of ['hold', 'navigation', 'account', 'cloud account'] as const) {
+for (const reason of ['hold', 'hold generation', 'navigation', 'account', 'cloud account', 'caller revoked', 'signal abort'] as const) {
   test('cloud settings save after ' + reason + ' sends nothing', async t => {
     const f = await cloudSettings(t);
     const left = await f.prepare('a');
+    const requestSignal = new AbortController();
     f.hooks.beforeDispatch = () => {
       if (reason === 'hold') f.h.hold();
+      else if (reason === 'hold generation') { f.h.hold(); f.h.unhold(); }
       else if (reason === 'navigation') f.h.navigate('a');
       else if (reason === 'account') f.h.account();
+      else if (reason === 'caller revoked') f.h.revoked.add('a');
+      else if (reason === 'signal abort') requestSignal.abort();
       else f.identity.key = 'other';
     };
-    await assert.rejects(left.save());
+    await assert.rejects(left.save(requestSignal.signal));
     assert.equal(f.writes(), 0);
     f.errors();
   });
 }
+
+test('cloud settings single-request revocation or abort leaves sibling windows and document session reuse intact', async t => {
+  const f = await cloudSettings(t);
+  const left = await f.prepare('a');
+  const right = await f.prepare('b');
+  const aborted = new AbortController();
+  f.hooks.beforeDispatch = () => aborted.abort();
+  await assert.rejects(left.save(aborted.signal), scopeError);
+  assert.equal(f.writes(), 0);
+  f.hooks.beforeDispatch = () => {};
+  const nextRead = await f.call('a', c.read, { handle: left.handle, domains: ['memory'] }) as { settings: { operationId: string } }[];
+  f.hooks.beforeDispatch = () => f.h.revoked.add('a');
+  await assert.rejects(f.call('a', c.save, { handle: left.handle,
+    change: { operationId: nextRead[0]!.settings.operationId, domain: 'memory', set: { maker: false }, expectedRevision: 'r1' } }), scopeError);
+  assert.equal(f.writes(), 0);
+  f.hooks.beforeDispatch = () => {};
+  const savedRight = await right.save() as { receipt: { status: string } };
+  assert.equal(savedRight.receipt.status, 'saved');
+  assert.equal(f.writes(), 1);
+  f.h.revoked.delete('a');
+  const retryRead = await f.call('a', c.read, { handle: left.handle, domains: ['memory'] }) as { settings: { operationId: string } }[];
+  const savedLeft = await f.call('a', c.save, { handle: left.handle,
+    change: { operationId: retryRead[0]!.settings.operationId, domain: 'memory', set: { maker: false }, expectedRevision: 'r1' } }) as { receipt: { status: string } };
+  assert.equal(savedLeft.receipt.status, 'saved');
+  assert.equal(f.writes(), 2);
+  f.errors();
+});
 
 for (const reason of ['account', 'cloud account'] as const) {
   test('after a ' + reason + ' switch the same window drops its old handle and opens a fresh session', async t => {

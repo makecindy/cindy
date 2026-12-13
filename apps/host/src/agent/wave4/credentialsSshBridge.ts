@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import type { LoginDocument } from '../../../../desktop/src/main/cloud-settings-client/cloudLoginDocumentCore.js';
-import type { CloudClientIdentity } from '../../../../desktop/src/main/cloud-settings-client/transport.js';
+import { CloudClientError, type CloudClientIdentity } from '../../../../desktop/src/main/cloud-settings-client/transport.js';
 import type { SshLocalDocument, SshPhysicalDirectory } from '../../../../desktop/src/main/remote-ssh/sshConnectedPathCore.js';
 import { cloudInstanceTargetSchema } from '../../../../desktop/src/shared/cloudInstanceControl.js';
 import { cloudLoginDispatchSchema, cloudLoginHandleSchema } from '../../../../desktop/src/shared/cloudInstanceLogin.js';
@@ -10,6 +11,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembl
 import { assembleSshDirectoryOperations } from '../../assembly/ssh-directory-operations-stage5.js';
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import { hostOutbound } from '../../outbound.mjs';
 import { captureLocalWindow, createLocalPreferencesOwner, type LocalPreferencesPorts, type LocalWindowAuthority } from '../m7/localPreferencesOwner.js';
 import { createTaskRecoveryOwner, type TaskRecoveryOwnerPorts } from '../m7/taskRecoveryOwner.js';
 import { createCloudLoginSessions } from '../m8/cloudLoginSessions.js';
@@ -146,7 +148,33 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
     const lease = window.admission();
     return lease?.assertDeliveryCurrent ? lease as Lease & { assertDeliveryCurrent(): void } : null;
   };
-  const login = ports.cloudLogin && createCloudLoginSessions({ ...ports.cloudLogin, profileDir: window.profileDir, admission: deliveryLease });
+  const settingsRequest = new AsyncLocalStorage<{
+    inFlight: boolean;
+    assertDelivery(): void;
+    assertWritable(): void;
+  }>();
+  const settingsLeases = new WeakMap<Lease, Lease>();
+  function settingsLease() {
+    const lease = window.admission();
+    if (!lease) return null;
+    let view = settingsLeases.get(lease);
+    if (!view) {
+      view = Object.freeze({
+        profile: lease.profile,
+        assertDeliveryCurrent() {
+          (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+        },
+        assertCurrent() {
+          lease.assertCurrent();
+          window.assertWritable();
+          const active = settingsRequest.getStore();
+          if (active?.inFlight) active.assertWritable();
+        },
+      });
+      settingsLeases.set(lease, view);
+    }
+    return view;
+  }
 
   function originalWindow(ctx: HostIpcHandlerContext) {
     const scope = captureLocalWindow(authority, ctx);
@@ -166,10 +194,14 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
       captureWriteAdmission() {
         const base = ssh.directory.captureWriteAdmission();
         const hold = window.profileHoldGeneration();
+        const admission = window.admission();
+        const { dataOwnerId, ownerGeneration } = window.owner();
         return () => {
           base();
           assertWritable();
-          if (window.profileHoldGeneration() !== hold) changed();
+          const owner = window.owner();
+          if (window.profileHoldGeneration() !== hold || window.admission() !== admission ||
+              owner.dataOwnerId !== dataOwnerId || owner.ownerGeneration !== ownerGeneration) changed();
         };
       },
     };
@@ -199,15 +231,53 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
     };
   }
 
-  type LoginActions = ReturnType<NonNullable<typeof login>>;
+  type LoginActions = ReturnType<ReturnType<typeof createCloudLoginSessions>>;
   function cloudLogin(run: (actions: LoginActions, input: unknown) => Promise<unknown>): Wave4BridgeHandler {
     return async (args, ctx) => {
-      if (!login || !ports.cloudLogin || !ports.cloudLogin.window() || !deliveryLease()) unavailable();
+      const cloud = ports.cloudLogin;
+      const baseLease = deliveryLease();
+      if (!cloud || !cloud.window() || !baseLease) unavailable();
       const { scope } = originalWindow(ctx);
-      const document = ports.cloudLogin.document(scope.document) ?? unavailable();
-      const result = await run(login(document), args[0]);
-      scope.assertDelivery();
-      return result;
+      const document = cloud.document(scope.document) ?? unavailable();
+      const { dataOwnerId, ownerGeneration } = window.owner();
+      const profile = realpathSync.native(window.profileDir);
+      let inFlight = true;
+      const assertOwnerCurrent = () => {
+        const owner = window.owner();
+        if (owner.dataOwnerId !== dataOwnerId || owner.ownerGeneration !== ownerGeneration ||
+            realpathSync.native(window.profileDir) !== profile || deliveryLease() !== baseLease) changed();
+        baseLease.assertDeliveryCurrent();
+      };
+      const scopedLease = Object.freeze({
+        profile: baseLease.profile,
+        assertDeliveryCurrent() {
+          assertOwnerCurrent();
+          if (inFlight) scope.assertDelivery();
+        },
+        assertCurrent() {
+          assertOwnerCurrent();
+          baseLease.assertCurrent();
+          if (inFlight) scope.assertCurrent();
+          else assertWritable();
+        },
+      });
+      const scopedLogin = createCloudLoginSessions({
+        ...cloud,
+        profileDir: window.profileDir,
+        admission: () => deliveryLease() === baseLease ? scopedLease : null,
+        assertWritable() {
+          cloud.assertWritable();
+          if (inFlight) scope.assertCurrent();
+          else assertWritable();
+        },
+      });
+      try {
+        const result = await run(scopedLogin(document), args[0]);
+        scope.assertDelivery();
+        return result;
+      } finally {
+        inFlight = false;
+      }
     };
   }
 
@@ -224,7 +294,31 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
       settings = null;
     }
     if (!settings) {
-      const owner = createCloudSettingsSessionOwner({ ...cloud, profileDir: window.profileDir, get lease() { return window.admission(); } });
+      const baseOutbound = cloud.outboundFetch ?? hostOutbound.outboundFetch;
+      const owner = createCloudSettingsSessionOwner({
+        ...cloud,
+        profileDir: window.profileDir,
+        get lease() { return settingsLease(); },
+        outboundFetch(input, init, guard) {
+          const active = settingsRequest.getStore();
+          const method = (init?.method ?? 'GET').toUpperCase();
+          const write = method !== 'GET' && !String(input).endsWith('/heartbeat');
+          const check = () => {
+            if (active?.inFlight) {
+              try {
+                if (write) active.assertWritable();
+                else active.assertDelivery();
+              } catch (error) {
+                throw error instanceof CloudClientError ? error : new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+              }
+            }
+            guard?.();
+          };
+          check();
+          return baseOutbound(input, init, check);
+        },
+        keepAlive: cloud.keepAlive && (refresh => settingsRequest.exit(() => cloud.keepAlive!(() => settingsRequest.exit(refresh)))),
+      });
       settings = { owner, key: identity.key, generation: identity.generation, lease };
     }
     return settings;
@@ -260,9 +354,18 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
       const original = originalWindow(ctx);
       const current = settingsOwner();
       const document = settingsDocument(current, original);
-      const result = await current.owner.invoke(document, name, args[0], ctx.signal);
-      original.scope.assertDelivery();
-      return result;
+      const request = {
+        inFlight: true,
+        assertDelivery: () => original.scope.assertDelivery(),
+        assertWritable: () => original.scope.assertCurrent(),
+      };
+      try {
+        const result = await settingsRequest.run(request, () => current.owner.invoke(document, name, args[0], ctx.signal));
+        original.scope.assertDelivery();
+        return result;
+      } finally {
+        request.inFlight = false;
+      }
     };
   }
 
@@ -326,6 +429,7 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
     const source = credentials.source();
     if (!lease || !source) unavailable();
     const admitted = captureDomainAdmission(window.profileDir, deliveryAdmission());
+    const profile = realpathSync.native(window.profileDir);
     const { ownerId, databaseEpoch, store } = source;
     const { dataOwnerId, ownerGeneration } = window.owner();
     if (dataOwnerId !== ownerId) changed();
@@ -336,7 +440,8 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
       admitted();
       const now = credentials.source();
       const owner = window.owner();
-      if (window.admission() !== lease || now?.store !== store || now.ownerId !== ownerId || now.databaseEpoch !== databaseEpoch ||
+      if (window.admission() !== lease || realpathSync.native(window.profileDir) !== profile ||
+          now?.store !== store || now.ownerId !== ownerId || now.databaseEpoch !== databaseEpoch ||
           owner.dataOwnerId !== dataOwnerId || owner.ownerGeneration !== ownerGeneration) changed();
     };
     const commit = () => {
