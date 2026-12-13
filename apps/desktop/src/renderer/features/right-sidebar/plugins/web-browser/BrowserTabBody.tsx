@@ -79,7 +79,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
   const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
-    !browser.isLoading && !browser.crash && (!browser.url || browser.url === 'about:blank');
+    !browser.crash && (!browser.url || browser.url === 'about:blank');
   useHiddenPageAudioMute(webviewBrowser.webview, tabVisible);
   useBrowserWebviewSlotSync(
     tabId,

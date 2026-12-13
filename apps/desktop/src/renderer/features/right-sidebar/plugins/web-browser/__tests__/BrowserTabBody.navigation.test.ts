@@ -172,6 +172,14 @@ function renderBrowserTab(
   });
 }
 
+const bookmarkStorageKey = 'xdt:browserBookmarks:v1:none';
+
+function seedStartPageBookmark() {
+  const url = 'https://example.com/';
+  localStorage.setItem(bookmarkStorageKey, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+  return url;
+}
+
 describe('BrowserTabBody navigation', () => {
   beforeEach(() => {
     _resetNativePopupTabsForTests();
@@ -193,6 +201,7 @@ describe('BrowserTabBody navigation', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem(bookmarkStorageKey);
     _resetNativePopupTabsForTests();
     poolMocks.currentWrapper = null;
     document.getElementById('browser-webview-pool')?.remove();
@@ -683,9 +692,7 @@ describe('BrowserTabBody navigation', () => {
     'keeps focus usable when opening a start-page bookmark with %s',
     async (activation) => {
       const user = userEvent.setup();
-      const url = 'https://example.com/';
-      const key = 'xdt:browserBookmarks:v1:none';
-      localStorage.setItem(key, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+      const url = seedStartPageBookmark();
       const patchState = vi.fn();
       browserState = makeBrowserState({ url: 'about:blank' });
       const outside = document.createElement('button');
@@ -714,7 +721,6 @@ describe('BrowserTabBody navigation', () => {
         }
       } finally {
         outside.remove();
-        localStorage.removeItem(key);
       }
     },
   );
@@ -723,36 +729,54 @@ describe('BrowserTabBody navigation', () => {
     'does not navigate to an address draft when you %s a start-page bookmark',
     async (action) => {
       const user = userEvent.setup();
-      const url = 'https://example.com/';
-      const key = 'xdt:browserBookmarks:v1:none';
-      localStorage.setItem(key, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+      const url = seedStartPageBookmark();
       browserState = makeBrowserState({ url: 'about:blank' });
       const patchState = vi.fn(({ url: nextUrl }: { url: string }) => {
         view.rerender(renderBrowserTab(nextUrl, patchState));
       });
       const view = render(renderBrowserTab('about:blank', patchState));
-      try {
-        await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
-        const address = screen.getByRole('textbox');
-        await waitFor(() => expect(document.activeElement).toBe(address));
-        await user.clear(address);
-        await user.type(address, 'draft.example');
-        const tile = screen.getByRole('button', { name: 'Example' });
-        if (action === 'open') {
-          await user.click(tile);
-          expect(browserNavigate.mock.calls).toEqual([[url]]);
-          expect(document.activeElement).toBe(screen.getByRole('button', { name: url }));
-        } else {
-          await act(async () => { fireEvent.contextMenu(tile); });
-          const editor = await screen.findByRole('dialog');
-          await waitFor(() => expect(editor.contains(document.activeElement)).toBe(true));
-          expect(browserNavigate).not.toHaveBeenCalled();
-        }
-      } finally {
-        localStorage.removeItem(key);
+      await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
+      const address = screen.getByRole('textbox');
+      await waitFor(() => expect(document.activeElement).toBe(address));
+      await user.clear(address);
+      await user.type(address, 'draft.example');
+      const tile = screen.getByRole('button', { name: 'Example' });
+      if (action === 'open') {
+        await user.click(tile);
+        expect(browserNavigate.mock.calls).toEqual([[url]]);
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: url }));
+      } else {
+        await act(async () => { fireEvent.contextMenu(tile); });
+        const editor = await screen.findByRole('dialog');
+        await waitFor(() => expect(editor.contains(document.activeElement)).toBe(true));
+        expect(browserNavigate).not.toHaveBeenCalled();
       }
     },
   );
+
+  it('keeps the focused bookmark mounted while reloading a blank tab', () => {
+    seedStartPageBookmark();
+    const reload = vi.fn();
+    browserState = makeBrowserState({ url: 'about:blank', reload });
+    const view = render(renderBrowserTab('about:blank'));
+    const tile = screen.getByRole('button', { name: 'Example' });
+    act(() => tile.focus());
+
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledOnce();
+    browserState = { ...browserState, isLoading: true };
+    view.rerender(renderBrowserTab('about:blank'));
+
+    expect(screen.getByRole('button', { name: 'Example' })).toBe(tile);
+    expect(document.activeElement).toBe(tile);
+    expect(screen.getByRole('button', { name: 'rightSidebar.browser.stop' })).toBeTruthy();
+
+    browserState = { ...browserState, isLoading: false };
+    view.rerender(renderBrowserTab('about:blank'));
+    expect(document.activeElement).toBe(tile);
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
 
   it('does not patch about:blank back over a user-entered navigation before loading flips true', () => {
     browserState = makeBrowserState({
