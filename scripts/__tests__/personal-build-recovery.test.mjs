@@ -141,7 +141,7 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   const f = fixture(t);
   const appRepo = path.join(f.dir, 'app-source');
   const pluginsRepo = path.join(f.dir, 'plugins-source');
-  const state = path.join(f.dir, 'state-p4');
+  const state = path.join(f.dir, 'state-with-p4-in-path');
   for (const dir of [appRepo, pluginsRepo, state]) fs.mkdirSync(dir, { recursive: true });
 
   const initRepo = repo => {

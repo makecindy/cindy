@@ -28,7 +28,7 @@ import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -885,7 +885,7 @@ export function MessageRenderer({
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
-  const tableDocuments = useTableDocumentList(richContent);
+  const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -3515,7 +3515,7 @@ export function MessageRenderer({
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
         alwaysRender={tableDocuments.alwaysRender}
-        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
+        viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
@@ -8165,6 +8165,9 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
+  const inViewport = useContext(MessageListItemInViewportContext);
+  const positioning = useMessageHistoryPositioning();
+  const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
@@ -8183,43 +8186,56 @@ function MediaPreview({
       ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
       ?? null,
   );
-  const imageRetryUsedRef = useRef(false);
+  const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
-  const resolveThumbnail = useCallback((forceRefresh: boolean, signal?: AbortSignal) => {
+  const resolveThumbnail = useCallback((forceRefresh: boolean) => {
     if (!onResolveRemoteMedia) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    thumbnailRequest.current = { controller, forceRefresh };
+    const acceptResult = () => {
+      if (thumbnailRequest.current?.controller !== controller) return false;
+      if (!signal.aborted) return true;
+      thumbnailRequest.current = null;
+      setResolveState({ status: 'idle' });
+      return false;
+    };
     setResolveState({ status: 'loading' });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: media.kind === 'image' },
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) {
+        if (acceptResult()) {
           resolvedSourceRef.current = media.url;
           setResolveState({ status: 'ready', media: resolved });
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
+        if (acceptResult()) setResolveState({ status: 'error', error });
       });
-    return () => {
-      cancelled = true;
-    };
   }, [media.kind, media.previewable, media.url, onResolveRemoteMedia]);
+
+  useEffect(() => () => {
+    thumbnailRequest.current?.controller.abort();
+    thumbnailRequest.current = null;
+  }, [autoResolve, resolveThumbnail]);
 
   useEffect(() => {
     if (!autoResolve) return;
+    const request = thumbnailRequest.current;
+    if (!allowThumbnail) {
+      if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
+      return;
+    }
+    if (request) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    imageRetryUsedRef.current = false;
-    const controller = new AbortController();
-    const cancel = resolveThumbnail(false, controller.signal);
-    return () => {
-      cancel?.();
-      controller.abort();
-    };
-  }, [autoResolve, resolveThumbnail]);
+    resolveThumbnail(false);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
 
-  const phase = mediaThumbnailPhase(media, resolveState, !!onResolveRemoteMedia);
+  const phase = mediaThumbnailPhase(media,
+    resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
+    !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
     ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
@@ -8231,11 +8247,10 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (imageRetryUsedRef.current) {
+    if (thumbnailRequest.current?.forceRefresh) {
       setResolveState({ status: 'error' });
       return;
     }
-    imageRetryUsedRef.current = true;
     resolveThumbnail(true);
   }, [media.previewable, onImageError, resolveThumbnail]);
 

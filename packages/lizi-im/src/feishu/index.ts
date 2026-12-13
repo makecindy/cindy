@@ -898,6 +898,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return storage.cardBindingGeneration(create);
   }
 
+  getCardSetupApp() {
+    const identity = storage.readAppIdentity();
+    return identity?.appId === this.getBotAppId() ? identity : undefined;
+  }
+
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
   }

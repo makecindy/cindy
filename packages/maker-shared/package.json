@@ -52,6 +52,7 @@
     "./diagnostic-events": "./src/diagnosticEvents.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
+    "./feishu-card-setup": "./src/feishuCardSetup.ts",
     "./feishu-plugin": "./src/feishuPlugin.ts",
     "./slack-plugin": "./src/slackPlugin.ts",
     "./file-browser": "./src/fileBrowser.ts",
