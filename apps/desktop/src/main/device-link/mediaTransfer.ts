@@ -1,3 +1,4 @@
+import { captureDestination, openTransferStage, type DestinationGuard } from './remoteAttachmentCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { readFile, rename, rm, stat, open } from 'node:fs/promises';
@@ -939,7 +940,9 @@ async function downloadToFile(
   expected?: AttachmentIntegrity,
   onProgress?: (downloadedBytes: number) => void,
   signal?: AbortSignal,
+  guard?: DestinationGuard,
 ): Promise<void> {
+  const scope = guard && captureDestination(destPath, guard);
   const controller = new AbortController();
   const forwardAbort = () => controller.abort(signal?.reason);
   if (signal?.aborted) forwardAbort();
@@ -992,15 +995,27 @@ async function downloadToFile(
           return;
         }
         hasher.update(chunk);
-        onProgress?.(size);
+        try {
+          onProgress?.(size);
+          scope?.write();
+        } catch (error) {
+          cb(error as Error);
+          return;
+        }
         cb(null, chunk);
       },
     });
+    let stage: Awaited<ReturnType<typeof openTransferStage>> | undefined;
     try {
+      if (scope) {
+        scope.write();
+        stage = await openTransferStage(partPath, scope.directory);
+        scope.write();
+      }
       await pipeline(
         Readable.fromWeb(resp.body as Parameters<typeof Readable.fromWeb>[0]),
         counter,
-        createWriteStream(partPath, { flags: 'wx' }),
+        stage ? stage.handle.createWriteStream() : createWriteStream(partPath, { flags: 'wx' }),
         { signal: controller.signal },
       );
       clearTimeout(watchdog);
@@ -1018,11 +1033,24 @@ async function downloadToFile(
           '附件完整性校验失败:下载内容与发送端不一致,请重新上传。',
         );
       }
-      await rename(partPath, destPath);
+      if (scope) {
+        controller.signal.throwIfAborted();
+        scope.write();
+      }
+      if (stage) await stage.publish(destPath);
+      else await rename(partPath, destPath);
+      if (scope) {
+        signal?.throwIfAborted();
+        scope.deliver();
+        stage?.verify(destPath);
+      }
     } catch (error) {
       clearTimeout(watchdog);
       clearTimeout(startWatchdog);
-      await rm(partPath, { force: true }).catch(() => undefined);
+      if (!controller.signal.aborted) controller.abort();
+      await resp.body.cancel().catch(() => undefined);
+      if (scope) await stage?.discard();
+      else await rm(partPath, { force: true }).catch(() => undefined);
       throw error;
     }
   } catch (error) {

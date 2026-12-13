@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { discoverLinuxCutover, openLinuxCutover } from './linux-production-cutover.js';
 import { openRebootWitness } from './reboot-witness.js';
 import { localWriterBoot, prepareRetirementCutover } from './retirement-coordinator.js';
 import { createDesktopScanner } from './profile-coexistence.js';
@@ -162,6 +163,10 @@ async function userProcessTable() {
 }
 
 export async function captureCutoverStartup(profile: string, requested = false) {
+  if (process.platform === 'linux') {
+    const linux = discoverLinuxCutover(profile, requested);
+    return linux && { linux };
+  }
   if (!hasCutoverWitness(profile)) {
     if (requested) throw new AdmissionError('HANDOVER_UNVERIFIED');
     return;
@@ -181,7 +186,7 @@ export async function captureCutoverStartup(profile: string, requested = false) 
 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
   acquire = acquireDesktopStartupBarrier, inventory = userProcessTable) {
-  if (!snapshot) return;
+  if (!snapshot || 'linux' in snapshot) return;
   const barrier = await acquire(profile);
   let store: DatabaseSync | undefined;
   let witness: ReturnType<typeof openRebootWitness> | undefined;
@@ -325,7 +330,14 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
 
 export async function startHostProfileCutover(profile: string, startup: Awaited<ReturnType<typeof captureCutoverStartup>>,
   drizzle: string, held: () => boolean, releaseServiceLease: () => void) {
-  const cutover = await openProductionCutover(profile, startup).catch(error => { releaseServiceLease(); throw error; });
+  const open = async () => {
+    if (startup && 'linux' in startup) {
+      if (!startup.linux || startup.linux.paths.target !== profile) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return openLinuxCutover(startup.linux.paths, undefined, startup.linux.receipt);
+    }
+    return openProductionCutover(profile, startup);
+  };
+  const cutover = await open().catch(error => { releaseServiceLease(); throw error; });
   const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
     try { await cutover?.release(); } finally { releaseServiceLease(); }
     throw error;
@@ -344,7 +356,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
       try { await stopProxy(); } finally { if (opening) await (await opening)(); }
     },
     async finishCleanShutdown(removeEndpoint?: () => void) {
-      if (!cutover || cutover.signal.aborted) return;
+      if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
       removeEndpoint?.();
       await cutover.checkpoint();
       await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } });
