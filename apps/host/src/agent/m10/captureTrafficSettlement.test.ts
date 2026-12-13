@@ -10,7 +10,8 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { captureReporterKey, createTrafficHourStore, type CaptureReporter } from '../../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
 import { bindCaptureReports } from '../../../../desktop/src/main/host-window-adapters/m10CaptureReports.js';
 import { bindCaptureTrafficSettlement } from './captureTrafficSettlement.js';
-import type { IpcMainInvokeEvent } from 'electron';
+
+type IpcMainInvokeEvent = Parameters<typeof bindCaptureReports>[0];
 
 async function fixture(t: TestContext) {
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'm10-traffic-')));
