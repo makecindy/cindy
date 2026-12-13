@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createElement, type ReactElement } from 'react';
+import userEvent from '@testing-library/user-event';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -62,6 +63,9 @@ vi.mock('@/components/ui/dropdown-menu', () => {
         }),
         children,
       ),
+    DropdownMenuSub: () => null,
+    DropdownMenuSubTrigger: () => null,
+    DropdownMenuSubContent: () => null,
     DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) =>
       react.createElement(react.Fragment, null, children),
     DropdownMenuContent: ({ children }: { children: React.ReactNode }) =>
@@ -674,6 +678,46 @@ describe('BrowserTabBody navigation', () => {
 
     expect(patchState).toHaveBeenCalledWith({ url: 'https://www.google.com/' });
   });
+
+  it.each(['{Enter}', ' ', 'outside focus'])(
+    'keeps focus usable when opening a start-page bookmark with %s',
+    async (activation) => {
+      const user = userEvent.setup();
+      const url = 'https://example.com/';
+      const key = 'xdt:browserBookmarks:v1:none';
+      localStorage.setItem(key, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+      const patchState = vi.fn();
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      try {
+        const view = render(renderBrowserTab('about:blank', patchState));
+        const tile = screen.getByRole('button', { name: 'Example' });
+        if (activation === 'outside focus') {
+          act(() => outside.focus());
+          fireEvent.click(tile);
+        } else {
+          act(() => tile.focus());
+          await user.keyboard(activation);
+        }
+        expect(browserNavigate).toHaveBeenCalledWith(url);
+
+        view.rerender(renderBrowserTab(url, patchState));
+        expect(screen.queryByRole('button', { name: 'Example' })).toBeNull();
+        if (activation === 'outside focus') {
+          expect(document.activeElement).toBe(outside);
+        } else {
+          const address = screen.getByRole('button', { name: url });
+          expect(document.activeElement).toBe(address);
+          fireEvent.keyDown(address, { key: 'F5', code: 'F5' });
+          expect(browserState.reload).toHaveBeenCalledOnce();
+        }
+      } finally {
+        outside.remove();
+        localStorage.removeItem(key);
+      }
+    },
+  );
 
   it('does not patch about:blank back over a user-entered navigation before loading flips true', () => {
     browserState = makeBrowserState({

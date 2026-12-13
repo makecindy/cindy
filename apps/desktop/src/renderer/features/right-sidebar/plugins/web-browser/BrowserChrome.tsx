@@ -61,6 +61,7 @@ export interface BrowserChromeProps {
 
 export interface BrowserChromeHandle {
   focusUrlBar: () => void;
+  focusAddressButton: () => void;
 }
 
 export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>(
@@ -113,6 +114,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const [editing, setEditing] = useState(false);
     const [editingValue, setEditingValue] = useState('');
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const addressButtonRef = useRef<HTMLButtonElement>(null);
     const suppressNextBlurSubmitRef = useRef(false);
 
     useLayoutEffect(() => {
@@ -143,6 +145,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       ref,
       () => ({
         focusUrlBar: beginEdit,
+        focusAddressButton: () => addressButtonRef.current?.focus({ preventScroll: true }),
       }),
       [beginEdit],
     );
@@ -278,6 +281,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
             >
               <button
                 type="button"
+                ref={addressButtonRef}
                 onClick={beginEdit}
                 className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
               >
