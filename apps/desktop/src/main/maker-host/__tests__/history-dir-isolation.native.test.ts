@@ -127,6 +127,7 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       prepareCodexResumeSession: async (threadId, context) => context?.sourceCodexHome
         ? prepareExternal(threadId, { codexHome: context.codexHome, sourceCodexHome: context.sourceCodexHome })
         : undefined,
+      createCodexAuthTokenReader: () => async () => ({ accessToken: token, chatgptAccountId: 'external-acct' }),
       resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
       recordCodexThreadLocation: async (threadId, home, rolloutPath) => {
         indexed.set(threadId, { historyHome: home, sqliteHome: home, rolloutPath });
@@ -234,6 +235,42 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       expect(resumed.id).toBe(handle.id);
       expect(indexed.get(resumed.id)?.sqliteHome).toBe(resumeHome);
       await resumed.close();
+
+      const indexedArchived = indexed.get(handle.id)!;
+      expect(indexedArchived.rolloutPath).toBeTruthy();
+      await agent.syncThreadArchiveState({
+        threadId: handle.id,
+        archived: true,
+        assertCurrent() {},
+      });
+      const archivedEntry = indexed.get(handle.id)!;
+      expect(archivedEntry.rolloutPath?.split(path.sep)).toContain('archived_sessions');
+
+      const forkedFromArchived = await agent.forkSdkSession({
+        sourceSdkSessionId: handle.id,
+        forkAtTimestampMs: Date.now() + 5_000,
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...profile, historyDir: resumeHome },
+        shouldRestoreArchivedSource: () => true,
+      });
+      expect(forkedFromArchived.usedNativeForkAnchor).toBe(true);
+      const archivedForkChild = indexed.get(forkedFromArchived.newSdkSessionId);
+      expect(archivedForkChild?.rolloutPath?.split(path.sep)).toContain('sessions');
+      expect(indexed.get(handle.id)?.rolloutPath?.split(path.sep)).toContain('archived_sessions');
+      await expect(fs.stat(indexed.get(handle.id)!.rolloutPath!)).resolves.toBeTruthy();
+      const resumedChild = await agent.startSession({
+        sessionId: 'native-history-iso-archived-fork-child',
+        resumeSessionId: forkedFromArchived.newSdkSessionId,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...profile, historyDir: resumeHome },
+      });
+      expect(resumedChild.id).toBe(forkedFromArchived.newSdkSessionId);
+      await resumedChild.close();
 
       expect((await fs.readdir(externalHome)).sort()).toEqual(['archived_sessions', 'auth.json', 'sessions']);
       expect(await fs.readdir(path.dirname(externalRollout))).toEqual([path.basename(externalRollout)]);

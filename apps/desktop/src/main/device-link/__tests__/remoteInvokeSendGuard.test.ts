@@ -1183,6 +1183,44 @@ it('still rejects late remote-terminal close without reopening when link needs r
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it.each(['unlinked', 'ready', 'no listing', 'scoped', 'other invoke', 'closed during open'])(
+  'prepares the sessions push path before a manual unread mark: %s',
+  async mode => {
+    const epochs = new Map<string, number>();
+    let ready = mode === 'ready';
+    const openRemoteLink = vi.fn(async () => {
+      await Promise.resolve();
+      if (mode === 'closed during open') epochs.set('host', 1);
+      ready = true;
+    });
+    const readyAtSend: boolean[] = [];
+    const invoke = async () => {
+      readyAtSend.push(ready);
+      return { ok: true, result: null };
+    };
+    const subscriptions = [
+      { deviceId: 'host', topics: mode === 'no listing' ? ['session:s1'] : ['sessions'] },
+      { deviceId: 'other', topics: ['sessions'] },
+    ];
+    const remoteInvoke = loadRemoteInvoke({
+      openRemoteLink, openLinkCloseEpochs: epochs,
+      isScopedPeer: () => mode === 'scoped',
+      snapshotSubscriptions: (peer?: string) => subscriptions.filter(ref => !peer || ref.deviceId === peer),
+      client: { isLinkReady: () => ready, invoke },
+    });
+    const channel = mode === 'other invoke' ? 'maker:send' : 'notification:mark-session-unread';
+    const pending = remoteInvoke('host', channel, ['s1']);
+    if (mode === 'closed during open') {
+      await expect(pending).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(readyAtSend).toEqual([]);
+      return;
+    }
+    await expect(pending).resolves.toEqual({ ok: true, result: null });
+    expect(readyAtSend).toEqual([mode === 'unlinked' || mode === 'ready']);
+    expect(openRemoteLink).toHaveBeenCalledTimes(mode === 'unlinked' ? 1 : 0);
+  },
+);
+
 it('opens a control link before SSH tunnel open on an unowned session so subsequent tunnel close succeeds', async () => {
   let ready = false;
   const openRemoteLink = vi.fn(async () => { ready = true; });

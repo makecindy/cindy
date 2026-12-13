@@ -1,3 +1,4 @@
+import { removeGlobalWallpaper } from './wallpaperSettingsOwnerCore.js';
 import { wallpaperRequests } from './companionWallpaperCommandsCore.js';
 import { dialog, type BrowserWindow } from 'electron';
 import path from 'node:path';
@@ -96,12 +97,8 @@ export async function importCustomWallpaper(parent: BrowserWindow): Promise<bool
 }
 
 export async function removeCustomWallpaper(assertWritable?: () => void, updateSelection?: () => Promise<void>): Promise<void> {
-  return withClientWallpaperLock(async () => {
-    assertWritable?.();
-    await customWallpaperStore.resetAtomic({ assertWritable });
-    await updateSelection?.();
-    await recycleUnusedWallpapers(assertWritable);
-  }, assertWritable);
+  return removeGlobalWallpaper(withClientWallpaperLock, customWallpaperStore, recycleUnusedWallpapers,
+    assertWritable, updateSelection);
 }
 
 export async function importCompanionCustomWallpaper(

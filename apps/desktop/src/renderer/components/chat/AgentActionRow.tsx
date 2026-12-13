@@ -1,3 +1,4 @@
+import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -1073,8 +1074,8 @@ export function AgentActionRow({
       {processMedia.length > 0 && (
         <div className="flex min-w-0 flex-col gap-3 py-2 pl-8" data-tool-process-media="true">
           {processMedia.map((media) => media.kind === 'image'
-            ? <ChatImageView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />
-            : <ChatVideoView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />)}
+            ? <ChatImageView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={previewSourceName(media.url, media.kind)} />
+            : <ChatVideoView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={previewSourceName(media.url, media.kind)} />)}
         </div>
       )}
       {chipFilePath ? fileChipMenu.menu : null}
