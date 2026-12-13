@@ -600,6 +600,7 @@ export function shouldRebuildForModelWindowSwitch(input: {
 
 interface ModelWindowSwitchTarget {
   contextWindow: number;
+  verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
@@ -985,12 +986,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
         : (sessionRow.contextWindow ?? 0);
-    const verifiedCurrentWindow = lookupVerifiedContextWindow(
-      deps.resolveVerifiedWindow,
-      sessionRow.model,
-      sessionRow.providerId,
-      sessionRow.agentKind,
-    );
+    const verifiedCurrentWindow =
+      typeof target.verifiedCurrentWindow === 'number' && target.verifiedCurrentWindow > 0
+        ? target.verifiedCurrentWindow
+        : sessionRow.agentDeviceId
+          ? null
+          : lookupVerifiedContextWindow(
+              deps.resolveVerifiedWindow,
+              sessionRow.model,
+              sessionRow.providerId,
+              sessionRow.agentKind,
+            );
     const piRuntimeWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow

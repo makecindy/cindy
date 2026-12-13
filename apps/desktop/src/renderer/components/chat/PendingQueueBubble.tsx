@@ -1,6 +1,6 @@
 import { buildQueueRowPresentation } from '@cindy/maker-shared/queue';
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Pause, Pencil, Play, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Merge, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { QueuedMessage, RemoteQueueDelivery } from '@/lib/makerChatStore';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,8 @@ export interface PendingQueueBubbleProps {
   editLocks: readonly string[];
   interactionLocks: readonly string[];
   stopIndex?: number;
+  mergeCount?: number;
+  onMerge?(all: boolean): void;
   onHold?(clientId: string): void;
   onReleaseHold?(): void;
   readOnly?: boolean;
@@ -95,6 +97,8 @@ export function PendingQueueBubble({
   editLocks,
   interactionLocks,
   stopIndex = -1,
+  mergeCount = 0,
+  onMerge,
   onHold,
   onReleaseHold,
   readOnly,
@@ -226,6 +230,18 @@ export function PendingQueueBubble({
               >
                 <Play size={16} className="shrink-0" />
                 {t('newChat.pendingQueue.releaseHoldAction')}
+              </DropdownMenuItem>
+            )}
+            {canEdit && onMerge && mergeCount >= 2 && (
+              <DropdownMenuItem className="gap-2" onSelect={() => onMerge(false)}>
+                <Merge size={16} className="shrink-0" />
+                {t('newChat.pendingQueue.mergePrevious')}
+              </DropdownMenuItem>
+            )}
+            {canEdit && onMerge && mergeCount > 2 && (
+              <DropdownMenuItem className="gap-2" onSelect={() => onMerge(true)}>
+                <Merge size={16} className="shrink-0" />
+                {t('newChat.pendingQueue.mergePreviousGroup', { count: mergeCount })}
               </DropdownMenuItem>
             )}
             {canEdit && (

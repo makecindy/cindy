@@ -49,6 +49,42 @@ describe('voice reply correlation', () => {
     expect(tracker.take(messages)).toEqual({ id: 'answer', text: 'Done', complete: true });
     expect(tracker.take(messages)).toBeNull();
   });
+  it.each([false, true])('keeps completed ranges with sentence playback %s', (bySentence) => {
+    const tracker = new VoiceReplyTracker();
+    tracker.expect('mine');
+    const content = [
+      '~~原计划~~ **3~5 天**，[9:00~11:30](https://example.test)。',
+      '~删除~ 1~2~3，5~结束，~6。',
+      '```\n99~100\n```',
+    ].join('\n');
+    const messages = [
+      message('mine', 'user'),
+      message('answer', 'assistant', { content, turnCompleted: true }),
+    ];
+    expect(tracker.take(messages, bySentence)?.text).toBe(
+      '原计划 3~5 天，9:00~11:30。 删除 1~2~3，5结束，6。',
+    );
+  });
+  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+    const tracker = new VoiceReplyTracker();
+    tracker.expect('mine');
+    const take = (content: string, complete = false) =>
+      tracker.take(
+        [
+          message('mine', 'user'),
+          message('answer', 'assistant', {
+            content,
+            assistantPhase: 'final_answer',
+            isStreaming: !complete,
+            turnCompleted: complete,
+          }),
+        ],
+        true,
+      );
+    expect(take('9:00~')).toBeNull();
+    expect(take('9:00~11:30 开会。14:00~')?.text).toBe('9:00~11:30 开会。');
+    expect(take('9:00~11:30 开会。14:00~16:00 培训', true)?.text).toBe('14:00~16:00 培训');
+  });
   it('waits for a queued input and abandons speech ownership when another input takes over', () => {
     const tracker = new VoiceReplyTracker();
     tracker.expect('queued');

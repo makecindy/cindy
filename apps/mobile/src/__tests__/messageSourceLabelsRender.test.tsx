@@ -52,6 +52,7 @@ import { MessageListVisibilityContext, type MessageListVisibility } from '@/sess
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
+  contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
@@ -178,8 +179,14 @@ vi.mock("@legendapp/list/react-native", () => ({
       getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
       scrollToEnd() {},
       scrollToOffset() {},
+      scrollToIndex() {},
       getState() {
-        return undefined;
+        const { contentLength, bottom } = viewportHarness;
+        return contentLength === undefined ? undefined : {
+          data, contentLength, scrollLength: bottom,
+          positionAtIndex: (index: number) => index * 300,
+          sizeAtIndex: () => 100,
+        };
       },
     }));
     return useMemo(() => data.map((item: any, index: number) =>
@@ -384,6 +391,8 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
+import { MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { collectConversationShareMessages } from "@/session/conversationShareMessages";
 import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import {
@@ -579,6 +588,108 @@ it('shows saved voice calls as independent disclosures in the companion timeline
     expect(h.host.textContent?.split('数到二十。')).toHaveLength(2);
     act(() => buttons[0].click());
     expect(h.host.textContent).not.toContain('数到二十。');
+  } finally { h.unmount(); }
+});
+
+function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
+  const h = mount([msg('question', 'line\n'.repeat(20), null),
+    { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
+  { isSessionStreaming: streaming });
+  const list = () => viewportHarness.list;
+  const jump = () => h.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"]');
+  const event = (height: number, y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 },
+  } });
+  const layout = (height: number, index = 0) => {
+    viewportHarness.contentLength = height;
+    act(() => list().onItemSizeChanged({ itemKey: list().data[index].key }));
+    act(() => list().onContentSizeChange(400, height));
+    act(() => list().onScroll(event(height, 0)));
+  };
+  const toggle = () => act(() => h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
+  act(() => list().onLayout({ nativeEvent: { layout: { height: 800 } } }));
+  return { host: h.host, list, jump, layout, toggle, event, unmount() {
+    viewportHarness.contentLength = undefined;
+    h.unmount();
+  } };
+}
+
+it.each([800, 801, 1100])('keeps the reply reachable after repeated question toggles at measured height %i', async expandedHeight => {
+  vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
+  const h = mountCollapsibleQuestion();
+  const { list, jump, layout, toggle } = h;
+  try {
+    layout(800);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      toggle();
+      expect(jump()).toBeNull();
+      expect(list().alignItemsAtEnd).toBe(true);
+      layout(expandedHeight);
+      expect(Boolean(jump())).toBe(expandedHeight > 801);
+      toggle();
+      layout(800);
+      expect(jump()).toBeNull();
+      expect(list().alignItemsAtEnd).toBe(true);
+    }
+    const copy = h.host.querySelectorAll('section')[1].querySelector<HTMLElement>('[data-testid="message.copyButton"]');
+    await act(async () => copy!.click());
+    expect(copyMessageText).toHaveBeenCalledWith('Received');
+  } finally {
+    vi.mocked(copyMessageText).mockReset();
+    h.unmount();
+  }
+});
+
+it.each([800, 1100])('reconciles collapse after scrolling to reach the toggle at height %i', collapsedHeight => {
+  const h = mountCollapsibleQuestion();
+  try {
+    h.layout(800);
+    h.toggle();
+    h.layout(1400);
+    act(() => h.list().onScrollBeginDrag(h.event(1400, 300)));
+    act(() => h.list().onScrollEndDrag(h.event(1400, 100)));
+    h.toggle();
+    h.layout(collapsedHeight);
+    if (collapsedHeight > 800) {
+      expect(h.jump()).not.toBeNull();
+      act(() => h.jump()!.click());
+    }
+    expect(h.jump()).toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(true);
+  } finally { h.unmount(); }
+});
+
+it('does not inherit bottom follow when the reader was already browsing older messages', () => {
+  const h = mountCollapsibleQuestion();
+  try {
+    h.layout(1400);
+    act(() => h.list().onScrollBeginDrag(h.event(1400, 600)));
+    act(() => h.list().onScrollEndDrag(h.event(1400, 100)));
+    expect(h.jump()).not.toBeNull();
+    h.toggle();
+    h.layout(1700);
+    h.toggle();
+    h.layout(1400);
+    expect(h.jump()).not.toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(false);
+  } finally { h.unmount(); }
+});
+
+it('releases a streaming long-reply anchor on disclosure without following subsequent reply growth', () => {
+  const h = mountCollapsibleQuestion('long reply\n'.repeat(60), true);
+  try {
+    h.layout(2300);
+    expect(h.jump()).not.toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(true);
+    h.toggle();
+    h.layout(2700);
+    h.layout(2900, 1);
+    expect(h.list().alignItemsAtEnd).toBe(false);
+    expect(h.jump()).not.toBeNull();
+    act(() => h.jump()!.click());
+    expect(h.jump()).toBeNull();
+    h.layout(3100, 1);
+    expect(h.jump()).toBeNull();
   } finally { h.unmount(); }
 });
 
@@ -1495,6 +1606,83 @@ it('opens cross-device source labels while redacted sources remain inert', () =>
   act(() => labels.forEach(label => label.dispatchEvent(new MouseEvent('click', { bubbles: true }))));
   expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::task-1');
   act(() => root.unmount());
+});
+
+it('frees queued Android thumbnails when buffered rows leave and loads a tall row below the item threshold', async () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const items = ['a', 'b', 'c', 'd', 'e'].map(key => ({
+    type: 'tool_media', key, tools: [{ media: [{ kind: 'image', url: `cindy-media://blobs/${key}.png`, previewable: false }] }],
+  }));
+  const starts: string[] = [];
+  const finish: Array<() => void> = [];
+  const queue = createRemoteMediaResolveQueue({
+    resolve: ({ url }) => new Promise(done => {
+      starts.push(url);
+      finish.push(() => done({ url: `file:///${url.split('/').at(-1)}`, previewable: true, mimeType: 'image/png',
+        ossKey: '', size: 1024, expiresAt: '2999-01-01T00:00:00Z' }));
+    }),
+  });
+  const mounted = mount([], { items, onResolveRemoteMedia: queue.request });
+  const list = viewportHarness.list;
+  const coverage = list.viewabilityConfigCallbackPairs.find((pair: any) => pair.viewabilityConfig.viewAreaCoveragePercentThreshold > 0);
+  const scroll = (keys: string[], tall = false) => act(async () => {
+    const viewableItems = keys.map(key => ({ key, isViewable: true }));
+    coverage.onViewableItemsChanged({ viewableItems });
+    list.onViewableItemsChanged({ viewableItems: tall ? [] : viewableItems });
+  });
+  const complete = () => act(async () => { for (const done of finish.splice(0)) done(); });
+  try {
+    const nodes = [...mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]')];
+    expect(nodes).toHaveLength(5);
+    expect(queue.stats()).toEqual({ inFlight: 2, queued: 3 });
+    await scroll(['a', 'b', 'c', 'd']);
+    expect(queue.stats().queued).toBe(2);
+    const shared = queue.request({ kind: 'image', url: 'cindy-media://blobs/a.png', thumbnail: true });
+    await scroll(['e'], true);
+    expect(nodes.every(node => mounted.host.contains(node))).toBe(true);
+    expect(queue.stats()).toEqual({ inFlight: 2, queued: 1 });
+    await complete();
+    await expect(shared).resolves.toMatchObject({ url: 'file:///a.png' });
+    expect(starts).toEqual(['a', 'b', 'e'].map(id => `cindy-media://blobs/${id}.png`));
+    await complete();
+    await scroll(['a', 'b', 'c', 'd']);
+    await complete();
+    expect(starts).toEqual(['a', 'b', 'e', 'c', 'd'].map(id => `cindy-media://blobs/${id}.png`));
+    expect(queue.stats()).toEqual({ inFlight: 0, queued: 0 });
+  } finally {
+    mounted.unmount();
+    Platform.OS = previous;
+  }
+});
+
+it('holds automatic thumbnails in a retained Android history until foreground positioning resumes', async () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const items = buildMobileMessageRenderItems([msg('photo', 'Photo', null)]).map(item => item.type === 'message'
+    ? { ...item, message: { ...item.message, attachments: [{ kind: 'image' as const, name: 'a.png', uri: 'cindy-media://blobs/a.png', previewable: false }] } }
+    : item);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const resolve = vi.fn(async () => ({ url: 'file:///a.png', previewable: true, mimeType: 'image/png',
+    ossKey: '', size: 1024, expiresAt: '2999-01-01T00:00:00Z' }));
+  const root = createRoot(document.createElement('div'));
+  const show = (foreground: boolean) => act(async () => root.render(
+    <MessageHistoryPositioning.Provider value={foreground}>
+      <MessageRenderer items={items} onResolveRemoteMedia={resolve} />
+    </MessageHistoryPositioning.Provider>,
+  ));
+  try {
+    await show(false);
+    expect(resolve).not.toHaveBeenCalled();
+    await show(true);
+    expect(resolve).toHaveBeenCalledOnce();
+    await show(false);
+    await show(true);
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+    Platform.OS = previous;
+  }
 });
 
 it('opens managed audio on tap and reflects the viewer states on the message card', async () => {
