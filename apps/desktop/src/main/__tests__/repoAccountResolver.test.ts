@@ -50,6 +50,21 @@ describe('repoAccountResolver', () => {
     expect(repoAccess).toHaveBeenCalledWith('app-token', PR);
   });
 
+  it('活跃的 gh 凭证不在过期的账号枚举里时先探测再记未命中', async () => {
+    const repoAccess = vi.fn(async (token: string) => token === 'b-token');
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true, token: 'b-token', source: 'gh-cli' }),
+        listLogins: async () => ({ logins: ['a', 'c'], complete: true, activeLogin: 'a' }),
+        readTokenForLogin: async (login: string) => (login === 'a' ? 'a-token' : 'c-token'),
+        repoAccess,
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'c-token')).toEqual({ ok: true, token: 'b-token' });
+    expect(repoAccess).toHaveBeenCalledWith('b-token', PR);
+  });
+
   it('回退凭证被拒时不认领 gh 活跃账号,该账号仍会被探测', async () => {
     const readTokenForLogin = vi.fn(async (login: string) =>
       (login === 'me' ? 'me-token' : 'work-token'));

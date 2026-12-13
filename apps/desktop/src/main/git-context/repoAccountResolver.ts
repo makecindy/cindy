@@ -69,6 +69,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     if (known) return known;
     if ((missing.get(k) ?? 0) > now()) return null;
     let unknown = false;
+    const tested = new Set<string>();
     const active = await deps.readToken();
     if (!active.ok) unknown = true;
     const listed = await deps.listLogins();
@@ -85,6 +86,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
         continue;
       }
       if (token === failedToken || (!failedToken && active.ok && active.token === token)) continue;
+      tested.add(token);
       const access = await deps.repoAccess(token, pr);
       if (access === 'unknown') {
         unknown = true;
@@ -99,8 +101,8 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     if (
       active.ok &&
       active.source !== undefined &&
-      active.source !== 'gh-cli' &&
-      active.token !== failedToken
+      active.token !== failedToken &&
+      !tested.has(active.token)
     ) {
       const access = await deps.repoAccess(active.token, pr);
       if (access === 'unknown') unknown = true;
