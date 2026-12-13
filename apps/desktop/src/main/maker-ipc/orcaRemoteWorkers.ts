@@ -428,6 +428,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       if (!devices.some(device => device.deviceId === deviceId && isExecutionDeviceCandidate(device))) {
         throw new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] Worker execution computer is unavailable');
       }
+      if (request.snapshotOnly || request.omitLocations) {
+        const caps = await probeSupported(deviceId);
+        assertOwner(owner);
+        if (!caps || caps.modelCatalogSnapshot !== true)
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer does not support model catalog snapshots');
+      }
       try {
         const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
         assertOwner(owner);

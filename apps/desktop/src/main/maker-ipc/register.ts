@@ -4894,6 +4894,7 @@ interface OrcaCollabService {
   >;
   listAvailableModels: (params: {
     snapshotOnly?: boolean;
+    omitLocations?: boolean;
     agent?: EngineKind;
     callerSessionId?: string;
     executionDeviceId?: string;
@@ -12538,6 +12539,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     control: activeCompanionCloud,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, createOrcaRemoteWorkerHost({
+    supportsModelCatalogSnapshot: true,
     readModels: async (request) => {
       const owner = getCurrentDbClientSnapshot();
       const shareId = parseProviderShareAgentDeviceId(request.agentDeviceId);
@@ -22930,7 +22932,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
       }
     },
-    listAvailableModels: async ({ snapshotOnly, agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
+    listAvailableModels: async ({ snapshotOnly, omitLocations, agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
       try {
         if (executionDeviceId === 'local' || executionDeviceId === getSelfDeviceId()) {
           executionDeviceId = undefined;
@@ -22940,6 +22942,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!orcaRemoteWorkersForHost) throw new Error('[HOST_NOT_READY] Worker service is not ready');
           const result = await orcaRemoteWorkersForHost.readModels(executionDeviceId, {
             ...(agent && agent !== 'acp' ? { agent } : {}), agentDeviceId: requestedAgentDeviceId ?? null,
+            ...(omitLocations ? { snapshotOnly: true, omitLocations: true } : {}),
           });
           if (agent === 'acp') {
             return {
@@ -22984,7 +22987,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : requestedAgentDeviceId && requestedAgentDeviceId !== getSelfDeviceId()
             ? requestedAgentDeviceId
             : null;
-        const locations = sshLead ? undefined : await listWorkerAgentLocations();
+        const locations = sshLead || omitLocations ? undefined : await listWorkerAgentLocations();
         if (agentDeviceId) {
           let views: ProviderView[] = [];
           if (agents.length > 0) {
