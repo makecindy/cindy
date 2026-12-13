@@ -844,6 +844,7 @@ export function applyHostModelGroupResult(
   options?: {
     taskEffort?: boolean;
     taskEffortLevel?: string;
+    requireBinding?: boolean;
     throwOnError?: (error: unknown) => boolean;
   },
 ): Promise<void> {
@@ -879,12 +880,13 @@ export function applyHostModelGroupResult(
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
   let bindTask: Promise<unknown> = Promise.resolve();
   if (result.outcome === 'routed') {
-    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route))).catch(() => undefined);
+    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route)));
   }
   if (note) void maker.writeModelGroupRouteNote({ sessionId, note }).catch(() => undefined);
+  if (options?.requireBinding) return bindTask.then(() => undefined);
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, BIND_AWAIT_BUDGET_MS);
-    void bindTask.finally(() => {
+    void bindTask.catch(() => undefined).finally(() => {
       clearTimeout(timer);
       resolve();
     });
