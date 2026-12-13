@@ -124,6 +124,31 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
     return apiKeyMemberForConnection(binding.connectionId)?.id;
 }
 
+export async function clearLegacyApiKeyPoolBinding(
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<(() => Promise<void>) | undefined> {
+  if (!Object.hasOwn(read().legacyBindings ?? {}, sessionId)) return;
+  let removed: NonNullable<MembershipFile['legacyBindings']>[string] | undefined;
+  await store.updateAtomic(({ value }) => {
+    const bindings = value.legacyBindings;
+    if (!bindings || !Object.hasOwn(bindings, sessionId)) return null;
+    removed = bindings[sessionId];
+    const legacyBindings = { ...bindings };
+    delete legacyBindings[sessionId];
+    return { legacyBindings };
+  }, { assertWritable: assertCurrent });
+  const previous = removed;
+  if (!previous) return;
+  return async () => {
+    await store.updateAtomic(({ value }) => {
+      const bindings = value.legacyBindings ?? {};
+      if (Object.hasOwn(bindings, sessionId)) return null;
+      return { legacyBindings: { ...bindings, [sessionId]: previous } };
+    }, { assertWritable: assertCurrent });
+  };
+}
+
 export function poolDispatchOrder<T extends { id: string }>(providerId: string, members: T[]): T[] {
   const order = read().order[providerId];
   if (!order?.length) return members;

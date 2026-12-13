@@ -20,7 +20,47 @@ import {
 import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 import { notificationPreview } from '../notificationPreview.js';
 
-export interface Actor { id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null; disabled?: boolean }
+export interface Actor {
+  id: string;
+  kind: string;
+  externalId: string;
+  name: string;
+  avatar?: string | null;
+  avatarSource?: string | null;
+  homeDeviceId?: string | null;
+  disabled?: boolean;
+  deleteDisposition?: 'purge' | 'keep_project' | null;
+}
+
+export function applyActorChangedEvent(
+  actors: Actor[],
+  change: { entityId?: unknown; data?: unknown },
+): boolean {
+  if (typeof change.entityId !== 'string' || !change.data || typeof change.data !== 'object' || Array.isArray(change.data)) {
+    return false;
+  }
+  const target = actors.find(actor => actor.id === change.entityId);
+  if (!target) return false;
+  const data = change.data as { homeDeviceId?: unknown; disabled?: unknown; deleteDisposition?: unknown };
+  if (typeof data.homeDeviceId === 'string' || data.homeDeviceId === null) {
+    target.homeDeviceId = data.homeDeviceId;
+  }
+  if (typeof data.disabled === 'boolean') {
+    target.disabled = data.disabled;
+    if (data.disabled === false) {
+      target.deleteDisposition = null;
+    } else if ('deleteDisposition' in data) {
+      target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+        ? data.deleteDisposition
+        : null;
+    }
+  } else if ('deleteDisposition' in data) {
+    target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+      ? data.deleteDisposition
+      : null;
+  }
+  return true;
+}
 export interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
   displayName: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
   orgName?: string | null; department?: string | null; departmentPath?: string | null; external?: boolean; showOrgName?: boolean;
@@ -30,7 +70,7 @@ export interface Message {
   maskAttribution?: BotGroupMessageView['maskAttribution'];
   id: string; seq: string; authorId: string; replyCount?: number; reactions?: Array<{ emoji: string; count: number; me: boolean }>; author: { kind: string; name: string };
   content: Array<{ type: string; text?: string; fallback?: string; namespace?: string; schemaRevision?: number; data?: Record<string, unknown>; mediaId?: string; caption?: string }>;
-  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; revision?: number;
+  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; replyToId?: string | null; title?: string | null; revision?: number;
   mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   actingFor?: { actorId: string; name: string } | null;
 }
@@ -39,6 +79,7 @@ export interface Room {
   assistant_device_id?: string | null;
   default_notification_scope?: 'all' | 'mentions';
   id: string; name: string; topic: string; description: string; response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential';
+  bot_reply_in_thread?: boolean;
   chat_mode?: BotGroupChatMode; topic_post_permission?: BotGroupTopicPostPermission;
   allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean; created_at: string; updated_at: string; revision: number; archived: boolean; dissolved_at?: string | null; organizer_id?: string | null; kind?: string;
   org_id?: string | null; org_name?: string | null; external?: boolean;
@@ -148,6 +189,7 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
     groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
     supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
+    supportsBotReplyInThread: caps?.groupBotReplyInThread === 1,
     supportsTopicMode: caps?.groupTopicMode === 1,
     supportsMessageDelete: caps?.groupMessageDelete === 1,
     supportsOwnerTransferLeave: caps?.groupOwnerTransferLeave === 1,
@@ -182,6 +224,7 @@ interface GroupCapabilities {
   groupAssistant: boolean;
   supportsPublicAddress: boolean;
   supportsGroupThreadIndex?: boolean;
+  supportsBotReplyInThread?: boolean;
   supportsTopicMode?: boolean;
   supportsMessageDelete?: boolean;
 }
@@ -372,6 +415,7 @@ export function createChatGroupProjection(ports: {
       supportsMemberInvites: !direct && supportsMemberInvites, allowMemberInvites: !direct && s.room.allow_member_invites === true,
       supportsMemberMentionAll: !direct && supportsMemberMentionAll, allowMemberMentionAll: !direct && s.room.allow_member_mention_all === true,
       supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true,
+      ...(!direct && capabilities.supportsBotReplyInThread ? { supportsBotReplyInThread: true, botReplyInThread: s.room.bot_reply_in_thread === true } : {}),
       ...(supportsTopicMode ? {
         supportsTopicMode: true,
         chatMode: s.room.chat_mode ?? 'standard',
@@ -450,7 +494,7 @@ export const groupUpdateInput = z.object({
   groupId: chatId,
   name: z.string().min(1).max(BOT_GROUP_NAME_MAX_CHARS).optional(),
   replyMode: z.enum(['all', 'mentioned']).optional(), speakingMode: z.enum(['auto', 'sequential']).optional(),
-  allowMentionAllBots: z.boolean().optional(), allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(),
+  allowMentionAllBots: z.boolean().optional(), allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
   chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
   organizerBotId: z.string().nullable().optional(), expectedRevision: z.number().int().positive().optional(),
   projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(),
@@ -466,7 +510,7 @@ export const groupActionInput = z.discriminatedUnion('type', [
   z.object({ type: z.literal('update'), name: z.string().trim().min(1).max(BOT_GROUP_NAME_MAX_CHARS),
     topic: z.string().max(250), description: z.string().max(2000), responseMode: z.enum(['all', 'mentioned']).optional(),
     speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(),
-    allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(),
+    allowMemberMentionAll: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), botReplyInThread: z.boolean().optional(),
     chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   z.object({ type: z.literal('deleteMessage'), messageId: chatId }).strict(),
@@ -496,11 +540,12 @@ type GroupAction = Exclude<z.infer<typeof groupActionInput>,
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
 type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
   'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
-  'groupAssistant' | 'supportsTopicMode' | 'supportsMessageDelete'>;
+  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete'>;
 
-function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'chatMode' | 'topicPostPermission'>,
+function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission'>,
   capabilities: ManageCapabilities): void {
   if ((settings.allowMemberInvites !== undefined && !capabilities.supportsMemberInvites)
+    || (settings.botReplyInThread !== undefined && !capabilities.supportsBotReplyInThread)
     || (settings.allowMemberMentionAll !== undefined && !capabilities.supportsMemberMentionAll)
     || (settings.allowMentionAllBots !== undefined && !capabilities.supportsMentionAudiences)
     || ((settings.chatMode !== undefined || settings.topicPostPermission !== undefined) && !capabilities.supportsTopicMode)) throw new Error('CHAT_UNAVAILABLE');
@@ -552,7 +597,7 @@ export function createChatGroupManagement(ports: {
         const patch = {
           name: input.name, responseMode: input.replyMode, speakingMode: input.speakingMode, organizerId,
           allowMentionAllBots: input.allowMentionAllBots, allowMemberMentionAll: input.allowMemberMentionAll,
-          allowMemberInvites: input.allowMemberInvites, chatMode: input.chatMode,
+          allowMemberInvites: input.allowMemberInvites, botReplyInThread: input.botReplyInThread, chatMode: input.chatMode,
           topicPostPermission: input.topicPostPermission, project,
         };
         const fields = Object.entries(patch).filter(([, value]) => value !== undefined);

@@ -2527,6 +2527,20 @@ test('panel holders retire independently and a queued compact rechecks the origi
   assert.equal(h.maker.getSession(id), null);
 });
 
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -6472,6 +6486,41 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(existsSync(other), false, 'the other owner\'s folder is not recreated');
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
+
+for (const readiness of ['ready', 'gone']) {
+  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+    signInUnitOwner();
+    const id = 'resume-archived-' + readiness;
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const worktree = path.join(repo, '.cindy-worktrees', id);
+    let status = 'archived';
+    const restored = [];
+    const h = createHarness({
+      statDirectory: undefined,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+        worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+      restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
+      restoreManagedWorktree: async (sessionId, directory) => {
+        restored.push({ sessionId, directory, status });
+        if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
+        return readiness;
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
+    await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+    assert.deepEqual(restored[0], { sessionId: id, directory: worktree, status: 'active' });
+    if (readiness === 'ready') {
+      assert.equal(h.maker.getSession(id)?.workDir, worktree);
+      assert.equal(h.maker.getSession(id)?.sent.length, 1);
+    } else {
+      assert.equal(h.maker.getSession(id) ?? null, null);
+      assert.equal(existsSync(worktree), false);
+      assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
+    }
+  });
+}
 
 test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));

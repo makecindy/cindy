@@ -165,6 +165,8 @@ export const imBotSettings = defineSettings({
       'settings.feishuBot.serviceLabel',
       'settings.feishuBot.qr.description',
       'settings.feishuBot.qr.cardActionHint',
+      'bots.channels.feishuReply.reactions',
+      'bots.channels.feishuReply.progressCard',
     ],
     aliases: ['Feishu', '飞书', '飞书机器人'],
   },

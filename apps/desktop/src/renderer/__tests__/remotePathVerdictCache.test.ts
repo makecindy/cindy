@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   _clearRemotePathVerdictCache,
+  MAX_CONCURRENT_REMOTE_STATS,
   peekRemotePathVerdict,
   peekRemotePathVerdictForRender,
   remotePathVerdictKey,
@@ -202,5 +203,49 @@ describe('并发去重', () => {
     const [a, b, c] = await Promise.all([verify(), verify(), verify()]);
     expect([a, b, c]).toEqual(['unknown', 'unknown', 'unknown']);
     expect(chatStat).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds concurrent chatStat calls per remote device while preserving per-path dedupe and independent origins', async () => {
+    const resolvers: Array<() => void> = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const chatStat = stubChatStat(() => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve({ verdict: 'file' });
+        });
+      });
+    });
+
+    const totalPaths = MAX_CONCURRENT_REMOTE_STATS * 3;
+    const calls = Array.from({ length: totalPaths }, (_, index) =>
+      verifyRemotePathCached(ORIGIN, WORKDIR, `/remote/proj/file-${index}.ts`),
+    );
+    const dupes = [
+      verifyRemotePathCached(ORIGIN, WORKDIR, '/remote/proj/file-0.ts'),
+      verifyRemotePathCached(ORIGIN, WORKDIR, `/remote/proj/file-${totalPaths - 1}.ts`),
+    ];
+    expect(dupes[0]).toBe(calls[0]);
+    expect(dupes[1]).toBe(calls[totalPaths - 1]);
+    expect(chatStat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    expect(peakInFlight).toBe(MAX_CONCURRENT_REMOTE_STATS);
+
+    const otherDevice: RemoteFileOrigin = { kind: 'device', deviceId: 'dev-2' };
+    const otherCall = verifyRemotePathCached(otherDevice, WORKDIR, '/remote/proj/other.ts');
+    expect(chatStat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS + 1);
+
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!;
+      next();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    const verdicts = await Promise.all([...calls, otherCall]);
+    expect(verdicts.every((verdict) => verdict === 'file')).toBe(true);
+    expect(chatStat).toHaveBeenCalledTimes(totalPaths + 1);
   });
 });

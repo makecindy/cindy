@@ -53,6 +53,7 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
+import * as atomicFiles from '../../utils/atomicWriteFile.js';
 import * as modelGroupStore from '../store.js';
 import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
@@ -764,6 +765,46 @@ describe('model group session bindings', () => {
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
+    const sessionId = 'route-write';
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
+    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high' };
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const markPendingModelGroupPick = vi.fn();
+    const pinLocalSource = vi.fn();
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount: () => undefined,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => ({ status: 'active', ...route }),
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice, markPendingModelGroupPick, pinLocalSource,
+    });
+    expect(bindModelGroupSession(sessionId, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
+    const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => {
+      throw new Error('Disk full');
+    });
+    try {
+      await expect(handlers.bindSession(request)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+    }
+    expect(readModelGroupSessionBinding(sessionId)?.selection.id).toBe('old');
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
+    expect(markPendingModelGroupPick).not.toHaveBeenCalled();
+    expect(pinLocalSource).not.toHaveBeenCalled();
+
+    await handlers.bindSession(request);
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      selection: request.selection, taskEffort: true, taskEffortLevel: 'high',
+    });
+    expect(cancelDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
+    expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
   it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {

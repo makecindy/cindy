@@ -1,4 +1,6 @@
 import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop.js';
+import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
+import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
@@ -34,6 +36,7 @@ import {
 } from '../../../maker-host/session-context-budget-store.js';
 
 const { messages, recentWorkdirs, sessions } = schema;
+const summarizeSession = vi.mocked(maybeGenerateSessionTaskSummary);
 
 type SessionRouteLockMock = SessionRouteLock &
   MockInstance<(sessionId: string, task: () => Promise<unknown>) => Promise<unknown>>;
@@ -63,7 +66,6 @@ const h = vi.hoisted(() => ({
     isDestroyed: ReturnType<typeof vi.fn>;
     webContents: { send: ReturnType<typeof vi.fn> };
   }>,
-  summarizeSession: vi.fn(async () => undefined),
   stopAndRemovePiSubagentRuns: vi.fn(async (_root: string) => true),
   writePiSubagentDeletedTombstone: vi.fn(
     async (_agentHome: string, _sessionId: string) => undefined,
@@ -81,7 +83,6 @@ const h = vi.hoisted(() => ({
   withRehydrateCloseSuppressed: vi.fn(async (_sessionId: string, task: () => Promise<void>) =>
     task(),
   ),
-  setPinnedSectionCardMode: vi.fn(),
   touchRecentWorkdir: vi.fn(
     async (
       _path: string | null | undefined,
@@ -162,11 +163,7 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
     h.ownerCurrent && scope.ownerScopeKey === `owner-a:${h.ownerGeneration}`),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
-vi.mock('../../../sessionTaskSummary.js', () => ({
-  backfillPinnedSessionSummaries: vi.fn(),
-  maybeGenerateSessionTaskSummary: h.summarizeSession,
-  setPinnedSectionCardMode: h.setPinnedSectionCardMode,
-}));
+vi.mock('../../../sessionTaskSummary.js');
 vi.mock('../../../maker-ipc/register.js', () => ({
   getHandoffProvisioningService: () => undefined,
 }));
@@ -203,9 +200,7 @@ vi.mock('../../../maker-host/index.js', () => ({
 vi.mock('../../../turn-change-set/store.js', () => ({
   removeTurnChangeSetsForSession: vi.fn(async () => undefined),
 }));
-vi.mock('../../../cindy-brain/index.js', () => ({
-  notifyGhostSessionEvent: vi.fn(),
-}));
+vi.mock('../../../cindy-brain/index.js');
 vi.mock('../../../maker-host/session-context-budget-store.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../maker-host/session-context-budget-store.js')>();
   return { ...actual, writeSessionContextWindowBudget: vi.fn(actual.writeSessionContextWindowBudget) };
@@ -1003,6 +998,9 @@ describe('local-db:sessions:update handler wiring', () => {
         { sessionId: 'project-sched', patch: { status: 'archived', source: 'scheduler' } },
       ]),
     );
+    await vi.dynamicImportSettled();
+    expect(notifyGhostSessionEvent).toHaveBeenCalledWith('archived', { sessionId: 'bot-used' });
+    expect(notifyGhostSessionEvent).toHaveBeenCalledWith('archived', { sessionId: 'project-sched' });
     expect(getAttentionCount()).toBe(1);
   });
 
@@ -2205,12 +2203,12 @@ describe('local-db:sessions:update handler wiring', () => {
     await invokePatchMeta('codex-local', { pinnedAt: first });
     await vi.dynamicImportSettled();
     h.tapWindowBroadcast.mockClear();
-    h.summarizeSession.mockClear();
+    summarizeSession.mockClear();
     await expect(invokePatchMeta('codex-local', { pinnedAt: '2026-08-04T00:00:00.000Z' }))
       .resolves.toMatchObject({ pinnedAt: first });
     await vi.dynamicImportSettled();
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
-    expect(h.summarizeSession).not.toHaveBeenCalled();
+    expect(summarizeSession).not.toHaveBeenCalled();
     h.sqlite!.prepare('UPDATE sessions SET summary = ? WHERE id = ?').run('card', 'codex-local');
     await expect(invokePatchMeta('codex-local', { pinnedAt: null })).resolves.toMatchObject({ pinnedAt: null, summary: null });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
@@ -2231,10 +2229,10 @@ describe('local-db:sessions:update handler wiring', () => {
       sessionId: 'codex-local',
       patch: { pinnedAt, status: 'active' },
     });
-    expect(h.summarizeSession).toHaveBeenCalledWith('codex-local', { force: true });
+    expect(summarizeSession).toHaveBeenCalledWith('codex-local', { force: true });
 
     h.tapWindowBroadcast.mockClear();
-    h.summarizeSession.mockClear();
+    summarizeSession.mockClear();
     h.sqlite!.prepare('UPDATE sessions SET summary = ? WHERE id = ?').run(
       'PR 已提交并开启，相关单测通过。',
       'codex-local',
@@ -2250,7 +2248,7 @@ describe('local-db:sessions:update handler wiring', () => {
       sessionId: 'codex-local',
       patch: { pinnedAt: null, summary: null },
     });
-    expect(h.summarizeSession).not.toHaveBeenCalled();
+    expect(summarizeSession).not.toHaveBeenCalled();
   });
 
   it('broadcasts the stored value and skips summary generation for an invalid pin date', async () => {
@@ -2265,7 +2263,7 @@ describe('local-db:sessions:update handler wiring', () => {
       sessionId: 'codex-local',
       patch: { pinnedAt: null, summary: null },
     });
-    expect(h.summarizeSession).not.toHaveBeenCalled();
+    expect(summarizeSession).not.toHaveBeenCalled();
   });
 
   it('relocates transcripts when workingDir actually changes on a local cc session', async () => {
@@ -2787,13 +2785,13 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
     await vi.dynamicImportSettled();
 
     expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(1);
-    expect(h.setPinnedSectionCardMode).toHaveBeenCalledWith(true);
+    expect(setPinnedSectionCardMode).toHaveBeenCalledWith(true);
   });
 
   it('非 boolean 走 INVALID_PARAMS,不改摘要开关', async () => {
     await expect(invokeSetPinnedCardSummaries({}, 'yes')).rejects.toThrow(/INVALID_PARAMS/);
     expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(1);
-    expect(h.setPinnedSectionCardMode).not.toHaveBeenCalled();
+    expect(setPinnedSectionCardMode).not.toHaveBeenCalled();
   });
 
   it('sender 守卫失败时不加载摘要模块', async () => {
@@ -2801,7 +2799,7 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
       throw new Error('UNTRUSTED_RENDERER');
     });
     await expect(invokeSetPinnedCardSummaries({}, true)).rejects.toThrow('UNTRUSTED_RENDERER');
-    expect(h.setPinnedSectionCardMode).not.toHaveBeenCalled();
+    expect(setPinnedSectionCardMode).not.toHaveBeenCalled();
   });
 });
 
