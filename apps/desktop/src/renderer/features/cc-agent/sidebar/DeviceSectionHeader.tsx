@@ -109,6 +109,7 @@ export function DeviceSectionHeader({
   onCreateProject,
   createProjectDisabled = false,
   sessionVariant = 'text',
+  className,
 }: {
   deviceId: string | null;
   name: string;
@@ -116,6 +117,7 @@ export function DeviceSectionHeader({
   onCreateProject?: () => void;
   createProjectDisabled?: boolean;
   sessionVariant?: 'text' | 'list';
+  className?: string;
 }) {
   const { t } = useTranslation();
   const revealRef = useRef<(() => void) | null>(null);
@@ -123,7 +125,10 @@ export function DeviceSectionHeader({
   const hasActions = Boolean(onCreateProject || deviceId);
   return (
     <div
-      className="group/device-header relative flex min-w-0 items-center"
+      className={cn(
+        'group/device-header relative flex min-w-0 items-center',
+        className,
+      )}
       onMouseEnter={reveal}
       onFocus={reveal}
     >
