@@ -5,7 +5,9 @@ import { brotliCompress, brotliDecompress, gzip, gunzip, zstdCompress, zstdDecom
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import {
   compactModelRequestForPlugin,
+  createModelRequestIdentity,
   rehydrateModelRequestPayload,
+  type ModelRequestIdentity,
   type ModelRequestRetainedItem,
 } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -48,6 +50,7 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
+  requestIdentity?: ModelRequestIdentity;
   route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
@@ -250,8 +253,11 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         },
       } };
     });
+    const { requestId, requestStartedAt } = input.requestIdentity ?? createModelRequestIdentity();
     const initialData: GhostModelPayloadPointData = {
       sessionId: input.sessionId,
+      requestId,
+      requestStartedAt,
       route: input.route,
       phase: 'payload',
       request: pluginRequest,

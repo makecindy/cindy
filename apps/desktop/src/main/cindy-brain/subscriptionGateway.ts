@@ -7,7 +7,7 @@ import { parseGhostModelRoute, parseGhostContextBlocks, parseGhostMemoryEntries,
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
-import type { ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import { MODEL_REQUEST_USAGE, type ModelRequestIdentity, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
 
 import {
   GHOST_ASSISTANT_HOOK_TIMEOUT_MS,
@@ -1362,7 +1362,11 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   const modelConfirmed = bool('modelConfirmed');
   const complete = bool('complete');
   const requestBoundaryUnknown = bool('requestBoundaryUnknown');
+  const identity = (rec as { [MODEL_REQUEST_USAGE]?: ModelRequestIdentity })[MODEL_REQUEST_USAGE];
   return {
+    ...(identity && !requestBoundaryUnknown
+      ? { requestId: identity.requestId, requestStartedAt: identity.requestStartedAt }
+      : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
@@ -1376,7 +1380,7 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   };
 }
 
-function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
+function normalizeUsageRequests(u: Record<string, unknown>) {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
     const candidate = u[key];
@@ -1412,7 +1416,7 @@ function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegme
     if (!hasInputSignal(rec)) continue;
     cleaned.push(projectUsageSegmentRow(rec));
   }
-  return cleaned.length > 0 ? cleaned : undefined;
+  return { requests: cleaned.length ? cleaned : undefined, dropped: cleaned.length !== rows.length };
 }
 
 export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
@@ -1439,7 +1443,8 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
-  const requests = normalizeUsageRequests(u);
+  const segments = normalizeUsageRequests(u);
+  const requests = segments?.requests;
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -1447,7 +1452,10 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(requests !== undefined ? { requests } : {}),
   };
-  return Object.keys(usage).length > 0 ? usage : undefined;
+  if (!Object.keys(usage).length) return undefined;
+  return u.segmentsComplete === false || segments?.dropped
+    ? { ...usage, segmentsComplete: false }
+    : usage;
 }
 
 function mergeTurnUsage(
@@ -1458,11 +1466,10 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) =>
-      Array.isArray(value)
-        ? value.length > 0
-        : typeof value === 'number' && value > 0,
-    );
+    const entries = Object.entries(usage).filter(([key, value]) => {
+      if (key === 'segmentsComplete') return value === false;
+      return Array.isArray(value) ? value.length > 0 : typeof value === 'number' && value > 0;
+    });
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
@@ -1485,6 +1492,10 @@ function mergeTurnUsage(
   const positive = Object.fromEntries(
     Object.entries(merged).filter(([, value]) => value > 0),
   ) as NonNullable<GhostEventTurnEndData['usage']>;
+  if (left.segmentsComplete === false || right.segmentsComplete === false
+    || (requests.length > 0 && (!left.requests?.length || !right.requests?.length))) {
+    positive.segmentsComplete = false;
+  }
   return requests.length > 0 ? { ...positive, requests } : positive;
 }
 
@@ -1635,6 +1646,7 @@ export class GhostTurnTranslator {
     this.pendingEndReason = null;
     this.opts.sink.turnEnd({
       ...base,
+      turnStartedAt: this.startedAt,
       durationMs: Math.max(0, endAt - this.startedAt),
       endReason,
       ...(usage !== undefined ? { usage } : {}),

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MODEL_REQUEST_USAGE } from '../../shared/tool-lifecycle.js';
 import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -2425,6 +2427,42 @@ describe('pi translator', () => {
     expect(usage.durationMs).toEqual(expect.any(Number));
     expect(usage.durationMs).toBeGreaterThanOrEqual(1_200);
     expect(usage.turnDurationMs).toEqual(expect.any(Number));
+  });
+
+  it('never reuses a payload identity after a retry, an unmetered reply or a new turn', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue } = makeQueue();
+    const reply = (input?: number) => translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], ...(input !== undefined ? { usage: { input, output: 2 } } : {}),
+    } }), queue, ctx);
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1 }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+      beginPiModelRequest(ctx);
+      reply();
+      reply(10);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      beginPiModelRequest(ctx);
+      reply(11);
+      reply(12);
+      expect(ctx.turnUsageSegments.slice(-2).map(row => row[MODEL_REQUEST_USAGE])).toEqual([undefined, undefined]);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'toolResult', content: [] } }), queue, ctx);
+      reply(20);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toEqual(identity);
+      expect(Reflect.has(ctx.usageReceipts.at(-1)!, MODEL_REQUEST_USAGE)).toBe(false);
+      reply(30);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
   });
 
   it('queues a price tier only for assistant message starts', () => {

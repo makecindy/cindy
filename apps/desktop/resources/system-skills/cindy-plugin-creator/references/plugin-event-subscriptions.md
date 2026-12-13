@@ -87,6 +87,13 @@ async function reconcileSessionStates(sessionIds) {
 `did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
 成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
 
+按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
+
+- `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
+- 本机 Pi 主请求的 `usage.requests[]` 可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，用请求开始时间判断所属时段。回合总量已经包含分段，不能重复相加。
+- 旧宿主、子任务、压缩、边界不明的用量及没有可靠关联的引擎可能缺少这两个字段。不要按数组下标、时间邻近或相同 Token 数猜配。未配对用量可单独汇总，不参与逐请求比较。
+- `usage.segmentsComplete === false` 表示宿主已知分段有缺口。字段缺省时也不能假定所有请求都有分段。使用实际收到且可关联的记录，并检查行内的 `complete` 和 `requestBoundaryUnknown`。
+
 `did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
 [`ui-consumers` 活跃集合](plugin-host-ui-sdk.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
 
@@ -127,17 +134,17 @@ cindy.onHostMessage(function (msg) {
   if (msg.type !== 'event') return;
   // ── did- 旁听:收到就收到,主机不等你,你也改变不了任何事 ──
   if (msg.name === 'did-turn-end') {
-    // msg.data = { sessionId, agent, model?, durationMs, endReason, usage? }
+    // msg.data = { sessionId, agent, model?, turnStartedAt?, durationMs, endReason, usage? }
     // usage 各字段可选(各引擎上报详尽度不同,别假设字段必在):
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
-    //     requests? }
+    //     requests?, segmentsComplete? }
     // usage.requests(可选)= 引擎上报的**逐请求真实用量分段**:Pi `segments` /
     //   CC `usageSegments` / ACP `usageParts`。落点因引擎而异(宿主都已兼容):
     //   Pi 展平在事件顶层或嵌在 data.usage(新旧桥两种形态都真实存在),
     //   CC/ACP 与分段同在事件顶层。宿主把三引擎统一投影为同一套白名单扁平行:
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
     //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
-    //     complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
+    //     requestId?, requestStartedAt?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
     //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
     //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
     //   字段(id/priceVariant/costUsd/requestModel 等)全部丢弃——引擎字段演进

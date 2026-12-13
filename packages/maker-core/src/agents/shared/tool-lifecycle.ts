@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface ToolLifecycleEvent {
   engine: 'claude-code' | 'codex' | 'pi';
@@ -79,6 +79,13 @@ export const TOOL_LIFECYCLE_PREVIEW_CHARS = 4_000;
 export const TOOL_LIFECYCLE_PAYLOAD_LIMIT = 1_048_576;
 export const TOOL_LIFECYCLE_FRAME_LIMIT = 8_388_608;
 export const MODEL_REQUEST_PAYLOAD_LIMIT = 4_194_304;
+export const MODEL_REQUEST_USAGE = Symbol('cindy.model-request-usage');
+
+export function createModelRequestIdentity() {
+  return { requestId: randomUUID(), requestStartedAt: Date.now() };
+}
+
+export type ModelRequestIdentity = ReturnType<typeof createModelRequestIdentity>;
 
 export interface ToolLifecycleRetained {
   token: string;

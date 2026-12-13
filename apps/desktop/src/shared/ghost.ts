@@ -7168,6 +7168,7 @@ export interface GhostEventTurnStartData {
 }
 
 export interface GhostEventTurnEndData extends GhostEventTurnStartData {
+  turnStartedAt?: number;
   durationMs: number;
   endReason: 'completed' | 'interrupted' | 'error';
   usage?: {
@@ -7176,10 +7177,13 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
     requests?: GhostTurnUsageSegment[];
+    segmentsComplete?: boolean;
   };
 }
 
 export interface GhostTurnUsageSegment {
+  requestId?: string;
+  requestStartedAt?: number;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
@@ -7276,6 +7280,8 @@ export interface GhostRuntimePointData {
 
 export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
   phase: 'payload';
+  requestId?: string;
+  requestStartedAt?: number;
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
 }
 
