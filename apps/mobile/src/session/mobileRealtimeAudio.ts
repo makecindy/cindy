@@ -144,6 +144,8 @@ type ExpoAudioPcm16ResampleState = {
 };
 
 const DEFAULT_NATIVE_AUDIO_BUFFER_SIZE = 4096;
+const CUSTOM_NATIVE_FIRST_CHUNK_RECOVERY_MS = 5_500;
+const CUSTOM_NATIVE_FIRST_CHUNK_FINAL_TIMEOUT_MS = 3_500;
 const EXPO_AUDIO_STREAM_STALL_TIMEOUT_MS = 5_000;
 const EXPO_AUDIO_STREAM_WATCHDOG_INTERVAL_MS = 1_000;
 
@@ -201,11 +203,27 @@ async function startCustomNativeRealtimeAudio(
   customNativeCaptureReleased = new Promise<void>((resolve) => { releaseCapture = resolve; });
   await previousCapture;
   const subscriptions: EventSubscription[] = [];
-  const captureId = String(++nextCaptureId);
+  let activeCaptureId = String(++nextCaptureId);
+  const sessionCaptureIds = new Set([activeCaptureId]);
   let lastChunkIndex = -1;
+  let currentCaptureDeliveredChunk = false;
+  let firstChunkRecovered = false;
+  let stoppingRequested = false;
+  let errorReported = false;
+  let firstChunkTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartInFlight: Promise<void> | null = null;
+  let stopping: Promise<void> | undefined;
+  const clearFirstChunkTimer = (): void => {
+    if (firstChunkTimer !== null) {
+      clearTimeout(firstChunkTimer);
+      firstChunkTimer = null;
+    }
+  };
   const deliver = (event: NativeAudioChunkEvent, drained = false): void => {
-    if (event.captureId !== undefined && event.captureId !== captureId) return;
+    if (event.captureId !== undefined && event.captureId !== activeCaptureId) return;
     if (event.chunkIndex <= lastChunkIndex) return;
+    currentCaptureDeliveredChunk = true;
+    clearFirstChunkTimer();
     const accepted = options.onChunk({
       pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
       trace: {
@@ -220,19 +238,40 @@ async function startCustomNativeRealtimeAudio(
     });
     if (accepted !== false) lastChunkIndex = event.chunkIndex;
   };
-  try {
-    subscriptions.push(binding.module.addListener('onAudioChunk', (event) => {
-      deliver(event);
-    }));
-    subscriptions.push(binding.module.addListener('onAudioError', (event) => {
-      if (event.captureId !== undefined && event.captureId !== captureId) return;
-      options.onError?.(new Error(event.message));
-    }));
-    const input = await binding.module.start({
-      sampleRate: options.sampleRate ?? 16_000,
-      bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
-      captureId,
-    });
+  const stopCapture = (stopRequestedAt?: number, drain = true): Promise<void> => {
+    stoppingRequested = true;
+    clearFirstChunkTimer();
+    stopping ??= (async () => {
+      const stoppedAt = stopRequestedAt ?? Date.now();
+      try {
+        await restartInFlight?.catch(() => undefined);
+        try {
+          subscriptions.splice(0).forEach((subscription) => subscription.remove());
+        } finally {
+          if (drain && binding.module.stopAndDrain) {
+            const chunks = await binding.module.stopAndDrain(lastChunkIndex, stoppedAt);
+            for (const chunk of chunks) deliver(chunk, true);
+          } else if (binding.module.stop) {
+            await binding.module.stop();
+          } else if (binding.module.stopAndDrain) {
+            await binding.module.stopAndDrain(lastChunkIndex, stoppedAt);
+          }
+        }
+      } finally {
+        releaseCapture();
+      }
+    })();
+    return stopping;
+  };
+  const reportFailure = (error: Error): void => {
+    if (stoppingRequested || errorReported) return;
+    errorReported = true;
+    void stopCapture(undefined, false).catch(() => undefined);
+    options.onError?.(error);
+  };
+  const logCaptureInput = (
+    input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>,
+  ): void => {
     logMobileVoice('debug', 'capture input', {
       backend: input?.backend ?? 'ios-native',
       ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
@@ -245,36 +284,83 @@ async function startCustomNativeRealtimeAudio(
         engineStartedAt: input.engineStartedAt,
       }),
     });
+  };
+  const scheduleFirstChunkWatchdog = (delayMs: number): void => {
+    clearFirstChunkTimer();
+    if (stoppingRequested || currentCaptureDeliveredChunk) return;
+    firstChunkTimer = setTimeout(() => {
+      firstChunkTimer = null;
+      if (stoppingRequested || currentCaptureDeliveredChunk) return;
+      if (firstChunkRecovered) {
+        reportFailure(new Error(i18n.t('composer.voice.incomplete')));
+        return;
+      }
+      firstChunkRecovered = true;
+      logMobileVoice('warn', 'capture first-chunk stall, restarting native audio', {
+        captureId: activeCaptureId,
+      });
+      restartInFlight = (async () => {
+        try {
+          if (binding.module.stop) {
+            await binding.module.stop();
+          } else if (binding.module.stopAndDrain) {
+            await binding.module.stopAndDrain(lastChunkIndex, Date.now());
+          }
+          if (stoppingRequested) return;
+          activeCaptureId = String(++nextCaptureId);
+          sessionCaptureIds.add(activeCaptureId);
+          lastChunkIndex = -1;
+          currentCaptureDeliveredChunk = false;
+          const restarted = await binding.module.start({
+            sampleRate: options.sampleRate ?? 16_000,
+            bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
+            captureId: activeCaptureId,
+          });
+          if (stoppingRequested) return;
+          logCaptureInput(restarted);
+          if (!currentCaptureDeliveredChunk) {
+            scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_FINAL_TIMEOUT_MS);
+          }
+        } catch (error) {
+          reportFailure(error instanceof Error ? error : new Error(String(error)));
+        }
+      })().finally(() => {
+        restartInFlight = null;
+      });
+    }, delayMs);
+  };
+  try {
+    subscriptions.push(binding.module.addListener('onAudioChunk', (event) => {
+      if (stoppingRequested) return;
+      deliver(event);
+    }));
+    subscriptions.push(binding.module.addListener('onAudioError', (event) => {
+      if (stoppingRequested) return;
+      if (event.captureId !== undefined && !sessionCaptureIds.has(event.captureId)) return;
+      reportFailure(new Error(event.message));
+    }));
+    const input = await binding.module.start({
+      sampleRate: options.sampleRate ?? 16_000,
+      bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
+      captureId: activeCaptureId,
+    });
+    if (stoppingRequested) {
+      return (stopRequestedAt) => stopCapture(stopRequestedAt);
+    }
+    logCaptureInput(input);
+    scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_RECOVERY_MS);
   } catch (error) {
+    stoppingRequested = true;
+    clearFirstChunkTimer();
     try {
-      subscriptions.forEach((subscription) => subscription.remove());
+      subscriptions.splice(0).forEach((subscription) => subscription.remove());
     } finally {
       releaseCapture();
     }
     throw error;
   }
 
-  let stopping: Promise<void> | undefined;
-  return (stopRequestedAt) => {
-    stopping ??= (async () => {
-      const stoppedAt = stopRequestedAt ?? Date.now();
-      try {
-        try {
-          subscriptions.forEach((subscription) => subscription.remove());
-        } finally {
-          if (binding.module.stopAndDrain) {
-            const chunks = await binding.module.stopAndDrain(lastChunkIndex, stoppedAt);
-            for (const chunk of chunks) deliver(chunk, true);
-          } else {
-            await binding.module.stop();
-          }
-        }
-      } finally {
-        releaseCapture();
-      }
-    })();
-    return stopping;
-  };
+  return (stopRequestedAt) => stopCapture(stopRequestedAt);
 }
 
 async function startExpoAudioRealtimeAudio(

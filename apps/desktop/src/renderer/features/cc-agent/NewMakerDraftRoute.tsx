@@ -2328,6 +2328,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       effortsUnknown: model ? model.effortsUnknown === true : true,
+      preferModelDefault: !effectiveRemoteHostId && !draftModelChosenByUser && !savedDraft.defaultTupleCustomized,
     });
   }, [
     sshCodexDraftHostId,
@@ -2341,6 +2342,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     modelPresetVersion,
     localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
+    effectiveRemoteHostId,
+    draftModelChosenByUser,
+    savedDraft.defaultTupleCustomized,
   ]);
 
   const resolveDraftFast = useCallback(

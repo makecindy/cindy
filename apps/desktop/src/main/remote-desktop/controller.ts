@@ -524,15 +524,24 @@ export class RemoteDesktopController {
       log.warn('Safety restoration failed after stop'),
     );
     this.active = null;
-    this.deps.stopInput();
-    this.deps.stopVideo();
-    if (active?.handoff) this.deps.handoffEnded?.(active.handoff.requestId);
-    if (active?.screen) this.deps.liveScreens?.close();
-    this.viewerDisplay?.dispose();
-    if (!this.viewerDisplay?.restore) this.viewerDisplay = null;
-    if (this.viewerDisplay || this.originalResolution)
-      void this.restoreStoppedDisplay().catch(() => {});
-    this.viewerGeometryManaged = false;
+    try {
+      this.deps.stopInput();
+      this.deps.stopVideo();
+      if (active?.handoff) this.deps.handoffEnded?.(active.handoff.requestId);
+      if (active?.screen) this.deps.liveScreens?.close();
+      this.viewerDisplay?.dispose();
+      if (!this.viewerDisplay?.restore) this.viewerDisplay = null;
+      if (this.viewerDisplay || this.originalResolution)
+        void this.restoreStoppedDisplay().catch(() => {});
+      this.viewerGeometryManaged = false;
+    } catch (cleanupError) {
+      try {
+        this.deps.changed();
+      } catch (notificationError) {
+        throw new AggregateError([cleanupError, notificationError], 'Remote desktop stop failed');
+      }
+      throw cleanupError;
+    }
     this.deps.changed();
     return restoring;
   }

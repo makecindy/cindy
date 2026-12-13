@@ -4,6 +4,7 @@ import { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from '../progressFrame.js';
 import {
   startTelegramProgressCarrier,
   startTelegramStreaming,
+  startTelegramTurnCarrier,
   TELEGRAM_UPDATE_THROTTLE_MS,
   TelegramFinalUnconfirmedError,
   type TelegramStreamingDeps,
@@ -78,6 +79,65 @@ function makeHarness(
 }
 
 describe('telegram streaming finalize — 新鲜终稿与 Rich 降级', () => {
+  it('replaces a cleared plan with a neutral progress frame and preserves ordinary empty silence', async () => {
+    vi.useFakeTimers();
+    const edit = vi.fn(async () => undefined);
+    const h = makeHarness({ editImpl: edit });
+    const handle = await startTelegramStreaming(h.deps);
+    const plan = { title: '检查文件', items: [{ content: '检查文件', status: 'in_progress' as const }] };
+    try {
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(h.calls).toEqual([]);
+      handle.replace('检查文件', { plan });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      handle.replace('');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edit).not.toHaveBeenCalled();
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edit).toHaveBeenCalledExactlyOnceWith('msg-1', '…');
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edit).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a plan after its in-flight send completes and retries a failed clear', async () => {
+    vi.useFakeTimers();
+    let resolveSend!: (id: string) => void;
+    const pendingSend = new Promise<string>((resolve) => { resolveSend = resolve; });
+    const edit = vi.fn().mockRejectedValueOnce(new Error('edit failed')).mockResolvedValue(undefined);
+    const h = makeHarness({ sendImpl: () => pendingSend, editImpl: edit });
+    const handle = startTelegramTurnCarrier(h.deps);
+    try {
+      handle.replace('检查文件', {
+        plan: { title: '检查文件', items: [{ content: '检查文件', status: 'in_progress' }] },
+      });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      resolveSend('msg-1');
+      await Promise.resolve();
+      await Promise.resolve();
+      await handle.flush();
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edit).toHaveBeenLastCalledWith('msg-1', '…');
+      expect(edit).toHaveBeenCalledTimes(2);
+      handle.close();
+      handle.replace('已停止', { plan: null });
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edit).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['', ' \n\t '])('空终稿 %j 不发送消息，并撤掉已有过程消息', async (text) => {
     const h = makeHarness();
     const handle = await startTelegramStreaming(h.deps, '工作中');
