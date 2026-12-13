@@ -1,4 +1,4 @@
-import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, requiresDocumentLifetime, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, requiresDocumentConnection, requiresDocumentLifetime, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { request as requestHttp } from 'undici';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
@@ -140,7 +140,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 
   async function post(path: string, body: unknown, options: {
     timeoutMs: number | null; instance?: string | null; contract?: string; document?: CallerScope;
-    uiLocale?: SupportedLocale; focusHeader?: string;
+    uiLocale?: SupportedLocale; focusHeader?: string; streamId?: string;
     acceptedWork?: boolean | 'write';
   }): Promise<Reply> {
     const controller = new AbortController();
@@ -163,6 +163,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
+          ...(options.streamId ? { [MODEL_CONNECTION_HEADER]: options.streamId } : {}),
           ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
             [MODEL_CLIENT_VERSION_HEADER]: document.paging.clientVersion, [MODEL_SEQUENCE_HEADER]: String(document.paging.sequence) } : {}),
           ...(options.focusHeader ? { [HOST_IPC_FOCUS_HEADER]: options.focusHeader } : {}),
@@ -206,34 +207,40 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     instance: string;
     owner: HostIpcOwnerView;
     ready: Promise<string>;
+    stream?: ModelPageConnection;
+    ticket?: string;
     timer?: NodeJS.Timeout;
     kickRenewal?: () => void;
   };
   const documentLeases = new Map<string, DocumentLease>();
-  function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal) {
+  const connectedLeases = new Map<string, DocumentLease>();
+  function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal, stream?: ModelPageConnection) {
     return post(hostIpcPath(DOCUMENT_LIFETIME_CONTROL), {
       owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, ...command,
-    }, { instance, document: { id, signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS });
+    }, { instance, streamId: stream?.id, document: { id, signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS });
   }
-  function finishDocument(id: string, operation: 'retire' | 'release') {
-    const lease = documentLeases.get(id);
+  function finishDocument(id: string, operation: 'retire' | 'release', leases = documentLeases) {
+    const lease = leases.get(id);
     if (!lease) return;
     clearTimeout(lease.timer);
     lease.timer = undefined;
     lease.kickRenewal = undefined;
-    documentLeases.delete(id);
-    void control(id, lease.instance, lease.owner, { operation }).catch(() => undefined);
+    leases.delete(id);
+    if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
+    void control(id, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView) {
+  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection) {
     signal.throwIfAborted();
-    const old = documentLeases.get(id);
-    if (old?.instance === instance && matchesHostIpcOwnerStamp(old.owner, owner)) {
+    const leases = stream ? connectedLeases : documentLeases;
+    const old = leases.get(id);
+    if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       old.kickRenewal?.();
       return old.ready;
     }
-    if (old) finishDocument(id, 'release');
+    if (old) finishDocument(id, 'release', leases);
     const isSameScope = () => !signal.aborted && instance === instanceId
-      && matchesHostIpcOwnerStamp(owner, deps.readOwner()) && documentLeases.get(id) === lease;
+      && matchesHostIpcOwnerStamp(owner, deps.readOwner()) && leases.get(id) === lease
+      && (!stream || (!stream.signal.aborted && deps.modelConnection?.() === stream));
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (!isSameScope() || deps.isOwnerBoundaryPending?.()) {
@@ -241,11 +248,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     };
     const born = Date.now();
-    const opened = control(id, instance, owner, { operation: 'open', born }, signal);
-    const lease: DocumentLease = { instance, owner, ready: opened.then(reply => {
+    const opened = control(id, instance, owner, { operation: 'open', born }, signal, stream);
+    const lease: DocumentLease = { instance, owner, stream, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
+      lease.ticket = ticket;
       let validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
@@ -287,7 +295,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             return;
           }
           sentRenew = true;
-          const result = await control(id, instance, owner, { operation: 'renew', ticket, sent }, signal);
+          const result = await control(id, instance, owner, { operation: 'renew', ticket, sent }, signal, stream);
           if (!isSameScope()) {
             stopRenewal(false);
             return;
@@ -319,7 +327,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
       return ticket;
     }) };
-    documentLeases.set(id, lease);
+    leases.set(id, lease);
+    if (stream) {
+      const drop = () => { if (leases.get(id) === lease) finishDocument(id, 'release', leases); };
+      stream.signal.addEventListener('abort', drop, { once: true, signal });
+      void lease.ready.catch(drop);
+    }
     return lease.ready;
   }
 
@@ -497,6 +510,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
+    const connected = requiresDocumentConnection(entry.channel);
+    const stream = connected ? deps.modelConnection?.() : undefined;
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
@@ -564,14 +579,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
     });
-    const acceptedWork = entry.awaitsAcceptedWork === true ||
+    const connectedWrite = connected && hostIpcAccessForArgs(entry, wireArgs) !== 'read';
+    const acceptedWork = connectedWrite || entry.awaitsAcceptedWork === true ||
       (entry.awaitsAcceptedWork === 'write' && hostIpcAccessForArgs(entry, wireArgs) === 'write');
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
       if (requiresDocumentLifetime(entry.channel)) {
         if (!caller?.id || !owner.dataOwnerId) throw createIpcError('PERMISSION_DENIED', 'Window authorization required');
-        const documentTicket = await openDocument(caller.id, caller.signal, instance, owner);
+        if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
+            deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
+          throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+        const documentTicket = await openDocument(caller.id, caller.signal, instance, owner, stream);
+        if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
+          throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
         if (deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
           throw createIpcError('OWNER_CHANGED', 'Window account changed');
@@ -588,13 +609,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
-        acceptedWork: acceptedWork && entry.awaitsAcceptedWork,
+        acceptedWork: connectedWrite ? 'write' : acceptedWork && entry.awaitsAcceptedWork,
+        streamId: stream?.id,
         instance,
         contract: fingerprint,
         document: caller,
         focusHeader,
         uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       });
+      if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream ||
+          deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())))
+        throw createIpcError(connectedWrite ? 'RESULT_UNKNOWN' : 'OWNER_CHANGED', 'Window connection changed');
       if (caller?.signal.aborted) {
         if (acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
@@ -642,7 +667,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
   }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
   return {
-    retireDocument: id => finishDocument(id, 'retire'),
+    retireDocument(id) {
+      finishDocument(id, 'retire');
+      finishDocument(id, 'retire', connectedLeases);
+    },
     async supports(entry) {
       try {
         const instance = instanceId ?? await attach();
