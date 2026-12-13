@@ -592,6 +592,92 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
   }
 });
 
+function runReconnectEffect(env: Record<string, unknown>): () => void {
+  const code = source.getFullText();
+  const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
+  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let cleanup!: () => void;
+  new Function('useEffect', ...Object.keys(env), effect)(
+    (start: () => () => void) => { cleanup = start(); }, ...Object.values(env),
+  );
+  return cleanup;
+}
+
+it.each(['quiet', 'burst', 'busy', 'intent', 'write', 'unmount', 'account', 'reconnect', 'error'] as const)(
+  'coalesces separate model and binding pushes during intent recovery: %s', async event => {
+    vi.useFakeTimers();
+    const sessionId = 'burst-' + event;
+    const deviceId = 'desk';
+    const reads = Array.from({ length: 4 }, () => createDeferred<unknown>());
+    const maker = { getSessionAgentSwitchIntent: vi.fn(() => reads.shift()!.promise) };
+    const [first, second, third, fourth] = reads;
+    const plugin = { targetAgentKind: 'acp', model: 'new', providerId: 'acp-plugin:test:engine' };
+    const push = (patch: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', { sessionId, patch });
+    const seq = { current: 0 };
+    let active = true;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
+    const cleanup = runReconnectEffect({
+      deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent: () => active, sessionAgentSwitchIntentPatch,
+      creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1,
+      agentSwitchIntentLoadSeqRef: seq, openLink: async () => {}, mobileDebugLog: vi.fn(),
+      withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      push({ model: 'running' });
+      first.resolve(plugin);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(2);
+      push({ modelGroupBinding: null });
+      second.resolve(plugin);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(2);
+      if (event === 'intent') push({ agentSwitchIntent: { ...plugin, model: 'other' } });
+      if (event === 'write') sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS).markSettled();
+      if (event === 'unmount') cleanup();
+      if (event === 'account') active = false;
+      if (event === 'reconnect') seq.current++;
+      if (event === 'busy') {
+        const release = sessionPendingWrites.track(sessionId, ['modelGroupBinding']);
+        try {
+          await vi.advanceTimersByTimeAsync(500);
+          expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(2);
+        } finally {
+          release();
+        }
+        push({ model: 'another' });
+        await vi.advanceTimersByTimeAsync(250);
+        expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(2);
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+      const resuming = ['quiet', 'burst', 'busy', 'error'].includes(event);
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(resuming ? 3 : 2);
+      if (event === 'burst') {
+        push({ model: 'changed' });
+        push({ modelGroupBinding: null });
+        third.resolve(null);
+        await vi.advanceTimersByTimeAsync(1000);
+        fourth.resolve(plugin);
+      } else if (event === 'error') third.reject(new Error('unavailable'));
+      else third.resolve(plugin);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(event === 'burst' ? 4 : resuming ? 3 : 2);
+      const current = remoteSessionStore.getSessions().find(row => row.id === sessionId);
+      expect(current?.pluginEngineSwitchIntent?.model)
+        .toBe(event === 'intent' ? 'other' : resuming && event !== 'error' ? 'new' : undefined);
+    } finally {
+      cleanup();
+      remoteSessionStore.clear();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each(['fresh', 'writing', 'settled', 'push', 'plugin', 'binding', 'model', 'push-during-recheck'] as const)(
   'keeps the latest intent when the reconnect read returns after %s', async (event) => {
     const sessionId = 'reconnect-' + event;
@@ -607,13 +693,7 @@ it.each(['fresh', 'writing', 'settled', 'push', 'plugin', 'binding', 'model', 'p
       creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1, mobileDebugLog: vi.fn(),
       agentSwitchIntentLoadSeqRef: { current: 0 }, openLink: async () => {},
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
-      useEffect: (start: () => void) => start(),
     };
-    const code = source.getFullText();
-    const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
-    const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
     remoteSessionStore.clear();
     remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
     const begin = () => {
@@ -624,7 +704,7 @@ it.each(['fresh', 'writing', 'settled', 'push', 'plugin', 'binding', 'model', 'p
     };
     const finish = event === 'writing' ? begin() : undefined;
     try {
-      new Function(...Object.keys(env), effect)(...Object.values(env));
+      runReconnectEffect(env);
       await Promise.resolve();
       expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledOnce();
       if (event === 'settled') begin()();

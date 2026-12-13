@@ -3983,32 +3983,56 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const seq = ++agentSwitchIntentLoadSeqRef.current;
     const owner = getMobileAuthOwner();
     const intentFields = ['agentSwitchIntent', 'pluginEngineSwitchIntent'];
-    const observedFields = [...intentFields, 'model', 'modelGroupBinding'];
+    const intentFence = sessionMetaWriteGuard.captureSnapshot(sessionId, intentFields);
+    const projectionFields = ['model', 'modelGroupBinding'];
     let cancelled = false;
-    const isCurrent = () => !cancelled && agentSwitchIntentLoadSeqRef.current === seq && isMobileAuthOwnerCurrent(owner);
+    let retryImmediately = true;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
+    const isCurrent = () => !cancelled && agentSwitchIntentLoadSeqRef.current === seq
+      && isMobileAuthOwnerCurrent(owner) && !intentFence.staleFields().length;
+    const projectionPending = () =>
+      sessionPendingWrites.pendingFields(sessionId).some(key => projectionFields.includes(key));
+    const waitForQuiet = () => {
+      const quietSince = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
+      recheck = setTimeout(() => {
+        if (!isCurrent()) return;
+        if (quietSince.staleFields().length || projectionPending()) waitForQuiet();
+        else startRecovery();
+      }, 250);
+    };
     const recoverIntent = async () => {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, observedFields);
+      while (isCurrent()) {
+        const projection = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
         const result = await withTransientRemoteRetry(async () => {
           await openLink(deviceId);
           if (!isCurrent()) return;
           return maker.getSessionAgentSwitchIntent(sessionId);
         });
         if (!isCurrent()) return;
-        const stale = fence.staleFields();
-        if (stale.some(key => intentFields.includes(key))
-          || sessionPendingWrites.pendingFields(sessionId).some(key => observedFields.includes(key))) return;
-        if (stale.length) continue;
+        if (sessionPendingWrites.pendingFields(sessionId).some(key => intentFields.includes(key))) return;
+        const writing = projectionPending();
+        if (projection.staleFields().length || writing) {
+          if (retryImmediately && !writing) {
+            retryImmediately = false;
+            continue;
+          }
+          waitForQuiet();
+          return;
+        }
         remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result));
         return;
       }
     };
-    void recoverIntent().catch((err) => {
-      console.debug('[agent-switch] getSessionAgentSwitchIntent 读回失败,保留现有镜像', err);
-      mobileDebugLog('debug', 'recovery', 'agent switch intent read failed; retaining snapshot', err);
-    });
+    const startRecovery = () => {
+      void recoverIntent().catch((err) => {
+        console.debug('[agent-switch] getSessionAgentSwitchIntent 读回失败,保留现有镜像', err);
+        mobileDebugLog('debug', 'recovery', 'agent switch intent read failed; retaining snapshot', err);
+      });
+    };
+    startRecovery();
     return () => {
       cancelled = true;
+      if (recheck !== undefined) clearTimeout(recheck);
     };
   }, [connectionEpoch, creationBlocksReads, deviceId, maker, openLink, sessionAgentSwitchSupported, sessionId]);
 
@@ -10171,18 +10195,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteSessionStore.noteLocalSessionMutation(deviceAtStart);
     if (typeof maker.getModelGroupSessionBinding !== 'function') return false;
     const owner = getMobileAuthOwner();
+    const readCurrent = () => remoteSessionStore.getSessionDeviceId(sessionId) === deviceAtStart
+      ? remoteSessionStore.getSessions().find(row => row.id === sessionId) : undefined;
+    const before = matches ? readCurrent() : undefined;
+    const writes = sessionMetaWriteGuard.begin(sessionId, [], SESSION_MODEL_SELECTION_FIELDS);
     const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
     try {
       const raw = await maker.getModelGroupSessionBinding(sessionId);
-      if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner)) return false;
-      if (sessionPendingWrites.pendingFields(sessionId).includes('modelGroupBinding')) return false;
+      if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner) || !writes.isLatest()) return false;
+      const pending = sessionPendingWrites.pendingFields(sessionId);
+      if (SESSION_MODEL_SELECTION_FIELDS.some(key => pending.includes(key))) return false;
       const binding = parseHostModelGroupSessionBinding(raw);
       if (!binding) return false;
       const stale = fence.staleFields();
       if (stale.length) {
-        if (!matches || !matches(binding) || !stale.includes('modelGroupBinding')
-          || remoteSessionStore.getSessionDeviceId(sessionId) !== deviceAtStart) return false;
-        return matches(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.modelGroupBinding);
+        if (!matches || !matches(binding)) return false;
+        const current = readCurrent();
+        if (!current) return false;
+        const runtimeChanged = SESSION_MODEL_SELECTION_FIELDS.some(key =>
+          key !== 'modelGroupBinding' && stale.includes(key) && (!before || before[key] !== current[key]));
+        if (runtimeChanged) return false;
+        if (stale.includes('modelGroupBinding')) return matches(current.modelGroupBinding);
       }
       remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
       return matches ? matches(binding) : true;

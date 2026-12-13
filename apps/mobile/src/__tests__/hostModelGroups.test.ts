@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import * as modelRoute from '@cindy/maker-shared/model-route';
 import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
@@ -1223,7 +1224,7 @@ function existingTaskPicker(scenario: {
     noteSafetyRefusalModelSwitched: vi.fn(),
     parseHostModelGroupSessionBinding,
     sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
-    SESSION_MODEL_SELECTION_FIELDS: ['modelGroupBinding'],
+    SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore: {
       noteLocalSessionMutation: vi.fn(), applySessionPatch: vi.fn(),
       getSessionDeviceId: () => 'desk', getSessions: vi.fn<() => unknown[]>(() => []),
@@ -1262,6 +1263,43 @@ it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP bind
     vi.useRealTimers();
   }
 });
+
+it.each(['model', 'effort', 'together', 'binding-first', 'changed-model', 'changed-effort', 'changed-intent', 'new-write', 'changed-binding'] as const)(
+  'only confirms a same-ACP binding across matching runtime echoes: %s', async event => {
+    const { pick, readBinding, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    const binding = { selection: { type: 'route', id: 'r' }, routeName: 'Daily' };
+    const original = { id: 'task', model: 'B', effort: 'high', modelGroupBinding: event === 'binding-first' ? binding : null };
+    deps.remoteSessionStore.getSessions.mockReturnValue([original]);
+    let finish!: () => void;
+    const reading = new Promise<void>(started => {
+      readBinding.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(binding);
+        started();
+      }));
+    });
+    const selected = pick('r');
+    await reading;
+    const patch = event === 'effort' ? { effort: 'high' }
+      : event === 'changed-effort' ? { effort: 'low' }
+      : event === 'changed-model' ? { model: 'C' }
+      : event === 'changed-intent' ? { agentSwitchIntent: { model: 'C' } }
+      : event === 'changed-binding' ? { model: 'B', modelGroupBinding: { selection: { type: 'route', id: 'new' } } }
+      : event === 'together' ? { model: 'B', effort: 'high', modelGroupBinding: binding }
+      : { model: 'B' };
+    if (event === 'new-write') deps.sessionMetaWriteGuard.begin('task', ['model']).markSettled();
+    deps.sessionMetaWriteGuard.advanceSnapshotFences('task', Object.keys(patch));
+    deps.remoteSessionStore.getSessions.mockReturnValue([{ ...original, ...patch }]);
+    finish();
+    const success = ['model', 'effort', 'together', 'binding-first'].includes(event);
+    expect(await selected).toBe(success);
+    expect(deps.showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(success);
+    expect(deps.remoteSessionStore.applySessionPatch).toHaveBeenCalledTimes(success && event !== 'together' ? 1 : 0);
+    expect(readBinding).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(['saved', 'old-route', 'missing', 'read-error', 'wrong-effort', 'changed-device', 'superseded', 'matching-push', 'conflicting-push'] as const)(
   'verifies an empty existing-task bind receipt against the desktop: %s', async outcome => {
