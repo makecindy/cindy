@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron';
 
+import { createAnalyticsSettingsWriter } from './analyticsSettingsCore.js';
 import * as authManager from './authManager';
 import {
   acceptPrivacyConsent,
@@ -101,6 +102,17 @@ export function applyPermissionChange(explicitEnabled?: boolean): void {
   }
 }
 
+const writeAnalyticsSettings = createAnalyticsSettingsWriter({
+  persist: writeOrThrowIpcError,
+  revoke: () => productTokens?.revokeAll(),
+  set: enabled => setAnalyticsEnabled(enabled),
+  reset: () => clearAnalyticsEnabledOverride(),
+  acceptPrivacy: () => acceptPrivacyConsent(),
+  acceptTerms: () => acceptCurrentLegalTerms(),
+  apply: applyPermissionChange,
+  read: analyticsSettingsPayload,
+});
+
 function migrateOrLog(): void {
   try {
     if (migrateExistingLoginAsConsented(true)) applyPermissionChange();
@@ -188,29 +200,17 @@ export function initAnalyticsSettingsService(reporter?: ProductTokens): void {
 
   ipcMain.handle('analytics:settings-set-enabled', (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const enabled = rawEnabled === true;
-    if (!enabled) writeOrThrowIpcError(() => productTokens?.revokeAll(), 'clear token reporting grants failed');
-    writeOrThrowIpcError(() => setAnalyticsEnabled(enabled), 'write analytics setting failed');
-    applyPermissionChange(enabled);
-    return analyticsSettingsPayload();
+    return writeAnalyticsSettings(rawEnabled === true);
   });
 
   ipcMain.handle('analytics:settings-reset-enabled', (event) => {
     assertTrustedAppRendererEvent(event);
-    writeOrThrowIpcError(
-      () => clearAnalyticsEnabledOverride(),
-      'clear analytics enabled override failed',
-    );
-    applyPermissionChange();
-    return analyticsSettingsPayload();
+    return writeAnalyticsSettings('reset');
   });
 
   ipcMain.handle('analytics:consent-accept', (event) => {
     assertTrustedAppRendererEvent(event);
-    writeOrThrowIpcError(() => acceptPrivacyConsent(), 'record privacy consent failed');
-    writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed');
-    applyPermissionChange();
-    return analyticsSettingsPayload();
+    return writeAnalyticsSettings('accept');
   });
 
   ipcMain.handle('analytics:legal-terms-accept', (event) => {

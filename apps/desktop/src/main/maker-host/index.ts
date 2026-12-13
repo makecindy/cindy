@@ -8,6 +8,8 @@ import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.j
 import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-brain/index.js';
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
+import { assertSessionImageInputSupported } from './sessionImageInputCore.js';
+import { readPoolExecutionRoute } from '../subscription-accounts/session.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
 import { readTaskMedia } from '../cindy-media/taskMediaRead.desktop';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
@@ -160,6 +162,9 @@ import {
   isSessionInTurn,
   wireSessionToIpc,
   releaseSessionBindingsForOwnerBoundary,
+  recordRemoteReadInterrupted,
+  recordRemoteRunEnded,
+  clearRemoteReadInterruption,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
@@ -248,6 +253,7 @@ import {
 } from './claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardHooks } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
@@ -290,6 +296,7 @@ import {
   getRipgrepBinaryPath,
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import { createSleepTimeoutGate, isLocalSleepExecution } from '../sleepAware.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
 import {
   clearPluginEngineBackgroundActivity,
@@ -324,6 +331,7 @@ import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shar
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
+  getCodexBudgetRequestId,
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
@@ -348,6 +356,7 @@ import {
   setCodexSubagentOAuthReader,
   registerComposed as registerCodexProxyComposed,
   registerChildThread as registerCodexProxyChildThread,
+  registerReviewerRouteContext as registerCodexReviewerRouteContext,
   setCodexAppliedCustomProviderRoutes,
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
@@ -1028,6 +1037,7 @@ export function getMaker(): Maker {
       },
       historyRemote: createHistoryRemoteDeps({
         listDevices: () => handleListDevices(deviceDirectoryDeps()),
+        getLocalDeviceId: getSelfDeviceId,
         invoke: remoteInvoke,
         captureAccess: () => {
           const owner = captureDataOwnerBroadcastScope();
@@ -1427,6 +1437,7 @@ export function getMaker(): Maker {
           () => getPluginRegistry().isEnabled('computer'),
           desktopMakerLogger,
         ),
+        createMacosHeadlessChromeShellGuardHooks(desktopMakerLogger),
       ),
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
@@ -1581,6 +1592,8 @@ export function getMaker(): Maker {
       getDisabledRuntimePluginIds: (workingDir) => getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
     });
     const codexAgent = new CodexAgent({
+      codexReconnectSleepGate: createOpts => isLocalSleepExecution({ createOpts }, getSelfDeviceId())
+        ? createSleepTimeoutGate('codex-reconnect-watchdog') : undefined,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
       getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
@@ -1678,6 +1691,8 @@ export function getMaker(): Maker {
       withCodexMcpDiscoveryContext: (ctx, run) =>
         withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run),
       registerCodexTextOnlyPolicy,
+      resolveDisabledBuiltinPluginIds: (workingDir) =>
+        getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
       registerCodexMcpThreadContext: ({
         threadId,
         sessionId,
@@ -1688,6 +1703,7 @@ export function getMaker(): Maker {
         memoryScopeKey,
         remoteHostId,
         vendorOptions,
+        refreshDisabledPolicy,
       }) => {
         const disabledPluginIds =
           readDisabledBuiltinPluginIds(vendorOptions) ??
@@ -1706,7 +1722,7 @@ export function getMaker(): Maker {
             ...vendorOptions,
             [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabledPluginIds,
           },
-        });
+        }, refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined);
       },
       unregisterCodexMcpThreadContext,
       closeCodexMcpSessionInstance,
@@ -1758,6 +1774,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
+      getCodexBudgetRequestId,
       hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
@@ -1765,6 +1782,9 @@ export function getMaker(): Maker {
       armCodexHttpRecovery,
       registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => {
         registerCodexProxyChildThread(parentThreadId, childThreadId);
+      },
+      registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => {
+        registerCodexReviewerRouteContext(sessionId, threadId, model);
       },
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
@@ -1811,11 +1831,13 @@ export function getMaker(): Maker {
 
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
         peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
         resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
         resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
@@ -2110,6 +2132,7 @@ export function getMaker(): Maker {
     });
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+      readProviderGroupBinding: id => readProviderGroupBinding(id),
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
       routedAccount: readModelGroupRoutedAccount,
     });
@@ -2225,6 +2248,9 @@ export function getMaker(): Maker {
       listFallbackPluginEngineSkills: desktopPluginEngineSkillLister,
       startDeviceAgentSession: createDeviceAgentStarter({
         readImageDeliveryEpoch: readGeneratedImageEpoch,
+        onRemoteReadInterrupted: recordRemoteReadInterrupted,
+        onRemoteRunEnded: recordRemoteRunEnded,
+        onRemoteReadRestored: clearRemoteReadInterruption,
         attachmentPreservation: sessionId => attachmentPreservation(sessionId),
         attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
         ensureWorktreeReady: (sessionId, signal) =>
@@ -2302,6 +2328,14 @@ export function getMaker(): Maker {
             await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
           }
           await applyProjectDirectoriesForTurn(session);
+        },
+        assertUserInputSupported: (session, message) => {
+          assertSessionImageInputSupported(session, message, {
+            getCatalog: () => getDesktopSelectableCatalog(),
+            getSessionProvider: (sessionId) => readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId),
+            resolveContextProviderId: (catalog, agent, providerId, modelId) =>
+              resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
+          });
         },
         prepareStartOptions: async (sessionId, opts) => {
           pendingBotRuntimeSnapshots.delete(sessionId);
@@ -2615,6 +2649,7 @@ export function getMaker(): Maker {
       const next = buildPiAgentForDesktop();
       if (!next) return false;
       const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
         routedAccount: readModelGroupRoutedAccount,
       }));
@@ -2664,17 +2699,21 @@ export function getMaker(): Maker {
       log: desktopMakerLogger,
     });
     void _codexModelBackfill.request();
+    let codexApiModelsBinaryPath: string | undefined;
     _codexApiModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: async () => hasCodexApiConnections(getActiveCatalog()),
       hasCodexModels: hasCodexApiModelCapabilities,
+      isModelListStale: async () => codexApiModelsBinaryPath !== getReadyBinaryPath('codex'),
       refreshLive: async () => {
         const owner = getActiveAppSession().generation;
+        const binaryPath = getReadyBinaryPath('codex');
         let applied = false;
         const refreshed = await makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'provider-oauth',
           onModelsListed: models => {
             if (_maker !== makerRef || isAppSessionBoundaryPending()
               || getActiveAppSession().generation !== owner) return;
+            codexApiModelsBinaryPath = binaryPath;
             setCodexApiModelCapabilities(mapCodexAppServerModelsToCatalog(models));
             applied = true;
           },
@@ -2711,6 +2750,23 @@ export async function requestCodexModelBackfill(options?: { liveModelsApplied?: 
 
 export function resetCodexModelBackfillState(): void {
   _codexModelBackfill?.reset();
+}
+
+export async function requestCodexApiModelBackfill(): Promise<void> {
+  const coordinator = _codexApiModelBackfill;
+  if (!coordinator) return;
+  try {
+    const outcome = await coordinator.request();
+    desktopMakerLogger.debug('codex api model backfill request settled', { outcome });
+  } catch (err) {
+    desktopMakerLogger.warn('codex api model backfill request threw', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function resetCodexApiModelBackfillState(): void {
+  _codexApiModelBackfill?.reset();
 }
 
 export function getMakerIfReady(): Maker | null {

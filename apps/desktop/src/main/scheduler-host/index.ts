@@ -198,7 +198,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             });
             if (ended) {
               deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
-              return { sessionId: '', skipped: true, resultText: ended };
+              return { sessionId: '', skipped: true, resultText: ended, preRunCheckSucceeded: true };
             }
             ctx.assertFireContext?.();
           }
@@ -354,13 +354,14 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
+    expectedRunId?: string,
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
   }
 
   function getSchedulerIfInitialized(): Scheduler | null {

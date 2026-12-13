@@ -191,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察内容更新",
-    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装；亦可在 TestFlight 启「自动更新」，静候后台自升。",
     "testFlightNoContentUpdate": "今无可用之内容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察内容更新。",
     "googlePlayUpdateManaged": "新版请于 Google Play 中更新。",

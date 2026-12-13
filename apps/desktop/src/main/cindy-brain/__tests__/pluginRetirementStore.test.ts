@@ -86,7 +86,7 @@ it.each(['reconcile-first', 'toggle-first', 'disable-cleanup'] as const)('serial
       getGhostManager: () => manager, findGhostForPhysicalStoragePart: (key: string) => manager.findInstalledInstance(key),
       requireGhostAvailableForActiveSession() {}, throwIpcError: (code: string) => { throw Error(code); },
       beginGhostMutation: () => () => {}, captureGhostMutationOwner() {}, pluginDeviceSync: { beginMutation: () => () => {} },
-      pluginRetirement: gate, modelPickerSingleton: null, getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
+      pluginRetirement: gate, pluginDownloads: { revokeConfirmations() {} }, modelPickerSingleton: null, getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
       getGhostNodeRuntimeBroker: () => ({ stop() {} }), getGhostSubscriptionGateway: () => ({ dropGhost() {} }),
       getGhostAgentSlot: () => ({ clearGhost() {} }), getGhostErrandSlot: () => ({ clearGhost() {} }),
       getGhostLibrarySlot: () => ({ disposeGhost: async () => {} }), suspendGhostUnreadProjection() {}, resumeGhostUnreadProjection() {},

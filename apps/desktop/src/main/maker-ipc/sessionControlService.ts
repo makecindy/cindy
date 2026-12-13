@@ -14,6 +14,7 @@ import {
   bindTaskActionInput,
   captureTaskActionGuard,
   captureTaskActionDeliveryGuard,
+  captureTaskActionSyncGuard,
   combineInputGuards,
   preserveLocalTaskActionDeliveryGuard,
   hasTaskActionAuthorization,
@@ -97,6 +98,7 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: import('../../shared/localAgent.js').LocalAppToolPolicy;
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration: number;
   baselineProfile: ToolRuntimeProfile<EngineKind>;
   effectiveProfile: ToolRuntimeProfile<EngineKind>;
@@ -179,6 +181,7 @@ export interface SessionControlServiceDeps {
     instructions?: string;
     beforeMutation: () => Promise<void>;
     beforeDelivery?: TaskActionDeliveryGuard;
+    assertCompactAuthority?(): void;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
@@ -318,6 +321,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
       await assertTaskActionCurrent();
       const actionGuard = captureTaskActionGuard();
+      const syncGuard = params.action === 'compact' ? captureTaskActionSyncGuard() : undefined;
       const deliveryGuard = captureTaskActionDeliveryGuard();
       const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
       const beforeDelivery: TaskActionDeliveryGuard | undefined = deliveryGuard
@@ -348,6 +352,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
           beforeMutation,
           beforeDelivery,
+          ...(params.action === 'compact' ? { assertCompactAuthority: () => { syncGuard?.(); plugin?.assertCurrent(); } } : {}),
         });
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'

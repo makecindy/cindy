@@ -2,6 +2,8 @@ import { expect, it, vi } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import { createSharingRepositories, emptySharingState, type SharingState } from '@cindy/device-link-sharing/repositories';
 import { createSharedTaskService, SHARED_TASK_EXTENDED_GUESTS_CAPABILITY } from '@cindy/device-link-sharing/shared-tasks';
+import { providerShareMembershipsValid } from '@cindy/agent-net-protocol';
+import { AppError } from '@cindy/device-link-sharing/errors';
 import { createAgentNetSharing, sameAccount } from '../sharing.js';
 
 it('accepts a peer-region account only for its own network on a shared relay', () => {
@@ -44,6 +46,66 @@ it('filters received providers by network before querying each host once per req
   networkId = 'network-b';
   expect(await sharing.handle(request, Buffer.alloc(0))).toMatchObject({ shares: [{ shareId: 'share-b', hostOnline: false, hostCapable: false }] });
   expect(hostStatus.mock.calls).toEqual([['same-host', 'network-a'], ['same-host', 'network-b']]);
+});
+
+it('lists only the account\'s current provider memberships across every network without a network identity', async () => {
+  const state: SharingState = emptySharingState();
+  const person = { displayName: 'Unit person', avatarUrl: null, region: 'global' as const };
+  const roots: Record<string, string> = { 'network-a': 'A'.repeat(43), 'network-b': 'Q'.repeat(43) };
+  const rows: [string, string | null, string, 'active' | 'paused' | 'removed' | 'left', 'active' | 'deleted'][] = [
+    ['share-a', 'network-a', 'guest-account', 'active', 'active'], ['share-b', 'network-b', 'x:cn:guest-account', 'active', 'active'],
+    ['share-paused', 'network-b', 'guest-account', 'paused', 'active'], ['share-left', 'network-a', 'guest-account', 'left', 'active'],
+    ['share-removed', 'network-a', 'guest-account', 'removed', 'active'], ['share-deleted', 'network-a', 'guest-account', 'active', 'deleted'],
+    ['share-other', 'network-a', 'other-account', 'active', 'active'], ['share-unbound', null, 'guest-account', 'active', 'active'],
+    ['share-gone', 'network-gone', 'guest-account', 'active', 'active']];
+  for (const [shareId, networkId, guestKey, memberStatus, status] of rows) {
+    if (networkId) state.bindings.push({ kind: 'provider-share', resourceId: shareId, networkId });
+    state.shares.push({ shareId, ownerAccountId: 'owner-account', hostDeviceId: 'host', providerId: shareId, providerLabel: shareId,
+      deviceName: 'Unit host', owner: person, status, createdAt: 1,
+      members: [{ memberId: 'member-' + shareId, guestKey, guest: person, status: memberStatus, version: 1, deviceIds: ['accepting-computer'], joinedAt: 1 }] });
+  }
+  let account = { accountId: 'guest-account', deviceId: 'second-computer' };
+  const admitted: unknown[] = [];
+  const sharing = createAgentNetSharing({
+    authenticate: async () => { throw new Error('Membership lookup must not need a network identity'); },
+    authenticateAccount: async () => account,
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      verify: async () => { throw new Error('unused'); }, inspect: async () => { throw new Error('unused'); },
+    } } }, {
+    storage: { read: () => structuredClone(state), transaction: async () => { throw new Error('Membership lookup is read-only'); } },
+    hostStatus: () => { throw new Error('Membership lookup must not probe hosts'); }, now: Date.now, requests: () => [],
+    saveRequest: async () => undefined, changed: () => { throw new Error('Membership lookup must not announce changes'); },
+    member: async () => { throw new Error('unused'); }, grant: () => { throw new Error('unused'); },
+    rootPublicKey: networkId => { if (!roots[networkId]) throw new Error('NETWORK_UNKNOWN'); return roots[networkId]; },
+    remember: () => undefined, admit: actor => { admitted.push(actor); },
+  });
+  const call = (method = 'GET', body = Buffer.alloc(0)) => sharing.handle({ method, url: '/api/agent-net/sharing/provider-shares/memberships', headers: {} } as IncomingMessage, body);
+  const found = await call();
+  expect(found).toEqual({ memberships: [{ shareId: 'share-a', networkId: 'network-a', rootPublicKey: roots['network-a'] },
+    { shareId: 'share-paused', networkId: 'network-b', rootPublicKey: roots['network-b'] }] });
+  expect(providerShareMembershipsValid(found)).toBe(true);
+  expect(admitted).toEqual([account]);
+  account = { accountId: 'x:cn:guest-account', deviceId: 'peer-computer' };
+  expect(await call()).toEqual({ memberships: [{ shareId: 'share-b', networkId: 'network-b', rootPublicKey: roots['network-b'] }] });
+  await expect(call('POST')).rejects.toMatchObject({ statusCode: 404 });
+  await expect(call('GET', Buffer.from('{}'))).rejects.toMatchObject({ statusCode: 400 });
+  account = { accountId: '', deviceId: 'second-computer' };
+  await expect(call()).rejects.toMatchObject({ statusCode: 401 });
+});
+
+it('keeps the membership path behind ordinary network identity when account lookup is not configured', async () => {
+  const authenticate = vi.fn(async () => { throw new AppError('AUTH_REQUIRED', 401, 'Unit auth rejected'); });
+  const sharing = createAgentNetSharing({ authenticate, providers: { hostCapability: 'provider-share-v1', identityCards: {
+    verify: async () => { throw new Error('unused'); }, inspect: async () => { throw new Error('unused'); },
+  } } }, {
+    storage: { read: () => emptySharingState(), transaction: async () => { throw new Error('unused'); } },
+    hostStatus: () => ({ online: false, capabilities: [] }), now: Date.now, requests: () => [], saveRequest: async () => undefined,
+    changed: () => undefined, member: async () => { throw new Error('unused'); }, grant: () => { throw new Error('unused'); },
+    rootPublicKey: () => 'unit-root', remember: () => undefined,
+  });
+  await expect(sharing.handle({ method: 'GET', url: '/api/agent-net/sharing/provider-shares/memberships', headers: {} } as IncomingMessage, Buffer.alloc(0)))
+    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect(authenticate).toHaveBeenCalledOnce();
 });
 
 it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {

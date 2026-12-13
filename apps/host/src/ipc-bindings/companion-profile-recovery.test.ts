@@ -17,7 +17,7 @@ const run = promisify(execFile);
 const app = fileURLToPath(new URL('../../', import.meta.url));
 const crashScript = fileURLToPath(new URL('../test-support/companion-profile-crash.ts', import.meta.url));
 const botId = 'restart-fixture';
-const skillAdmission = { ownerId: 'fixture-owner', assertWritable() {}, async verifyBot() {} };
+const skillAdmission = { ownerId: 'fixture-owner', assertWritable() {}, async verifyBot() {}, async readProjectMode() { return false; } };
 const nodeImports = ['--import', './src/loaders/test-region.mjs', '--import', 'tsx',
   '--import', './src/loaders/register-raw.mjs'];
 

@@ -273,6 +273,47 @@ describe('PiRpcProcess process observer', () => {
 });
 
 describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
+  const bridgeConflict = 'Error: Failed to load extension "/pi-home/pi-foldable-tools/index.ts": Tool "bash" conflicts with /pi-home/cindy-bridge.ts';
+  const toolConflictHint = 'Disable the conflicting extension in Pi Extensions settings, or turn off its tool override if supported, then retry.';
+
+  it.each([
+    [bridgeConflict, '"<path:index.ts>": Tool "bash" conflicts with <path:cindy-bridge.ts>'],
+    [String.raw`Error: Failed to load extension "C:\Pi Home\cindy-bridge.ts": Tool "grep" conflicts with C:\Pi Home\pi-foldable-tools\index.ts`,
+      '"<path:cindy-bridge.ts>": Tool "grep" conflicts with <path:index.ts>'],
+  ])('adds recovery steps for a confirmed bridge tool conflict (%s)', async (stderr, sanitizedConflict) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    const nativeHint = 'Hint: Start without extensions using "pi -ne".';
+    child.stderr.emit('data', Buffer.from(`${stderr}\n${stderr}\n${nativeHint}\n`));
+    child.emit('close', 1, null);
+    const { message } = await error as Error;
+    expect(message).toMatch(/^pi process exited \(code=1, signal=null\)\n/);
+    expect(message.split(toolConflictHint)).toHaveLength(2);
+    expect(message).toContain(`Pi startup stderr:\nError: Failed to load extension ${sanitizedConflict}`);
+    expect(message).toContain(nativeHint);
+    expect(message).not.toContain('pi-foldable-tools');
+    await expect(proc.request({ type: 'get_state' })).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['unrelated tool conflict', bridgeConflict.replace('cindy-bridge.ts', 'another.ts'), 1, null],
+    ['non-tool conflict', bridgeConflict.replace('Tool "bash"', 'Command "bash"'), 1, null],
+    ['signal exit', bridgeConflict, null, 'SIGTERM'],
+    ['successful exit', bridgeConflict, 0, null],
+  ])('does not add bridge recovery guidance for %s', async (_scenario, stderr, code, signal) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from(`${stderr}\n`));
+    child.emit('close', code, signal);
+    const { message } = await error as Error;
+    expect(message).toContain(`pi process exited (code=${code}, signal=${signal})\nPi startup stderr:`);
+    expect(message).not.toContain(toolConflictHint);
+  });
+
   it('preserves extension failure and native recovery hint when startup exits', async () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);
@@ -322,7 +363,7 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);
     const proc = createProcess();
-    child.stderr.emit('data', Buffer.from('startup warning\n'));
+    child.stderr.emit('data', Buffer.from(`${bridgeConflict}\n`));
     const ready = proc.request({ type: 'get_state' });
     child.stdout.emit('data', Buffer.from(JSON.stringify({
       type: 'response', id: 'c1', command: 'get_state', success: true, data: {},
@@ -331,7 +372,7 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     const rejected = expect(proc.request({ type: 'get_state' })).rejects.toThrow(
       /^pi process exited \(code=1, signal=null\)$/,
     );
-    child.stderr.emit('data', Buffer.from('running warning with unrelated content\n'));
+    child.stderr.emit('data', Buffer.from(`${bridgeConflict}\n`));
     child.emit('close', 1, null);
     await rejected;
   });

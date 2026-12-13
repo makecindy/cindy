@@ -1048,8 +1048,18 @@ describe('官方渠道预设契约', () => {
   });
 
   it('offers supported Ark and iFLYTEK models without changing defaults', () => {
-    const ark = preset('volcengine-agent-plan')?.runtimes.pi?.models;
-    expect(ark?.filter(model => model.defaultEnabled !== false).map(model => model.id)).toEqual(['ark-code-latest']);
+    const arkPreset = preset('volcengine-agent-plan');
+    const ark = arkPreset?.runtimes.pi?.models;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const models = arkPreset?.runtimes[agent]?.models;
+      expect(models?.find(model => model.id === 'minimax-m4')).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_049_000, maxOutputTokens: 256_000, supportsImageInput: true,
+      });
+      expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
+        .toEqual(['ark-code-latest']);
+    }
+    expect(preset('volcengine-coding-plan')?.runtimes.pi?.models.map(model => model.id))
+      .not.toContain('minimax-m4');
     expect(ark).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'glm-5.4', defaultEnabled: false }),
       expect.objectContaining({ id: 'deepseek-v4.1-flash-economy', defaultEnabled: false }),

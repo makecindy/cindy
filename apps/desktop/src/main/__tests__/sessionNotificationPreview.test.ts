@@ -5,7 +5,11 @@ import { sessions, botProfiles, messages, botSessionLinks } from '../localDb/sch
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../localDb/client/DbClient';
 import { setCurrentDbClient, clearCurrentDbClient } from '../localDb/client/current';
-import { readSessionNotificationPreview } from '../localDb/sessionNotificationPreview';
+import {
+  readBotNotificationIdentity,
+  readScheduleNotificationTeammate,
+  readSessionNotificationPreview,
+} from '../localDb/sessionNotificationPreview';
 
 let sqlite: Database.Database;
 let client: DbClient;
@@ -62,4 +66,70 @@ it('does not preview a final reply removed by rewind', async () => {
   add('removed', 'assistant', 'Retracted private answer', 150, { turnCompleted: true });
   sqlite.exec("UPDATE messages SET rewind_at = 201 WHERE client_id = 'removed'");
   expect((await readSessionNotificationPreview('main')).reply).toBeUndefined();
+});
+
+it('reads bot notification identity by id and skips deleting bots', async () => {
+  drizzle(sqlite).update(botProfiles).set({ avatar: 'cindy://avatar/preset/cindy' }).run();
+  expect(await readBotNotificationIdentity('bot-1')).toEqual({
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  });
+  expect(await readBotNotificationIdentity('missing')).toBeUndefined();
+  drizzle(sqlite).update(botProfiles).set({ status: 'deleting' }).run();
+  expect(await readBotNotificationIdentity('bot-1')).toBeUndefined();
+});
+
+it('resolves schedule teammate identity from botId, linked session, canonical workingDir, and bot workspace path', async () => {
+  const db = drizzle(sqlite);
+  db.update(sessions).set({ workingDir: '/tmp/owners/o1/bots/bot-1/workspace' }).run();
+  db.update(botProfiles).set({ avatar: 'cindy://avatar/preset/lizi', canonicalSessionId: 'main' }).run();
+
+  expect(await readScheduleNotificationTeammate({ botId: 'bot-1' })).toEqual({
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'lizi' },
+  });
+  expect(await readScheduleNotificationTeammate({ sessionId: 'main' })).toEqual({
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'lizi' },
+  });
+  expect(await readScheduleNotificationTeammate({
+    sessionId: 'sched-run-1',
+    workingDir: '/tmp/owners/o1/bots/bot-1/workspace/',
+  })).toEqual({
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'lizi' },
+  });
+
+  db.insert(botProfiles).values({
+    id: 'bot-2',
+    createdAt: 0,
+    updatedAt: 0,
+    displayName: 'Filo',
+    avatar: '🦊',
+  }).run();
+  expect(await readScheduleNotificationTeammate({
+    sessionId: 'sched-run-2',
+    workingDir: '/tmp/owners/o1/bots/bot-2/workspace',
+  })).toEqual({
+    teammateBotId: 'bot-2',
+    teammateAvatar: { kind: 'symbol', value: '🦊' },
+  });
+  expect(await readScheduleNotificationTeammate({
+    sessionId: 'sched-project',
+    workingDir: '/tmp/projects/regular-repo',
+  })).toBeUndefined();
+
+  db.insert(sessions).values({
+    id: 'main-2',
+    createdAt: 0,
+    updatedAt: 0,
+    source: 'bot',
+    workingDir: '/tmp/shared-dir',
+  }).run();
+  db.update(sessions).set({ workingDir: '/tmp/shared-dir' }).run();
+  db.update(botProfiles).set({ canonicalSessionId: 'main-2' }).run();
+  expect(await readScheduleNotificationTeammate({
+    sessionId: 'sched-ambiguous',
+    workingDir: '/tmp/shared-dir',
+  })).toBeUndefined();
 });

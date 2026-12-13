@@ -1,19 +1,36 @@
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, providerShareGuestPeer, type InvokeResultPayload, type ProviderShareReceived } from '@cindy/device-link';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
+import { OPENAI_DECISION_EXECUTION, SIMULATED_DECISION_EXECUTION } from '../decisionModelExecution.js';
+import type { OwnDecisionModel } from '../ownModels.js';
 
 const mocks = vi.hoisted(() => ({
-  own: [] as Array<{ id: string; provider_id: string; name: string; modelName?: string; source: 'own'; subscription: boolean; agentKind: 'codex' | 'claude-code' | 'pi' }>,
+  own: [] as Array<Omit<OwnDecisionModel, 'execution_mode' | 'capabilities'> & Partial<Pick<OwnDecisionModel, 'execution_mode' | 'capabilities'>>>,
   utility: vi.fn(),
+  fetch: vi.fn(),
 }));
 
-vi.mock('../ownModels.js', () => ({ listOwnDecisionModels: () => mocks.own }));
+vi.mock('../ownModels.js', () => ({
+  readOwnDecisionRouteHeaders: () => undefined,
+  listOwnDecisionModels: (filters: { providerId?: string; isAllowed?(provider: string, model: string): boolean } = {}) => mocks.own
+    .filter(item => (!filters.providerId || item.provider_id === filters.providerId) && (filters.isAllowed?.(item.provider_id, item.id) ?? true))
+    .map(item => ({ ...SIMULATED_DECISION_EXECUTION, ...item })),
+  resolveOwnDecisionModel: (model: string, providerId: string) => {
+    const item = mocks.own.find(candidate => candidate.provider_id === providerId && candidate.id === model);
+    return item && { ...SIMULATED_DECISION_EXECUTION, ...item };
+  },
+}));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: mocks.fetch }));
+vi.mock('../../maker-host/anthropic-responses-bridge-host.js', () => ({ getChatgptBridgeAuthForDispatch: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: vi.fn() }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: () => 'fixture-api-key' }));
 
 import { createRemoteDecisionJobs } from '../remoteDecisionJobs.js';
 import { listHostedDecisionModels, runHostedDecision } from '../remoteDecisionHost.js';
@@ -41,6 +58,7 @@ const capsBase = { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadByt
 beforeEach(() => {
   mocks.own = [];
   mocks.utility.mockReset();
+  mocks.fetch.mockReset();
   configureRemoteDecisionsAccess(undefined);
 });
 
@@ -103,6 +121,7 @@ describe('remoteDecisions listing and dispatch', () => {
         source: 'remote',
         subscription: true,
         shared: false,
+        ...SIMULATED_DECISION_EXECUTION,
       },
       {
         id: 'gpt-6-sol',
@@ -113,6 +132,7 @@ describe('remoteDecisions listing and dispatch', () => {
         source: 'remote',
         subscription: true,
         shared: true,
+        ...SIMULATED_DECISION_EXECUTION,
       },
     ]);
   });
@@ -365,6 +385,7 @@ describe('end-to-end client to remote agent host decisions', () => {
           source: 'remote',
           subscription: true,
           shared: false,
+          ...SIMULATED_DECISION_EXECUTION,
         },
         {
           id: 'gpt-6-luna',
@@ -375,6 +396,7 @@ describe('end-to-end client to remote agent host decisions', () => {
           source: 'remote',
           subscription: true,
           shared: true,
+          ...SIMULATED_DECISION_EXECUTION,
         },
       ]);
 
@@ -415,6 +437,69 @@ describe('end-to-end client to remote agent host decisions', () => {
         source: 'remote',
         answers: { kind: { choice: 'task', confidence: 0.9 } },
       });
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('runs an image and more than 40 native questions through a shared host and reports native usage', async () => {
+    const model = { id: 'gpt-6-luna', provider_id: 'openai-host', name: 'GPT-6 Luna', source: 'own', subscription: false,
+      agentKind: 'codex', nativeAuth: 'api_key', ...OPENAI_DECISION_EXECUTION } satisfies OwnDecisionModel;
+    const guest = providerShareGuestPeer('share-alpha', 'member-1', 'guest-dev');
+    const recordGuestUsage = vi.fn();
+    mocks.own = [model];
+    mocks.fetch.mockImplementation(async (_url, init, beforeDispatch) => {
+      beforeDispatch();
+      const body = JSON.parse(init.body);
+      return Response.json({
+        answers: body.questions.map(({ name }: { name: string }) => ({ type: 'predicate', name, probability: 0.88 })),
+        usage: { input_tokens: 200, output_tokens: 0, input_tokens_details: { cached_tokens: 20 } },
+      });
+    });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true, startHosted: async () => { throw new Error('unused'); },
+      isControllerAuthorized: () => true, controllerTrust: () => 'guest',
+      providerAccess: { resolve: async () => model.provider_id, isAllowed: id => id === model.provider_id },
+      decisions: {
+        list: (_controller, isGuest, isAllowed) => listHostedDecisionModels({ isGuest, guestProviderId: model.provider_id, isAllowed }),
+        run: (request, assertAllowed, signal, onUsage) => runHostedDecision({ ...request, assertAllowed, signal, onUsage }),
+      },
+      recordGuestUsage,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+    });
+    try {
+      configureRemoteDecisionsAccess({
+        captureOwner: () => () => true, listLocations: async () => [], findReceivedShare: () => share,
+        readDisableOverrides: () => ({}),
+        invoke: async (_device, _channel, args) => ({ ok: true, result: await host.handle(guest, args[0]) }),
+      });
+      const readImage = vi.fn(() => sharp({ create: { width: 300, height: 300, channels: 3, background: 'red' } }).png().toBuffer());
+      const result = await callRemoteDecisions({
+        agentDeviceId: 'share:share-alpha', providerId: model.provider_id, modelId: model.id,
+        questions: Object.fromEntries(Array.from({ length: 41 }, (_, index) => [`item-${index}`, { type: 'noul', instructions: 'Mostly red?' }])),
+        state: [{ type: 'image_url', image_url: { url: '/client/image.png' } }], readImage, assertCurrent: () => {},
+      });
+      expect(result).toMatchObject({
+        ok: true, usage: { input_tokens: 200, output_tokens: 0, cached_tokens: 20 },
+        answers: { 'item-40': { type: 'noul', noul: 0.88 } },
+      });
+      expect(readImage).toHaveBeenCalledExactlyOnceWith('/client/image.png');
+      expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).input).toEqual([{ role: 'user', content: [
+        { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
+      ] }]);
+      expect(recordGuestUsage).toHaveBeenCalledExactlyOnceWith(guest, expect.objectContaining({
+        kind: 'codex', providerId: model.provider_id, samples: [
+          { model: model.id, turns: 1, inputTokens: 180, outputTokens: 0, cacheReadTokens: 20, cacheCreateTokens: 0, sdkCostUsd: 0 },
+        ],
+      }));
+      expect(mocks.utility).not.toHaveBeenCalled();
+      const rejected = await runHostedDecision({
+        providerId: model.provider_id, model: model.id, questions: { q: { type: 'noul', instructions: 'Red?' } },
+        state: [{ type: 'image_url', image_url: { url: '/host/private.png' } }],
+        assertAllowed: () => {}, signal: new AbortController().signal,
+      });
+      expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT', outcomeKnown: true });
+      expect(mocks.fetch).toHaveBeenCalledOnce();
     } finally {
       await host.dispose();
     }

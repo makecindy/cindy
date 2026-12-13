@@ -1,3 +1,5 @@
+import { createHostDocumentRegistry } from './ipc/document-lifetime.ts';
+import { DOCUMENT_LIFETIME_CONTROL, requiresDocumentLifetime } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
 import {
   HOST_INSTANCE_HEADER,
@@ -78,13 +80,14 @@ export function createHostIpcRoute(deps) {
   }
   const fingerprints = new Map(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
   const now = deps.now ?? Date.now;
+  const documents = createHostDocumentRegistry(now);
   const ownerStamp = () => (deps.isOwnerBoundaryPending?.() ? null : deps.readOwnerStamp());
   const ownerIsCurrent = expected => {
     const current = ownerStamp();
     return current !== null && sameOwner(expected, current);
   };
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, onReplyFinished, assertCallerAuthorized }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, platformClient, onReplyFinished, assertCallerAuthorized }) {
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -96,6 +99,20 @@ export function createHostIpcRoute(deps) {
     }
     if (channel === PROFILE_UPDATE_CHANNEL && !trustedNativeClient) {
       return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
+    const documentId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+    const validDocument = typeof documentId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(documentId);
+    if (channel === DOCUMENT_LIFETIME_CONTROL) {
+      if (trustedNativeClient !== true || !validDocument || !isHostIpcOwnerStamp(body?.owner) || !body.owner.dataOwnerId)
+        return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
+      if (body.operation !== 'retire' && body.operation !== 'release' && !ownerIsCurrent(body.owner))
+        return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+      try {
+        assertCallerAuthorized?.();
+        const result = documents.control({ instance, document: documentId, owner: body.owner },
+          body.operation, body.born, body.ticket, body.sent);
+        return { status: 200, body: { ok: true, result } };
+      } catch (error) { return handlerFailure(error, callerSignal); }
     }
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
@@ -139,11 +156,15 @@ export function createHostIpcRoute(deps) {
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+        && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
+        ? { pickedProject: body.pickedProject } : {}),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      ...(trustedNativeClient && platformClient && { platformClient }),
       registerReplyCheck(check) { requestReplyChecks.push(check); },
       checkBeforeReply: check => { checkReply = check; },
       onReplyFinished,
@@ -163,6 +184,15 @@ export function createHostIpcRoute(deps) {
     };
     try {
       assertCallerAuthorized?.();
+      if (requiresDocumentLifetime(channel)) {
+        if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
+          return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
+        documents.bind(ctx, { instance, document: documentId, owner: ctx.owner }, body.documentTicket,
+          () => {
+            assertCallerAuthorized?.();
+            return ownerIsCurrent(ctx.owner) && !signal.aborted;
+          }, channel === 'maker:set-writable-dirs', body.args, body.writableSelections);
+      }
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);

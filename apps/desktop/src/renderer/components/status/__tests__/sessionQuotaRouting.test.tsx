@@ -1211,6 +1211,36 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('shows child usage under its model without an unrecorded remainder', () => {
+    const providerId = 'byok-openai-codex';
+    const message = {
+      clientId: 'parent-with-child', role: 'assistant', content: '', turnMoney: usd(3),
+      turnUsageDetails: {
+        providerId, billingSource: 'provider', model: 'served-main',
+        inputTokens: 400, outputTokens: 60, cacheReadTokens: 60, cacheCreateTokens: 0,
+        totalTokens: 520, cacheHitRate: 60 / 460,
+        perModelTokens: [
+          { providerId, billingSource: 'provider', model: 'served-main', inputTokens: 100,
+            outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 },
+          { providerId, billingSource: 'provider', model: 'served-child', inputTokens: 300,
+            outputTokens: 40, cacheReadTokens: 50, cacheCreateTokens: 0 },
+        ],
+        perModelCost: [
+          { providerId, billingSource: 'provider', model: 'served-main', money: usd(1) },
+          { providerId, billingSource: 'provider', model: 'served-child', money: usd(2) },
+        ],
+      },
+    } as ChatMessage;
+    const summary = buildProviderConsumptionSummary({ messages: [message],
+      sessionUsage: taskOverview(usd(3)), sessionTokens: 520, currentProviderId: providerId,
+      currentModelId: 'served-child', t: mockT });
+    expect(summary?.segments.map(({ label }) => label)).not.toContain(mockT('usageCost.unknownModel'));
+    expect(summary?.segments).toMatchObject([
+      { role: 'current', costText: '$2.00', tokensText: '390' },
+      { role: 'previous', costText: '$1.00', tokensText: '130' },
+    ]);
+  });
+
   it('publishes money only when the ledger and normalized task overview agree', () => {
     const oldEstimate = usd(5);
     const turnUsageDetails = {

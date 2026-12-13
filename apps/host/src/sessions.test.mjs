@@ -87,6 +87,14 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
     worktreeProvisioningStartedAt: 300,
     worktreeProvisioningError: 'git multibox add failed',
   });
+
+  const running = listRunningSessions(
+    maker,
+    { summary: true, snapshotVersion: 2 },
+    () => new Map([['live-1', { phase: 'running', attention: false, currentActionSummary: '正在运行工具' }]]),
+    () => [],
+  );
+  assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
 });
 
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {

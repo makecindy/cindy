@@ -1,9 +1,10 @@
-import React, { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { ProviderView } from '@cindy/model-providers';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
+import { makerChatStore, type SessionChatState } from '@/lib/makerChatStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { cn } from '@/lib/utils';
@@ -38,14 +39,28 @@ const EMPTY_MESSAGES = [] as const;
 const NOOP_UNSUBSCRIBE = () => {};
 
 function useSessionUsageSnapshot(sessionId: string | undefined) {
+  const stableRef = useRef<{ sessionId: string; snapshot: SessionChatState } | null>(null);
   const subscribe = useCallback(
     (listener: () => void) => sessionId ? makerChatStore.subscribe(sessionId, listener) : NOOP_UNSUBSCRIBE,
     [sessionId],
   );
-  const getSnapshot = useCallback(
-    () => sessionId ? makerChatStore.getSnapshot(sessionId) : null,
-    [sessionId],
-  );
+  const getSnapshot = useCallback(() => {
+    if (!sessionId) return null;
+    const live = makerChatStore.getSnapshot(sessionId);
+    const cached = stableRef.current;
+    if (
+      cached &&
+      cached.sessionId === sessionId &&
+      cached.snapshot.historyLoaded === live.historyLoaded &&
+      cached.snapshot.hasMoreMessages === live.hasMoreMessages &&
+      cached.snapshot.historyWindowIslands === live.historyWindowIslands &&
+      isStreamingContentOnlyUpdate(cached.snapshot.messages, live.messages)
+    ) {
+      return cached.snapshot;
+    }
+    stableRef.current = { sessionId, snapshot: live };
+    return live;
+  }, [sessionId]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 

@@ -44,6 +44,7 @@ vi.mock('../remoteMediaCacheStore', () => ({
   releaseStream,
   evictEntry,
   sweepIdleStreams: vi.fn(),
+  sweepIdleLocalEntries: vi.fn(),
   __testing: { STREAM_TTL_MS: 1000 },
 }));
 vi.mock('../../logger', () => ({
@@ -409,6 +410,18 @@ describe('handleRemoteMedia', () => {
       expect(fsReadFile).not.toHaveBeenCalled();
       expect(remoteInvoke).toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    { range: null, expected: [1, 2, 3, 4] },
+    { range: 'bytes=1-2', expected: [2, 3] },
+  ])('serves only the requested view and isolates it from later writes ($range)', async ({ range, expected }) => {
+    const bytes = Buffer.from([99, 1, 2, 3, 4, 99]).subarray(1, 5);
+    lookup.mockReturnValue({ kind: 'local', bytes, mimeType: 'image/png' });
+    const response = await handleRemoteMedia(URL_IMG, range);
+    bytes.fill(0);
+    expect(response.headers.get('content-length')).toBe(String(expected.length));
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual(expected);
   });
 
   it('缓存命中 local(无 range)→ 200 整文件,不触发取件', async () => {

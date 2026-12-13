@@ -191,7 +191,7 @@
     "checking": "Comprobando",
     "checkingAccessibility": "Buscando actualizaciones",
     "testFlightCheckingAccessibility": "Buscando actualizaciones de contenido",
-    "testFlightUpdateManaged": "Instala las nuevas compilaciones de prueba desde TestFlight.",
+    "testFlightUpdateManaged": "Instala las nuevas compilaciones de prueba desde TestFlight. Activa las actualizaciones automáticas en TestFlight para actualizar en segundo plano.",
     "testFlightNoContentUpdate": "No hay actualizaciones de contenido disponibles.",
     "testFlightContentUpdateUnavailable": "Esta compilación no puede buscar actualizaciones de contenido.",
     "googlePlayUpdateManaged": "Actualiza a las nuevas versiones desde Google Play.",

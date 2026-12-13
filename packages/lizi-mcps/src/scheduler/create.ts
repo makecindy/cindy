@@ -470,8 +470,11 @@ export function registerScheduleCreateTool(
           await provisioned.commit();
         }
         await authorizeDelivery?.(created);
-        await authorizeGroupDelivery?.(created);
-        const withWarning = await attachPrWarnings(scheduler, created);
+        const groupAuthorization = await authorizeGroupDelivery?.(created);
+        const saved = await attachPrWarnings(scheduler, created);
+        const withWarning = groupAuthorization === 'confirm' || (created.groupDelivery && !groupAuthorization)
+          ? { ...saved, groupNeedsConfirmation: true, groupDeliveryNotice: '计划已创建，发到群聊前仍需确认。请在执行电脑的自动化列表打开此计划，核对群和发送身份。' }
+          : saved;
         if (!provisioned) return withWarning;
         return {
           ...withWarning,

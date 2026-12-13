@@ -56,6 +56,7 @@ export type GhostSkillProjectionBoundaryState =
 export interface OwnerCommitOptions<T> {
   previousOwnerId: string | null;
   nextOwnerId: string | null;
+  assertTransitionCurrent?: () => void;
   prepareTransition?: (context: { ownerChanged: boolean }) => Promise<void>;
   prepareCommit?: () => Promise<void>;
   onCommitFailure?: (context: { commitApplied: boolean }) => void | Promise<void>;
@@ -361,6 +362,7 @@ async function runGhostSkillProjectionOwnerCommit<T>(
   const previousOwnerId = normalizeOwnerArgument(options.previousOwnerId);
   const nextOwnerId = normalizeOwnerArgument(options.nextOwnerId);
   return withStrictBoundaryLock(async () => {
+    options.assertTransitionCurrent?.();
     const observed = readState();
     const stable =
       observed.kind === 'ok' && observed.state.phase === 'stable'

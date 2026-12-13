@@ -3737,6 +3737,9 @@ it.each([
   olderPreset.runtimes.pi!.models = olderPreset.runtimes.pi!.models.filter(model => model.id !== modelId);
   const presets = [olderPreset];
   const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  modelRegistry.interfaceProfiles = modelRegistry.interfaceProfiles?.filter(
+    profile => !(profile.providerId === presetId && profile.modelIds?.includes(modelId)),
+  );
   modelRegistry.models.push({
     id: modelId, name: candidate.name, status: 'active',
     routes: [{ providerId: presetId, modelId, agents: ['claude-code', 'codex'] }],

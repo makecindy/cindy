@@ -73,7 +73,7 @@ interface Group {
   name: string;
   path: string | null;
   dialogue: boolean;
-  missingDir: boolean;
+  missingDir: boolean | null;
   items: ImportCandidate[];
   latest: number;
 }
@@ -115,7 +115,7 @@ function buildGroups(candidates: ImportCandidate[]): Group[] {
     }
     g.items.push(c);
     g.latest = Math.max(g.latest, c.updatedAt);
-    if (c.missingDir) g.missingDir = true;
+    if (c.missingDir === true || (c.missingDir === null && g.missingDir === false)) g.missingDir = c.missingDir;
   }
   const groups = [...map.values()];
   for (const g of groups) g.items.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -259,7 +259,7 @@ export function SessionImportSection() {
     return selectable.filter((c) => c.updatedAt >= cutoff).map((c) => c.key);
   }, [selectable]);
   const existingDirKeys = useMemo(
-    () => selectable.filter((c) => !c.missingDir).map((c) => c.key),
+    () => selectable.filter((c) => c.missingDir === false).map((c) => c.key),
     [selectable],
   );
   const hasMissingDirSelectable = selectable.length > existingDirKeys.length && existingDirKeys.length > 0;
@@ -717,6 +717,7 @@ function ImportGroup({
             {group.missingDir && (
               <span className="text-[var(--warning-fg)]">{t('settings.sessionImport.missingDir')}{group.path ? ' · ' : ''}</span>
             )}
+            {group.missingDir === null && <>{t('settings.sessionImport.directoryUnconfirmed')}{group.path ? ' · ' : ''}</>}
             {group.path}
           </span>
           <span className="whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-tertiary)]">
@@ -1041,7 +1042,9 @@ function JobRow({
         : t('settings.sessionImport.progress.messages', { count: item.messagesWritten });
   } else if (item.status === 'action') {
     icon = <TriangleAlert size={14} className="text-[var(--warning-fg)]" aria-hidden />;
-    line = t('settings.sessionImport.result.missingDir');
+    line = item.issue === 'directory-unconfirmed'
+      ? t('settings.sessionImport.directoryUnconfirmed')
+      : t('settings.sessionImport.result.missingDir');
   } else if (item.status === 'failed') {
     icon = <CircleX size={14} className="text-[var(--error-fg)]" aria-hidden />;
     line = t(`settings.sessionImport.failure.${item.issue ?? 'read-failed'}`);

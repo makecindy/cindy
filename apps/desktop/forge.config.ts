@@ -39,6 +39,7 @@ import { reviewPdfRuntimePackages } from './src/main/reviewer/reviewPdfRuntimeDe
 import {
   validateBundledWindowsUpdaterRuntime,
   windowsUpdaterRuntimeExtraResourceForTarget,
+  windowsUpdaterRuntimeSourceResourcesPath,
 } from './src/main/windowsUpdaterPrerequisites';
 
 const _require = createRequire(__filename);
@@ -227,7 +228,7 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     parcelWatcherPlatformPkg(targetPlatform, targetArch),
     ...sharpPlatformPkgs(targetPlatform, targetArch),
     ...reviewPdfRuntimePackages(targetPlatform, targetArch),
-    ...(targetPlatform === 'win32' ? ['loudness'] : []),
+    ...(targetPlatform === 'win32' ? ['koffi', `@koromix/koffi-win32-${targetArch}`] : []),
     ...sherpaOnnxRuntimePackages(targetPlatform, targetArch),
   ];
   const nodePtyDir = resolvePackageDir('node-pty');
@@ -306,9 +307,18 @@ const usePrebuiltPersonalInterface = isDev && /^[a-f0-9]{64}$/.test(process.env.
   !!process.env.CINDY_PERSONAL_GENERATION && !!process.env.CINDY_PERSONAL_MONITOR_DIR;
 const isWin = process.platform === 'win32';
 
-function buildCindyUpdater(): void {
+function windowsUpdaterCargoTarget(targetArch: string): string {
+  if (targetArch === 'x64') return 'x86_64-pc-windows-msvc';
+  if (targetArch === 'arm64') return 'aarch64-pc-windows-msvc';
+  throw new Error(`[forge] unsupported Windows updater target arch: ${targetArch}`);
+}
+
+function buildCindyUpdater(targetArch: string): void {
   if (process.platform !== 'win32') return;
-  console.log(`[forge:prePackage] Building ${UPDATER_EXE} (Rust + Tauri)...`);
+  const targetTriple = windowsUpdaterCargoTarget(targetArch);
+  console.log(
+    `[forge:prePackage] Building ${UPDATER_EXE} (${targetArch} / ${targetTriple}, Rust + Tauri)...`,
+  );
 
   const updaterRoot = path.join(__dirname, 'cindy-updater', 'src-tauri');
   if (!fs.existsSync(updaterRoot)) {
@@ -323,17 +333,27 @@ function buildCindyUpdater(): void {
   const t0 = Date.now();
   const r = spawnSync(
     cargo,
-    ['build', '--release', '--manifest-path', path.join(updaterRoot, 'Cargo.toml')],
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      targetTriple,
+      '--manifest-path',
+      path.join(updaterRoot, 'Cargo.toml'),
+    ],
     { stdio: 'inherit' },
   );
   if (r.error) {
     throw new Error(`[forge] failed to invoke cargo (${cargo}): ${r.error.message}`);
   }
   if (r.status !== 0) {
-    throw new Error(`[forge] cargo build --release failed with exit code ${r.status}`);
+    throw new Error(
+      `[forge] cargo build --release --locked --target ${targetTriple} failed with exit code ${r.status}`,
+    );
   }
 
-  const builtExe = path.join(updaterRoot, 'target', 'release', UPDATER_EXE);
+  const builtExe = path.join(updaterRoot, 'target', targetTriple, 'release', UPDATER_EXE);
   const destExe = path.join(__dirname, 'resources', UPDATER_EXE);
   if (!fs.existsSync(builtExe)) {
     throw new Error(`[forge] cargo build succeeded but ${builtExe} is missing`);
@@ -344,7 +364,7 @@ function buildCindyUpdater(): void {
   fs.copyFileSync(builtExe, destExe);
   const sizeMb = (fs.statSync(destExe).size / (1024 * 1024)).toFixed(2);
   console.log(
-    `[forge:prePackage] ${UPDATER_EXE} → ${destExe} (${sizeMb} MB, ${Date.now() - t0}ms)`,
+    `[forge:prePackage] ${UPDATER_EXE} (${targetArch}) → ${destExe} (${sizeMb} MB, ${Date.now() - t0}ms)`,
   );
 }
 
@@ -565,7 +585,7 @@ function stageRipgrep(targetPlatform: string, targetArch: string): void {
   console.log(`[forge:prePackage] ripgrep ${key} -> ${dest} (${sizeMb} MB)`);
 }
 
-function extraResourcesForTarget(targetPlatform: string): string[] {
+function extraResourcesForTarget(targetPlatform: string, targetArch: string): string[] {
   const base = [
     'resources/icon.png',
     'resources/cindy-source.json',
@@ -589,7 +609,10 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
   ];
   if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
-  const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
+  const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(
+    targetPlatform,
+    targetArch,
+  );
   if (windowsUpdaterRuntimeResource) {
     base.unshift(
       `resources/${UPDATER_EXE}`,
@@ -961,6 +984,29 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
       arch === 'universal'
         ? ['-arch', 'arm64', '-arch', 'x86_64']
         : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+    const viewerDisplay = path.join(destDir, 'cindy-viewer-display');
+    const displayBuild = spawnSync(
+      'xcrun',
+      [
+        'clang',
+        path.join(__dirname, 'native', 'remote-desktop', 'macos-viewer-display.m'),
+        ...captureArch,
+        '-mmacosx-version-min=10.15',
+        '-fobjc-arc',
+        '-fblocks',
+        '-O2',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'CoreGraphics',
+        '-o',
+        viewerDisplay,
+      ],
+      { stdio: 'inherit' },
+    );
+    if (displayBuild.error || displayBuild.status !== 0)
+      throw new Error('Remote desktop display build failed');
+    fs.chmodSync(viewerDisplay, 0o755);
     const result = spawnSync(
       'xcrun',
       [
@@ -1665,7 +1711,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: {
       unpack:
-        '**/{@img/{sharp-libvips-*,sharp-win32-*},loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
+        '**/{@img/{sharp-libvips-*,sharp-win32-*},@koromix/koffi-win32-*,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
     },
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -1740,7 +1786,7 @@ const config: ForgeConfig = {
       NSDownloadsFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files in your Downloads folder.",
     },
-    extraResource: extraResourcesForTarget(requestedTargetPlatform()),
+    extraResource: extraResourcesForTarget(requestedTargetPlatform(), requestedTargetArch()),
     ...(process.env.APP_VERSION ? { appVersion: process.env.APP_VERSION } : {}),
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
@@ -1794,18 +1840,19 @@ const config: ForgeConfig = {
       }
       stageCindySourceMetadata();
       if (targetPlatform === 'win32') {
-        if (targetArch !== 'x64') {
+        if (targetArch !== 'x64' && targetArch !== 'arm64') {
           throw new Error(
-            `[forge] Windows updater app-local Runtime is x64-only; unsupported target arch: ${targetArch}`,
+            `[forge] Windows updater app-local Runtime supports x64 and arm64 only; unsupported target arch: ${targetArch}`,
           );
         }
         const runtimeManifest = validateBundledWindowsUpdaterRuntime(
-          path.join(__dirname, 'resources'),
+          windowsUpdaterRuntimeSourceResourcesPath(__dirname, targetArch),
+          targetArch,
         );
         console.log(
-          `[forge:prePackage] verified Windows updater app-local Runtime ${runtimeManifest.version} x64`,
+          `[forge:prePackage] verified Windows updater app-local Runtime ${runtimeManifest.version} ${runtimeManifest.architecture}`,
         );
-        buildCindyUpdater();
+        buildCindyUpdater(targetArch);
       }
       stageRipgrep(targetPlatform, targetArch);
       stageAndroidPlatformTools(targetPlatform, targetArch);
@@ -1815,6 +1862,10 @@ const config: ForgeConfig = {
       buildWindowsGamepadHelper(platform, arch);
       buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
+      if (platform === 'win32') {
+        const { buildWindowsDirectoryPin } = _require('./native/windows-directory-pin/build.cjs');
+        buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
+      }
       buildWindowsTaskbarAddon(platform, arch);
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {

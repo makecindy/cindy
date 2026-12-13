@@ -6,6 +6,7 @@ import type { ImportCandidate } from './types.js';
 export async function scanCandidateDirectories(
   candidates: ImportCandidate[],
   env: ClassifyEnv,
+  force: boolean,
 ): Promise<void> {
   const directories = new Map<string, { cwd: string; candidates: ImportCandidate[] }>();
   for (const candidate of candidates) {
@@ -21,10 +22,10 @@ export async function scanCandidateDirectories(
     for (const entry of pending) {
       const info = await probe(entry.cwd);
       for (const candidate of entry.candidates) {
-        candidate.missingDir = !info?.exists;
+        candidate.missingDir = info?.exists == null ? null : !info.exists;
         if (info?.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
       }
     }
-  });
+  }, force);
   await Promise.all([consume(), consume()]);
 }

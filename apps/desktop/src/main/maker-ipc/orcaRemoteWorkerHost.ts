@@ -144,6 +144,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     const { row } = await deps.openSession({
       id: request.sessionId,
+      ...(request.hidden === true ? { hiddenAt: Date.now() } : {}),
       assertCurrent: assertOwner,
       onPersistenceStarted: deps.onPersistenceStarted,
       deferGitInit: deps.deferGitInit,
@@ -182,7 +183,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw err;
       }
     });
-    deps.broadcastSessionCreated(row.id);
+    if (row.hiddenAt == null) deps.broadcastSessionCreated(row.id);
     if (companion && deps.notifyBotJoinedCollab) {
       void deps.notifyBotJoinedCollab({
         botId: companion.id,

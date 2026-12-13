@@ -24,6 +24,8 @@ export function testAssemblyContext(sources = {}) {
       throw new Error('testAssemblyContext: pass the admission the route uses to write through the assembly context');
     },
     profileHoldGeneration: () => 0,
+    groupMessageEditor: () => null,
+    byok: () => null,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },

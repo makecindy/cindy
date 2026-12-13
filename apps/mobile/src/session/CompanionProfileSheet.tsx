@@ -12,7 +12,7 @@ import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
@@ -81,7 +81,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       : null;
   const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
   const clearCompanionWallpaper = useClearCompanionWallpaper();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -554,7 +554,7 @@ export function CompanionCreateSheet(props: { visible: boolean; onClose: () => v
   return <CompanionCreateSheetContent key={`${accountGeneration}:${props.deviceId}:${props.collectionId}`} {...props} />;
 }
 function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, deviceName, collectionId, online, onCreated }: Parameters<typeof CompanionCreateSheet>[0]) {
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();

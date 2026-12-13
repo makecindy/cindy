@@ -34,7 +34,7 @@
     "@googleapis/gmail": "^17.0.0",
     "@googleapis/sheets": "^13.0.1",
     "@jackwener/opencli": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "docx": "^9.7.1",
     "entities": "^6.0.1",
     "eventsource-parser": "^3.0.6",
@@ -49,7 +49,7 @@
   "devDependencies": {
     "@types/node": "^25.6.0",
     "typescript": "^5.7.0",
-    "undici": "^8.3.0",
+    "undici": "^8.14.1",
     "vitest": "^3.2.4"
   }
 }

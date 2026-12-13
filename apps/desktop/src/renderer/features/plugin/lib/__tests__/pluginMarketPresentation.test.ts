@@ -9,6 +9,7 @@ import {
   marketItemMatchesInstalledGhost,
   orderPluginCatalogItems,
   isOrganizationAdoptedPlugin,
+  pluginIdentitySourceOfOrigin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
 } from '../pluginMarketPresentation';
@@ -300,5 +301,22 @@ describe('canOfferMarketInstall', () => {
     expect(canOfferMarketInstall('local', 'cindy-art')).toBe(true);
     expect(canOfferMarketInstall('local', 'cindy-test')).toBe(true);
     expect(canOfferMarketInstall('cloud', 'cindy-art')).toBe(true);
+  });
+});
+
+describe('identity wording source of a plugin detail', () => {
+  it('uses the public wording only for public market plugins and keeps the enterprise wording otherwise', () => {
+    expect(pluginIdentitySourceOfOrigin('public')).toBe('public');
+    for (const origin of ['organization', 'local', 'custom', undefined] as const) {
+      expect(pluginIdentitySourceOfOrigin(origin)).toBe('organization');
+    }
+  });
+
+  it('lets an installed personal Forge debug copy use the public wording', () => {
+    const ghost = { namespace: 'local', publishingSource: { kind: 'local', source: 'agent-forge' } };
+    expect(pluginIdentitySourceOfOrigin('local', { ghost, membershipKind: 'personal' })).toBe('public');
+    expect(pluginIdentitySourceOfOrigin('local', { ghost, membershipKind: 'org' })).toBe('organization');
+    expect(pluginIdentitySourceOfOrigin('organization', { ghost: { installationSource: { kind: 'market' } }, membershipKind: 'personal' }))
+      .toBe('organization');
   });
 });

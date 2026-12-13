@@ -191,7 +191,7 @@
     "checking": "Checking…",
     "checkingAccessibility": "Checking for updates",
     "testFlightCheckingAccessibility": "Checking for content updates",
-    "testFlightUpdateManaged": "Install new test builds from TestFlight.",
+    "testFlightUpdateManaged": "Install new test builds from TestFlight. Turn on Automatic Updates in TestFlight to update quietly in the background.",
     "testFlightNoContentUpdate": "No content update available.",
     "testFlightContentUpdateUnavailable": "This build can’t check for content updates.",
     "googlePlayUpdateManaged": "Update to new versions from Google Play.",

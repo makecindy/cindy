@@ -26,7 +26,7 @@ export function harnessChoicesOf(
   const rank = (agent: UnifiedModelEntry['recommended']) =>
     agent === entry.recommended
       ? 0
-      : entry.capabilities[agent]?.protocolMode === 'matching'
+      : entry?.capabilities[agent]?.protocolMode === 'matching'
         ? 1
         : 2;
   return [...entry.candidates].sort((a, b) => rank(a) - rank(b)).map(engineOfAgentKind);
@@ -39,34 +39,36 @@ export function ModelHarnessPicker({
   locked = false,
   selectOnClick = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onChange,
 }: {
-  entry: UnifiedModelEntry;
-  value: UnifiedEngine;
+  entry: UnifiedModelEntry | null;
+  value: UnifiedEngine | null;
   disabled?: boolean;
   locked?: boolean;
   selectOnClick?: boolean;
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onChange: (engine: UnifiedEngine) => void;
 }) {
   const { t } = useTranslation();
-  const engines = harnessChoicesOf(entry, value, locked);
+  const engines = entry && value ? harnessChoicesOf(entry, value, locked) : [];
   const visiblePlugins = locked ? [] : (pluginHarnesses ?? []);
   const pluginActive = visiblePlugins.some((item) => item.active);
-  const current = entry.capabilities[agentKindOfEngine(value)];
-  const nativeApi = current?.nativeApi;
+  const current = value && entry?.capabilities[agentKindOfEngine(value)];
+  const nativeApi = current ? current.nativeApi : undefined;
   const labelOf = (engine: UnifiedEngine) =>
     engine === 'cc' ? 'Claude Code' : agentOptionOf(engine).label;
   const detailOf = (engine: UnifiedEngine) => {
     const agent = agentKindOfEngine(engine);
-    const capability = entry.capabilities[agent];
+    const capability = entry?.capabilities[agent];
     const api = capability?.outboundApi && MODEL_PROTOCOL_LABEL[capability.outboundApi];
     return [
       labelOf(engine),
       api,
       capability?.protocolMode !== 'matching' &&
         t(`settings.providers.models.advanced.protocol.${capability?.protocolMode ?? 'unknown'}`),
-      agent === entry.recommended && t('newChat.modelSelector.unified.recommended'),
+      agent === entry?.recommended && t('newChat.modelSelector.unified.recommended'),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -76,7 +78,7 @@ export function ModelHarnessPicker({
   return (
     <div role="group" aria-label={t('settings.providers.models.advanced.engines')} className="pt-2">
       {engines.map((engine) => {
-        const capability = entry.capabilities[agentKindOfEngine(engine)];
+        const capability = entry?.capabilities[agentKindOfEngine(engine)];
         const mode = capability?.protocolMode ?? 'unknown';
         const option = agentOptionOf(engine);
         const active = !pluginActive && value === engine;
@@ -128,6 +130,7 @@ export function ModelHarnessPicker({
           </div>
         );
       })}
+      {!locked && boundPluginUnavailable}
       {visiblePlugins.map(({ engine, active, onSelect }) => (
         <div
           key={`plugin:${engine.key}`}

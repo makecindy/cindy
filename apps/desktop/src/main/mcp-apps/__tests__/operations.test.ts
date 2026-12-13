@@ -186,9 +186,9 @@ it.each(['suspend', 'resume'])('only lets the local presenter control %s on its 
 
 it('only lets the local presenter subscribe to an offscreen eviction', async () => {
   const f = fixture();
-  const input = { op: 'wait-for-retention-release', viewId: 'view', offscreenSince: 1234 };
+  const input = { op: 'wait-for-retention-release', viewId: 'view', offscreenSince: 1234, lastInteractionAt: 1200 };
   await expect(handleMcpAppOperation(f.host, 'renderer:1', 'task', input, f.local)).resolves.toBe(true);
   await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', input)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', 'view', input, f.local.openLink)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
-  expect(f.api.waitForRetentionRelease).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', 'view', 1234);
+  expect(f.api.waitForRetentionRelease).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', 'view', 1234, undefined, 1200);
 });
