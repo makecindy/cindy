@@ -126,6 +126,7 @@ import type {
   AgentInputSessionRef,
   AgentInputReference,
 } from '../../shared/agentInputQueue';
+import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
@@ -14297,6 +14298,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
 }
 
+function mergeQueueItems(sessionId: string, clientIds: string[]): Promise<void> {
+  return runInputProjectionOperation(sessionId, (input, operation) => {
+    const opts = getRemoteInputClearBoundaryOpts(sessionId);
+    if (!operation.origin && window.electronAPI?.hostClientMode) {
+      const { dataOwnerId, generation } = operation.dataOwner;
+      return input.merge(sessionId, clientIds, opts, { dataOwnerId, ownerGeneration: generation });
+    }
+    return input.merge(sessionId, clientIds, opts);
+  }).then(() => undefined).catch(async error => {
+    await runInputProjectionOperation(sessionId, input => input.getProjection(sessionId));
+    throw error;
+  });
+}
+
 function setQueueHold(sessionId: string, clientId: string | null): void {
   if (!sessionId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -14376,6 +14391,7 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
 }
 
 export interface QueueItemContentUpdate {
+  confirmAttachmentEdit?: (associations: string[]) => Promise<boolean>;
   content: {
     text: string;
     mentions: MentionedResource[];
@@ -14601,6 +14617,10 @@ async function updateQueueItemContent(
   const queued = getOrCreateState(sessionId).pendingQueue.find((item) => item.clientId === clientId);
   if (!queued) return false;
   const { content, files } = update;
+  if (queued.manualMergeSections?.length && content.mentions.length) {
+    toast.warning(i18n.t('newChat.pendingQueue.mergedMentionEdit'));
+    return false;
+  }
   if (!content.text.trim() && files.length === 0) return false;
   const queuedFilesById = new Map((queued.files ?? []).map((file) => [file.id, file]));
   const reusableBurnedFiles = reusableQueuedAnnotatedFiles(queued);
@@ -14690,10 +14710,31 @@ async function updateQueueItemContent(
   let projection: AgentInputProjection;
   let usedTextFallback = false;
   try {
+    const associationEdit = resolveManualQueueEdit(queued, replacement);
+    let attachmentEditApproval: string | undefined;
+    if (associationEdit && !Array.isArray(associationEdit)) {
+      const associations: string[] = [];
+      let start = 0;
+      let fileIndex = 0;
+      for (const section of associationEdit.proposedSections ?? []) {
+        if (section.fileCount) {
+          const names = (replacement.files ?? []).slice(fileIndex, fileIndex + section.fileCount).map(file => file.name);
+          associations.push(replacement.text.slice(start, section.end) + ' → ' + names.join(', '));
+        }
+        start = section.end + followingQueueSeparator(replacement.text, section.end).length;
+        fileIndex += section.fileCount;
+      }
+      if (!await update.confirmAttachmentEdit?.(associations)) {
+        cleanupUnacceptedQueueEditMaterialization(files, preparedFiles, queued.files ?? []);
+        return false;
+      }
+      attachmentEditApproval = manualQueueEditApproval(queued, replacement, associationEdit.proposedSections);
+    }
+    const payload = attachmentEditApproval ? { ...replacement, attachmentEditApproval } : replacement;
     ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
       boundaryOpts
-        ? input.updateContent(sessionId, clientId, replacement, boundaryOpts)
-        : input.updateContent(sessionId, clientId, replacement),
+        ? input.updateContent(sessionId, clientId, payload, boundaryOpts)
+        : input.updateContent(sessionId, clientId, payload),
     ));
   } catch (error) {
     if (
@@ -18178,6 +18219,7 @@ export const makerChatStore = {
   popQueueTail,
   setQueueExpanded,
   resumeQueue,
+  mergeQueueItems,
   setQueueHold,
   moveQueueItem,
   setQueueInteractionLock,

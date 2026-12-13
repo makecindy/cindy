@@ -4855,6 +4855,7 @@
           "menu": "API-Preisschätzung bearbeiten",
           "title": "API-Preisschätzung für {{model}}",
           "description": "Dient nur zur Schätzung der Nutzung über deine eigene API oder dein Abonnement. Die Rechnung des Anbieters wird dadurch nicht geändert.",
+          "subscriptionEstimateHint": "Abo · geschätzt anhand offizieller API-Preise",
           "currency": "Währung",
           "input": "Eingabe",
           "output": "Ausgabe",
@@ -15816,6 +15817,7 @@
     }
   },
   "common": {
+    "save": "Speichern",
     "dismiss": "Schließen"
   },
   "commonUi": {
@@ -17629,6 +17631,13 @@
       "editCancelAria": "Bearbeitung abbrechen (Esc)",
       "syntheticContinueLabel": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
       "syntheticTriggerLabel": "Systemanweisung",
+      "mergePrevious": "Mit vorheriger Nachricht zusammenführen",
+      "mergedMentionEdit": "Sende Datei- oder Ordnerverweise in einer separaten Nachricht. Deine Bearbeitung bleibt geöffnet.",
+      "confirmAttachmentEdit": "Zuordnung der Anhänge prüfen",
+      "checkAttachmentGroups": "Mit diesen Anhängen bei den angegebenen Textstellen speichern?",
+      "attachToWholeEdit": "Die ursprünglichen Gruppen lassen sich nicht mehr zuordnen. Mit den verbleibenden Anhängen für die gesamte bearbeitete Nachricht speichern? Zum Weiterbearbeiten abbrechen.",
+      "mergePreviousGroup": "{{count}} aufeinanderfolgende Nachrichten zusammenführen",
+      "mergeUnavailable": "Diese Nachrichten können nicht mehr zusammengeführt werden.",
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
@@ -20150,7 +20159,10 @@
       "waitingWorkflowProgress": "Warten auf Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Wird verarbeitet, {{name}}…",
       "issueTip": "{{name}}, nutze /issue, um uns Feedback oder Vorschläge zu senden",
-      "runningTool": "{{tool}} läuft…"
+      "runningTool": "{{tool}} läuft…",
+      "waitingBackgroundTool": "Warten auf Hintergrund-Tool: {{tool}}",
+      "waitingBackgroundTools": "Warten auf {{count}} Hintergrund-Tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Warten auf Hintergrund-Tool…"
     },
     "remoteSession": {
       "reconnecting": "Verbindung zum entfernten Gerät verloren — Verbindung wird wiederhergestellt…",
@@ -21679,7 +21691,8 @@
     "high": "Hoch",
     "xhigh": "Sehr hoch",
     "max": "Maximal",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Dauerhaft"
   },
   "scheduler": {
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
@@ -24244,37 +24257,37 @@
       "closeAddMember": "Mitglieder hinzufügen schließen",
       "addMemberHint": "Wähle eine Rolle und passe die Einstellungen des Mitglieds rechts an.",
       "favorites": {
-        "title": "Favoriten",
-        "navigation": "Favoriten und Vorlagen",
-        "new": "Neuer Favorit",
-        "saveNew": "Als neuen Favoriten speichern",
-        "empty": "Noch keine Favoriten.",
-        "unavailable": "Auf diesem Computer lassen sich keine Teamfavoriten speichern.",
+        "title": "Gespeicherte Teams",
+        "navigation": "Gespeicherte Teams und Vorlagen",
+        "new": "Neues gespeichertes Team",
+        "saveNew": "Als neues Team speichern",
+        "empty": "Noch keine gespeicherten Teams.",
+        "unavailable": "Auf diesem Computer lassen sich keine Teams speichern.",
         "customized": "Angepasst",
-        "save": "Team als Favorit speichern",
-        "saved": "Als Favorit gespeichert",
-        "remove": "Team aus den Favoriten entfernen",
-        "removeNamed": "{{name}} aus den Favoriten entfernen",
+        "save": "Team speichern",
+        "saved": "Team gespeichert",
+        "remove": "Aus gespeicherten Teams entfernen",
+        "removeNamed": "{{name}} aus gespeicherten Teams entfernen",
         "rename": "Umbenennen",
         "renameNamed": "{{name}} umbenennen",
-        "name": "Name des Favoriten",
-        "limit": "Bis zu 50 Favoriten sind möglich. Entferne einen, um einen neuen zu speichern.",
+        "name": "Name des gespeicherten Teams",
+        "limit": "Du kannst bis zu 50 Teams speichern. Entferne eines, um ein neues zu speichern.",
         "invalid": "Einige Einstellungen müssen geprüft werden.",
         "conflict": "Dieses gespeicherte Team wurde an anderer Stelle aktualisiert.",
-        "writeFailed": "Änderungen an den Favoriten konnten nicht gespeichert werden.",
+        "writeFailed": "Die Änderungen am Team konnten nicht gespeichert werden.",
         "fix": {
           "executionDevice": "Prüfe den Computer für dieses Mitglied.",
           "companion": "Prüfe den gewählten Freund.",
           "model": "Prüfe Modell und Berechtigungen.",
           "project": "Wähle einen verfügbaren Projektordner.",
-          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende den Favoriten erneut an, sobald der Computer online ist.",
+          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende das gespeicherte Team erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leere Zusammenstellung",
-        "modified": "Geändert",
-        "saveChanges": "Änderungen speichern",
-        "restore": "Gespeicherte Version wiederherstellen",
-        "removeModifiedWarning": "Dieser Favorit enthält ungespeicherte Änderungen. Beim Entfernen gehen die Änderungen verloren.",
+        "modified": "Ungespeichert",
+        "saveChanges": "Teamänderungen speichern",
+        "restore": "Gespeichertes Team wiederherstellen",
+        "removeModifiedWarning": "Dieses Team enthält ungespeicherte Änderungen. Wenn du es aus den gespeicherten Teams entfernst, gehen die Änderungen verloren.",
         "keepFavorite": "Behalten"
       },
       "templates": "Vorlagen",
@@ -27482,6 +27495,8 @@
       "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
       "limited": "Kontingent aufgebraucht",
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",
+      "belowReserve": "Mindest-Kontingentreserve erreicht",
+      "belowReservePercent": "Mindest-Kontingentreserve von {{percent}}% erreicht",
       "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
       "cheapest": "Niedrigster Listenpreis",
       "cheapestFree": "Abo-Kontingent übrig, keine Zusatzkosten",
@@ -27512,6 +27527,14 @@
       "autoSwitch": {
         "title": "Quelle automatisch wechseln, wenn eine ausfällt",
         "hint": "Fällt die Quelle aus, die diese Route gerade nutzt, wird zur nächsten nutzbaren gewechselt und das unter diesem Durchgang vermerkt. Ist die Option aus, wird ein Wechsel nur beim Fehler angeboten."
+      },
+      "reservePercent": {
+        "title": "Mindest-Kontingentreserve",
+        "hint": "Nutzungsbasierte Quellen sind nicht betroffen",
+        "off": "Keine Reserve (0%)",
+        "option": "{{percent}}% reservieren",
+        "optionRecommended": "{{percent}}% reservieren (Empfohlen)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",

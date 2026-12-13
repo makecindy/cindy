@@ -1,4 +1,5 @@
 import { inArray, sql } from 'drizzle-orm';
+import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 import { SESSION_STATUS_PROJECTION } from '../../../shared/pluginObserve.js';
 import { getDbClient } from '../client/current.js';
 import { botProfiles, sessions } from '../schema.js';
@@ -38,11 +39,16 @@ export async function readRemoteBotSessionAccessBatch(
         id: sessions.id,
         source: sessions.source,
         hiddenAt: sessions.hiddenAt,
+        botId: sql<string | null>`(SELECT bot_id FROM bot_session_links WHERE session_id = ${sessions.id} LIMIT 1)`,
         visible: sql<number>`${sql.raw(remoteVisibleSessionSql('sessions'))}`,
       }).from(sessions)
         .where(inArray(sessions.id, chunk));
       if (!isDataOwnerBroadcastScopeCurrent(owner)) return denyAll();
       for (const row of rows) {
+        if (kind === 'active-session' && row.source === 'bot' && row.botId && isCompanionShadowed(row.botId)) {
+          access.set(row.id, 'hidden');
+          continue;
+        }
         access.set(row.id, row.source !== 'bot' ? (row.hiddenAt != null ? 'background' : 'ordinary')
           : row.visible && row.hiddenAt == null ? 'visible' : 'background');
       }
