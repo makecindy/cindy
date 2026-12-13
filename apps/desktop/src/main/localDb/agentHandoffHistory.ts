@@ -220,7 +220,7 @@ async function readHistoryPage(
     if (missingStartIds.length > 0) {
       const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
         .from(messages)
-        .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), inArray(messages.clientId, missingStartIds)));
+        .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']), inArray(messages.clientId, missingStartIds)));
       for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
     }
     for (const [switchId, userId] of refusedUserBySwitch) {

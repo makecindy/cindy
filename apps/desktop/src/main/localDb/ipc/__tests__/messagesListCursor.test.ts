@@ -576,7 +576,7 @@ describe('local-db:messages:list cursor', () => {
         drainPersistQueue: async () => undefined,
         commitDeletion: async (sessionId, deletedClientIds, handoff) => {
           committedHandoff = handoff;
-          sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'a'").run();
+          sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = 3000 WHERE id = 'a'").run();
           return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 3000, preview: null };
         },
         setPendingHandoff: () => undefined,
