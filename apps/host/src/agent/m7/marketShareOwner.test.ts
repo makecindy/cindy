@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
+import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -37,7 +37,7 @@ async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'market-share-')));
   cleanup.after(() => fs.promises.rm(profile, { recursive: true, force: true }));
-  const empty = async () => assert.deepEqual(fs.readdirSync(profile).filter(f => !f.startsWith('writer-admission.sqlite')), []);
+  const empty = async () => assert.deepEqual(fs.readdirSync(profile).filter(f => !f.startsWith(WRITER_ADMISSION_LEDGER_FILE) && f !== WRITER_ADMISSION_MARKER_FILE), []);
   const holder = await acquireHostAdmission(profile, { verifyRetirement: empty, fenceDatabases: empty }, true);
   cleanup.after(() => holder.release());
   configureHostOwner({ userDataDir: profile, ownerId });
