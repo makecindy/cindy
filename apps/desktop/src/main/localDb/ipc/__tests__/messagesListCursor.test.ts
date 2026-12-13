@@ -124,8 +124,10 @@ import {
   updateMessageContent,
 } from '../messages';
 
-function createDb(): Database.Database {
-  const sqlite = new Database(':memory:');
+function createDb(verbose?: (statement: string) => void): Database.Database {
+  const sqlite = new Database(':memory:', { verbose: verbose ? statement => {
+    if (typeof statement === 'string') verbose(statement);
+  } : undefined });
   sqlite.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
@@ -721,6 +723,32 @@ describe('local-db:messages:list cursor', () => {
       if (kind === 'refusal') expect(text).not.toContain('Crowded failed plan.');
       else expect(text).toContain('Crowded failed plan.');
       expect(page.messages.filter(row => row.role === 'agent_switch').length).toBeLessThanOrEqual(2);
+    } finally { sqlite.close(); }
+  });
+
+  it('batches supplemental boundaries without correlated session scans in tool-heavy history', async () => {
+    const statements: string[] = [];
+    let capture = false;
+    const sqlite = createDb(statement => { if (capture) statements.push(statement); });
+    try {
+      sqlite.exec(`CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+        CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+        CREATE INDEX idx_messages_created_at ON messages(created_at, id);
+        CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+        CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;
+        WITH RECURSIVE plans(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM plans WHERE n < 199)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'plan-' || n, 'plan-' || n, 's1', 'plan_review', '{"status":"approved","plan":"Keep the long-lived plan."}', n FROM plans;
+        WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 49999)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'tool-' || n, 'tool-' || n, 's1', 'tool_result', '"Normal progress"', n + 200 FROM tools`);
+      capture = true;
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      capture = false;
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain('Keep the long-lived plan.');
+      const plans = statements.flatMap(statement => sqlite.prepare('EXPLAIN QUERY PLAN ' + statement).all() as Array<{ detail: string }>);
+      expect(plans.map(row => row.detail).join('\n')).not.toContain('CORRELATED SCALAR SUBQUERY');
     } finally { sqlite.close(); }
   });
 

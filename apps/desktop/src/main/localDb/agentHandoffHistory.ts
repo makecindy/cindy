@@ -174,20 +174,7 @@ async function readHistoryPage(
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
-      .select({
-        ...selectColumns,
-        nextRefusalRowid: sql<number | null>`(SELECT boundary.rowid FROM messages AS boundary
-          WHERE boundary.session_id = ${sessionId} AND boundary.rewind_at IS NULL
-          AND boundary.role = 'agent_switch'
-          AND CASE WHEN json_valid(boundary.content) THEN
-            json_type(boundary.content, '$.refusedTurnClientId') = 'text'
-            AND length(trim(json_extract(boundary.content, '$.refusedTurnClientId'))) > 0 ELSE 0 END
-          AND (boundary.created_at > ${messages.createdAt}
-            OR (boundary.created_at = ${messages.createdAt} AND boundary.rowid > ${sql`${messages}.rowid`}))
-          AND (boundary.created_at < ${earliest.createdAt}
-            OR (boundary.created_at = ${earliest.createdAt} AND boundary.rowid < ${earliest.rowid}))
-          ORDER BY boundary.created_at, boundary.rowid LIMIT 1)`,
-      })
+      .select(selectColumns)
       .from(messages)
       .where(
         and(
@@ -202,10 +189,31 @@ async function readHistoryPage(
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
     if (earlierDecisions.length > 0) {
-      const refusalRowids = [...new Set(earlierDecisions.flatMap(row => row.nextRefusalRowid === null ? [] : [row.nextRefusalRowid]))];
-      const boundaries = refusalRowids.length > 0
-        ? await db.select(selectColumns).from(messages).where(and(scope, inArray(messageRowid, refusalRowids)))
-        : [];
+      const oldest = earlierDecisions[earlierDecisions.length - 1]!;
+      const decisionPoints = sql.join(earlierDecisions.map(row =>
+        sql`SELECT ${row.rowid} AS point_rowid, ${row.createdAt} AS point_at, 0 AS is_boundary`), sql` UNION ALL `);
+      const boundaries = await db.select(selectColumns).from(messages).where(and(scope,
+        sql`${messageRowid} IN (
+          WITH points AS (
+            ${decisionPoints}
+            UNION ALL
+            SELECT rowid AS point_rowid, ${messages.createdAt} AS point_at, 1 AS is_boundary
+            FROM ${messages}
+            WHERE ${scope} AND ${messages.role} = 'agent_switch'
+              AND (${messages.createdAt} > ${oldest.createdAt}
+                OR (${messages.createdAt} = ${oldest.createdAt} AND rowid > ${oldest.rowid}))
+              AND (${messages.createdAt} < ${earliest.createdAt}
+                OR (${messages.createdAt} = ${earliest.createdAt} AND rowid < ${earliest.rowid}))
+              AND CASE WHEN json_valid(${messages.content}) THEN
+                json_type(${messages.content}, '$.refusedTurnClientId') = 'text'
+                AND length(trim(json_extract(${messages.content}, '$.refusedTurnClientId'))) > 0 ELSE 0 END
+          ), adjacent AS (
+            SELECT point_rowid, is_boundary,
+              lag(is_boundary) OVER (ORDER BY point_at, point_rowid) AS previous_boundary
+            FROM points
+          )
+          SELECT point_rowid FROM adjacent WHERE is_boundary = 1 AND previous_boundary = 0
+        )`));
       orderedRows = [...earlierDecisions, ...boundaries, ...orderedRows]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     }
