@@ -1,6 +1,6 @@
 import { ctx as page, mountPage, subscription } from '../../ui-page/harness';
 import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from '../../../src/renderer/components/settings/OpenAiAccountGroupSection';
-import { ModelGroupsOverview } from '../../../src/renderer/components/settings/ModelGroupsOverview';
+import { ModelGroupsOverview, useModelGroupsOverviewData } from '../../../src/renderer/components/settings/ModelGroupsOverview';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
@@ -157,7 +157,11 @@ if (page.data.customBilling) billingConfig.routes.unshift({
 const exhaustedProvider = page.data.codex ? 'openai' : 'demo-claude';
 const exhaustedName = page.data.codex ? 'Demo OpenAI' : 'Demo Claude';
 const exhaustedModel = page.data.codex ? 'gpt-6-sol' : 'claude-opus';
-const exhaustedSources = ['spent', 'ready'].map(accountId => ({ providerId: exhaustedProvider, accountId }));
+const exhaustedSources = (page.data.creditsPool || page.data.creditsSingle ? [undefined] : ['spent', 'ready']).map(accountId => ({
+  providerId: exhaustedProvider,
+  accountId,
+  ...((accountId === 'spent' || page.data.creditsSingle) && page.data.credits && !page.data.creditsDisabled ? { allowCredits: true as const } : {}),
+}));
 const exhaustedRoute = { id: `auto:${exhaustedProvider}`, name: exhaustedName, strategy: 'weighted' as const, auto: true as const, sources: exhaustedSources };
 const exhaustedConfig: ModelGroupsConfig = { sourceRoutes: [exhaustedRoute], routes: [{
   id: `src:${exhaustedModel}`, name: exhaustedModel, strategy: 'weighted', parent: { id: exhaustedRoute.id, name: exhaustedRoute.name },
@@ -251,6 +255,17 @@ function StandaloneConnectionDetail() {
   return <OpenAiAccountGroupSection providerId="demo-key" group={group} />;
 }
 
+function OverviewPage() {
+  const data = useModelGroupsOverviewData(config);
+  return (
+    <ProviderOpenerContext.Provider value={(source) => (source.agentDeviceId === SHARES[1] ? null
+      : () => { calls.opened.push(`provider:${source.agentDeviceId ?? 'local'}:${source.providerId}`); })}>
+      <ModelGroupsOverview config={config} data={data} onOpenRoute={(id) => calls.opened.push(`route:${id}`)}
+        onOpenSourceRoute={(id) => calls.opened.push(`source:${id}`)} />
+    </ProviderOpenerContext.Provider>
+  );
+}
+
 void mountPage({
   host: (ctx) => (ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
@@ -273,8 +288,10 @@ void mountPage({
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
         if (ctx.data.exhausted && providerId === exhaustedProvider) return { providerId, kind: ctx.data.codex ? 'openai' : 'anthropic', strategy: 'weighted', configured: true, accounts: [
-          account('spent', 'week@example.com', ctx.data.codex ? codexUsage(20, 100) : claudeUsage(20, 100), { status: 'limited' }),
-          account('ready', 'daily@example.com', ctx.data.codex ? codexUsage(10, 30) : claudeUsage(10, 30)),
+          account('spent', 'week@example.com', ctx.data.codex
+            ? { codex: { ...codexUsage(20, ctx.data.creditsQuotaReady ? 25 : 100).codex, credits: ctx.data.credits ? { hasCredits: true, unlimited: false, balance: '33804.31' } : null } }
+            : claudeUsage(20, 100), { status: 'limited' }),
+          ...(ctx.data.creditsSingle ? [] : [account('ready', 'daily@example.com', ctx.data.codex ? codexUsage(10, 30) : claudeUsage(10, 30))]),
         ] };
         if (ctx.data.sourceStatus && providerId === 'openai') return {
           providerId, kind: 'openai', configured: true, strategy: 'weighted', accounts: [
@@ -337,7 +354,7 @@ void mountPage({
       }
       const route = (ctx.data.sourceStatus || ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
       return { outcome: 'routed', trace: route.candidates.map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,
-        state: 'standby', why: 'expiring', quota: ctx.data.exhausted ? { usedPercent: candidate.accountId === 'spent' ? 100 : 30, windowMs: 7 * 86400000, resetAtMs: reset } : candidate.providerId === 'demo-key' ? null : quotaOf(candidate) })) };
+        state: 'standby', why: 'expiring', quota: ctx.data.exhausted ? { usedPercent: candidate.accountId === 'spent' ? (ctx.data.creditsQuotaReady ? 25 : 100) : 30, windowMs: 7 * 86400000, resetAtMs: reset } : candidate.providerId === 'demo-key' ? null : quotaOf(candidate) })) };
     },
   } }),
   render: (ctx) => {
@@ -376,10 +393,7 @@ void mountPage({
     }
     return (
     <main className="mx-auto w-full max-w-[920px] p-6">
-      <ProviderOpenerContext.Provider value={(source) => (source.agentDeviceId === SHARES[1] ? null
-        : () => { calls.opened.push(`provider:${source.agentDeviceId ?? 'local'}:${source.providerId}`); })}>
-        <ModelGroupsOverview config={config} onOpenRoute={(id) => calls.opened.push(`route:${id}`)} onOpenSourceRoute={(id) => calls.opened.push(`source:${id}`)} />
-      </ProviderOpenerContext.Provider>
+      <OverviewPage />
       {ctx.data.mixed ? <MixedElsewhere /> : null}
     </main>
     );

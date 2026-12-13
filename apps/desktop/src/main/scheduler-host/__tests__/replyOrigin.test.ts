@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { ScheduleReplyOrigins, withoutScheduleReplyOrigin, withScheduleReplyOrigin } from '../replyOrigin';
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => { throw new Error('live owner access forbidden'); },
   isAppSessionBoundaryPending: () => false,
@@ -219,5 +219,16 @@ describe('scheduled reply provenance', () => {
     expect(await h.store.read('schedule', 'task')).toBeNull();
     await (await h.store.prepare('unrelated', 'task'))();
     expect(h.records.has('unrelated')).toBe(false);
+  });
+  it('exits reply-origin context synchronously for detached work and restores it afterward', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'task-A', request: { sessionId: 'task-A', clientId: 'client-A' } }, async () => {
+      const detached = withoutScheduleReplyOrigin(() => h.store.prepare('other-schedule', undefined, false));
+      await (await detached)();
+      await expect(h.store.prepare('other-schedule', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await expect(h.store.prepare('other-schedule', 'task-B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await (await h.store.prepare('schedule-A', 'task-A'))();
+    });
+    expect(await h.store.read('schedule-A', 'task-A')).toEqual({ sessionId: 'task-A', clientId: 'client-A' });
   });
 });

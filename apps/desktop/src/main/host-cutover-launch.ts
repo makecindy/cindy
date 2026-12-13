@@ -1,0 +1,163 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
+import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
+import { request } from 'node:http';
+import { join } from 'node:path';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { AdmissionError } from '@cindy/maker-core/handover-gate';
+
+export interface CutoverEndpoint {
+  instanceId: string;
+  baseUrl: string;
+  pid: number;
+}
+
+export function cutoverScope(directory: string): string {
+  try {
+    const profile = realpathSync.native(directory);
+    const stat = lstatSync(profile, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+  } catch (error) {
+    if (error instanceof AdmissionError) throw error;
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+}
+
+export function cutoverSocket(scope: string, instanceId: string): string {
+  const id = createHash('sha256').update(scope + '/' + instanceId).digest('hex').slice(0, 32);
+  return process.platform === 'win32' ? '\\\\.\\pipe\\cindy-cutover-' + id : join('/tmp', 'cindy-cutover-' + id);
+}
+
+export function cutoverProof(token: string, role: 'client' | 'host', scope: string, endpoint: CutoverEndpoint, nonce: string): string {
+  return createHmac('sha256', token).update(JSON.stringify(['desktop-cutover-v1', role, scope, endpoint.instanceId, endpoint.baseUrl, endpoint.pid, nonce])).digest('hex');
+}
+
+export function proofMatches(received: unknown, expected: string): boolean {
+  return typeof received === 'string' && /^[a-f0-9]{64}$/.test(received) &&
+    timingSafeEqual(Buffer.from(received, 'hex'), Buffer.from(expected, 'hex'));
+}
+
+export async function authenticateCutoverClient(profile: string, endpoint: CutoverEndpoint) {
+  if (!/^[a-f0-9-]{36}$/.test(endpoint.instanceId) || !Number.isSafeInteger(endpoint.pid) || endpoint.pid < 1 ||
+      !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(endpoint.baseUrl)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const scope = cutoverScope(profile);
+  const token = readFileSync(join(profile, 'host-api-token'), 'utf8').trim();
+  if (!token) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const nonce = randomBytes(32).toString('hex');
+  const received = await new Promise<unknown>((resolve, reject) => {
+    const req = request({ socketPath: cutoverSocket(scope, endpoint.instanceId), path: '/', method: 'POST',
+      headers: { 'x-cindy-challenge': nonce, 'x-cindy-proof': cutoverProof(token, 'client', scope, endpoint, nonce) },
+      signal: AbortSignal.timeout(3_000), agent: false }, response => {
+      response.resume();
+      resolve(response.statusCode === 204 && response.headers['x-cindy-proof']);
+    });
+    req.once('error', reject);
+    req.end();
+  });
+  if (scope !== cutoverScope(profile) || !proofMatches(received, cutoverProof(token, 'host', scope, endpoint, nonce)))
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  try {
+    return { scope, directory: join(realpathSync.native(profile), CLIENT_REGISTRY_DIRECTORY) };
+  } catch {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+}
+
+export const CLIENT_REGISTRY_DIRECTORY = 'host-client-singleton';
+export const CLIENT_REGISTRY_MIGRATION_LOCK = BRAND_IDENTITY.dbFilePrefix + '-local-v1.local-profile-migration.json.mutation-lock.sqlite';
+
+let client: { scope: string; directory: string; directoryIdentity: string; instance: string; url: string } | undefined;
+
+export function hasCutoverWitness(profile: string): boolean {
+  return lstatSync(join(profile, 'handover-reboot.sqlite'), { bigint: true, throwIfNoEntry: false }) !== undefined;
+}
+
+export async function attachAdoptedDesktop(profile: string, env: NodeJS.ProcessEnv): Promise<void> {
+  client = undefined;
+  try {
+    const endpoint = JSON.parse(readFileSync(join(profile, 'host-endpoint.json'), 'utf8')) as CutoverEndpoint;
+    if ((env.CINDY_HOST_INSTANCE && env.CINDY_HOST_INSTANCE !== endpoint.instanceId) ||
+        (env.CINDY_HOST_API && new URL(env.CINDY_HOST_API).origin !== endpoint.baseUrl))
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    const grant = await authenticateCutoverClient(profile, endpoint);
+    mkdirSync(grant.directory, { recursive: true, mode: 0o700 });
+    if (realpathSync.native(grant.directory) !== grant.directory) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    client = { ...grant, directoryIdentity: cutoverScope(grant.directory), instance: endpoint.instanceId, url: endpoint.baseUrl };
+    env.CINDY_HOST_API = endpoint.baseUrl;
+    env.CINDY_HOST_INSTANCE = endpoint.instanceId;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new AdmissionError('WRITER_RESTART_REQUIRED');
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+}
+
+export function authenticatedClientSingleton(profile: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (!client) return;
+  if (client.scope !== cutoverScope(profile) || client.instance !== env.CINDY_HOST_INSTANCE || client.url !== env.CINDY_HOST_API)
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (realpathSync.native(client.directory) !== client.directory || cutoverScope(client.directory) !== client.directoryIdentity)
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const lock = CLIENT_REGISTRY_MIGRATION_LOCK;
+  for (const name of ['.dev-instances', lock, lock + '-wal', lock + '-shm', lock + '-journal']) {
+    const entry = lstatSync(join(client.directory, name), { bigint: true, throwIfNoEntry: false });
+    if (entry && (name === '.dev-instances' ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1n))
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  return client.directory;
+}
+
+export function retirementFileIdentity(file: string, links = 1n) {
+  const stat = lstatSync(file, { bigint: true });
+  if (!stat.isFile() || !stat.ino || stat.nlink !== links || (stat.mode & 0o077n) ||
+      !process.getuid || Number(stat.uid) !== process.getuid()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+}
+
+export async function retireDesktopTransports(profile: string, owner: () => { dataOwnerId: string | null; generation: number },
+  holdsSingleton: () => boolean, closeTransports: () => Promise<void>, linux?: LinuxPaths) {
+  const before = owner();
+  const scope = cutoverScope(profile);
+  const boot = await readSchemaMigrationBootIdentity();
+  if (!boot || !holdsSingleton() || !before.dataOwnerId) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const deadline = AbortSignal.timeout(10_000);
+  let expired!: () => void;
+  try {
+    await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
+      expired = () => reject(new AdmissionError('HANDOVER_UNVERIFIED'));
+      deadline.addEventListener('abort', expired, { once: true });
+    })]);
+  } finally { deadline.removeEventListener('abort', expired); }
+  const after = owner();
+  if (!holdsSingleton() || scope !== cutoverScope(profile) || before.dataOwnerId !== after.dataOwnerId ||
+      before.generation !== after.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (linux && process.platform === 'linux')
+    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation);
+  const id = randomBytes(24).toString('hex');
+  const file = join(profile, '.handover-' + id);
+  closeSync(openSync(file, 'wx', 0o600));
+  try {
+    const identity = retirementFileIdentity(file);
+    const values = [id, boot, scope, identity, before.dataOwnerId].map(value =>
+      `CAST(X'${Buffer.from(value, 'utf8').toString('hex')}' AS TEXT)`);
+    if (process.platform !== 'darwin' || !Number.isSafeInteger(before.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    const write = promisify(execFile)('/usr/bin/sqlite3', ['-batch', '-bail', '-init', '/dev/null', file], {
+      timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
+    });
+    write.child.stdin?.on('error', () => {});
+    write.child.stdin?.end(`PRAGMA synchronous=FULL; BEGIN IMMEDIATE;
+      CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER);
+      INSERT INTO transport_close VALUES(${values.join(',')},${before.generation}); COMMIT;`);
+    await write;
+    const current = owner();
+    if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (identity !== retirementFileIdentity(file) || scope !== cutoverScope(profile)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    linkSync(file, join(profile, 'handover-reboot.sqlite'));
+  } finally {
+    try { unlinkSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+}

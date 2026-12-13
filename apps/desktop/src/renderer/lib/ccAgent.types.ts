@@ -54,6 +54,7 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
+  orcaFollowUpEvent?: true;
   orca?: true;
 }
 
@@ -97,6 +98,7 @@ export interface CcMeta {
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   assistantPhase?: string;
   pluginProgressInputId?: string;
   agentMessageId?: string;
@@ -275,6 +277,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;
@@ -335,7 +338,7 @@ export interface SessionRuntimeProfileProjection {
 export interface SessionRuntimePendingProjection {
   generation: number;
   source: 'agent' | 'fallback';
-  profile: SessionRuntimeProfileProjection;
+  profile: SessionRuntimeProfileProjection & { agentDeviceId?: string | null };
 }
 
 export type MessageRole =

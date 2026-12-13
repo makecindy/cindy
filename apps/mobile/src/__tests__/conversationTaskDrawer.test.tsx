@@ -82,6 +82,28 @@ it('rejects navigation during a close-only exit and accepts it after reopening',
   act(() => drawer.queueDrawerNavigation(next));
   act(() => drawer.handleSessionListDrawerClosed()); expect(next).toHaveBeenCalledOnce();
 });
+it('reopens immediately during a close-only exit but stays blocked during a navigation exit', () => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  const next = vi.fn();
+  act(() => drawer.queueDrawerNavigation(next));
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(state.gesture.enabled).toBe(false);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(next).toHaveBeenCalledOnce();
+});
 it('finishes pending navigation after docking, then restores the portrait gesture', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
   const next = vi.fn(); act(() => drawer.queueDrawerNavigation(next));

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { eq } from 'drizzle-orm';
 import { parseGhostModelRoute, parseGhostContextBlocks, parseGhostMemoryEntries, type GhostContextBlock, type GhostMemoryEntry } from '@cindy/plugin-protocol';
+import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
 import type { ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
@@ -30,6 +31,7 @@ import {
   type GhostEventInteractionActivityData,
   type GhostEventThinkingData,
   type GhostEventTurnEndData,
+  type GhostTurnUsageSegment,
   type GhostEventTurnStartData,
   type GhostMessageHookData,
   type GhostPipeEventPush,
@@ -161,6 +163,7 @@ export class GhostSubscriptionGateway {
   private readonly pendingHooks = new Map<string, PendingHook>();
   private discovery: { owner: unknown; promise: Promise<InstalledGhost[]>; pause?: AbortSignal } | null = null;
   private readonly contentRecipients = new WeakMap<GhostPipeEventPush, InstalledGhost>();
+  private readonly composerScopes = new WeakMap<GhostPipeEventPush, () => boolean>();
 
   constructor(private readonly deps: GhostSubscriptionGatewayDeps) {}
 
@@ -220,11 +223,17 @@ export class GhostSubscriptionGateway {
     this.publishTo(ghosts, topic, name, data);
   }
 
+  publishComposerSnapshot(ghosts: InstalledGhost[], data: GhostComposerState, stillCurrent: () => boolean): void {
+    if (this.deps.hookDeliveryPauseSignal?.().aborted || !stillCurrent()) return;
+    this.publishTo(ghosts, GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, data, stillCurrent);
+  }
+
   private publishTo(
     ghosts: InstalledGhost[],
     topic: GhostSubscribeTopic,
     name: GhostDidEventName,
     data: GhostDidEventData,
+    composerScope?: () => boolean,
   ): void {
     for (const candidate of ghosts) {
       if (!candidate.enabled || !candidate.manifest.subscribe?.topics?.includes(topic)) continue;
@@ -234,7 +243,7 @@ export class GhostSubscriptionGateway {
       if (!ghost || ghostInstallApprovalToken(ghost.approval) !== ghostInstallApprovalToken(candidate.approval)) continue;
       if (!ghost.enabled || !ghostTaskEventApproved(ghost, topic)) continue;
       if (!ghost.manifest.subscribe?.topics?.includes(topic)) continue;
-      this.dispatchTo(ghost, topic, name, data);
+      this.dispatchTo(ghost, topic, name, data, composerScope);
     }
   }
 
@@ -262,6 +271,7 @@ export class GhostSubscriptionGateway {
     topic: GhostSubscribeTopic,
     name: GhostDidEventName,
     data: GhostDidEventData,
+    composerScope?: () => boolean,
   ): void {
     const ghostId = installedGhostStoragePart(ghost);
     const e = this.entry(ghostId);
@@ -282,7 +292,10 @@ export class GhostSubscriptionGateway {
       ts: this.deps.now(),
       data,
     };
-    if (topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') this.contentRecipients.set(evt, ghost);
+    if (composerScope) this.composerScopes.set(evt, composerScope);
+    if (composerScope || topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') {
+      this.contentRecipients.set(evt, ghost);
+    }
 
     if (topic !== 'tool-execution' && topic !== 'native-recovery' && this.deps.isRunning(ghostId) && e.buffer.length === 0 && !e.waking) {
       if (this.sendOne(ghostId, e, evt, ownerScope, ghost)) return;
@@ -302,6 +315,8 @@ export class GhostSubscriptionGateway {
       return false;
     }
     const recipient = this.contentRecipients.get(evt);
+    const composerScope = this.composerScopes.get(evt);
+    if (composerScope && !composerScope()) return true;
     const nativeRecovery = 'topic' in evt && evt.topic === 'native-recovery';
     const live = nativeRecovery
       ? recipient && this.deps.isRunningInstall?.(recipient) ? recipient : undefined
@@ -330,6 +345,10 @@ export class GhostSubscriptionGateway {
     evt: GhostPipeEventPush,
     ownerScope: unknown,
   ): void {
+    if (this.composerScopes.has(evt)) {
+      const previous = e.buffer.findIndex(event => this.composerScopes.get(event)?.() === false);
+      if (previous !== -1) e.buffer.splice(previous, 1);
+    }
     if (e.buffer.length >= GHOST_SUB_QUEUE_MAX) {
       e.buffer.shift();
       e.pendingDropped += 1;
@@ -569,7 +588,8 @@ export class GhostSubscriptionGateway {
     const payloadScope = target.payloadScope;
     if (payloadScope && (point !== 'will-model-request' || !('phase' in data)
       || data.phase !== 'payload' || data.route.agentDeviceId
-      || !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind))) return { action: 'allow' };
+      || (data.route.agentKind === 'acp' ? !data.route.harnessId
+        : !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind)))) return { action: 'allow' };
     const newTaskScope = point === 'will-start-task' ? target.newTaskScope : undefined;
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
       Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
@@ -1281,9 +1301,128 @@ export class GhostActivityTracker {
   }
 }
 
+const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
+
+function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSegment {
+  const num = (...keys: string[]): number | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const nested =
+    typeof rec.usage === 'object' && rec.usage !== null && !Array.isArray(rec.usage)
+      ? (rec.usage as Record<string, unknown>)
+      : undefined;
+  const nestedNum = (...keys: string[]): number | undefined => {
+    if (!nested) return undefined;
+    for (const key of keys) {
+      const value = nested[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const str = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'string' && value.length > 0) return value;
+    }
+    return undefined;
+  };
+  const bool = (...keys: string[]): boolean | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'boolean') return value;
+    }
+    return undefined;
+  };
+  const inputTokens =
+    num('inputTokens', 'input_tokens', 'promptTokens') ??
+    nestedNum('inputTokens', 'input_tokens', 'promptTokens');
+  const outputTokens =
+    num('outputTokens', 'output_tokens', 'completionTokens') ??
+    nestedNum('outputTokens', 'output_tokens', 'completionTokens');
+  const cacheReadTokens =
+    num('cacheReadTokens', 'cache_read_input_tokens', 'cachedInputTokens', 'cachedTokens') ??
+    nestedNum(
+      'cacheReadTokens',
+      'cache_read_input_tokens',
+      'cachedInputTokens',
+      'cachedTokens',
+    );
+  const cacheCreationTokens =
+    num('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens') ??
+    nestedNum('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const cacheCreate1hTokens =
+    num('cacheCreate1hTokens') ?? nestedNum('cacheCreate1hTokens');
+  const reasoningTokens =
+    num('reasoningTokens', 'reasoning_tokens') ?? nestedNum('reasoningTokens', 'reasoning_tokens');
+  const model = str('model', 'usageModel');
+  const modelConfirmed = bool('modelConfirmed');
+  const complete = bool('complete');
+  const requestBoundaryUnknown = bool('requestBoundaryUnknown');
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(cacheCreate1hTokens !== undefined ? { cacheCreate1hTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(modelConfirmed !== undefined ? { modelConfirmed } : {}),
+    ...(complete !== undefined ? { complete } : {}),
+    ...(requestBoundaryUnknown !== undefined ? { requestBoundaryUnknown } : {}),
+  };
+}
+
+function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
+  let rows: unknown[] | undefined;
+  for (const key of USAGE_REQUEST_KEYS) {
+    const candidate = u[key];
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      rows = candidate;
+      break;
+    }
+  }
+  if (!rows) return undefined;
+  const hasInputSignal = (rec: Record<string, unknown>): boolean => {
+    const finiteNumber = (key: string): boolean =>
+      typeof rec[key] === 'number' && Number.isFinite(rec[key]);
+    if (
+      finiteNumber('inputTokens') ||
+      finiteNumber('input_tokens') ||
+      finiteNumber('promptTokens')
+    ) {
+      return true;
+    }
+    const nested = rec.usage;
+    if (typeof nested !== 'object' || nested === null || Array.isArray(nested)) return false;
+    const inner = nested as Record<string, unknown>;
+    return (
+      (typeof inner.inputTokens === 'number' && Number.isFinite(inner.inputTokens)) ||
+      (typeof inner.input_tokens === 'number' && Number.isFinite(inner.input_tokens)) ||
+      (typeof inner.promptTokens === 'number' && Number.isFinite(inner.promptTokens))
+    );
+  };
+  const cleaned: GhostTurnUsageSegment[] = [];
+  for (const row of rows) {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const rec = row as Record<string, unknown>;
+    if (!hasInputSignal(rec)) continue;
+    cleaned.push(projectUsageSegmentRow(rec));
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const u = raw as Record<string, unknown>;
+  const data = raw as Record<string, unknown>;
+  const usageObj =
+    typeof data.usage === 'object' && data.usage !== null && !Array.isArray(data.usage)
+      ? (data.usage as Record<string, unknown>)
+      : undefined;
+  const u = { ...(usageObj ?? {}), ...data };
   const pick = (...keys: string[]): number | undefined => {
     for (const k of keys) {
       const v = u[k];
@@ -1300,11 +1439,13 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const requests = normalizeUsageRequests(u);
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(requests !== undefined ? { requests } : {}),
   };
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
@@ -1317,7 +1458,11 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) => value > 0);
+    const entries = Object.entries(usage).filter(([, value]) =>
+      Array.isArray(value)
+        ? value.length > 0
+        : typeof value === 'number' && value > 0,
+    );
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
@@ -1326,6 +1471,10 @@ function mergeTurnUsage(
   right = compact(right);
   if (!left) return right;
   if (!right) return left;
+  const requests: NonNullable<GhostEventTurnEndData['usage']>['requests'] = [
+    ...(left.requests ?? []),
+    ...(right.requests ?? []),
+  ];
   const merged = {
     inputTokens: (left.inputTokens ?? 0) + (right.inputTokens ?? 0),
     outputTokens: (left.outputTokens ?? 0) + (right.outputTokens ?? 0),
@@ -1333,9 +1482,10 @@ function mergeTurnUsage(
     cacheCreationTokens:
       (left.cacheCreationTokens ?? 0) + (right.cacheCreationTokens ?? 0),
   };
-  return Object.fromEntries(
+  const positive = Object.fromEntries(
     Object.entries(merged).filter(([, value]) => value > 0),
   ) as NonNullable<GhostEventTurnEndData['usage']>;
+  return requests.length > 0 ? { ...positive, requests } : positive;
 }
 
 const TURN_END_GRACE_MS = 500;
@@ -1346,6 +1496,8 @@ export class GhostTurnTranslator {
   private endedAt = 0;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private continuationUsage: GhostEventTurnEndData['usage'];
+  private pendingEndReason: GhostEventTurnEndData['endReason'] | null = null;
+  private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
 
   constructor(
@@ -1369,11 +1521,7 @@ export class GhostTurnTranslator {
 
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(
-          typeof ev.data === 'object' && ev.data !== null
-            ? (ev.data as { usage?: unknown }).usage
-            : undefined,
-        );
+        const usage = normalizeTurnUsage(ev.data);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1382,7 +1530,12 @@ export class GhostTurnTranslator {
     if (ev.type === 'status') {
       const isRunning = readStatusIsRunning(ev) === true;
       if (isRunning) {
-        if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+        if (this.state === 'closing')
+          this.finish(
+            base,
+            this.pendingEndReason ?? 'interrupted',
+            mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+          );
         if (this.state === 'idle') {
           this.state = 'running';
           this.startedAt = now();
@@ -1395,7 +1548,7 @@ export class GhostTurnTranslator {
         this.endedAt = now();
         this.graceTimer = setTimeout(() => {
           this.graceTimer = null;
-          if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+          if (this.state === 'closing') this.finish(base, 'interrupted', this.continuationUsage);
         }, this.opts.graceMs ?? TURN_END_GRACE_MS);
       }
       return;
@@ -1408,8 +1561,20 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data?.usage);
-      this.finish(base, ev.type === 'error' ? 'error' : 'completed', mergeTurnUsage(this.continuationUsage, usage));
+      const usage = normalizeTurnUsage(data);
+      if (ev.type === 'error') {
+        this.startDeferredEnd(base, 'error', usage);
+        return;
+      }
+      if (this.state === 'closing' && (this.pendingEndReason !== null || this.pendingUsage)) {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'completed',
+          mergeTurnUsage(this.continuationUsage, usage ?? this.pendingUsage),
+        );
+        return;
+      }
+      this.finish(base, 'completed', mergeTurnUsage(this.continuationUsage, usage));
     }
   }
 
@@ -1423,8 +1588,8 @@ export class GhostTurnTranslator {
         agent: this.startedAgent ?? agent,
         ...(model !== undefined ? { model } : {}),
       },
-      'interrupted',
-      undefined,
+      this.pendingEndReason ?? 'interrupted',
+      mergeTurnUsage(this.continuationUsage, this.pendingUsage),
     );
   }
 
@@ -1432,6 +1597,28 @@ export class GhostTurnTranslator {
     if (!this.graceTimer) return;
     clearTimeout(this.graceTimer);
     this.graceTimer = null;
+  }
+
+  private startDeferredEnd(
+    base: GhostEventTurnStartData,
+    endReason: 'error',
+    usage: GhostEventTurnEndData['usage'],
+  ): void {
+    this.clearGraceTimer();
+    this.state = 'closing';
+    this.endedAt = this.opts.now();
+    this.pendingEndReason = endReason;
+    this.pendingUsage = usage;
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (this.state === 'closing') {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'error',
+          mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+        );
+      }
+    }, this.opts.graceMs ?? TURN_END_GRACE_MS);
   }
 
   private finish(
@@ -1444,6 +1631,8 @@ export class GhostTurnTranslator {
     this.state = 'idle';
     this.startedAgent = null;
     this.continuationUsage = undefined;
+    this.pendingUsage = undefined;
+    this.pendingEndReason = null;
     this.opts.sink.turnEnd({
       ...base,
       durationMs: Math.max(0, endAt - this.startedAt),

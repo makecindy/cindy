@@ -51,17 +51,30 @@ function shownCardId(content: unknown): string | null {
   }
 }
 
+const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
+
 function manualPrPriority() {
-  return sql<number>`case when ${sessionPrRefs.priority} >= 1000000000000 then 0 else ${sessionPrRefs.priority} end`;
+  return sql<number>`case when ${sessionPrRefs.priority} >= ${LEGACY_PR_PRIORITY_THRESHOLD} then 0 else ${sessionPrRefs.priority} end`;
+}
+
+function newUnpinnedPrPriority(sessionId: string) {
+  return sql<number>`(select coalesce(max(${sessionPrRefs.priority}) + 1, 0)
+    from ${sessionPrRefs}
+    where ${sessionPrRefs.sessionId} = ${sessionId}
+      and ${sessionPrRefs.pinned} = 0
+      and ${sessionPrRefs.removedAt} is null
+      and ${sessionPrRefs.associationSource} = 'explicit'
+      and ${sessionPrRefs.priority} > 0
+      and ${sessionPrRefs.priority} < ${LEGACY_PR_PRIORITY_THRESHOLD})`;
 }
 
 function prRefColumns() {
   return { ...getTableColumns(sessionPrRefs), priority: manualPrPriority().as('priority') };
 }
 
-let onRefsChanged: ((sessionId: string) => void) | null = null;
+let onRefsChanged: ((sessionId: string, client: DbClient) => void) | null = null;
 
-export function setPrRefsChangedListener(cb: (sessionId: string) => void): void {
+export function setPrRefsChangedListener(cb: (sessionId: string, client: DbClient) => void): void {
   onRefsChanged = cb;
 }
 
@@ -71,17 +84,18 @@ export async function recordPrRefsForMessage(msg: {
   role: string;
   content: unknown;
   createdAt: string | number;
-}): Promise<void> {
+}, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
   const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
   if (!mentions && !showsCard) return;
   try {
-    const dbClient = getDbClient();
+    const dbClient = scope?.dbClient ?? getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
-      { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
+      scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
       { messageId: mentions ? msg.id : null, cards: showsCard });
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
       sessionId: msg.sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -105,7 +119,15 @@ export function trackCardPrRefs(card: { sessionId: string | null; html: string }
   if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
 }
 
-export async function recordPrRefsForImportedMessages(sessionId: string): Promise<void> {
+export async function recordPrRefsForImportedMessages(sessionId: string, request?: {
+  dbClient: DbClient;
+  preSend(): void;
+}): Promise<void> {
+  if (request) {
+    const { dbClient, preSend } = request;
+    await reconcilePrRefsForSession(sessionId, guardedPrRefsScope(dbClient, preSend), false);
+    return;
+  }
   try {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
@@ -120,6 +142,18 @@ export async function recordPrRefsForImportedMessages(sessionId: string): Promis
 interface PrRefsRecomputeScope {
   dbClient: DbClient;
   isCurrent: () => boolean;
+  commit?: (query: { toSQL(): { sql: string; params: unknown[] } }) => Promise<unknown>;
+}
+
+export function guardedPrRefsScope(dbClient: DbClient, guard: () => void): PrRefsRecomputeScope {
+  return {
+    dbClient, isCurrent: () => { guard(); return true; },
+    commit: query => {
+      guard();
+      const { sql, params } = query.toSQL();
+      return dbClient.exec(sql, params, guard);
+    },
+  };
 }
 
 const pendingPrWrites = new WeakMap<DbClient, Map<string, Promise<void>>>();
@@ -157,7 +191,7 @@ async function upsertPrRefsWithinWrite(
   const origin = opts?.origin ?? 'message';
   for (const ref of refs) {
     if (opts?.scope && !opts.scope.isCurrent()) return;
-    await db
+    const query = db
       .insert(sessionPrRefs)
       .values({
         id: createId(),
@@ -172,6 +206,7 @@ async function upsertPrRefsWithinWrite(
         lastSeenAt: ts,
         associationSource: 'explicit',
         associationOrigin: origin,
+        priority: newUnpinnedPrPriority(sessionId),
       })
       .onConflictDoUpdate({
         target: [
@@ -189,6 +224,8 @@ async function upsertPrRefsWithinWrite(
           associationOrigin: sql`coalesce(${sessionPrRefs.associationOrigin}, ${origin})`,
         },
       });
+    if (opts?.scope?.commit) await opts.scope.commit(query);
+    else await query;
   }
 }
 
@@ -229,7 +266,8 @@ export async function ensurePrRefsBackfill(): Promise<void> {
           ),
         ),
       )
-      .orderBy(asc(messages.createdAt));
+      .groupBy(messages.sessionId)
+      .orderBy(sql`min(${messages.createdAt})`);
 
     const touched = new Set(rows.map(row => row.sessionId));
     for (const sessionId of touched) {
@@ -259,6 +297,7 @@ export async function recomputePrRefsForSession(
   try {
     await reconcilePrRefsForSession(sessionId, scope, true);
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('recompute pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -390,13 +429,15 @@ async function reconcilePrRefsForSession(
         .filter((r) => !r.manuallyAdded && r.removedAt === null && !keep.has(prStatusKey(r)))
         .map((r) => r.id);
       if (staleIds.length > 0) {
-        await db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        const deletion = db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        if (scope?.commit) await scope.commit(deletion);
+        else await deletion;
       }
     }
     if (scope && !scope.isCurrent()) return;
     const after = await readRefs();
     if ((!scope || scope.isCurrent()) && JSON.stringify(before) !== JSON.stringify(after)) {
-      onRefsChanged?.(sessionId);
+      onRefsChanged?.(sessionId, dbClient);
     }
   } finally {
     release?.();
@@ -410,6 +451,30 @@ export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise
     .from(sessionPrRefs)
     .where(and(isNull(sessionPrRefs.removedAt), eq(sessionPrRefs.associationSource, 'explicit')))
     .orderBy(
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
+    .limit(2000);
+  return rows.map(rowToSessionPrRef);
+}
+
+export async function listRemoteListablePrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const drafts = listProvisionalSessionIds();
+  const rows = await dbClient.drizzle
+    .select(prRefColumns())
+    .from(sessionPrRefs)
+    .innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId))
+    .where(and(
+      isNull(sessionPrRefs.removedAt),
+      eq(sessionPrRefs.associationSource, 'explicit'),
+      ordinaryTaskListFilter(),
+      ne(sessions.status, 'deleted'),
+      sql.raw(remoteVisibleSessionSql('sessions')),
+      drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    ))
+    .orderBy(
+      desc(sql<number>`case when ${sessions.status} = 'active' then 1 else 0 end`),
       desc(sessionPrRefs.pinned),
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
@@ -458,8 +523,15 @@ export async function listGithubPrSessions(input: unknown, sourceDevice: string,
 }
 
 export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
-  const db = dbClient.drizzle;
-  const rows = await db
+  return (await taskPrRefsQuery(sessionId, dbClient)).map(rowToSessionPrRef);
+}
+
+export function readTaskPrRefSnapshot(sessionId: string, dbClient: DbClient): SessionPrRef[] {
+  return taskPrRefsQuery(sessionId, dbClient).all().map(rowToSessionPrRef);
+}
+
+function taskPrRefsQuery(sessionId: string, dbClient: DbClient) {
+  return dbClient.drizzle
     .select(prRefColumns())
     .from(sessionPrRefs)
     .where(
@@ -474,7 +546,6 @@ export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbCl
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  return rows.map(rowToSessionPrRef);
 }
 
 function rowToSessionPrRef(r: typeof sessionPrRefs.$inferSelect): SessionPrRef {
@@ -504,24 +575,29 @@ export async function managePrRefs(
   verifyPr: (ref: PrRef) => Promise<void>,
   origin = 'ui',
   assertCurrent?: () => void,
+  assertWritable?: () => void,
 ): Promise<SessionPrRef[]> {
   const dbClient = getDbClient();
   const assertScope = () => {
     if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
     assertCurrent?.();
   };
+  const assertCommit = () => { assertScope(); assertWritable?.(); };
   let verified: PrRef | undefined;
   for (;;) {
     const release = await acquirePrWrite(dbClient, sessionId);
     let result: SessionPrRef[] | { verify: PrRef };
     try {
-      assertScope();
-      result = await managePrRefsWithinWrite(dbClient, sessionId, action, origin, verified, assertScope);
+      if (action.action === 'list') assertScope();
+      else assertCommit();
+      result = await managePrRefsWithinWrite(
+        dbClient, sessionId, action, origin, verified, assertScope, assertWritable ? assertCommit : undefined,
+      );
     } finally {
       release();
     }
     if (Array.isArray(result)) return result;
-    assertScope();
+    assertCommit();
     await verifyPr(result.verify);
     assertScope();
     verified = result.verify;
@@ -535,10 +611,19 @@ async function managePrRefsWithinWrite(
   origin: string,
   verified: PrRef | undefined,
   assertScope: () => void,
+  assertCommit?: () => void,
 ): Promise<SessionPrRef[] | { verify: PrRef }> {
   const isVerified = (ref: PrRef) =>
     verified !== undefined && prStatusKey(verified) === prStatusKey(ref);
   const db = dbClient.drizzle;
+  const commit = (statement: PromiseLike<unknown> & { toSQL(): { sql: string; params: unknown[] } }) => {
+    if (!assertCommit) {
+      assertScope();
+      return statement;
+    }
+    const { sql, params } = statement.toSQL();
+    return dbClient.exec(sql, params, assertCommit);
+  };
   const [session] = await db
     .select({ source: sessions.source })
     .from(sessions)
@@ -581,15 +666,14 @@ async function managePrRefsWithinWrite(
       throwIpcError('ALREADY_EXISTS', 'Restore the removed PR first');
     if (!existing || existing.associationSource === 'legacy' || !existing.manuallyAdded) {
       if (!isVerified(ref)) return { verify: ref };
-      assertScope();
       const now = Date.now();
       if (existing) {
-        await db
+        await commit(db
           .update(sessionPrRefs)
           .set({ associationSource: 'explicit', associationOrigin: origin, manuallyAdded: true })
-          .where(eq(sessionPrRefs.id, existing.id));
+          .where(eq(sessionPrRefs.id, existing.id)));
       } else
-        await db.insert(sessionPrRefs).values({
+        await commit(db.insert(sessionPrRefs).values({
           id: createId(),
           sessionId,
           ...ref,
@@ -598,8 +682,8 @@ async function managePrRefsWithinWrite(
           manuallyAdded: true,
           associationSource: 'explicit',
           associationOrigin: origin,
-          priority: 0,
-        });
+          priority: newUnpinnedPrPriority(sessionId),
+        }));
     }
   } else if (action.action === 'reorder') {
     const ids = action.ids;
@@ -620,8 +704,7 @@ async function managePrRefsWithinWrite(
     ) {
       throwIpcError('INVALID_PARAMS', 'Reorder requires every active PR in one pin group');
     }
-    assertScope();
-    await db
+    await commit(db
       .update(sessionPrRefs)
       .set({
         priority: sql`case ${sessionPrRefs.id} ${sql.join(
@@ -632,7 +715,7 @@ async function managePrRefsWithinWrite(
         associationSource: 'explicit',
         associationOrigin: origin,
       })
-      .where(and(eq(sessionPrRefs.sessionId, sessionId), inArray(sessionPrRefs.id, ids)));
+      .where(and(eq(sessionPrRefs.sessionId, sessionId), inArray(sessionPrRefs.id, ids))));
   } else if (action.action !== 'list') {
     const row = rows.find((r) => r.id === action.id);
     if (!row) throwIpcError('NOT_FOUND', 'PR association not found');
@@ -665,8 +748,7 @@ async function managePrRefsWithinWrite(
               associationSource: 'explicit',
               associationOrigin: origin,
             };
-    assertScope();
-    await db.update(sessionPrRefs).set(patch).where(eq(sessionPrRefs.id, row.id));
+    await commit(db.update(sessionPrRefs).set(patch).where(eq(sessionPrRefs.id, row.id)));
   }
   const result = await db
     .select(prRefColumns())
@@ -678,6 +760,6 @@ async function managePrRefsWithinWrite(
       desc(sessionPrRefs.lastSeenAt),
     );
   assertScope();
-  if (action.action !== 'list') onRefsChanged?.(sessionId);
+  if (action.action !== 'list') onRefsChanged?.(sessionId, dbClient);
   return result.map(rowToSessionPrRef);
 }

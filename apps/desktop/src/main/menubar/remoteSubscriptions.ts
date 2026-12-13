@@ -7,7 +7,7 @@ import { kimiSource, zhipuSource } from './collect.js';
 import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ClaudeSubscriptionUsageSnapshot, XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
-import { sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
+import { parseRemoteSubscriptionPool } from '../../shared/remoteSubscriptionPool.js';
 import { parseOpenCodeGoAccountUsageResult } from '../../shared/providerAccountUsage.js';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
@@ -90,65 +90,6 @@ async function readUsage(
   return value;
 }
 
-const MAX_REMOTE_COOLING_HORIZON_MS = 365 * 86_400_000;
-
-function isAllowedCoolingScope(scope: string): boolean {
-  return scope === '' || scope.startsWith('claude:') || scope.startsWith('model:');
-}
-
-function sanitizeCoolingScopes(raw: unknown, nowMs: number): Record<string, number> | undefined {
-  if (!isRecord(raw)) return undefined;
-  const maxUntil = nowMs + MAX_REMOTE_COOLING_HORIZON_MS;
-  const out: Record<string, number> = {};
-  let count = 0;
-  for (const [scope, until] of Object.entries(raw)) {
-    if (count >= 64) break;
-    if (
-      scope.length <= 256
-      && isAllowedCoolingScope(scope)
-      && typeof until === 'number'
-      && Number.isFinite(until)
-      && until > 0
-      && until <= maxUntil
-    ) {
-      out[scope] = until;
-      count += 1;
-    }
-  }
-  return count > 0 ? out : undefined;
-}
-
-function parsePool(pool: unknown, providerId: string, nowMs: number): SubscriptionPoolView {
-  if (!isRecord(pool) || pool.providerId !== providerId || typeof pool.configured !== 'boolean' ||
-      !Array.isArray(pool.accounts) || !pool.accounts.every(account =>
-        isRecord(account) && typeof account.id === 'string' && account.id.length > 0 &&
-        typeof account.paused === 'boolean' && typeof account.running === 'number' &&
-        ['ready', 'limited', 'signed-out', 'unavailable'].includes(String(account.status)))) {
-    throw new Error('Invalid subscription pool response');
-  }
-  const typed = pool as unknown as SubscriptionPoolView;
-  return {
-    ...typed,
-    accounts: typed.accounts.map((account) => {
-      const rawAccount = account as unknown as Record<string, unknown>;
-      const coolingScopes = sanitizeCoolingScopes(rawAccount.coolingScopes, nowMs);
-      const capacity = sanitizeSubscriptionCapacityEstimates(rawAccount.capacity);
-      const next: typeof account = { ...account };
-      if (coolingScopes) {
-        next.coolingScopes = coolingScopes;
-      } else if ('coolingScopes' in next) {
-        delete next.coolingScopes;
-      }
-      if (capacity) {
-        next.capacity = capacity;
-      } else if ('capacity' in next) {
-        delete next.capacity;
-      }
-      return next;
-    }),
-  };
-}
-
 async function readAccount(
   deps: RemoteSubscriptionDeps,
   device: MenubarRemoteDevice,
@@ -159,7 +100,7 @@ async function readAccount(
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
     const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
     if (response.ok) {
-      const pool = parsePool(response.result, provider.id, deps.nowMs);
+      const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {
         pools.push({
           deviceId: device.id,
@@ -301,7 +242,7 @@ async function readDevice(
               if (response.error.code === 'CHANNEL_NOT_ALLOWED' || response.error.code === 'PERMISSION_DENIED') return [];
               throw new Error(response.error.message);
             }
-            const pool = parsePool(response.result, engine.providerId, deps.nowMs);
+            const pool = parseRemoteSubscriptionPool(response.result, engine.providerId, deps.nowMs);
             pools.push({
               deviceId: device.id,
               providerId: engine.providerId,

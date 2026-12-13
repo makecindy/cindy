@@ -39,6 +39,7 @@ export interface PluginEngineFavoriteEncodeOptions {
 }
 
 export interface PluginEngineFavoriteResolveOptions {
+  localOnly?: boolean;
   homeDeviceId?: string | null;
   sharedFavoriteSources?: ReadonlyMap<string, string>;
   running?: PluginEngineSelection | null;
@@ -127,7 +128,7 @@ export function resolvePluginEngineFavorite(
   options?: PluginEngineFavoriteResolveOptions,
 ): ResolvedPluginEngineFavorite | null {
   const target = unwrapPluginEngineTarget(item.providerId, options);
-  if (!target) return null;
+  if (!target || (options?.localOnly && target.deviceId)) return null;
   const alias = options?.resolveAlias?.(target.providerId, item.modelId, target.deviceId);
   const candidates: Array<{ providerId: string; modelId: string; deviceId?: string }> = alias
     ? [{ providerId: alias.providerId, modelId: alias.modelId }, { ...target, modelId: item.modelId }]

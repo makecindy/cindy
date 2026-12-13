@@ -1691,6 +1691,8 @@ describe('device-link controller handlers', () => {
     const args = [200, 'active'];
     await handleInvoke(deps, 'dev-2', 'local-db:sessions:list', args, { background: true });
     expect(deps.invoke).toHaveBeenCalledWith('dev-2', 'local-db:sessions:list', args, { background: true });
+    await handleInvoke(deps, 'dev-2', 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+    expect(deps.invoke).toHaveBeenLastCalledWith('dev-2', 'maker:schedule:list-sidebar-index-runs', [], { background: false });
     await handleInvoke(deps, 'dev-2', 'local-db:sessions:list', args, { background: 'true' });
     expect(deps.invoke).toHaveBeenLastCalledWith('dev-2', 'local-db:sessions:list', args);
   });

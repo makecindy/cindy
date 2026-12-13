@@ -88,3 +88,9 @@ export function builtinApiKeyWriteBindings(deps: BuiltinApiKeyWriteDeps): Record
     },
   };
 }
+
+export type BuiltinApiKeyFamilyDeps = BuiltinApiKeyDeps & { builtinApiKeyWrites: BuiltinApiKeyWriteDeps };
+
+export function builtinApiKeyFamilyBindings(deps: BuiltinApiKeyFamilyDeps): Record<string, HostIpcBinding> {
+  return { ...builtinApiKeyIpcBindings(deps), ...builtinApiKeyWriteBindings(deps.builtinApiKeyWrites) };
+}

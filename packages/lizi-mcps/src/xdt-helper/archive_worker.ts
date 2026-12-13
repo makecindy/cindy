@@ -1,3 +1,4 @@
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -5,14 +6,14 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 
-export interface ArchiveWorkerDeps {
+export interface ArchiveWorkerDeps extends OrcaRosterReceipt {
   getSessionContext?: () => {
     sessionId?: string;
   };
   archiveWorker: (params: {
     callerLeadSessionId: string;
     workerId: string;
-  }) => Promise<ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>>;
+  }) => Promise<ControlResult<{ workerId: string; resolvedWorkerId?: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>>;
 }
 
 const DESCRIPTION =
@@ -40,6 +41,7 @@ export function registerArchiveWorkerTool(
       if (!ctx?.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead, 已拒绝 worker 控制操作。');
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.archiveWorker({
         callerLeadSessionId: ctx.sessionId,
         workerId: worker_id,
@@ -50,6 +52,7 @@ export function registerArchiveWorkerTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
+      receipt?.confirmRemoval(result.resolvedWorkerId ?? result.workerId);
       return okPayload({
         worker_id: result.workerId,
         instruction: 'Worker archived.',

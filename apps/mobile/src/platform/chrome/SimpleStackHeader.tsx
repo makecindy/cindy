@@ -1,4 +1,3 @@
-import { nativeWallpaperHeader } from "./nativeWallpaperHeader";
 import { Stack } from "expo-router";
 import { useTranslation } from 'react-i18next';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
@@ -19,7 +18,9 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
-import type { WallpaperChoice } from "@/theme/wallpaper";
+import { isWallpaperActive, type WallpaperChoice } from "@/theme/wallpaper";
+import { SessionHeaderNativeBlur } from "@/session/SessionHeaderNativeControls";
+import { useOptionalHeaderHeight } from "@/session/useOptionalHeaderHeight";
 import { lineHeight } from "@/theme/tokens";
 
 export function usesNativeStackHeader(): boolean {
@@ -63,24 +64,22 @@ export function SimpleStackHeader({
   scrollEdge?: boolean;
   wallpaper?: WallpaperChoice;
 }) {
-  const { colors, mode } = useTheme();
+  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
   const navigationSurface = useWallpaperReadingSurface(wallpaper);
+  const wallpaperVisible = Boolean(wallpaper && isWallpaperActive(wallpaper.selected, wallpaper.appearance));
+  const headerHeight = useOptionalHeaderHeight();
 
   const screenOptions = useMemo(
     () => ({
       headerShown: true,
       headerShadowVisible: false,
       headerBackVisible: false,
-      ...(scrollEdge
-        ? nativeWallpaperHeader(navigationSurface, mode)
-        : {
-            headerTransparent: false,
-            headerBlurEffect: undefined,
-            headerStyle: { backgroundColor: colors.surface },
-          }),
+      headerTransparent: scrollEdge,
+      headerBlurEffect: undefined,
+      headerStyle: { backgroundColor: scrollEdge ? "transparent" : colors.surface },
       scrollEdgeEffects: scrollEdge
         ? { bottom: "soft" as const, left: "hidden" as const, right: "hidden" as const, top: "soft" as const }
         : undefined,
@@ -101,8 +100,6 @@ export function SimpleStackHeader({
       action,
       colors.surface,
       colors.textPrimary,
-      mode,
-      navigationSurface,
       right,
       scrollEdge,
       styles.title,
@@ -131,6 +128,7 @@ export function SimpleStackHeader({
   return (
     <>
     <Stack.Screen options={screenOptions} />
+    {scrollEdge && wallpaperVisible && headerHeight > 0 ? <SessionHeaderNativeBlur height={headerHeight} /> : null}
     {rightToolbar}
     {onBack ? <Stack.Toolbar placement="left">
       <Stack.Toolbar.Button icon="chevron.backward" onPress={onBack} accessibilityLabel={t('shared.back')} />

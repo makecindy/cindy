@@ -25,7 +25,7 @@ function readGlobalFailures(raw: unknown): AppShortcutId[] {
 }
 
 function recomputeEffective(): void {
-  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11);
+  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11, window.electronAPI?.osRelease);
 }
 
 function readVoiceYieldCombos(): AppShortcutCombo[] {
@@ -62,12 +62,14 @@ function ensureInitialized(): void {
       listeners.forEach((cb) => cb());
     });
     voiceYieldCombos = readVoiceYieldCombos();
+    const refreshVoiceYieldCombos = () => {
+      voiceYieldCombos = readVoiceYieldCombos();
+      recomputeEffective();
+      listeners.forEach((cb) => cb());
+    };
+    window.electronAPI?.onAuthStateChange?.(refreshVoiceYieldCombos);
     try {
-      window.electronAPI?.voiceInput?.onDataChanged(() => {
-        voiceYieldCombos = readVoiceYieldCombos();
-        recomputeEffective();
-        listeners.forEach((cb) => cb());
-      });
+      window.electronAPI?.voiceInput?.onDataChanged(refreshVoiceYieldCombos);
     } catch {
     }
   } else if (!electronAPI?.platform && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {

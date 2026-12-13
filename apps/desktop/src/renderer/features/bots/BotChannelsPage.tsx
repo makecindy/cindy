@@ -1038,7 +1038,7 @@ function BotChannelAddDialog({
               })}
             </div> : null}
 
-            <div className="mt-4 flex min-h-48 flex-col gap-3 overflow-y-auto">
+            <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
               {existing ? (
                 <div
                   role="radiogroup"

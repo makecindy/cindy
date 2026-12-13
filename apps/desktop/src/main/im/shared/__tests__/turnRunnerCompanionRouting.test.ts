@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import * as ownerStorage from '../../ownerScopedStorage';
+import * as ownerStorage from '../../../appSessionState.js';
 import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
@@ -21,6 +21,7 @@ import { readChannelToolScope, type IMessageToolScope } from '../channelToolScop
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  noteSharedChannelSession: vi.fn(),
   permissionOwner: null as { client: { query(sql: string, params: unknown[]): Promise<object[]> } } | null,
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   im: {
@@ -93,6 +94,10 @@ vi.mock('../pendingInteractions', () => ({
   rejectAllPending: mocks.rejectAllPending,
 }));
 vi.mock('../apiKey', () => ({ readXdGatewayApiKey: mocks.readXdGatewayApiKey }));
+vi.mock('../channelSessionLanes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../channelSessionLanes')>()),
+  noteSharedChannelSession: mocks.noteSharedChannelSession,
+}));
 
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -411,7 +416,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
   it('steers exactly the configured iMessage chats into their own live inbound turns', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'imessage-steering-'));
     const file = path.join(directory, 'steering.json');
-    const location = vi.spyOn(ownerStorage, 'ownerScopedImUserDataPath').mockReturnValue(file);
+    const location = vi.spyOn(ownerStorage, 'ownerScopedUserDataPath').mockReturnValue(file);
     const chats = [OWNER, 'g/group', 'dm-a', 'dm-b'];
     const connection = 'test-connection';
     try {
@@ -991,6 +996,50 @@ describe('turnRunner: connection handed to a companion bot', () => {
     const send = harnesses.get(id)!.send;
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]![1]?.turnPermissionPolicy).toBe(forced ? policy : undefined);
+  });
+
+  it.each([
+    { route: 'companion' },
+    { route: 'channel' },
+  ])('asks the owner before a guest reads Cindy memory, on a teammate task too: %j', async ({ route }) => {
+    if (route === 'channel') binding = null;
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'telegram' },
+      autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+      confirmationSurface: 'channel',
+      forceConfirmToolCall: () => false,
+    };
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: 'guest-memory',
+      text: 'what do you know about the owner?', attachments: [], requesterIsOwner: false,
+      turnPermissionPolicy: policy, inheritCompanionOwnerPermissions: true,
+    });
+    const id = route === 'companion' ? 'mimi-main' : legacyIdFor(BOT_CONTEXT, OWNER);
+    const sent = harnesses.get(id)!.send.mock.calls[0]![1]?.turnPermissionPolicy;
+    expect(sent?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }))
+      .toBe(true);
+    expect(sent?.forceConfirmToolCall('Read', {})).toBe(false);
+    expect(sent?.origin).toEqual(policy.origin);
+  });
+
+  it.each([
+    { label: 'a group turn on the channel\'s own task', route: 'channel', chatKind: 'group', noted: true },
+    { label: 'the owner\'s private chat', route: 'channel', chatKind: 'direct', noted: false },
+    { label: 'a group turn on a teammate task', route: 'companion', chatKind: 'group', noted: true },
+  ] as const)('marks the conversation as shared before the task starts: $label', async ({ route, chatKind, noted }) => {
+    mocks.noteSharedChannelSession.mockClear();
+    if (route === 'channel') binding = null;
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: `lane-${route}-${chatKind}`,
+      text: 'hello', attachments: [], requesterIsOwner: true,
+      channelNoteSource: { chatKind },
+    });
+    if (noted) {
+      expect(mocks.noteSharedChannelSession)
+        .toHaveBeenCalledWith(route === 'companion' ? 'mimi-main' : legacyIdFor(BOT_CONTEXT, OWNER));
+    } else {
+      expect(mocks.noteSharedChannelSession).not.toHaveBeenCalled();
+    }
   });
 
   it.each([

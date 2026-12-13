@@ -8,6 +8,7 @@ import {
   flattenProviderSections,
   isFastRestorable,
   isSelectedSourceDisconnected,
+  isSessionComposerSourceDisconnected,
   reconcileEffortForModel,
   resolveRowSelection,
   type ProviderModelRow,
@@ -228,6 +229,117 @@ describe('isSelectedSourceDisconnected', () => {
       loading: false,
       error: null,
     })).toBe(true);
+  });
+
+  it('never marks plugin engine provider IDs or unready catalogs as disconnected', () => {
+    expect(isSelectedSourceDisconnected({
+      providers: [],
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      modelId: 'gemini-4-neon',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: true,
+    })).toBe(false);
+    expect(isSelectedSourceDisconnected({
+      providers,
+      providerId: 'acp-plugin:example:harness@openai',
+      modelId: 'gpt-5.5',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: true,
+    })).toBe(false);
+    expect(isSelectedSourceDisconnected({
+      providers: [],
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: false,
+    })).toBe(false);
+  });
+});
+
+describe('isSessionComposerSourceDisconnected', () => {
+  const readyCatalog = {
+    providers: [provider('openai', { codex: [model('gpt-5.5')] })],
+    loading: false,
+    error: null,
+    ready: true,
+    unsupported: false,
+  };
+
+  it('does not mark an active or pending plugin engine session as disconnected', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: {
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        model: 'gemini-4-neon',
+      },
+      agentKind: 'claude-code',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: false },
+      pluginEngineActive: true,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: {
+        providerId: 'disconnected-byok',
+        model: 'gpt-5.5',
+      },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: true,
+    })).toBe(false);
+  });
+
+  it('checks builtin provider availability when switching away from a plugin engine', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'missing-provider', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: false,
+      agentSwitchPending: true,
+    })).toBe(true);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: false,
+      agentSwitchPending: true,
+    })).toBe(false);
+  });
+
+  it('waits for ready, supported, error-free catalogs and preserves unchanged SSH Codex routes', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: false, unsupported: false },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: true },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: 'remote-catalog-error', ready: false, unsupported: false },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5', remoteHostId: 'ssh-devbox' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: false },
+      pluginEngineActive: false,
+      agentSwitchPending: false,
+    })).toBe(false);
   });
 });
 

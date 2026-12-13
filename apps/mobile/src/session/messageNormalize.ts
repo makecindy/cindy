@@ -39,6 +39,7 @@ import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker
 import {
   answeredAsyncQuestionRequestId,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -69,7 +70,9 @@ import {
   buildPayloadToolDiff,
   extractPayloadToolResultMedia,
   formatPayloadToolUseSummary,
+  isPayloadDirectPreviewableUrl,
 } from '@/session/messagePayload';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import {
   parseOrcaPersistedMessage,
   buildOrcaDispatchCard,
@@ -153,6 +156,8 @@ export interface NormalizedRemoteMessage {
   askUserCard?: {
     requestId?: string;
     classification: AskUserCardClassification;
+    status: 'answered' | 'expired';
+    answerImageCount?: number;
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   botStartedTasks?: readonly MobileBotStartedTask[];
@@ -391,7 +396,7 @@ export function normalizeRemoteMessages(
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
-        media: extractToolResultMedia(secondaryBody ?? ''),
+        media: toolStepMedia(tool.toolName, secondaryBody),
         files: extractPayloadToolResultFiles(secondaryBody ?? ''),
         cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
         turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
@@ -617,7 +622,9 @@ export function normalizeRemoteMessages(
       });
       continue;
     }
-    const userContent = message.role === 'user' ? parseUserContent(message.content) : null;
+    const userContent = message.role === 'user'
+      ? parseUserContent(codexImportUserContentForDisplay(message.clientId, message.content))
+      : null;
     if (userContent && isSyntheticTriggerText(userContent.text)) {
       const handoffRecord = parseInputHandoffEndRecord(userContent.text);
       if (handoffRecord) {
@@ -996,6 +1003,9 @@ function normalizeAskUser(
     askUserCard: {
       ...(requestId ? { requestId } : {}),
       classification,
+      status: effectiveStatus,
+      ...(effectiveStatus === 'answered' && Array.isArray(content.images)
+        ? { answerImageCount: readImageAttachments(content.images).length } : {}),
     },
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,
@@ -1067,6 +1077,12 @@ function buildToolDiff(toolName: string, input: unknown): NormalizedToolDiff | u
 
 export function extractToolResultMedia(toolResult: string): NormalizedToolMedia[] {
   return extractPayloadToolResultMedia(toolResult);
+}
+
+function toolStepMedia(toolName: string, toolResult: string | undefined): NormalizedToolMedia[] {
+  const media = extractToolResultMedia(toolResult ?? '');
+  const generated = generatedImageStepImages(toolName, toolResult);
+  return generated.length ? [...media, ...generated.map(({ kind, url }) => ({ kind, url, previewable: isPayloadDirectPreviewableUrl(url) }))] : media;
 }
 
 function readStringRecord(value: unknown): Record<string, string> | null {

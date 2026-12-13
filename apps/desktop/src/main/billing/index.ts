@@ -1,5 +1,7 @@
 import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { projectBillingPortalSession } from './projection.js';
 import { BILLING_INVOKE, type BillingSubscriptionPortalResult } from '../../shared/billing.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
@@ -10,6 +12,7 @@ import {
   type BillingOperation,
   type BillingServerFetch,
 } from './billingCore.js';
+import { assertBillingMainWindowSender } from './admission.js';
 
 const EXTERNAL_BROWSER_LAUNCH_TIMEOUT_MS = 10_000;
 
@@ -25,21 +28,6 @@ export type BillingIpcDependencies = {
 
 type BillingInvokeEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
 type BillingHandler = (event: BillingInvokeEvent, payload?: unknown) => Promise<unknown>;
-
-function assertMainWindowSender(
-  event: BillingInvokeEvent,
-  getMainWindow: () => BrowserWindow | null,
-): void {
-  const mainWindow = getMainWindow();
-  if (
-    !mainWindow ||
-    mainWindow.isDestroyed() ||
-    event.sender !== mainWindow.webContents ||
-    event.senderFrame !== mainWindow.webContents.mainFrame
-  ) {
-    throwIpcError('PERMISSION_DENIED', 'billing IPC is only available to the main window');
-  }
-}
 
 function openExternalWithTimeout(
   openExternal: (url: string) => Promise<void>,
@@ -70,6 +58,25 @@ function openExternalWithTimeout(
   });
 }
 
+export async function openHostBillingPortal(input: {
+  request: () => Promise<unknown>;
+  readOwner: () => HostIpcOwnerStamp | null;
+  admit: () => void;
+  signal: AbortSignal;
+  openExternal: (url: string) => Promise<void>;
+}): Promise<BillingSubscriptionPortalResult> {
+  const owner = input.readOwner();
+  if (!owner?.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Billing account changed');
+  input.signal.throwIfAborted();
+  const session = await input.request();
+  input.signal.throwIfAborted();
+  input.admit();
+  const active = input.readOwner();
+  if (!active || !matchesHostIpcOwnerStamp(owner, active)) throwIpcError('OWNER_CHANGED', 'Billing account changed');
+  const { url } = projectBillingPortalSession(session);
+  return openExternalWithTimeout(input.openExternal, url);
+}
+
 export function createBillingHandlers(
   deps: BillingIpcDependencies,
 ): Record<string, BillingHandler> {
@@ -80,11 +87,12 @@ export function createBillingHandlers(
     getBaseUrl: deps.getBaseUrl ?? (() => getClientEndpoint('modelAccessApiBaseUrl')),
     getShareBaseUrl: deps.getShareBaseUrl ?? (() => getClientEndpoint('shareBaseUrl')),
     now: deps.now ?? (() => Date.now()),
+    paymentHistoryFallbacks: new Map(),
   });
   const protect =
     (handler: BillingOperation): BillingHandler =>
     async (event, payload) => {
-      assertMainWindowSender(event, deps.getMainWindow);
+      assertBillingMainWindowSender(event, deps.getMainWindow);
       deps.requirePersonalAccount();
       return handler(payload);
     };

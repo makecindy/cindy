@@ -470,7 +470,7 @@ function BotGroupHandoffFileChip({ file, workDir }: { file: string; workDir: str
 
 function DividerRow({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       {children}
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />

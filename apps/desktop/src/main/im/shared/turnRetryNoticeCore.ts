@@ -8,6 +8,7 @@ import {
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAutoReviewConfirmUndeliveredNotice,
@@ -81,6 +82,7 @@ const LOCALIZABLE_REMOTE_ERROR_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
   'DEVICE_LINK_MEDIA_ACCESS_DENIED',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
@@ -394,7 +396,7 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions): string | null {
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -413,7 +415,12 @@ export function createTurnRetryNotices(
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'silent-stop-exhausted') {
       return imText('imBot.text.shared.outputLimit.silentStopExhausted');
     }
-    const { message, errorStatus, codexErrorInfo } = terminalErrorRecord(data);
+    const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
+    if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
+    if (data && typeof data === 'object' && 'reason' in data
+      && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
+      return imText('chat.errorBanner.acpImagePromptTooLarge');
+    }
     if (/(?:^|"message"\s*:\s*")Audio input is not (?:supported for this request|available)\.?(?:"|$)/i.test(message.trim())) {
       return imText('imBot.text.shared.audioInputUnavailable');
     }
@@ -427,8 +434,12 @@ export function createTurnRetryNotices(
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
         ? imText('imBot.text.shared.retry.overloadFailed')
         : null) ??
-      message
+      null
     );
+  }
+
+  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
   return {
@@ -441,6 +452,7 @@ export function createTurnRetryNotices(
     subscriptionAccountErrorNotice,
     quotaFailureNotice,
     remoteAgentFailureNotice,
+    terminalErrorNotice,
     terminalErrorText,
   };
 }

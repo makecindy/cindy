@@ -21,8 +21,14 @@ import {
 import {
   assessModelSwitchContext,
   MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+  modelSwitchPreservesContextWindow,
   shouldHandoffAfterContextAssessment,
 } from '../../shared/modelSwitchAssessment.js';
+import {
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
+} from '../im/shared/channelSessionLanes.js';
+export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import {
@@ -414,7 +420,7 @@ export function findLatestRebuildableError(
 }
 
 export interface ContextOverflowRolloverDeps {
-  sendToSessionHint?(sessionId: string): AgentSendToSessionHint | undefined;
+  sendToSessionHint?(sessionId: string): AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   getSessionRow(sessionId: string): Promise<{
     status: string;
     source?: string | null;
@@ -431,6 +437,7 @@ export interface ContextOverflowRolloverDeps {
     workingDir?: string | null;
   } | null>;
   needsNativeSessionHandoff?(sessionId: string, row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>): Promise<boolean>;
+  needsSharedAccountIndexRebuild?(sessionId: string, row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>): boolean | Promise<boolean>;
   classifyCodexHistory?(threadId: string): Promise<'oversized' | 'healthy' | 'unknown'>;
   resolveVerifiedWindow?(
     agentKind: string,
@@ -479,6 +486,12 @@ export interface ContextOverflowRolloverDeps {
       expectedClearedAt?: number | null;
       replacementRoute?: NativeSessionRecoveryTarget & { expectedSdkSessionId: string };
     },
+    signal?: AbortSignal,
+  ): Promise<void>;
+  clearNativeSession?(
+    sessionId: string,
+    expectedClearedAt: number | null,
+    expectedSdkSessionId: string,
     signal?: AbortSignal,
   ): Promise<void>;
   setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
@@ -587,6 +600,7 @@ export function shouldRebuildForModelWindowSwitch(input: {
 
 interface ModelWindowSwitchTarget {
   contextWindow: number;
+  verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
@@ -682,7 +696,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     return deps.withCloseSuppressed(sessionId, async () => {
       const live = deps.getLiveSession(sessionId);
       const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
-      const sendToSession = deps.sendToSessionHint?.(sessionId);
+      const sendToSession = await deps.sendToSessionHint?.(sessionId);
       if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
         deps.log.warn('context overflow rollover skipped: turn still running', { sessionId });
         return false;
@@ -926,6 +940,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let rehydratedColdPi = false;
     if (sessionRow.agentKind === 'pi' && !live) {
       if (sessionRow.remoteHostId) {
+        if (persistedContextTokens === 0 &&
+            !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
+          return 'unknown-context';
+        }
         const requiresRemoteRebuild = shouldHandoffAfterContextAssessment(
           assessModelSwitchContext({
             contextTokens: persistedContextTokens,
@@ -968,12 +986,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
         : (sessionRow.contextWindow ?? 0);
-    const verifiedCurrentWindow = lookupVerifiedContextWindow(
-      deps.resolveVerifiedWindow,
-      sessionRow.model,
-      sessionRow.providerId,
-      sessionRow.agentKind,
-    );
+    const verifiedCurrentWindow =
+      typeof target.verifiedCurrentWindow === 'number' && target.verifiedCurrentWindow > 0
+        ? target.verifiedCurrentWindow
+        : sessionRow.agentDeviceId
+          ? null
+          : lookupVerifiedContextWindow(
+              deps.resolveVerifiedWindow,
+              sessionRow.model,
+              sessionRow.providerId,
+              sessionRow.agentKind,
+            );
     const piRuntimeWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -986,6 +1009,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
+    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+      return 'unknown-context';
+    }
     const targetPressureRequiresRebuild =
       target.recheckTargetPressure === true &&
       shouldHandoffAfterContextAssessment(
@@ -1073,13 +1099,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted') return false;
     if (sessionRow.remoteHostId) return false;
     const pluginEngine = sessionRow.agentKind === 'acp';
-    if (pluginEngine && !deps.getRuntimeSession) return false;
+    const sharedMemoryScrub = await deps.needsSharedAccountIndexRebuild?.(sessionId, sessionRow) ?? false;
+    if (pluginEngine && !deps.getRuntimeSession) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     const live = deps.getLiveSession(sessionId);
     const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
-    if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) return false;
+    if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     if (!sessionRow.sdkSessionId && !runtime) return false;
     const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
-    if (!sessionRow.sdkSessionId && !accountHandoff) return false;
+    const forcedHandoff = accountHandoff || sharedMemoryScrub;
+    if (!sessionRow.sdkSessionId && !forcedHandoff) return false;
     const botChat = isBotChatContext(sessionRow);
     const source = await deps.listMessages(sessionId);
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat);
@@ -1124,7 +1158,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       bytes: piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
-    if (action !== 'rebuild' && !accountHandoff) return false;
+    if (action !== 'rebuild' && !forcedHandoff) return false;
     let lastUser: OverflowSourceMessage | undefined;
     let lastUserIndex = -1;
     for (let i = source.length - 1; i >= 0; i -= 1) {
@@ -1139,8 +1173,20 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUser = (await deps.findLatestUser?.(sessionId)) ?? undefined;
       lastUserIndex = -1;
     }
-    if (!lastUser && (!accountHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
-    const rebuildReason: ContextRebuildReason = accountHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
+    if (!lastUser && (!forcedHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
+    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0 && deps.clearNativeSession) {
+      signal.throwIfAborted();
+      if (runtime) await deps.closeSession(sessionId);
+      signal.throwIfAborted();
+      await deps.clearNativeSession(sessionId, sessionRow.clearedAt, sessionRow.sdkSessionId, signal);
+      signal.throwIfAborted();
+      deps.onRebuilt?.(sessionId);
+      deps.log.info('cleared unused native session before first turn without writing rebuild card', {
+        sessionId,
+      });
+      return true;
+    }
+    const rebuildReason: ContextRebuildReason = forcedHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
       : 'context-overflow';
     const pendingOutbound =
@@ -1151,7 +1197,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
       : -1;
-    if (pendingOutbound && pendingIndex < 0) return false;
+    if (pendingOutbound && pendingIndex < 0) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
       .filter((message) => message.role !== 'error');
     signal.throwIfAborted();
@@ -1227,10 +1276,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             source = (await listReplay(sessionId)).filter((message) => message.role !== 'error');
             assertReady();
           }
-          if (target === 'retain-route' && !row.sdkSessionId && (row.contextTokens ?? 0) === 0) {
-            if (source.length === 0) return;
-            if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
-              deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
+          if (target === 'retain-route' && (row.contextTokens ?? 0) === 0) {
+            if (!row.sdkSessionId) {
+              if (source.length === 0) return;
+              if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
+                deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
+                  sessionId,
+                });
+                return;
+              }
+            } else if (source.length === 0 && deps.clearNativeSession) {
+              assertReady();
+              await deps.clearNativeSession(sessionId, row.clearedAt, row.sdkSessionId, signal);
+              assertReady();
+              deps.onRebuilt?.(sessionId);
+              deps.log.info('native session recovery cleared unused native session without writing rebuild card', {
                 sessionId,
               });
               return;
@@ -1348,7 +1408,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     },
 
     async prepareUnhealthySession(sessionId: string): Promise<boolean> {
-      if (inFlight.has(sessionId)) return false;
+      if (inFlight.has(sessionId)) {
+        if (deps.needsSharedAccountIndexRebuild) {
+          const row = await deps.getSessionRow(sessionId);
+          if (row && row.status !== 'deleted' && !row.remoteHostId && await deps.needsSharedAccountIndexRebuild(sessionId, row)) {
+            throw new SharedMemoryScrubBlockedError();
+          }
+        }
+        return false;
+      }
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {

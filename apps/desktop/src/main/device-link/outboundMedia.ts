@@ -1,7 +1,11 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+  buildPeerAttachmentRef,
+  parsePeerAttachmentRef,
+} from '@cindy/device-link';
 type PeerUpload = (source: string | Buffer, mimeType?: string, signal?: AbortSignal) => Promise<string | null>;
 type RetainSentImage = (source: string | Buffer, ref: string) => Promise<void>;
 const peerUploadContext = new AsyncLocalStorage<{ upload: PeerUpload; retain?: RetainSentImage }>();
@@ -10,6 +14,7 @@ export function withPeerAttachmentUpload<T>(upload: PeerUpload, operation: () =>
 }
 
 import { createLogger } from '../logger';
+import { recordMediaUploadDiagnostic } from '../log-upload/diagnosticSink';
 import * as imageCacheStore from '../imageCacheStore.desktop';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop';
 import { uploadLocalFile, uploadBuffer, removeRemote, mimeOf, type UploadResult } from './mediaTransfer.desktop';
@@ -29,6 +34,9 @@ const log = createLogger('device-link:outboundMedia');
 
 const MESSAGE_SHAPE_CHANNELS = new Set(['maker:send', 'maker:steer']);
 const QUEUED_SHAPE_CHANNELS = new Set(['maker:input:enqueue', 'maker:input:steer']);
+const MAX_CONCURRENT_UPLOADS = 4;
+const MAX_CONCURRENT_LARGE_UPLOADS = 2;
+const LARGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const EXT_BY_MIME: Record<string, string> = {
   'image/png': 'png',
@@ -47,6 +55,12 @@ interface AttachmentSource {
   mimeType?: unknown;
   originalName?: unknown;
   originalPath?: unknown;
+  size?: unknown;
+}
+
+interface BatchUploadContext {
+  signal?: AbortSignal;
+  onDiscard?: (cleanup: () => void) => void;
 }
 
 function buildUploadedAttachmentRef(
@@ -69,7 +83,15 @@ function persistedIntegrityFields(
   return parsed?.size === undefined ? {} : { size: parsed.size, sha256: parsed.sha256! };
 }
 
-async function uploadAttachment(src: AttachmentSource): Promise<string> {
+function resolvedRefMimeType(ref: string): string | undefined {
+  const parsed = parseAttachmentOssRef(ref) ?? parsePeerAttachmentRef(ref);
+  return typeof parsed?.mimeType === 'string' && parsed.mimeType ? parsed.mimeType : undefined;
+}
+
+async function uploadAttachment(
+  src: AttachmentSource,
+  batchContext?: BatchUploadContext,
+): Promise<string> {
   const mimeType = typeof src.mimeType === 'string' ? src.mimeType : undefined;
   const originalName =
     typeof src.originalName === 'string' && src.originalName
@@ -77,12 +99,16 @@ async function uploadAttachment(src: AttachmentSource): Promise<string> {
       : typeof src.name === 'string' && src.name
         ? src.name
         : undefined;
+  const transferOptions = () => {
+    const base = sourceFileAccessTransferOptions();
+    return batchContext?.signal ? { ...base, signal: batchContext.signal } : base;
+  };
 
   const direct = async (source: string | Buffer, contentType?: string) => {
     const context = peerUploadContext.getStore();
     if (!context || sharedTaskMediaId()) return null;
     const effectiveMime = contentType ?? mimeOf(typeof source === 'string' ? path.extname(source).slice(1).toLowerCase() : 'bin');
-    const transfer = sourceFileAccessTransferOptions();
+    const transfer = transferOptions();
     transfer.assertCurrent?.();
     const result = await context.upload(source, effectiveMime, transfer.signal);
     transfer.assertCurrent?.();
@@ -94,7 +120,8 @@ async function uploadAttachment(src: AttachmentSource): Promise<string> {
     return ref;
   };
   const retainUpload = async (source: string | Buffer, uploaded: UploadResult) => {
-    onSourceFileAccessDiscard(() => { void removeRemote(uploaded.key); });
+    const cleanup = () => { void removeRemote(uploaded.key); };
+    if (!onSourceFileAccessDiscard(cleanup)) batchContext?.onDiscard?.(cleanup);
     sourceFileAccessTransferOptions().assertCurrent?.();
     const ref = await retain(source, buildUploadedAttachmentRef(uploaded, originalName));
     sourceFileAccessTransferOptions().assertCurrent?.();
@@ -103,15 +130,15 @@ async function uploadAttachment(src: AttachmentSource): Promise<string> {
   const bufferRef = async (bytes: Buffer, options: Parameters<typeof uploadBuffer>[1]) => {
     const peerRef = await direct(bytes, options?.contentType);
     return peerRef ? retain(bytes, peerRef) : retainUpload(bytes,
-      await uploadBuffer(bytes, { ...options, ...sourceFileAccessTransferOptions() }));
+      await uploadBuffer(bytes, { ...options, ...transferOptions() }));
   };
   const fileRef = async (file: string, options: Parameters<typeof uploadLocalFile>[1]) => {
     try {
       return await readWithSourceFileAccessRecovery(file, async () => {
         const peerRef = await direct(file, options?.contentType);
         if (peerRef) return retain(file, peerRef);
-        return retainUpload(file, await uploadLocalFile(file, { ...options, ...sourceFileAccessTransferOptions() }));
-      });
+        return retainUpload(file, await uploadLocalFile(file, { ...options, ...transferOptions() }));
+      }, batchContext?.signal);
     } catch (error) {
       if (isSourceFileAccessError(error, file)) {
         throw createSourceFileAccessError();
@@ -223,13 +250,217 @@ function sourceRefKey(src: AttachmentSource): string {
 async function uploadAttachmentOnce(
   src: AttachmentSource,
   refMap: Map<string, string>,
+  inFlight?: Map<string, Promise<string>>,
+  batchContext?: BatchUploadContext,
 ): Promise<string> {
   const key = sourceRefKey(src);
-  const cached = key ? refMap.get(key) : undefined;
-  if (cached) return cached;
-  const ref = await uploadAttachment(src);
-  if (key) refMap.set(key, ref);
-  return ref;
+  if (key) {
+    const cached = refMap.get(key);
+    if (cached) return cached;
+    const pending = inFlight?.get(key);
+    if (pending) return pending;
+  }
+  const work = (async () => {
+    try {
+      const ref = await uploadAttachment(src, batchContext);
+      if (key) refMap.set(key, ref);
+      return ref;
+    } catch (error) {
+      recordMediaUploadDiagnostic({
+        error,
+        mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
+        sizeBytes: attachmentSizeHint(src),
+      });
+      throw error;
+    } finally {
+      if (key) inFlight?.delete(key);
+    }
+  })();
+  if (key) inFlight?.set(key, work);
+  return work;
+}
+
+function attachmentSizeHint(src: AttachmentSource): number | undefined {
+  if (typeof src.size === 'number' && Number.isFinite(src.size) && src.size > 0) {
+    return src.size;
+  }
+  if (typeof src.base64 !== 'string' || !src.base64) return undefined;
+  return Math.floor((src.base64.length * 3) / 4);
+}
+
+async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+  const ref = sourceRefKey(src);
+  if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
+    return false;
+  }
+  let diskPath = ref;
+  if (ref.startsWith('xdt-image://')) {
+    try {
+      diskPath = imageCacheStore.resolveSafe(ref).absPath;
+    } catch {
+      return false;
+    }
+  } else if (ref.startsWith('cindy-media://')) {
+    try {
+      diskPath = cindyMediaBlobStore.resolveSafe(ref).absPath;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const st = await fsp.stat(diskPath);
+    return st.size > LARGE_UPLOAD_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+async function runAttachmentBatch<T>(
+  items: readonly T[],
+  getSource: (item: T) => AttachmentSource,
+  refMap: Map<string, string>,
+): Promise<string[]> {
+  if (items.length === 0) return [];
+  if (items.length === 1) {
+    return [await uploadAttachmentOnce(getSource(items[0]!), refMap)];
+  }
+
+  const results: string[] = new Array(items.length);
+  const uniqueJobs: Array<{ src: AttachmentSource; indices: number[]; large: boolean }> = [];
+  const jobByKey = new Map<string, { src: AttachmentSource; indices: number[]; large: boolean }>();
+
+  for (let i = 0; i < items.length; i++) {
+    const src = getSource(items[i]!);
+    const key = sourceRefKey(src);
+    if (key) {
+      const cached = refMap.get(key);
+      if (cached) {
+        results[i] = cached;
+        continue;
+      }
+      const existingJob = jobByKey.get(key);
+      if (existingJob) {
+        existingJob.indices.push(i);
+        continue;
+      }
+      const job = { src, indices: [i], large: false };
+      jobByKey.set(key, job);
+      uniqueJobs.push(job);
+    } else {
+      uniqueJobs.push({ src, indices: [i], large: false });
+    }
+  }
+
+  if (uniqueJobs.length === 0) return results;
+  if (uniqueJobs.length === 1) {
+    const job = uniqueJobs[0]!;
+    const ref = await uploadAttachmentOnce(job.src, refMap);
+    for (const idx of job.indices) results[idx] = ref;
+    return results;
+  }
+
+  const parentSignal = sourceFileAccessTransferOptions().signal;
+  const batchController = new AbortController();
+  const onParentAbort = () => batchController.abort(parentSignal?.reason);
+  if (parentSignal?.aborted) onParentAbort();
+  else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const batchDiscards: Array<() => void> = [];
+  const batchContext: BatchUploadContext = {
+    signal: batchController.signal,
+    onDiscard: (cleanup) => { batchDiscards.push(cleanup); },
+  };
+  const inFlight = new Map<string, Promise<string>>();
+
+  const pending: typeof uniqueJobs = [];
+  const probes: Array<{ job: typeof uniqueJobs[number]; large?: boolean }> = [];
+  for (const job of uniqueJobs) {
+    const size = attachmentSizeHint(job.src);
+    if (size === undefined) {
+      probes.push({ job });
+    } else {
+      job.large = size > LARGE_UPLOAD_BYTES;
+      pending.push(job);
+    }
+  }
+  let nextProbe = 0;
+  let onAbort: (() => void) | undefined;
+  let activeTotal = 0;
+  let activeLarge = 0;
+  let hasFailed = false;
+  let firstError: unknown;
+
+  try {
+    await new Promise<void>((resolve) => {
+      const pump = () => {
+        if (batchController.signal.aborted) {
+          if (activeTotal === 0) resolve();
+          return;
+        }
+        while (!batchController.signal.aborted && activeTotal < MAX_CONCURRENT_UPLOADS && pending.length > 0) {
+          const nextIdx = pending.findIndex(
+            (job) => !job.large || activeLarge < MAX_CONCURRENT_LARGE_UPLOADS,
+          );
+          if (nextIdx === -1) break;
+          const [job] = pending.splice(nextIdx, 1);
+          if (!job) break;
+          activeTotal += 1;
+          if (job.large) activeLarge += 1;
+          void uploadAttachmentOnce(job.src, refMap, inFlight, batchContext)
+            .then((ref) => {
+              for (const idx of job.indices) results[idx] = ref;
+            })
+            .catch((error) => {
+              if (!hasFailed) {
+                hasFailed = true;
+                firstError = error;
+                batchController.abort();
+              }
+            })
+            .finally(() => {
+              activeTotal -= 1;
+              if (job.large) activeLarge -= 1;
+              pump();
+            });
+        }
+        if (activeTotal === 0 && pending.length === 0 && nextProbe === probes.length) {
+          resolve();
+        }
+      };
+      if (batchController.signal.aborted) {
+        resolve();
+        return;
+      }
+      onAbort = pump;
+      batchController.signal.addEventListener('abort', onAbort, { once: true });
+      for (const probe of probes) {
+        void isLargeUploadSource(probe.job.src).then((large) => {
+          if (batchController.signal.aborted) return;
+          probe.large = large;
+          while (probes[nextProbe]?.large !== undefined) {
+            const ready = probes[nextProbe++]!;
+            ready.job.large = ready.large === true;
+            pending.push(ready.job);
+          }
+          pump();
+        }, (error) => {
+          if (!batchController.signal.aborted) batchController.abort(error);
+        });
+      }
+      pump();
+    });
+  } finally {
+    if (onAbort) batchController.signal.removeEventListener('abort', onAbort);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+
+  if (batchController.signal.aborted) {
+    for (const cleanup of batchDiscards) cleanup();
+    if (hasFailed) throw firstError;
+    throw batchController.signal.reason;
+  }
+
+  return results;
 }
 
 async function rewriteMessage(
@@ -239,25 +470,39 @@ async function rewriteMessage(
   if (!message || typeof message !== 'object') return message;
   const m = message as { type?: unknown; content?: unknown };
   if (m.type !== 'user' || !Array.isArray(m.content)) return message;
-  const content: unknown[] = [];
-  for (const raw of m.content) {
+  const content: unknown[] = new Array(m.content.length);
+  const uploadEntries: Array<{ index: number; raw: AttachmentSource & { type: string } }> = [];
+  for (let i = 0; i < m.content.length; i++) {
+    const raw = m.content[i];
     if (isAttachmentBlock(raw)) {
-      const ref = await uploadAttachmentOnce(raw, refMap);
-      const originalName =
-        typeof raw.originalName === 'string' && raw.originalName
-          ? raw.originalName
-          : typeof raw.name === 'string' && raw.name
-            ? raw.name
-            : undefined;
-      content.push({
-        type: raw.type,
-        path: ref,
-        mimeType: raw.mimeType,
-        ...(originalName ? { originalName } : {}),
-      });
+      if ((raw as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true) {
+        const cleaned = { ...(raw as unknown as Record<string, unknown>) };
+        delete cleaned.remoteMaterializedOnTarget;
+        content[i] = cleaned;
+        continue;
+      }
+      uploadEntries.push({ index: i, raw });
     } else {
-      content.push(raw);
+      content[i] = raw;
     }
+  }
+  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.raw, refMap);
+  for (let i = 0; i < uploadEntries.length; i++) {
+    const { index, raw } = uploadEntries[i]!;
+    const ref = refs[i]!;
+    const originalName =
+      typeof raw.originalName === 'string' && raw.originalName
+        ? raw.originalName
+        : typeof raw.name === 'string' && raw.name
+          ? raw.name
+          : undefined;
+    const uploadedMimeType = resolvedRefMimeType(ref);
+    content[index] = {
+      type: raw.type,
+      path: ref,
+      mimeType: uploadedMimeType ?? raw.mimeType,
+      ...(originalName ? { originalName } : {}),
+    };
   }
   return { ...m, content };
 }
@@ -278,7 +523,15 @@ function rewritePersistedContent(json: string, refMap: Map<string, string>): str
         const ref = refMap.get(url);
         if (ref) {
           changed = true;
-          return { ...(im as object), url: ref, ...persistedIntegrityFields(ref) };
+          const uploadedMimeType = resolvedRefMimeType(ref);
+          return {
+            ...(im as object),
+            url: ref,
+            ...(uploadedMimeType && (im as { mimeType?: unknown }).mimeType !== undefined
+              ? { mimeType: uploadedMimeType }
+              : {}),
+            ...persistedIntegrityFields(ref),
+          };
         }
       }
       return im;
@@ -312,11 +565,23 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
   if (!Array.isArray(it.files) || it.files.length === 0) return item;
 
   const refMap = new Map<string, string>();
+  const files: unknown[] = new Array(it.files.length);
+  const uploadEntries: Array<{ index: number; src: AttachmentSource; raw: object }> = [];
 
-  const files: unknown[] = [];
-  for (const f of it.files) {
+  for (let i = 0; i < it.files.length; i++) {
+    const f = it.files[i];
+    if (
+      f &&
+      typeof f === 'object' &&
+      (f as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true
+    ) {
+      const cleaned = { ...(f as Record<string, unknown>) };
+      delete cleaned.remoteMaterializedOnTarget;
+      files[i] = cleaned;
+      continue;
+    }
     if (f && typeof f === 'object' && existing.has(sourceRefKey(f as AttachmentSource))) {
-      files.push(f);
+      files[i] = f;
       continue;
     }
     if (
@@ -326,17 +591,25 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
         (f as AttachmentSource).path ||
         (f as AttachmentSource).base64)
     ) {
-      const ref = await uploadAttachmentOnce(f as AttachmentSource, refMap);
-      files.push({
-        ...(f as object),
-        url: ref,
-        path: ref,
-        base64: undefined,
-        ...persistedIntegrityFields(ref),
-      });
+      uploadEntries.push({ index: i, src: f as AttachmentSource, raw: f as object });
     } else {
-      files.push(f);
+      files[i] = f;
     }
+  }
+
+  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.src, refMap);
+  for (let i = 0; i < uploadEntries.length; i++) {
+    const { index, raw } = uploadEntries[i]!;
+    const ref = refs[i]!;
+    const uploadedMimeType = resolvedRefMimeType(ref);
+    files[index] = {
+      ...raw,
+      url: ref,
+      path: ref,
+      ...(uploadedMimeType ? { mimeType: uploadedMimeType } : {}),
+      base64: undefined,
+      ...persistedIntegrityFields(ref),
+    };
   }
 
   const persistedContent =
@@ -348,6 +621,40 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
 }
 
 export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set()): Promise<unknown[]> {
+  if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+    const mutation = args[0];
+    if (
+      mutation &&
+      typeof mutation === 'object' &&
+      !Array.isArray(mutation) &&
+      (mutation as { op?: unknown }).op === 'addAttachment'
+    ) {
+      const att = (mutation as { attachment?: unknown }).attachment;
+      if (att && typeof att === 'object' && !Array.isArray(att)) {
+        const src = att as Record<string, unknown>;
+        if (!src.remoteRef && (src.mediaUrl || src.stagedPath || src.path)) {
+          const ref = await uploadAttachment({
+            url: src.mediaUrl,
+            path: src.stagedPath ?? src.path,
+            name: src.name,
+            originalName: src.originalName,
+            mimeType: src.mimeType,
+          });
+          const uploadedMimeType = resolvedRefMimeType(ref);
+          const nextAtt: Record<string, unknown> = {
+            ...src,
+            ...(uploadedMimeType ? { mimeType: uploadedMimeType } : {}),
+            remoteRef: ref,
+          };
+          delete nextAtt.mediaUrl;
+          delete nextAtt.stagedPath;
+          delete nextAtt.path;
+          return [{ ...(mutation as Record<string, unknown>), attachment: nextAtt }, ...args.slice(1)];
+        }
+      }
+    }
+    return args;
+  }
   if (channel === 'maker:review:start') {
     const request = readStartReviewRequest(args[0]);
     return withPreparedOutboundReview(request, async (prepared) => {
@@ -412,4 +719,7 @@ export const __testing = {
   uploadAttachmentOnce,
   MESSAGE_SHAPE_CHANNELS,
   QUEUED_SHAPE_CHANNELS,
+  MAX_CONCURRENT_UPLOADS,
+  MAX_CONCURRENT_LARGE_UPLOADS,
+  LARGE_UPLOAD_BYTES,
 };

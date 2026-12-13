@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot } from '../device-link/recoveryDiagnostics';
+import { classifySnapshotBatchFailure } from '../device-link/rehydrate';
+import {
+  runSessionPendingInteractionsSnapshotSingleFlight,
+  runSessionProjectionSnapshotSingleFlight,
+} from '../device-link/sessionSnapshotSingleFlight';
 
 describe('mobile recovery diagnostics', () => {
   it('correlates peer phases from foreground without emitting device IDs or content', () => {
@@ -48,5 +53,43 @@ describe('mobile recovery diagnostics', () => {
       .toEqual({ status: 'rejected', reason: error });
     expect(report).toHaveBeenLastCalledWith('failed', 'SYNC_PEER_RESET');
     expect(JSON.stringify(report.mock.calls)).not.toContain('private');
+  });
+
+  it('reports recovery reads cancelled by a sharing detail sync as superseded and keeps them retryable', async () => {
+    const report = vi.fn();
+    const detailSync = new AbortController();
+    const recoveryScope = { deviceId: 'device', sessionId: 'session', connectionEpoch: 1 };
+    const detailScope = { ...recoveryScope, signal: detailSync.signal };
+    const pendingSnapshot: unknown[] = [];
+    const never = () => new Promise<never>(() => {});
+    const apply = vi.fn(() => true);
+    const recovery = Promise.all([
+      settleMeasuredSnapshot(
+        runSessionPendingInteractionsSnapshotSingleFlight(recoveryScope, pendingSnapshot, never),
+        apply,
+        (outcome, errorCode) => report('pending', outcome, errorCode),
+      ),
+      settleMeasuredSnapshot(
+        runSessionProjectionSnapshotSingleFlight(recoveryScope, 3, never),
+        apply,
+        (outcome, errorCode) => report('projection', outcome, errorCode),
+      ),
+      settleMeasuredSnapshot(Promise.resolve(null), apply, (outcome, errorCode) => report('goal', outcome, errorCode)),
+    ]);
+    const detailReads = [
+      runSessionPendingInteractionsSnapshotSingleFlight(detailScope, pendingSnapshot, never),
+      runSessionProjectionSnapshotSingleFlight(detailScope, 3, never),
+    ];
+    detailSync.abort();
+    await Promise.allSettled(detailReads);
+    const settled = await recovery;
+    expect(report.mock.calls).toEqual(expect.arrayContaining([
+      ['pending', 'superseded', undefined],
+      ['projection', 'superseded', undefined],
+      ['goal', 'applied', undefined],
+    ]));
+    expect(report.mock.calls.some(([, outcome]) => outcome === 'failed')).toBe(false);
+    expect(settled.map((result) => result.status)).toEqual(['rejected', 'rejected', 'fulfilled']);
+    expect(classifySnapshotBatchFailure(settled)).toEqual({ kind: 'partial-transient' });
   });
 });

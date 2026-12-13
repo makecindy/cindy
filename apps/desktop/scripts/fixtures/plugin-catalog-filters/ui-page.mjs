@@ -10,6 +10,7 @@ export default {
   cases: {
     default: { about: 'Enterprise market: Official selected among All, Official, Community and Team.' },
     'enterprise-team': { about: 'Enterprise market with Team selected.' },
+    'enterprise-team-added': { about: 'Team lists marketplace plugins the organization added next to its own, and counts them together.' },
     'enterprise-narrow': { about: 'Enterprise filters at a narrow content width.', viewport: { width: 560, height: 640 } },
     'enterprise-wrap': { about: 'At the narrowest width the choices wrap instead of hiding in a scroller.', viewport: { width: 400, height: 640 } },
     'enterprise-search': { about: 'Search keeps the market title; the smaller filters sit apart from the sort menu.' },
@@ -61,6 +62,13 @@ export default {
     const filters = page.getByRole('radiogroup', { name: await ui.t('settings.ghosts.page.filtersAria') });
     const choice = async key => filters.getByRole('radio', { name: new RegExp(`^${await ui.t(key)}`) });
     assert.equal(await filters.getByRole('radio').count(), ui.case === 'personal' ? 3 : 4);
+    if (ui.case === 'enterprise-team-added') {
+      const teamChoice = await choice('settings.ghosts.page.origin.organization');
+      assert.equal(await teamChoice.getAttribute('aria-checked'), 'true');
+      assert.match(await teamChoice.innerText(), /30$/);
+      assert.equal(await page.locator('[data-plugin-id="added-0"], [data-plugin-id="added-1"]').count(), 2);
+      assert.equal(await page.locator('[data-plugin-id="team-0"]').count(), 1);
+    }
     if (ui.case !== 'default') return;
     assert.equal(await (await choice('settings.ghosts.market.publisherKind.official')).getAttribute('aria-checked'), 'true');
     await (await choice('settings.ghosts.market.publisherKind.community')).hover();

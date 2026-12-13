@@ -1893,15 +1893,18 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'done', data: {} });
     await h.emit({ type: 'error', data: { message: 'late' } });
     expect(terminals).toEqual(['done']);
+    expect(session.getProviderInitiatedTurnRevision()).toBe(0);
 
     h.setTurnRunning(true);
     await h.emit(start === 'text'
       ? { type: 'text', data: { text: 'woke up' } }
       : { type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } },
       { keepRunning: true });
+    expect(session.getProviderInitiatedTurnRevision()).toBe(1);
     await h.emit({ type: 'error', data: { message: 'wake failed' } });
     await h.emit({ type: 'done', data: {} });
     expect(terminals.slice(1, 2)).toEqual(['error']);
+    expect(session.getProviderInitiatedTurnRevision()).toBe(1);
     expect(seen.filter((type) => type === 'error').length).toBeGreaterThan(0);
     await session.close();
   });

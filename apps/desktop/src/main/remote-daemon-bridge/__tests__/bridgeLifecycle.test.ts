@@ -288,6 +288,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const ports: DeviceLinkSettingsStorePorts = {
       getUserDataDir: () => mockedUserDataDir,
       withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      preserveUnreadable: false,
     };
     const attachedSettings = createDeviceLinkSettingsStore(ports);
     const standbySettings = createDeviceLinkSettingsStore(ports);

@@ -34,6 +34,7 @@ export default {
     ]))),
     'appearance-desktop-hidden': { about: 'Hidden desktop retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'none' } },
     'appearance-wallpaper-hidden': { about: 'Hidden wallpaper retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'cindy-window' } },
+    'shortcuts-unsupported-macos': { about: 'macOS 13 neither exposes nor indexes the unsupported away shortcut', data: { tab: 'shortcuts', osRelease: '22.6.0', awayOverride: true } },
     'personalization-custom': { about: 'Custom auxiliary slots forward search IDs to real model selector buttons', data: { tab: 'personalization', customAuxiliary: true } },
     'worktree-model-naming': { about: 'Model naming defaults off, can be found in search, and clears its override on reset', data: { tab: 'personalization', worktreeModelNaming: true } },
     'accessories-escape': { about: 'Escape returns from a device through Accessories to keyboard shortcuts', data: { tab: 'shortcuts' } },
@@ -51,7 +52,41 @@ export default {
   async check(page, ui) {
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
+    if (ui.data.osRelease === '22.6.0') {
+      assert.equal(await page.locator('#settings-shortcut-away-guard').count(), 0);
+      assert.equal(await page.getByRole('button', { name: await ui.t('settings.shortcuts.resetAll'), exact: true }).count(), 0);
+    }
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
+    if (ui.case === 'help') {
+      const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
+      const openAssistant = panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') });
+      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      const back = page.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const checkClosed = async () => {
+        await drawer.waitFor({ state: 'hidden' });
+        await community.press('Tab');
+        const viewport = await page.locator('#root').evaluate(root => ({
+          scroll: root.scrollLeft,
+          overflow: root.scrollWidth - root.clientWidth,
+          focused: Boolean(root.querySelector('aside[aria-hidden="true"] :focus')),
+        }));
+        assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
+        assert.ok(await back.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }), 'Back must remain reachable after tabbing past the last settings control');
+      };
+      await checkClosed();
+      await openAssistant.click();
+      const handle = drawer.getByRole('separator', { name: await ui.t('diffPanel.shell.resizeHandleAria') });
+      await handle.focus();
+      assert.ok(await handle.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+      await checkClosed();
+      await openAssistant.click();
+      await drawer.getByRole('button', { name: await ui.t('diffPanel.shell.closeAria'), exact: true }).click();
+      await checkClosed();
+    }
     if (ui.data.tab === 'voice-input') {
       const row = panel.locator(ui.data.voiceMode ? '#settings-search-voice-conversation-realtime-model' : '#settings-search-voice-conversation-speech-model');
       const select = row.getByRole('combobox');

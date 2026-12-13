@@ -1,3 +1,5 @@
+import { readOrcaWorkerModelIdentity, type OrcaRemoteWorkerAgentKind } from '@cindy/device-link/orca-remote-worker';
+
 export const ORCA_PREDEFINED_WORKER_ROLES = ['reviewer', 'developer', 'tester'] as const;
 
 export const ORCA_STARTER_TASK_WORKER_ROLES: readonly string[] = ['reviewer', 'tester'];
@@ -129,8 +131,10 @@ export interface OrcaTeamWorker {
   label: string | null;
   status: OrcaWorkerStatus;
   focused: boolean;
-  agentKind: OrcaWorkerAgentKind;
+  agentKind: OrcaRemoteWorkerAgentKind;
+  providerId?: string;
   pluginEngineProviderId?: string;
+  modelGroupRouteName?: string;
   model: string | null;
   effort: string | null;
   title: string | null;
@@ -189,8 +193,8 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function agentKind(value: unknown): OrcaWorkerAgentKind {
-  return value === 'codex' || value === 'pi' ? value : 'claude-code';
+function agentKind(value: unknown): OrcaRemoteWorkerAgentKind {
+  return value === 'codex' || value === 'pi' || value === 'acp' ? value : 'claude-code';
 }
 
 function workerStatus(value: unknown): OrcaWorkerStatus {
@@ -210,6 +214,11 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
     const sessionId = text(row?.sessionId);
     if (!row || !workerId || !sessionId) continue;
     const session = record(row.session);
+    const model = readOrcaWorkerModelIdentity(row.modelIdentity) ?? session;
+    const agent = agentKind(model?.agentKind);
+    const providerId = text(model?.providerId);
+    const modelGroupRouteName = text(model?.modelGroupRouteName);
+    const agentDeviceId = text(model?.agentDeviceId);
     workers.push({
       workerId,
       sessionId,
@@ -217,14 +226,14 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
       label: text(row.label),
       status: workerStatus(row.status),
       focused: row.focused === true,
-      agentKind: agentKind(session?.agentKind),
-      ...(session?.agentKind === 'acp' && text(session?.providerId)
-        ? { pluginEngineProviderId: text(session?.providerId)! }
-        : {}),
-      model: text(session?.model),
-      effort: text(session?.effort),
+      agentKind: agent,
+      ...(providerId ? { providerId } : {}),
+      ...(agent === 'acp' && providerId ? { pluginEngineProviderId: providerId } : {}),
+      ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
+      model: text(model?.model),
+      effort: text(model?.effort),
       title: text(session?.title),
-      ...(text(session?.agentDeviceId) ? { agentDeviceId: text(session?.agentDeviceId)! } : {}),
+      ...(agentDeviceId ? { agentDeviceId } : {}),
       ...(executionDevice(row.executionDevice)
         ? { executionDevice: executionDevice(row.executionDevice) }
         : {}),

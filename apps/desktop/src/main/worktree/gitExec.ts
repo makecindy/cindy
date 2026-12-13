@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
@@ -17,10 +19,20 @@ import {
   getGitAvailableEpoch,
   recordGitProcessObserved,
 } from './gitAvailabilityState';
+import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
+
+type GitAdmission = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+const worktreeAdmission = new AsyncLocalStorage<GitAdmission>();
+
+export function withWorktreeGitAdmission<T>(
+  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'],
+): Promise<T> {
+  return worktreeAdmission.run({ assertCurrent, bindCwd }, run);
+}
 
 export interface GitExecResult {
   stdout: string;
@@ -66,6 +78,8 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  disableFsMonitor?: boolean;
+  reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
@@ -78,6 +92,7 @@ export interface GitExecOpts {
   maxBuffer?: number;
   lowPriority?: boolean;
   input?: string | Buffer;
+  posixUmask?: number;
   spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
@@ -108,6 +123,18 @@ interface Win32ProcRow {
 async function queryWin32ProcessTable(
   timeoutMs: number = WIN32_PS_QUERY_TIMEOUT_MS,
 ): Promise<Win32ProcRow[] | null> {
+  const nativeRows = listWin32ProcessesNative({
+    includeMemory: false,
+    includeCommandLine: false,
+    includeExecutablePath: false,
+  });
+  if (nativeRows !== null) {
+    return nativeRows.map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      created: row.creationTimeTicks ?? '',
+    }));
+  }
   try {
     const { stdout } = await execFileWithDiagnostics({
       source: 'worktree.git.process-table',
@@ -227,7 +254,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const diagnostic = beginExecFileDiagnostic('worktree.git');
+    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -285,9 +313,27 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const bind = worktreeAdmission.getStore()?.bindCwd;
+      if (bind) {
+        if (!cwd) throw new Error('Missing authorized Git directory');
+        const bound = bind(cwd);
+        const opened = statSync(bound, { bigint: true });
+        const named = statSync(cwd, { bigint: true });
+        if (!opened.isDirectory() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino) {
+          throw new Error('Git directory identity changed');
+        }
+        spawnOptions.cwd = bound;
+      }
+      const posixUmask = opts?.posixUmask;
+      if (posixUmask !== undefined && (process.platform === 'win32'
+        || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
+        throw new Error('Invalid POSIX Git file creation mask');
+      }
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        'git',
-        [...args],
+        posixUmask === undefined ? 'git' : '/bin/sh',
+        posixUmask === undefined
+          ? [...args]
+          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {
@@ -336,7 +382,7 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+        if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
           } catch {
@@ -649,6 +695,17 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  const assertCurrent = worktreeAdmission.getStore()?.assertCurrent;
+  if (assertCurrent) {
+    const assertBeforeSpawn = opts?.assertBeforeSpawn;
+    opts = {
+      ...opts,
+      assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
+      repairSafeDirectory: false,
+      disableAutoMaintenance: true,
+      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    };
+  }
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {
@@ -659,9 +716,16 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const command = opts?.disableAutoMaintenance
-    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
-    : args;
+  const prefixArgs: string[] = [];
+  if (opts?.disableAutoMaintenance) {
+    prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.disableFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
+  } else if (opts?.reuseBuiltinFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=true');
+  }
+  const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
   const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();

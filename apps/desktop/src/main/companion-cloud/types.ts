@@ -1,3 +1,5 @@
+import { isMissingBotModelError } from '../../shared/ipc-errors.js';
+
 export type CompanionApi = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
 
 export const companionAutomationRestoreIssues = ['agent-location', 'bound-model-selection', 'configuration'] as const;
@@ -19,6 +21,37 @@ export function chatRejection(error: unknown, status: number, code: string): Rec
 
 export function errorCode(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN';
+}
+
+const STRUCTURED_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,79}$/;
+const MODEL_UNAVAILABLE_CODES = new Set(['PROVIDER_ROUTE_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'BOT_MODEL_REQUIRED']);
+
+export function structuredErrorCode(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const reason = (error as { reason?: unknown }).reason;
+  if (typeof reason === 'string' && STRUCTURED_ERROR_CODE.test(reason)) return reason;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && STRUCTURED_ERROR_CODE.test(code)) return code;
+  return null;
+}
+
+export function isCompanionModelUnavailableError(error: unknown): boolean {
+  if (isMissingBotModelError(error)) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'SessionModelUnavailableError') return true;
+  const structured = structuredErrorCode(error);
+  return structured !== null && MODEL_UNAVAILABLE_CODES.has(structured);
+}
+
+export function isOversizedMemoryRestoreError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'shard-too-large') return true;
+  if (code !== undefined && code !== 'INVALID_PARAMS') return false;
+  const prefix = '[INVALID_PARAMS] ';
+  const message = error.message.startsWith(prefix) ? error.message.slice(prefix.length) : error.message;
+  const tag = 'memory:shard-too-large';
+  return message === tag || message.startsWith(`${tag} `);
 }
 
 const TRANSPORT_CODES = /^(REQUEST_TIMEOUT|CHAT_ENDPOINT_UNAVAILABLE|ECONN\w*|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE)$/;

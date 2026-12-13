@@ -11,6 +11,7 @@ import { getRemoteResource } from '@/device-link/remoteResources';
 import { lastUserAuthoredClientId, taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { loadConfirmedActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { readComposerDocumentDraft, readComposerDraft } from '@/session/composerDraftStore';
+import { hasSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { showTaskArchiveUndo } from '@/session/TaskArchiveUndoNotice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
@@ -159,11 +160,12 @@ async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, se
 }
 
 async function hasComposerDraft(sessionId: string): Promise<boolean> {
-  const [text, document] = await Promise.all([
+  const [text, document, synced] = await Promise.all([
     readComposerDraft(sessionId).catch(() => 'unknown'),
     readComposerDocumentDraft(sessionId).catch(() => true),
+    hasSyncedComposerDraft(sessionId).catch(() => false),
   ]);
-  return !!text?.trim() || !!document;
+  return !!text?.trim() || !!document || synced;
 }
 
 async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t, readStatus, owner, current: visitCurrent }: LeaveSnapshot & {

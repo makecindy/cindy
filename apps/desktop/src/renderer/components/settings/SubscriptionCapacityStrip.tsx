@@ -1,5 +1,12 @@
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  parsePluginQuotaWindowLabel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   capacityPlanLabel,
   formatCapacityMoney,
@@ -171,23 +178,64 @@ export function SubscriptionCapacityStrip({
   );
 }
 
+function isGoogleGeminiModelId(id: string): boolean {
+  const normalized = id.trim();
+  if (!normalized) return false;
+  return normalized.toLowerCase() === 'gemini'
+    || /^gemini(?:-|$)/i.test(normalized)
+    || modelBrand({ id: normalized })?.key === 'google';
+}
+
+function hasNamedOrScopedPluginPool(windows: readonly PluginQuotaWindow[] | undefined): boolean {
+  return (windows ?? []).some(
+    (window) => Array.isArray(window.models) || Boolean(parsePluginQuotaWindowLabel(window.label).groupName),
+  );
+}
+
+function geminiModelRefFromPluginWindows(windows: readonly PluginQuotaWindow[] | undefined): PluginQuotaModelRef | null {
+  for (const window of windows ?? []) {
+    const match = window.models?.find(isGoogleGeminiModelId);
+    if (match) return { id: match };
+    if (/\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label).groupName ?? '')) {
+      return { id: window.models?.find((id) => id.trim()) ?? 'gemini', displayName: 'Gemini' };
+    }
+  }
+  return null;
+}
+
+export function settingsAccountQuotaModel(
+  accounts: readonly SubscriptionAccountView[],
+  account: SubscriptionAccountView,
+  family: string,
+  providerName?: string,
+): PluginQuotaModelRef | null {
+  if (!isAntigravityProviderId(family, providerName)) return null;
+  if (!accounts.some((entry) => hasNamedOrScopedPluginPool(entry.usage?.plugin?.windows))) return null;
+  return geminiModelRefFromPluginWindows(account.usage?.plugin?.windows) ?? { id: 'gemini', displayName: 'Gemini' };
+}
+
 export function computeSettingsAccountsPool(
   accounts: readonly SubscriptionAccountView[],
   family: string,
   nowMs: number,
+  providerName?: string,
 ): WeightedQuotaPoolResult | null {
   const active = accounts.filter((account) => !account.paused);
   if (active.length < 2) return null;
   const computed = computeWeightedQuotaPool(
-    active.map((account, index) => ({
-      id: account.id,
-      dedupeKey: account.accountKey,
-      name: account.label || account.identity || `#${index + 1}`,
-      family,
-      plan: capacityPlanLabel(family, account),
-      capacity: account.capacity,
-      usage: account.usage,
-    })),
+    active.map((account, index) => {
+      const model = settingsAccountQuotaModel(accounts, account, family, providerName);
+      return {
+        id: account.id,
+        dedupeKey: account.accountKey,
+        name: account.label || account.identity || `#${index + 1}`,
+        family,
+        plan: capacityPlanLabel(family, account),
+        capacity: account.capacity,
+        usage: account.usage,
+        ...(model ? { model } : {}),
+      };
+    }),
     nowMs,
   );
   return computed.measuredMemberCount >= 2 && computed.usableNowPercent !== null ? computed : null;

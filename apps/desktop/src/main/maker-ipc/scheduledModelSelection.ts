@@ -7,12 +7,14 @@ import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
+import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
+  accountId?: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -47,6 +49,12 @@ export function createScheduledModelScope(deps: {
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
+  resolveRestoreProfile?: (baseline: ScheduledModelBaseline) => ScheduledModelSelection;
+  restorePriorTaskAccounts?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    options?: { skipCurrentRowProvider?: boolean; restoredProfile?: ScheduledModelSelection },
+  ) => Promise<void>;
   onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
@@ -104,14 +112,16 @@ export function createScheduledModelScope(deps: {
       if (baseline.pendingBotProfileVersion) return;
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
+      const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {
-        restoredProfile = await deps.apply(sessionId, baseline);
+        restoredProfile = await deps.apply(sessionId, restoreProfile);
       } catch (error) {
         assertOwner(owner);
         if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
           await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
           assertOwner(owner);
+          await deps.restorePriorTaskAccounts?.(sessionId, baseline, { skipCurrentRowProvider: true });
           return;
         }
         throw error;
@@ -120,6 +130,9 @@ export function createScheduledModelScope(deps: {
       const written = await deps.write(sessionId, null, row!.profileRevision, row!.baseline, restoredProfile || undefined);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
+      await deps.restorePriorTaskAccounts?.(sessionId, baseline, {
+        ...(restoredProfile ? { restoredProfile } : {}),
+      });
     },
     async restoreBeforeSend(sessionId: string): Promise<void> {
       const owner = deps.ownerEpoch?.();
@@ -151,6 +164,19 @@ export async function writeScheduledModelBaselineIfProfileCurrent(
   return result.changes === 1;
 }
 
+export async function updateScheduledModelBaselineIfUnchanged(
+  db: { exec: (sql: string, params: unknown[]) => Promise<{ changes: number }> },
+  sessionId: string,
+  nextBaseline: ScheduledModelBaseline,
+  expectedBaseline: string,
+): Promise<boolean> {
+  const result = await db.exec(
+    'UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ? AND scheduled_model_baseline = ?',
+    [JSON.stringify(nextBaseline), sessionId, expectedBaseline],
+  );
+  return result.changes === 1;
+}
+
 export { ScheduledModelSelectionBusyError };
 
 export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
@@ -176,12 +202,20 @@ export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
 interface ScheduledModelTarget {
   agentKind: EngineKind;
   providerId?: string | null;
+  accountId?: string | null;
   agentDeviceId?: string | null;
   status: string;
   source?: string | null;
   remoteHostId?: string | null;
   orcaRole?: string | null;
   orcaRemoteLead?: string | null;
+}
+
+export function assertScheduledCompanionModelSupported(
+  target: ScheduledModelTarget | null, selection: Parameters<typeof scheduledCompanionModelWarning>[1],
+): void {
+  const warning = scheduledCompanionModelWarning(target, selection);
+  if (warning) throwIpcError('UNSUPPORTED_CAPABILITY', warning);
 }
 
 export function assertScheduledHarnessSupported(
@@ -330,15 +364,26 @@ export async function applyScheduledModelSelection(
   }
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
-  const resolved = await deps.resolveSelection({ ...selection,
+  const rawResolved = await deps.resolveSelection({ ...selection,
     ...(selection.agentKind === 'acp' ? { fastMode: false } : {}),
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
+  const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
+    ? { ...rawResolved, accountId: undefined }
+    : rawResolved;
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
-  const needsSwitch = target.agentKind !== resolved.agentKind || changesDevice || changesPluginEngine;
+  const targetAccountId = target.accountId ?? null;
+  const changesAccount = !resolved.agentDeviceId
+    && resolved.accountId !== undefined
+    && ((target.providerId ?? null) !== (resolved.providerId ?? null)
+      || targetAccountId !== resolved.accountId);
+  const needsSwitch = target.agentKind !== resolved.agentKind
+    || changesDevice
+    || changesPluginEngine
+    || changesAccount;
   if (needsSwitch) {
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);

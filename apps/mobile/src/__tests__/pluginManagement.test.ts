@@ -18,7 +18,7 @@ import { isBoundedPluginResponse, parsePluginManagementDetail, parsePluginManage
   parsePluginManagementSnapshot, marketItemMatchesPlugin, pluginNeedsUiApproval, type ManagedPlugin,
   parsePluginUiConsent, pluginApprovalToken, samePluginMarketSourceIdentity, isPluginMarketSourceIdentity, type ManagedMarketDetail, type PluginManagementReceipt, type PluginManagementSnapshot } from '@/plugins/pluginManagementTypes';
 import { createPluginManagementSlot, pluginManagementSlotFor, pluginOperationHold } from '@/plugins/pluginManagementSlot';
-import { parsePluginMarketPage, pluginMarketFacts, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
+import { parsePluginMarketPage, pluginMarketFacts, pluginMarketFilterCount, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
   pluginMarketSubtitle } from '@/plugins/pluginMarketCatalog';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -777,6 +777,19 @@ describe('mobile plugin market', () => {
       counts: { all: 3, public: 2, organization: 0, personal: 0, custom: 1, official: 1 } })).toMatchObject({
       nextCursor: 'next', counts: { all: 3, official: 1 }, items: [{ publisherKind: 'official' }] });
   });
+  it('counts plugins the organization added together with its own in the team filter', () => {
+    const counts = { all: 4, public: 3, organization: 1, personal: 0, custom: 0 };
+    const withAdded = parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted: 2 } }).counts;
+    expect(withAdded).toEqual({ ...counts, organizationAdopted: 2 });
+    expect(pluginMarketFilterCount(withAdded, 'organization')).toBe(3);
+    expect(pluginMarketFilterCount(withAdded, 'all')).toBe(4);
+    const older = parsePluginMarketPage({ items: [], counts }).counts;
+    expect(older).not.toHaveProperty('organizationAdopted');
+    expect(pluginMarketFilterCount(older, 'organization')).toBe(1);
+    expect(pluginMarketFilterCount(null, 'organization')).toBeUndefined();
+    for (const organizationAdopted of [-1, 1.5, '1', 4])
+      expect(() => parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
+  });
   it.each([
     ['too many items', { items: Array(101).fill(fresh) }],
     ['oversized cursor', { items: [], nextCursor: 'x'.repeat(2049) }],
@@ -1255,6 +1268,72 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
+  it('keeps the public or organization plugin scope and treats any other value as absent', () => {
+    const receipt = confirmation();
+    for (const pluginScope of ['public', 'organization'] as const) {
+      expect(parsePluginManagementReceipt({ ...receipt, consent: { ...receipt.consent, pluginScope } }, 'operation-1').consent?.pluginScope)
+        .toBe(pluginScope);
+    }
+    for (const pluginScope of ['personal', 'team', 42, null, { kind: 'public' }]) {
+      const parsed = parsePluginManagementReceipt({ ...receipt, consent: { ...receipt.consent, pluginScope } }, 'operation-1');
+      expect(parsed.phase).toBe('confirmation');
+      expect(parsed.consent).not.toHaveProperty('pluginScope');
+      expect(parsed.consent).toMatchObject({ requestId: receipt.consent?.requestId, facts: receipt.consent?.facts });
+    }
+  });
+
+  it('words the Cindy identity permission by install source without listing receiving hosts', () => {
+    const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
+      labelArgs: { name: 'Cindy Identity' } };
+    const title = (consent: Record<string, unknown>) =>
+      pluginConsentPresentation(install(consent, [identity]), t, 'Mac').permissions[0]!.title;
+    const args = '(name=Cindy Identity)';
+    const organization = 'plugins.management.permissions.networkSecretOrganizationIdentity' + args;
+    const publicWording = 'plugins.management.permissions.networkSecretPublicIdentity' + args;
+    expect(title({ pluginScope: 'public', trust: 'cindy-official', installationSource: { kind: 'official' } })).toBe(publicWording);
+    expect(title({ pluginScope: 'organization', trust: 'cindy-official', installationSource: { kind: 'market' } })).toBe(organization);
+    expect(title({ installationSource: { kind: 'organization', namespace: 'acme' } })).toBe(organization);
+    for (const installationSource of [{ kind: 'official' }, { kind: 'market' }, { kind: 'unknown' }]) {
+      expect(title({ trust: 'cindy-official', installationSource })).toBe(organization);
+    }
+    expect(title({ origin: 'forge', installationSource: { kind: 'local' } })).toBe(organization);
+    expect(title({ origin: 'forge', pluginScope: 'public', installationSource: { kind: 'local' } })).toBe(publicWording);
+    expect(title({ origin: 'local-file', installationSource: { kind: 'local' } })).toBe(organization);
+    expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'market' } })).toBe(publicWording);
+    expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'unknown' } }))
+      .toBe(organization);
+  });
+
+  it('shows the organization identity row exactly as main does', () => {
+    const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
+      labelArgs: { name: 'Cindy Identity' }, detailKey: 'networkSecretOrganizationIdentityDetail' };
+    const row = pluginConsentPresentation(install({ pluginScope: 'organization' }, [identity]), t, 'Mac').permissions[0]!;
+    expect(row.title).toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');
+    expect(row.detail).toBe('plugins.management.permissions.networkSecretOrganizationIdentityDetail');
+    const zhCN = JSON.parse(readFileSync(resolve(process.cwd(), 'src/i18n/locales/zh-CN/plugins.json'), 'utf8')).management.permissions;
+    expect(zhCN.networkSecretOrganizationIdentity).toBe('将使用你的 Cindy 企业身份作为凭证「{{name}}」');
+    expect(zhCN).not.toHaveProperty('networkSecretOrganizationIdentityHosts');
+    expect(zhCN.networkSecretPublicIdentity).not.toContain('{{hosts}}');
+  });
+
+  it('shows each page’s compute features from the Host receipt', () => {
+    const receipt = confirmation();
+    const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];
+    const rendered = (facts: object) => pluginConsentPresentation(parsePluginManagementReceipt({
+      ...receipt, consent: { ...receipt.consent, facts },
+    }, 'operation-1').consent!, t);
+    const base = { ghostId: 'demo', name: 'Demo', version: '2' };
+    const first = rendered({ ...base, kind: 'install', permissions: [{
+      key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi', pageBrowserFeatures: pages,
+    }] });
+    const update = rendered({ ...base, kind: 'update', previousVersion: '1', added: [], removed: [],
+      unchangedCount: 1, builtinOauthClientChanged: false, unchangedPageBrowserFeatures: pages });
+    for (const text of [first.permissions[0].detail, update.unchanged]) {
+      expect(text).toContain('page=ui://filter,features=plugins.management.permissions.pageWorker)');
+      expect(text).toContain('page=ui://report,features=plugins.management.permissions.pageWasm)');
+    }
+  });
+
   it('pins the engine interruption warning and labels the destructive update action', () => {
     const request = { ...confirmation(), consent: { ...confirmation().consent, runningEngineTurnCount: 2 } };
     const consent = parsePluginManagementReceipt(request, 'operation-1').consent!;
@@ -1548,6 +1627,17 @@ describe('confirmation sheet wording', () => {
     expect(pluginMarketSubtitle(item(community))).toBe('');
     expect([official, community, organization, custom].map((extra) => pluginMarketShowsCommunityNotice(item(extra))))
       .toEqual([false, true, false, false]);
+  });
+  it('says the public Cindy identity leaves out contact details, not all personal information', () => {
+    const locales = resolve(process.cwd(), 'src/i18n/locales');
+    const line = (language: string): string =>
+      JSON.parse(readFileSync(resolve(locales, language, 'plugins.json'), 'utf8')).management.permissions.networkSecretPublicIdentity;
+    expect(line('zh-CN')).toContain('不含邮箱、手机号等联系方式');
+    expect(line('zh-TW')).toContain('不含電子郵件、手機號碼等聯絡方式');
+    expect(line('en')).toContain('does not include contact details such as your email or phone number');
+    expect(line('zh-CN')).not.toContain('个人信息');
+    expect(line('zh-TW')).not.toContain('個人資訊');
+    expect(line('en')).not.toContain('personal information');
   });
   it('names a plugin update the way the computer does', () => {
     const locales = resolve(process.cwd(), 'src/i18n/locales');

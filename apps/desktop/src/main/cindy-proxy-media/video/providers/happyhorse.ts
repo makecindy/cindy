@@ -109,24 +109,21 @@ function buildInput(
 function buildParameters(
   req: VideoGenerationRequest,
   internalModel: string,
-): Record<string, unknown> | undefined {
-  const params: Record<string, unknown> = {};
-  if (req.resolution) {
-    params.resolution = req.resolution.toUpperCase();
-  }
-  if (req.duration) {
-    params.duration = req.duration;
-  }
+): Record<string, unknown> {
+  const resolution = req.resolution ?? CAPABILITIES.defaults.resolution;
+  const params: Record<string, unknown> = {
+    resolution: resolution.toUpperCase(),
+    duration: req.duration ?? CAPABILITIES.defaults.duration,
+  };
   if (internalModel === INTERNAL_R2V) {
     if (req.ratio) params.ratio = req.ratio;
-    return Object.keys(params).length > 0 ? params : undefined;
+    return params;
   }
   if (req.ratio) {
-    const sr = req.resolution ?? CAPABILITIES.defaults.resolution;
     const longSide =
-      sr === '1080p' ? 1920 : sr === '480p' ? 854 : 1280;
+      resolution === '1080p' ? 1920 : resolution === '480p' ? 854 : 1280;
     const shortSide =
-      sr === '1080p' ? 1080 : sr === '480p' ? 480 : 720;
+      resolution === '1080p' ? 1080 : resolution === '480p' ? 480 : 720;
     const ratioMap: Record<string, string> = {
       '16:9': `${longSide}*${shortSide}`,
       '9:16': `${shortSide}*${longSide}`,
@@ -137,7 +134,7 @@ function buildParameters(
     const size = ratioMap[req.ratio];
     if (size) params.size = size;
   }
-  return Object.keys(params).length > 0 ? params : undefined;
+  return params;
 }
 
 export function createHappyhorseProvider(
@@ -176,12 +173,11 @@ export function createHappyhorseProvider(
         400,
       );
     }
-    const body: Record<string, unknown> = {
+    const body = {
       model: internalModel,
       input: buildInput(req),
+      parameters: buildParameters(req, internalModel),
     };
-    const parameters = buildParameters(req, internalModel);
-    if (parameters) body.parameters = parameters;
 
     const res = await doFetch(submitUrl, {
       method: 'POST',

@@ -40,7 +40,11 @@ import type {
   VoiceConversationModel,
   VoiceConversationStart,
 } from '../../shared/voiceConversation.js';
-import { acquireVoiceConversationLease, releaseVoiceConversationLease } from './lease.js';
+import {
+  acquireVoiceConversationLease,
+  hasVoiceConversationLease,
+  releaseVoiceConversationLease,
+} from './lease.js';
 import { SpeechSynthesisSession, type SpeechConnection } from './speech.js';
 import { SpeechSynthesisQueue } from './speechQueue.js';
 import { loadSpeechVoices } from './voices.js';
@@ -61,6 +65,7 @@ export type VoiceCallSender = number | string;
 export type VoiceCallStartOptions = {
   skipLocalAudioGate?: boolean;
   locale?: string;
+  allowProviderShare?: boolean;
 };
 
 type Call = {
@@ -128,10 +133,10 @@ export class VoiceConversationService {
       hasDictation(): boolean;
       readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
-      assertSession?(sessionId: string): Promise<void>;
+      assertSession?(sessionId: string, allowProviderShare?: boolean): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
-        selection: VoiceConversationStart,
+        selection: VoiceConversationStart & { allowProviderShare?: boolean },
         emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void,
         nativeResult?: (taskId: string, text: string) => void,
         nativeProgress?: (
@@ -160,7 +165,9 @@ export class VoiceConversationService {
   ) {}
 
   isBusy(): boolean {
-    return Boolean(this.call || this.preview || this.deps.hasDictation());
+    return Boolean(
+      this.call || this.preview || this.deps.hasDictation() || hasVoiceConversationLease(),
+    );
   }
 
   models(): VoiceConversationModel[] {
@@ -223,13 +230,13 @@ export class VoiceConversationService {
     });
   }
 
-  private async assertTarget(botId: string | undefined, sessionId: string): Promise<void> {
+  private async assertTarget(botId: string | undefined, sessionId: string, allowProviderShare?: boolean): Promise<void> {
     if (botId) {
       await this.deps.assertCompanion(botId, sessionId);
       return;
     }
     if (this.deps.assertSession) {
-      await this.deps.assertSession(sessionId);
+      await this.deps.assertSession(sessionId, allowProviderShare);
       return;
     }
     throw new Error('invalid_session');
@@ -350,10 +357,11 @@ export class VoiceConversationService {
       if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
     };
     try {
-      await this.assertTarget(selection.botId, selection.sessionId);
+      const allowProviderShare = typeof sender === 'number' || options?.allowProviderShare === true;
+      await this.assertTarget(selection.botId, selection.sessionId, allowProviderShare);
       assertCurrent();
       call.dialogue = this.deps.createDialogue?.(
-        selection,
+        { ...selection, allowProviderShare },
         (record) => {
           if (this.call === call && this.deps.owner() === owner)
             this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
@@ -1765,6 +1773,10 @@ export class VoiceConversationService {
     return call.speech!.read(requestId);
   }
 
+  realtimeOutputSequence(sender: VoiceCallSender, id: string, itemId: string): number | undefined {
+    return this.requireCall(sender, id).realtime?.outputSequence(itemId);
+  }
+
   interrupt(sender: VoiceCallSender, id: string, position?: RealtimePlaybackPosition, throughResponse?: number): void {
     const call = this.requireCall(sender, id);
     if (call.selection.mode === 'realtime') call.realtime?.interrupt(position, throughResponse);
@@ -1773,6 +1785,16 @@ export class VoiceConversationService {
 
   async promoteTurn(sender: VoiceCallSender, id: string, inputId: string): Promise<boolean> {
     return this.requireCall(sender, id).dialogue?.promote(inputId) ?? false;
+  }
+
+  submitRealtimeText(sender: VoiceCallSender, id: string, text: string): boolean {
+    const call = this.requireCall(sender, id);
+    if (call.kind !== 'conversation' || call.selection.mode !== 'realtime' ||
+      call.realtimeQuestion || call.realtimeReconnecting || call.suspendedForDictation) return false;
+    call.realtime?.interrupt();
+    const accepted = call.realtime?.sendTextTurn(text) != null;
+    if (accepted) call.userSpoke = true;
+    return accepted;
   }
 
   async submitTurn(sender: VoiceCallSender, id: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean> {
