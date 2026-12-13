@@ -25,6 +25,7 @@ overrides:
   "@anthropic-ai/sdk": 0.93.0
   js-yaml@^3.0.0: ^3.15.3
   js-yaml@^4.0.0: ^4.3.3
+  "@xmldom/xmldom@^0.8.0": ^0.8.15
   zod: 4.6.7
   tmp: ^0.2.7
   fast-uri: ^3.1.9
