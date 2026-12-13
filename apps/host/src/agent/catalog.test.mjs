@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
-import { catalogPoolAccounts, catalogQuota } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
+import { catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
 import { describeModelCatalog } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -119,6 +119,48 @@ test('remote quota preserves balances and windows only for eligible accounts', (
   ]);
   assert.equal(facts[0].account_ref, facts[1].account_ref);
   assert.equal(facts[0].reset_at, now + 18_000_000);
+});
+
+test('local display-only plans retain cached quota without using a shared, pooled or remote row', () => {
+  const source = { provider: 'coding', device: 'local', agent: 'pi', model: 'qwen3', label: 'Qwen3' };
+  const plan = { kind: 'subscription', family: 'bailian-coding', providerId: source.provider, routingAgent: source.agent,
+    credits: null, prepaidUsd: null, updatedAtMs: now, windows: [window(10080, 70)] };
+  const display = [
+    { ...plan, shared: { label: 'shared' } }, { ...plan, device: { id: 'remote' } },
+    { ...plan, pooled: true }, { ...plan, providerId: 'other' }, { ...plan, routingAgent: 'codex' },
+    { ...plan, lastSeenAtMs: now - 1000 }, plan,
+  ];
+  const unrelatedRouting = [{ ...plan, routingAgent: 'claude-code' }];
+  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display), plan);
+  const routingPlan = { ...plan, windows: [window(10080, 40)] };
+  assert.equal(findLocalCatalogSubscription(source, [routingPlan], display), routingPlan);
+  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display.slice(0, -1)), undefined);
+  const read = catalogQuota([{ id: source.provider, connected: true, auth: { method: 'apiKey' } }],
+    { now, accounts: () => null, subscription: s => findLocalCatalogSubscription(s, unrelatedRouting, display) });
+  const result = read(source);
+  assert.equal(result.billing, 'subscription');
+  assert.deepEqual([...result.pools.values()].map(p => [p.remaining, p.unit, p.reset_at, p.status]),
+    [[30, 'percent', now + 604_800_000, 'cached']]);
+});
+
+test('pool billing and quota use the same selected account on local and remote devices', () => {
+  const accounts = [
+    { id: 'plan', state: 'ready', updated: now, windows: [window(300, 25)] },
+    { id: 'metered', state: 'ready', payg: true },
+  ];
+  const quota = catalogQuota([], { now, accounts: () => accounts, remote: () => accounts });
+  for (const device of ['local', 'remote']) {
+    const source = { device, provider: 'openai', agent: 'codex', model: 'Astra', label: 'Astra' };
+    const pinned = quota({ ...source, account: 'plan' });
+    assert.equal(pinned.billing, 'subscription');
+    assert.deepEqual([...pinned.pools.values()].map(p => p.remaining), [75]);
+    assert.equal(quota({ ...source, account: 'metered' }).billing, 'metered_possible');
+    assert.equal(quota(source).billing, 'metered_possible');
+    const missing = quota({ ...source, account: 'missing' });
+    assert.equal(missing.billing, 'unknown');
+    assert.equal(missing.reason, 'account_unavailable');
+    assert.equal(missing.pools.size, 0);
+  }
 });
 
 test('project activity reads usage metadata only and excludes shared, private and expired rows', async () => {

@@ -4,7 +4,7 @@ import type { ProviderShareInsights } from '../../shared/providerShareInsights.j
 import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
 import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
 import { claudeSource, pluginEngineUsageWindows, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
-import { DAILY_SOFT_LIMIT_FACTOR, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
+import { DAILY_SOFT_LIMIT_FACTOR, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
 import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
 import type { ClaudeAccountUsageSnapshot } from '../usage/organizationAccountUsageCore.js';
 import { catalogRef, type CatalogContext, type Facts, type Source } from './modelCatalog.js';
@@ -19,6 +19,14 @@ export interface AccountReading {
   balances?: readonly { currency: string; amount: number }[];
   payg?: boolean;
   scope?: string;
+}
+
+export function findLocalCatalogSubscription(source: Source, routing?: readonly MenubarSubscriptionInput[],
+  display?: readonly MenubarSourceInput[]): MenubarSubscriptionInput | undefined {
+  const matches = (row: MenubarSourceInput): row is MenubarSubscriptionInput => row.kind === 'subscription'
+    && !row.shared && !row.device && !row.pooled && row.lastSeenAtMs == null && row.providerId === source.provider
+    && (!row.routingAgent || row.routingAgent === source.agent);
+  return routing?.find(matches) ?? display?.find(matches);
 }
 
 export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string): AccountReading[] {
@@ -159,17 +167,14 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       });
       return result('shared', info.quota.partial ? 'partial' : undefined);
     }
-    if (!local) {
-      const remote = cache.remote?.(s);
-      if (!remote) return result('unknown', 'remote_incomplete');
-      for (const account of remote) if (!s.account || account.id === s.account) windows(account);
-      return result(remote.some(a => a.payg) ? 'metered_possible' : 'subscription');
-    }
-    const accounts = cache.accounts(s, view);
+    const accounts = local ? cache.accounts(s, view) : cache.remote?.(s);
     if (accounts) {
-      for (const a of accounts) if (!s.account || s.account === a.id) windows(a);
-      return result(accounts.some(a => a.payg) ? 'metered_possible' : 'subscription');
+      const selected = s.account ? accounts.filter(a => a.id === s.account) : accounts;
+      if (s.account && !selected.length) return result('unknown', 'account_unavailable');
+      for (const account of selected) windows(account);
+      return result(selected.some(a => a.payg) ? 'metered_possible' : 'subscription');
     }
+    if (!local) return result('unknown', 'remote_incomplete');
     if (s.account && s.account !== 'default') return result('unknown', 'account_unavailable');
     let source = cache.subscription?.(s);
     if (view?.id === 'anthropic' && !source) source = claudeSource(view, peekClaudeSubscriptionUsageSnapshot(), now);
