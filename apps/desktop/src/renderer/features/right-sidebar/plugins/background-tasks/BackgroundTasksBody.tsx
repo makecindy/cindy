@@ -542,8 +542,8 @@ export function BackgroundTasksBody({
   const inputs = useSessionTaskInputs(sessionId, !visible);
 
   useEffect(() => {
-    if (!sessionId) return;
-    const dispose = visible ? makerChatStore.enterView(sessionId) : undefined;
+    if (!sessionId || !visible) return;
+    const dispose = makerChatStore.enterView(sessionId);
     makerChatStore.ensureInitialMessages(sessionId);
     return dispose;
   }, [sessionId, visible]);
@@ -562,7 +562,7 @@ export function BackgroundTasksBody({
       }`
     : 'local';
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     let disposed = false;
     const staleRunningCandidates = isRemoteSessionSticky(sessionId)
       ? undefined
@@ -588,7 +588,7 @@ export function BackgroundTasksBody({
     return () => {
       disposed = true;
     };
-  }, [sessionId, taskUpdatesEmpty, deviceConnectivity]);
+  }, [sessionId, taskUpdatesEmpty, deviceConnectivity, visible]);
 
   const { running, completed } = useMemo(
     () =>
@@ -610,7 +610,7 @@ export function BackgroundTasksBody({
     setFileStatusByTaskId(new Map());
   }, [sessionId, deviceConnectivity]);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     const pending: string[] = [];
     const consider = (it: SessionTaskItem) => {
       if (it.kind !== 'workflow' || !it.taskId) return;
@@ -652,7 +652,7 @@ export function BackgroundTasksBody({
         fileStatusRequestedRef.current.delete(pending[i]);
       }
     };
-  }, [sessionId, completed, running, deviceConnectivity]);
+  }, [sessionId, completed, running, deviceConnectivity, visible]);
   const { runningResolved, completedResolved } = useMemo(() => {
     if (fileStatusByTaskId.size === 0) {
       return { runningResolved: running, completedResolved: completed };

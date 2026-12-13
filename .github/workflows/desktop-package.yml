@@ -48,6 +48,7 @@ on:
       - 'apps/desktop/scripts/native-abi-host-probe.mts'
       - 'apps/desktop/scripts/smoke-packaged.mjs'
       - 'apps/desktop/forge.config.ts'
+      - 'apps/desktop/native/**'
       - 'apps/desktop/vite.*.config.ts'
       - 'apps/desktop/src/main/bootstrap-electron.ts'
       - 'apps/desktop/src/main/nativeAbiSmokeTrace.ts'

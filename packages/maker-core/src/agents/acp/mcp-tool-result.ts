@@ -393,7 +393,7 @@ interface StoredReceipt {
 
 export function createMcpToolResultBucket(
   opts: CreateMcpToolResultBucketOptions = {},
-): McpToolResultBucket {
+): McpToolResultBucket & { retainedChars(): number } {
   const maxEntries = opts.maxEntries ?? DEFAULT_MAX_RECEIPTS;
   const ttlMs = opts.ttlMs ?? DEFAULT_RECEIPT_TTL_MS;
   const maxTextChars = opts.maxTextChars ?? ACP_MCP_RECEIPT_MAX_TEXT_CHARS;
@@ -505,6 +505,10 @@ export function createMcpToolResultBucket(
     clear(): void {
       entries.length = 0;
       totalMediaBytes = 0;
+    },
+    retainedChars() {
+      prune(now());
+      return entries.reduce((total, item) => total + item.inputKey.length + item.fullText.length, 0);
     },
     size(): number {
       prune(now());

@@ -1,3 +1,4 @@
+import { removePinnedMediaPath } from './stagedAttachmentCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'node:fs';
 import path from 'node:path';
@@ -33,6 +34,7 @@ export interface BlobDirListing {
   tmpFiles: string[];
 }
 export interface BlobStorePaths {
+  pinnedMaintenance?: boolean;
   getUserDataDir(): string;
 }
 
@@ -705,8 +707,12 @@ export function createBlobStore(ports: BlobStorePaths) {
       try { absPath = await assertBlobPathContained(absPath, scope); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     }
-    assertStillValid?.();
-    await fs.rm(absPath, { force: true });
+    if (ports.pinnedMaintenance) {
+      await removePinnedMediaPath(getUserDataDir(), absPath, false, assertStillValid ?? (() => {}));
+    } else {
+      assertStillValid?.();
+      await fs.rm(absPath, { force: true });
+    }
   }
 
   async function listStaleTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs'): Promise<string[]> {
@@ -728,8 +734,11 @@ export function createBlobStore(ports: BlobStorePaths) {
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
-        assertStillValid?.();
-        await fs.rm(verifiedPath, { force: true });
+        if (ports.pinnedMaintenance) await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
+        else {
+          assertStillValid?.();
+          await fs.rm(verifiedPath, { force: true });
+        }
         removed++;
       } catch {
       }

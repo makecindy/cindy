@@ -508,9 +508,11 @@ export class RemoteDesktopViewerWindows {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.CLIPBOARD_SYNC, async (event, generation) => {
+    ipcMain.handle(REMOTE_VIEWER.CLIPBOARD_SYNC, async (event, generation, intent) => {
+      if (intent !== undefined && intent !== 'copy' && intent !== 'paste')
+        throwIpcError('INVALID_PARAMS', 'Invalid clipboard sync intent');
       try {
-        return await this.entry(event).connection.syncClipboard(generation);
+        return await this.entry(event).connection.syncClipboard(generation, intent);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
       }
