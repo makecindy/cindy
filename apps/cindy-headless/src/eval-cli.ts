@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import {
   createEvaluationReport,
   expandPairedPlan,
   expandPlan,
   expandScheduledPlan,
   freezeHard30,
+  type PairedRunResult,
+  readEvaluationJson,
   summarizePairedResults,
   validateManifest,
   validateOracleGate,
@@ -21,7 +23,7 @@ async function main(): Promise<void> {
   if (command === 'plan') {
     const outputPath = requireFlag('--output');
     if (['--manifest', '--output', '--paired', '--scheduled'].includes(outputPath)) throw new Error('--output is required');
-    const manifest = validateManifest(JSON.parse(await readFile(requireFlag('--manifest'), 'utf8')));
+    const manifest = validateManifest(await readEvaluationJson(requireFlag('--manifest')));
     const plan = args.includes('--paired')
       ? expandPairedPlan(validatePairedManifest(manifest))
       : args.includes('--scheduled') ? expandScheduledPlan(manifest) : expandPlan(manifest);
@@ -30,22 +32,24 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'paired-summary') {
-    console.log(JSON.stringify(summarizePairedResults(JSON.parse(await readFile(requireFlag('--results'), 'utf8'))), null, 2));
+    const results = await readEvaluationJson(requireFlag('--results')) as PairedRunResult[];
+    console.log(JSON.stringify(summarizePairedResults(results), null, 2));
     return;
   }
   if (command === 'report') {
-    const manifest = validateManifest(JSON.parse(await readFile(requireFlag('--manifest'), 'utf8')));
-    console.log(JSON.stringify(createEvaluationReport(manifest, JSON.parse(await readFile(requireFlag('--results'), 'utf8'))), null, 2));
+    const manifest = validateManifest(await readEvaluationJson(requireFlag('--manifest')));
+    const results = await readEvaluationJson(requireFlag('--results')) as PairedRunResult[];
+    console.log(JSON.stringify(createEvaluationReport(manifest, results), null, 2));
     return;
   }
   if (command === 'freeze-hard-30') {
-    const historical = JSON.parse(await readFile(requireFlag('--historical'), 'utf8')) as Array<{ taskId: string; solveRate: number }>;
+    const historical = await readEvaluationJson(requireFlag('--historical')) as Array<{ taskId: string; solveRate: number }>;
     console.log(JSON.stringify(freezeHard30(historical), null, 2));
     return;
   }
   if (command === 'oracle-gate') {
-    const manifest = validateManifest(JSON.parse(await readFile(requireFlag('--manifest'), 'utf8')));
-    const results = JSON.parse(await readFile(requireFlag('--results'), 'utf8')) as Array<{ taskId: string; reward: number }>;
+    const manifest = validateManifest(await readEvaluationJson(requireFlag('--manifest')));
+    const results = await readEvaluationJson(requireFlag('--results')) as Array<{ taskId: string; reward: number }>;
     console.log(JSON.stringify(validateOracleGate(manifest.dataset.taskIds, results), null, 2));
     return;
   }

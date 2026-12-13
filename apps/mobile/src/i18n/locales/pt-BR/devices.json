@@ -294,9 +294,15 @@
         "never": "Nunca esteve online",
         "unknown": "Horário da última conexão desconhecido",
         "justNow": "Online agora mesmo",
-        "minutesAgo": "Online há {{count}} minutos",
-        "hoursAgo": "Online há {{count}} horas",
-        "daysAgo": "Online há {{count}} dias",
+        "minutesAgo_one": "Online há {{count}} minuto",
+        "minutesAgo_other": "Online há {{count}} minutos",
+        "minutesAgo_many": "Online há {{count}} minutos",
+        "hoursAgo_one": "Online há {{count}} hora",
+        "hoursAgo_other": "Online há {{count}} horas",
+        "hoursAgo_many": "Online há {{count}} horas",
+        "daysAgo_one": "Online há {{count}} dia",
+        "daysAgo_other": "Online há {{count}} dias",
+        "daysAgo_many": "Online há {{count}} dias",
         "onDate": "Última vez online em {{date}}"
       }
     },

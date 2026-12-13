@@ -53,9 +53,11 @@
       "today": "hari ini pukul {{time}}",
       "yesterday": "Kemarin pukul {{time}}",
       "empty": "Folder kosong",
-      "summaryMixed": "{{dirs}} folder, {{files}} berkas",
-      "summaryDirs": "{{count}} folder",
-      "summaryFiles": "{{count}} berkas",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} folder",
+      "summaryDirs_other": "{{count}} folder",
+      "summaryFiles_one": "{{count}} berkas",
+      "summaryFiles_other": "{{count}} berkas",
       "workdir": "Direktori kerja"
     },
     "preview": {

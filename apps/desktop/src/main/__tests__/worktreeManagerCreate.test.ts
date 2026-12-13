@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { WorktreeMeta } from '../worktree/types';
 
 const gitExecMock = vi.fn();
+const unmatchedRoot = "error: pathspec '.' did not match any file(s) known to git";
 const storeMap = new Map<string, WorktreeMeta>();
 const storeSetMock = vi.fn();
 const profile = vi.hoisted(() => ({ root: '' }));
@@ -222,6 +223,40 @@ describe('createWorktree naming authority', () => {
       observer.mockRestore();
     }
   });
+
+  it.each(['tracked', 'unverified', 'cleanup', 'mixed-error', 'missing-selection', 'other-error'] as const)(
+    'does not treat a pathspec error as proof of an empty checkout: %s',
+    async (scenario) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const sessionId = `checkout-proof-${scenario}`;
+      const stderr = scenario === 'other-error' ? 'error: permission denied' : unmatchedRoot;
+      const failure = new GitExecError({
+        args: ['checkout'], exitCode: 1, stdout: '', cleanupUnconfirmed: scenario === 'cleanup',
+        stderr: scenario === 'mixed-error' ? `${stderr}\nerror: permission denied` : stderr,
+      });
+      const probeFailure = new Error('invalid HEAD');
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'checkout' && args.includes('.')) throw failure;
+        if (args[0] === 'ls-tree' && args.includes('-z')) {
+          if (scenario === 'unverified') throw probeFailure;
+          const stdout = scenario === 'tracked' ? 'file\0' : scenario === 'missing-selection' ? '.sivi\0' : '';
+          return { stdout, stderr: '' };
+        }
+        return previousGit(args, ...rest);
+      });
+      const created = await manager.createWorktree(
+        { sessionId, baseRepo, name: scenario, sourceBranch: 'main' }, { trackBackgroundCheckout: true },
+      );
+      expect(created.ok).toBe(true);
+      await manager.awaitBackgroundCheckout(sessionId);
+      await expect(manager.ensureBackgroundCheckoutReady(sessionId)).rejects.toBe(scenario === 'unverified' ? probeFailure : failure);
+      const probed = gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'));
+      expect(probed).toBe(['tracked', 'unverified', 'missing-selection'].includes(scenario));
+      expect(storeMap.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(scenario === 'cleanup' ? 0 : 1);
+    },
+  );
 
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
@@ -460,7 +495,7 @@ describe('createWorktree naming authority', () => {
       const controller = new AbortController();
       gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
         if (args[0] === 'checkout') {
-          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'checkout failed' });
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: unmatchedRoot });
         }
         if (args[0] === 'ls-tree') {
           if (failure === 'invalid HEAD') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: failure });
@@ -475,6 +510,7 @@ describe('createWorktree naming authority', () => {
       );
       expect(result.ok).toBe(false);
       expect(storeMap.has('probe')).toBe(false);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(true);
       expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
     },
   );
@@ -490,13 +526,14 @@ describe('createWorktree naming authority', () => {
           return { stdout: args.includes('-z') ? tree : '.claude\n', stderr: '' };
         }
         if (args[0] === 'checkout' && (args.includes('.') || failure === 'failed selection')) {
-          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'checkout failed' });
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: args.includes('.') ? unmatchedRoot : 'checkout failed' });
         }
         return previousGit(args, ...rest);
       });
       const result = await create('background', 'background');
       expect(result.ok).toBe(true);
-      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow('checkout failed');
+      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(unmatchedRoot);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(failure === 'other file');
       expect(storeMap.get('background')?.backgroundCheckoutPending).toBe(true);
     },
   );
