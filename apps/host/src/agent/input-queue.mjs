@@ -645,6 +645,15 @@ export function createInputQueue(deps) {
       hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
       hasPendingCredentialSwitch: id => deps.hasPendingCredentialSwitchEntry?.(id) === true,
       readClaudeMinutes: deps.readClaudeIdleMinutes,
+      readOrcaWorkerIdleMinutes: () => profileHold || closing || ownerStopping || !deps.readOrcaWorkerIdleMinutes
+        ? 0 : deps.readOrcaWorkerIdleMinutes(),
+      hasPendingOrcaWorkerReport: id => deps.hasPendingOrcaWorkerReport?.(id) === true,
+      assertOrcaWriteAllowed() {
+        refuseWhileHeld();
+        assertCurrent();
+        if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      },
+      publishOrcaWorkerChanged: leadSessionId => deps.publishOrcaWorkerChanged?.(leadSessionId),
       ...(deps.idleReleaseClock ? { clock: deps.idleReleaseClock } : {}),
     }) : null;
     const scheduleBridge = createSchedulerQueueBridge({
