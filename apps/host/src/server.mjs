@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
-import { DOCUMENT_LIFETIME_CONTROL, requiresDocumentConnection } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
@@ -19,7 +19,7 @@ import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -459,7 +459,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || requiresDocumentConnection(channel)) && nativeDocument() && {
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
                 documentStream,
                 assertCallerAuthorized() {
                   if (!nativeDocument() || controller.signal.aborted || !documentStream.current(body.owner))
