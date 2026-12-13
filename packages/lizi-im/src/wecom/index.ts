@@ -1310,8 +1310,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         try { lease.assertCurrent(); } catch { request.destroy(); return; }
         request.end();
       } } } : {}),
-      maxReconnectAttempts: this.drain.strict ? 0 : -1,
-      maxAuthFailureAttempts: this.drain.strict ? 0 : 3,
+      maxReconnectAttempts: -1,
+      maxAuthFailureAttempts: 3,
       logger: createSdkLogger(this.log, botId, secret),
     });
     this.client = client;

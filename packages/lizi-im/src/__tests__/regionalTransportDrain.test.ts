@@ -134,7 +134,7 @@ it('requires WeCom authentication and closes a late connection without a lifecyc
   const im = new WecomIM(host, { clientFactory: factory, shouldAnnounceLifecycle: () => true });
   const start = expect(im.init(true)).rejects.toThrow();
   await socket.entered.promise;
-  expect(factory.mock.calls[0]![0]).toMatchObject({ maxReconnectAttempts: 0, maxAuthFailureAttempts: 0 });
+  expect(factory.mock.calls[0]![0]).toMatchObject({ maxReconnectAttempts: -1, maxAuthFailureAttempts: 3 });
   let released = false;
   const drain = im.dispose(true).then(() => { released = true; });
   socket.connected = true;
@@ -274,6 +274,41 @@ it.each(['dingtalk', 'wecom'])('confirms the actual %s SDK socket and keeps conc
     releaseClose.resolve();
     disconnect.mockRestore();
     endpoint.mockRestore();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it('reconnects a strictly started WeCom SDK socket after an established connection drops', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + (server.address() as AddressInfo).port;
+  let connections = 0;
+  const reauthenticated = Promise.withResolvers<void>();
+  server.on('connection', socket => {
+    const index = ++connections;
+    socket.on('message', data => {
+      const frame = JSON.parse(data.toString());
+      if (frame.cmd !== 'aibot_subscribe') return;
+      socket.send(JSON.stringify({ headers: frame.headers, errcode: 0, errmsg: 'ok' }));
+      if (index === 1) setImmediate(() => socket.terminate());
+      else reauthenticated.resolve();
+    });
+  });
+  const statuses: string[] = [];
+  const im = new WecomIM(fixture().host, {
+    clientFactory: options => new WSClient({ ...options, wsUrl: url, reconnectInterval: 10 }),
+  });
+  im.onStatusChange(status => { statuses.push(status.kind); });
+  try {
+    await im.init(true);
+    await reauthenticated.promise;
+    await vi.waitFor(() => expect(im.getStatus().kind).toBe('connected'));
+    expect(connections).toBe(2);
+    expect(statuses).toContain('connecting');
+    await im.dispose(true);
+    expect(connections).toBe(2);
+  } finally {
     for (const socket of server.clients) socket.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
