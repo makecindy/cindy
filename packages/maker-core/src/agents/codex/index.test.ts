@@ -27684,6 +27684,242 @@ describe('CodexAgent.forkSdkSession', () => {
       await fs.rm(externalHome, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    'restore-archived',
+    'keep-unarchived',
+    'restore-declined',
+    'restore-fails-non-fatal',
+    'retry-fails-still-restores',
+    'other-thread',
+    'guest-home',
+  ] as const)('handles archived indexed source thread on thread/fork (%s)', async (outcome) => {
+    const sourceId = '22222222-2222-4222-8222-222222222222';
+    const childId = '33333333-3333-4333-8333-333333333333';
+    const archivedPath = '/history/archived_sessions/rollout-2026-12-13-source.jsonl';
+    const restoredPath = '/history/sessions/2026/12/13/rollout-2026-12-13-source.jsonl';
+    const childPath = '/history/sessions/2026/12/14/rollout-2026-12-14-child.jsonl';
+    const recordCodexThreadLocation = vi.fn(async () => {});
+    const agent = new CodexAgent(createDeps({}, {
+      prepareCodexResumeSession: async () => archivedPath,
+      recordCodexThreadLocation,
+    }));
+    let archived = true;
+    const forkPaths: unknown[] = [];
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadFork) {
+        forkPaths.push((params as { path?: string }).path);
+        if (archived) {
+          const errorId = outcome === 'other-thread' ? 'other-thread' : sourceId;
+          throw Object.assign(
+            new Error(`codex app-server thread/fork error -32600: session ${errorId} is archived. Run \`codex unarchive ${errorId}\` to unarchive it first.`),
+            { code: -32600, data: undefined },
+          );
+        }
+        if (outcome === 'retry-fails-still-restores') {
+          throw new Error('fork retry rejected');
+        }
+        return { thread: { id: childId, path: childPath } };
+      }
+      if (method === 'thread/read') {
+        return { thread: { id: sourceId, path: archived ? archivedPath : restoredPath, status: { type: 'notLoaded' } } };
+      }
+      if (method === 'thread/unarchive') {
+        archived = false;
+        return {};
+      }
+      if (method === 'thread/archive') {
+        if (outcome === 'restore-fails-non-fatal') throw new Error('archive unavailable');
+        archived = true;
+        return {};
+      }
+      if (method === Method.ExperimentalFeatureList) return { data: [{ name: 'apps', stage: 'stable', enabled: true }], nextCursor: null };
+      if (method === Method.ConfigRead) return { config: {} };
+      return undefined;
+    }, { codexHome: '/history' });
+    const shouldRestoreArchivedSource = outcome === 'keep-unarchived'
+      ? undefined
+      : vi.fn(() => outcome !== 'restore-declined');
+    try {
+      const run = agent.forkSdkSession({
+        sourceSdkSessionId: sourceId,
+        upToMessageId: undefined,
+        ...(outcome === 'guest-home' ? { hostedGuestHome: '/guest-home', providerId: 'share-provider' } : {}),
+        ...(shouldRestoreArchivedSource ? { shouldRestoreArchivedSource } : {}),
+      });
+      if (outcome === 'other-thread' || outcome === 'guest-home' || outcome === 'retry-fails-still-restores') {
+        await expect(run).rejects.toThrow(outcome === 'retry-fails-still-restores' ? 'fork retry rejected' : 'is archived');
+      } else {
+        const result = await run;
+        expect(result.newSdkSessionId).toBe(childId);
+        expect(forkPaths).toEqual([archivedPath, restoredPath]);
+      }
+      const methods = host.request.mock.calls.map(([method]) => method);
+      if (outcome === 'other-thread' || outcome === 'guest-home') {
+        expect(methods).not.toContain('thread/unarchive');
+        expect(methods).not.toContain('thread/archive');
+        expect(recordCodexThreadLocation).not.toHaveBeenCalled();
+      } else {
+        expect(methods.filter((method) => method === 'thread/unarchive')).toHaveLength(1);
+        expect(recordCodexThreadLocation).toHaveBeenCalledWith(sourceId, '/history', restoredPath);
+      }
+      if (outcome === 'restore-archived' || outcome === 'retry-fails-still-restores') {
+        expect(methods.filter((method) => method === 'thread/archive')).toHaveLength(1);
+        expect(recordCodexThreadLocation).toHaveBeenLastCalledWith(sourceId, '/history', archivedPath);
+        expect(archived).toBe(true);
+      } else if (outcome === 'restore-fails-non-fatal') {
+        expect(methods.filter((method) => method === 'thread/archive')).toHaveLength(1);
+        expect(recordCodexThreadLocation).toHaveBeenCalledWith(childId, '/history', childPath);
+        expect(archived).toBe(false);
+      } else if (outcome === 'keep-unarchived' || outcome === 'restore-declined') {
+        expect(methods).not.toContain('thread/archive');
+        expect(archived).toBe(false);
+      }
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retries source archive restoration on a subsequent route-change attempt when retiring host re-archive fails', async () => {
+    const sourceId = '44444444-4444-4444-8444-444444444444';
+    const childId = '55555555-5555-4555-8555-555555555555';
+    const archivedPath = '/history/archived_sessions/rollout-2026-12-13-source.jsonl';
+    const restoredPath = '/history/sessions/2026/12/13/rollout-2026-12-13-source.jsonl';
+    const childPath = '/history/sessions/2026/12/14/rollout-2026-12-14-child.jsonl';
+    let policyCall = 0;
+    let routeInvalidated = false;
+    let archived = true;
+    let archiveAttempts = 0;
+    const recordCodexThreadLocation = vi.fn(async () => {});
+    const agent = new CodexAgent(createDeps({}, {
+      prepareCodexResumeSession: async () => archivedPath,
+      recordCodexThreadLocation,
+      resolveCodexLocalAuthPolicy: () => {
+        const myCall = policyCall++;
+        return {
+          policy: 'legacy-shared' as const,
+          isCurrent: () => myCall > 0 || !routeInvalidated,
+        };
+      },
+    }));
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadFork) {
+        if (archived) {
+          throw Object.assign(
+            new Error(`codex app-server thread/fork error -32600: session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`),
+            { code: -32600, data: undefined },
+          );
+        }
+        return { thread: { id: childId, path: childPath } };
+      }
+      if (method === 'thread/read') {
+        return { thread: { id: sourceId, path: archived ? archivedPath : restoredPath, status: { type: 'notLoaded' } } };
+      }
+      if (method === 'thread/unarchive') {
+        archived = false;
+        routeInvalidated = true;
+        return {};
+      }
+      if (method === 'thread/archive') {
+        archiveAttempts += 1;
+        if (archiveAttempts === 1) throw new Error('retiring host archive failed');
+        archived = true;
+        return {};
+      }
+      return undefined;
+    }, { codexHome: '/history' });
+    try {
+      const result = await agent.forkSdkSession({
+        sourceSdkSessionId: sourceId,
+        upToMessageId: undefined,
+        shouldRestoreArchivedSource: () => true,
+      });
+      expect(result.newSdkSessionId).toBe(childId);
+      expect(policyCall).toBe(2);
+      expect(archiveAttempts).toBe(2);
+      expect(archived).toBe(true);
+      expect(recordCodexThreadLocation).toHaveBeenLastCalledWith(sourceId, '/history', archivedPath);
+      expect(host.request.mock.calls.filter(([method]) => method === 'thread/unarchive')).toHaveLength(1);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('serializes concurrent forkSdkSession and syncThreadArchiveState on the same Codex thread', async () => {
+    const sourceId = '66666666-6666-4666-8666-666666666666';
+    const childId = '77777777-7777-4777-8777-777777777777';
+    const archivedPath = '/history/archived_sessions/rollout-2026-12-13-source.jsonl';
+    const restoredPath = '/history/sessions/2026/12/13/rollout-2026-12-13-source.jsonl';
+    const childPath = '/history/sessions/2026/12/14/rollout-2026-12-14-child.jsonl';
+    let archived = true;
+    let releaseForkRetry!: () => void;
+    const forkRetryGate = new Promise<void>((resolve) => { releaseForkRetry = resolve; });
+    let forkRetryEntered!: () => void;
+    const forkRetryEnteredPromise = new Promise<void>((resolve) => { forkRetryEntered = resolve; });
+    const events: string[] = [];
+    const resolveCodexThreadStorage = vi.fn(async (_id: string, opts?: { readOnly?: boolean }) => {
+      events.push(opts?.readOnly ? 'sync:resolve' : 'fork:resolve');
+      return { historyHome: '/history', sqliteHome: '/history' };
+    });
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadStorage,
+      prepareCodexResumeSession: async () => archivedPath,
+      recordCodexThreadLocation: async () => {},
+    }));
+    installFakeHost(agent, async (method) => {
+      if (method === Method.ThreadFork) {
+        if (archived) {
+          throw Object.assign(
+            new Error(`codex app-server thread/fork error -32600: session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`),
+            { code: -32600, data: undefined },
+          );
+        }
+        events.push('fork:retry-start');
+        forkRetryEntered();
+        await forkRetryGate;
+        events.push('fork:retry-done');
+        return { thread: { id: childId, path: childPath } };
+      }
+      if (method === 'thread/read') {
+        return { thread: { id: sourceId, path: archived ? archivedPath : restoredPath, status: { type: 'notLoaded' } } };
+      }
+      if (method === 'thread/unarchive') {
+        archived = false;
+        events.push('unarchive');
+        return {};
+      }
+      if (method === 'thread/archive') {
+        archived = true;
+        events.push('archive');
+        return {};
+      }
+      return undefined;
+    }, { codexHome: '/history' });
+    try {
+      const forkPromise = agent.forkSdkSession({
+        sourceSdkSessionId: sourceId,
+        upToMessageId: undefined,
+        shouldRestoreArchivedSource: () => true,
+      });
+      await forkRetryEnteredPromise;
+      const syncPromise = agent.syncThreadArchiveState({
+        threadId: sourceId,
+        archived: false,
+        assertCurrent: () => {},
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(events).not.toContain('sync:resolve');
+
+      releaseForkRetry();
+      await Promise.all([forkPromise, syncPromise]);
+      expect(events.indexOf('archive')).toBeGreaterThan(-1);
+      expect(events.indexOf('sync:resolve')).toBeGreaterThan(events.indexOf('archive'));
+      expect(archived).toBe(false);
+    } finally {
+      await agent.dispose();
+    }
+  });
 });
 
 describe('CodexAgent rewind', () => {
