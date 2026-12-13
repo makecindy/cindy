@@ -122,7 +122,7 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 11,
+      settingsVersion: 12,
       creationRoot: '/Projects',
       directories: {},
       platform: process.platform,
@@ -131,7 +131,7 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.mutedProjects = ['local:C:/Repo'];
     expect(await readHostProjectAliasesSnapshot()).toMatchObject({
       mutedProjects: ['local:C:/Repo'],
-      settingsVersion: 11,
+      settingsVersion: 12,
     });
   });
 

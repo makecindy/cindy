@@ -453,7 +453,9 @@ describe('mobile native boundary contracts', () => {
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
+    const statuses: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ComposerActivityStatus') statuses.push(node);
       if (ts.isJsxElement(node)) {
         const id = node.openingElement.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID') as ts.JsxAttribute | undefined;
         if (id?.initializer && ts.isStringLiteral(id.initializer)) elements.set(id.initializer.text, node);
@@ -466,9 +468,16 @@ describe('mobile native boundary contracts', () => {
     expect(layer.parent).toBe(viewport);
     expect(layer.openingElement.getText(source)).toContain('ref={bottomOverlayRef}');
     expect(viewport.openingElement.getText(source)).toContain('pointerEvents="box-none"');
-    for (const component of ['SessionComposerPalette', 'ComposerActivityStatus', 'SessionComposerInput']) {
-      expect(viewport.getText(source)).toContain('<' + component);
-    }
+    expect(statuses).toHaveLength(1);
+    expect(ts.findAncestor(statuses[0], ts.isVariableDeclaration)?.name.getText(source)).toBe('renderActivity');
+    const bottom = layer.getText(source);
+    expect(bottom).toContain('<SessionComposerPalette');
+    expect(bottom).toContain('{renderActivity(false)}');
+    expect(bottom).toMatch(/<SessionComposerInput\b[^>]*\brenderActivity=\{splitComposer \? renderActivity : undefined\}/);
+    const header = elements.get('session.composerHeader')!;
+    expect(ts.findAncestor(header, ts.isFunctionDeclaration)?.name?.text).toBe('SessionComposerInput');
+    expect(header.getText(source)).toContain('{renderActivity(');
+    expect(header.getText(source)).toContain('<ComposerPrButton');
   });
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');

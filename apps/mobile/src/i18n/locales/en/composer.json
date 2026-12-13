@@ -15,7 +15,6 @@
     "removeFailed": "Remove failed attachment {{name}}",
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
-    "uploadInProgressHint": "Uploading. Leaving this conversation, switching apps, or locking the screen will stop the upload.",
     "collapsedBadge": "{{count}} attachments, tap to expand",
     "imageNotAnnotatable": "This image can't be annotated or forwarded.",
     "downloadOriginalFailed": "Couldn't download the original image. Try again later (HTTP {{status}}).",

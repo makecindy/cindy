@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { RecipeBrowserSessions } from '@cindy/browser-control-runtime';
+import { DEFAULT_SCROLL_PIXELS, RecipeBrowserSessions, resolveScrollDelta } from '@cindy/browser-control-runtime';
 import { buildDomReadSource } from '@cindy/browser-control-runtime/dom-read';
 import type {
   BrowserExtensionBridge,
@@ -89,6 +89,7 @@ export function extensionSupportsParity(version: string | null | undefined): boo
 
 export const USER_BROWSER_CHUNKED_UPLOAD_VERSION = '0.4.61';
 const USER_BROWSER_FRAMES_VERSION = '0.4.61';
+export const USER_BROWSER_DIRECTIONAL_SCROLL_VERSION = '0.4.76';
 export const USER_BROWSER_SENSITIVE_FIELDS_VERSION = '0.4.57';
 
 function extensionAtLeast(version: string | null | undefined, wanted: string): boolean {
@@ -144,6 +145,10 @@ function outdated(action: BackendRequest['action'], what: string): BackendResult
   );
 }
 
+const CHROME_FAILURE_CAUSES = new Set([
+  'FRAME_NOT_READY', 'PERMISSION_DENIED', 'TAB_OR_WINDOW_GONE', 'PAGE_UNAVAILABLE',
+  'CAPTURE_RATE_LIMITED', 'BROWSER_BUSY', 'SCRIPT_CONNECTION_LOST', 'UNKNOWN',
+]);
 const UPLOAD_BATCH_BYTES_MAX = 30_000_000;
 const UPLOAD_CHUNK_BYTES = 4_000_000;
 const UPLOAD_CHUNKED_BYTES_MAX = 1024 * 1024 * 1024;
@@ -541,17 +546,49 @@ export class UserBrowserBackend implements BrowserBackend {
     return clients;
   }
 
+  private endRecipeSessionsForTargets(targetIds: ReadonlySet<string>): void {
+    if (targetIds.size === 0) return;
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && typeof parsed[2] === 'string' && targetIds.has(parsed[2]);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  private forgetTargets(ids: Iterable<string>): void {
+    const forgotten = ids instanceof Set ? ids : new Set(ids);
+    if (forgotten.size === 0) return;
+    for (const targetId of forgotten) {
+      this.targets.delete(targetId);
+    }
+    this.endRecipeSessionsForTargets(forgotten);
+  }
+
   private forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
+    const forgottenTargets = new Set<string>();
     for (const client of clients) {
       if (!client.boot) continue;
       const known = this.clientBoots.get(client.id);
       this.clientBoots.set(client.id, client.boot);
       if (known === undefined || known === client.boot) continue;
-      for (const [targetId, record] of this.targets)
-        if (record.clientId === client.id) this.targets.delete(targetId);
-      for (const tabs of this.sessionTabs.values())
-        for (const [targetId, tab] of tabs) if (tab.clientId === client.id) tabs.delete(targetId);
+      for (const [targetId, record] of this.targets) {
+        if (record.clientId === client.id) {
+          forgottenTargets.add(targetId);
+        }
+      }
+      for (const tabs of this.sessionTabs.values()) {
+        for (const [targetId, tab] of tabs) {
+          if (tab.clientId === client.id) {
+            tabs.delete(targetId);
+            forgottenTargets.add(targetId);
+          }
+        }
+      }
     }
+    this.forgetTargets(forgottenTargets);
   }
 
   private parity(control: UserBrowserPageControl, clientId: string): boolean {
@@ -582,7 +619,7 @@ export class UserBrowserBackend implements BrowserBackend {
       if (typeof job.url === 'string') record.url = job.url;
       if (typeof job.title === 'string') record.title = job.title;
     } else if (job.error === 'TAB_CLOSED') {
-      this.targets.delete(record.targetId);
+      this.forgetTargets([record.targetId]);
     }
     return job;
   }
@@ -687,6 +724,7 @@ export class UserBrowserBackend implements BrowserBackend {
         ...(typeof execution === 'string' ? { execution } : {}),
         ...(job.clients ? { clients: job.clients } : {}),
         ...(job.reason ? { reason: job.reason } : {}),
+        ...(typeof job.cause === 'string' && CHROME_FAILURE_CAUSES.has(job.cause) ? { cause: job.cause } : {}),
       },
     };
   }
@@ -794,7 +832,7 @@ export class UserBrowserBackend implements BrowserBackend {
         listed.tabs as Array<{ id?: unknown; url?: unknown; title?: unknown; redacted?: boolean }>
       ).find((t) => t.id === record.tabId);
       if (!current) {
-        this.targets.delete(record.targetId);
+        this.forgetTargets([record.targetId]);
         return {
           ok: false,
           result: actionFailed(
@@ -1013,9 +1051,13 @@ export class UserBrowserBackend implements BrowserBackend {
         });
       }
     }
+    const disappearedTargets: string[] = [];
     for (const [targetId, record] of this.targets) {
-      if (complete.has(record.clientId) && !seen.has(targetId)) this.targets.delete(targetId);
+      if (complete.has(record.clientId) && !seen.has(targetId)) {
+        disappearedTargets.push(targetId);
+      }
     }
+    this.forgetTargets(disappearedTargets);
     return actionOk(req.action, {
       backend: this.kind,
       tabs,
@@ -1294,6 +1336,52 @@ export class UserBrowserBackend implements BrowserBackend {
         );
         return done(job);
       }
+      case 'scroll': {
+        if (request.query) return unsupported(req.action, '语义元素查询(query)');
+        const scroll = resolveScrollDelta(request);
+        const directional = extensionAtLeast(
+          this.connectedClients(control).find((c) => c.id === record.clientId)?.version,
+          USER_BROWSER_DIRECTIONAL_SCROLL_VERSION,
+        );
+        const plainDefault = !request.ref && !request.selector
+          && scroll.deltaX === 0 && scroll.deltaY === DEFAULT_SCROLL_PIXELS;
+        if (!directional && !plainDefault) {
+          return actionFailed(
+            req.action,
+            `按方向、距离或指定区域滚动需要 Cindy 浏览器扩展 ${USER_BROWSER_DIRECTIONAL_SCROLL_VERSION} 或更新版本,当前扩展只能把整页向下滚动约 ${DEFAULT_SCROLL_PIXELS} 像素(不带参数的 scroll):请告知用户在扩展管理页更新或重新加载 Cindy 扩展;也可以改用 Cindy 专用浏览器(external),不要自行切换。`,
+            'BROWSER_RUNTIME_INVALID_REQUEST',
+          );
+        }
+        const job = await this.pageJob(
+          control,
+          record,
+          'scroll',
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            direction: scroll.direction,
+            pixels: scroll.pixels,
+            deltaX: scroll.deltaX,
+            deltaY: scroll.deltaY,
+          },
+          taskId,
+        );
+        const position = job.scroll && typeof job.scroll === 'object' && !Array.isArray(job.scroll)
+          ? Object.fromEntries(Object.entries(job.scroll as Record<string, unknown>).filter(([key, value]) =>
+            (['x', 'y', 'maxX', 'maxY', 'movedX', 'movedY'].includes(key) && typeof value === 'number' && Number.isFinite(value))
+            || (['atTop', 'atBottom', 'atLeft', 'atRight'].includes(key) && typeof value === 'boolean')))
+          : {};
+        return done(job, {
+          direction: scroll.direction,
+          deltaX: scroll.deltaX,
+          deltaY: scroll.deltaY,
+          ...(typeof position.movedX === 'number' || typeof position.movedY === 'number'
+            ? { scrolled: (position.movedX ?? 0) !== 0 || (position.movedY ?? 0) !== 0 }
+            : {}),
+          ...(Object.keys(position).length ? { scroll: position } : {}),
+          ...(job.target === 'page' || job.target === 'element' ? { target: job.target } : {}),
+        });
+      }
       case 'wait':
         return parity
           ? this.handleWaitInPage(req, record, control)
@@ -1360,7 +1448,7 @@ export class UserBrowserBackend implements BrowserBackend {
       case 'close': {
         if (!parity) return outdated(req.action, '关闭标签页');
         const job = await this.pageJob(control, record, 'close', {}, taskId);
-        if (job.ok) this.targets.delete(record.targetId);
+        if (job.ok) this.forgetTargets([record.targetId]);
         return done(job);
       }
       case 'saveResource':
@@ -1478,7 +1566,7 @@ export class UserBrowserBackend implements BrowserBackend {
     const base = { backend: this.kind, targetId: record.targetId };
     switch (req.action) {
       case 'close':
-        this.targets.delete(record.targetId);
+        this.forgetTargets([record.targetId]);
         return actionOk(req.action, base);
       case 'focus':
         return actionOk(req.action, {

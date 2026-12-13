@@ -135,12 +135,9 @@ export function createMobileLiveActivityScopeMatcher(
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
-  const normalizedTeammateFilter = scope
-    ? normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds)
-    : undefined;
   const matchesContent = scope && createHomeTaskContentPredicate({
     ...toHomeContentFilters(scope.filters),
-    teammates: normalizedTeammateFilter === 'none' ? 'all' : normalizedTeammateFilter,
+    teammates: normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds),
   }, nowMs);
   return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
     const deviceId = session.deviceLinkDeviceId;

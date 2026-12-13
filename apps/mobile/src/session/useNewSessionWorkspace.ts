@@ -210,7 +210,7 @@ export function useNewSessionWorkspacePreferences(
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    setNewSessionPreferencesLoaded(false);
+    if (!newSessionPreferences) setNewSessionPreferencesLoaded(false);
     void Promise.all([readNewSessionPreferences(), readNewSessionDefaults()])
       .then(([preferences, defaults]) => {
         if (cancelled) return;
@@ -332,6 +332,7 @@ export interface NewSessionWorkspaceActionsInput extends Pick<
   setBrowseError: Setter<string | null>;
   setShowHiddenDirectories: Setter<boolean>;
   setWorkspacePickerOpen: Setter<boolean>;
+  onUserWorkspaceChange?: () => void;
 }
 
 export function useNewSessionWorkspaceActions(
@@ -352,6 +353,7 @@ export function useNewSessionWorkspaceActions(
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
+    onUserWorkspaceChange,
   } = input;
   const selectWorkingDir = useCallback(
     (workingDir: string) => {
@@ -391,14 +393,16 @@ export function useNewSessionWorkspaceActions(
   );
   const chooseWorkingDir = useCallback(
     (workingDir: string) => {
+      onUserWorkspaceChange?.();
       const remembered = rememberWorkingDirForDevice(workingDir);
       if (remembered)
         void saveNewSessionPreferences({ workingDirForDevice: remembered });
       selectWorkingDir(workingDir);
     },
-    [rememberWorkingDirForDevice, selectWorkingDir],
+    [onUserWorkspaceChange, rememberWorkingDirForDevice, selectWorkingDir],
   );
   const selectDialogueWorkspace = useCallback(() => {
+    onUserWorkspaceChange?.();
     userTouchedWorkspaceRef.current = true;
     if (selectedDeviceId) {
       if (workspaceKindPreferenceOverridesRef) {
@@ -432,9 +436,10 @@ export function useNewSessionWorkspaceActions(
     setWorkspacePickerOpen(false);
     setBrowseOpen(false);
     setShowHiddenDirectories(false);
-  }, [patchDraft, selectedDeviceId]);
+  }, [onUserWorkspaceChange, patchDraft, selectedDeviceId]);
   const selectRecentProject = useCallback(
     (workingDir: string) => {
+      onUserWorkspaceChange?.();
       userTouchedWorkspaceRef.current = true;
       const remembered = rememberWorkingDirForDevice(workingDir);
       void saveNewSessionPreferences({
@@ -446,9 +451,10 @@ export function useNewSessionWorkspaceActions(
       setBrowseOpen(false);
       setShowHiddenDirectories(false);
     },
-    [patchDraft, rememberWorkingDirForDevice],
+    [onUserWorkspaceChange, patchDraft, rememberWorkingDirForDevice],
   );
   const openProjectBrowse = useCallback(() => {
+    onUserWorkspaceChange?.();
     userTouchedWorkspaceRef.current = true;
     void saveNewSessionPreferences({ workspaceKind: "project" });
     patchDraft({ workspaceKind: "project" });
@@ -459,6 +465,7 @@ export function useNewSessionWorkspaceActions(
   }, [
     draft.workingDir,
     loadBrowsePath,
+    onUserWorkspaceChange,
     patchDraft,
     selectedDeviceId,
     initialWorkingDir,

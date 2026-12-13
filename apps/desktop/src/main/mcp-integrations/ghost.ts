@@ -24,7 +24,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema } from 'cindy-tools';
+import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
 
 import type {
   CindyForgeInstallResult,
@@ -199,6 +199,7 @@ export interface CindyGhostsHostDeps {
 
 }
 export interface GhostGatewayPorts {
+  readRosterOptions?(): GhostRosterOptions | undefined;
   callEvaluate: typeof import('../cindy-evaluate/service.js').callEvaluate;
   readEvaluationImageFile: typeof import('../cindy-evaluate/service.js').readEvaluationImageFile;
   resolveEvaluationImage: (url: string) => { absPath: string };
@@ -1685,25 +1686,29 @@ function ghostRecall(ghost: InstalledGhost): string | undefined {
   return ghost.manifest.whenToUse ?? ghost.manifest.description;
 }
 
+function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
+  const recall = ghostRecall(ghost);
+  return {
+    instanceKey: installedGhostStoragePart(ghost),
+    id: ghost.manifest.id,
+    ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)),
+    name,
+    ...(ghost.manifest.command ? { command: ghost.manifest.command } : {}),
+    ...(recall ? { recall } : {}),
+  };
+}
 
 function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
   if (!workingDir) return '';
-  const items = visibleChipGhosts(workingDir).map((ghost) => {
-    const recall = ghostRecall(ghost);
-    return {
-      id: ghost.manifest.id,
-      ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)),
-      name: ghost.namespace === 'local'
-        ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
-        : typeof ghost.namespace === 'string'
-          ? `${ghost.manifest.name} (${ghost.namespace})`
-          : ghost.publishingSource?.kind === 'public-market'
-            ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
-      ...(ghost.manifest.command ? { command: ghost.manifest.command } : {}),
-      ...(recall ? { recall } : {}),
-    };
-  });
-  return buildGhostRosterPrompt(items);
+  const items = visibleChipGhosts(workingDir).map(ghost => ghostRosterItem(ghost,
+    ghost.namespace === 'local'
+      ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
+      : typeof ghost.namespace === 'string'
+        ? `${ghost.manifest.name} (${ghost.namespace})`
+        : ghost.publishingSource?.kind === 'public-market'
+          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
+  ));
+  return buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined);
 }
 
 
@@ -1999,7 +2004,7 @@ function getCindyGhostsMcpDeps(
     ['cindy-orca', 'Built-in MCP server `cindy_orca` is a Cindy host toolset, not an installed plugin. Call `cindy_orca` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-docs', 'Built-in MCP server `cindy_docs` is a Cindy host toolset, not an installed plugin. Call `cindy_docs` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-wechat', 'Built-in MCP server `cindy_wechat` is a Cindy host toolset, not an installed plugin. Call `cindy_wechat` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
-    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a Cindy host toolset, not an installed plugin. Call `cindy_slack` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a legacy IM-bot-coupled host toolset, not an installed plugin ID. For standalone Slack workspace access, check installed plugin `slack` (or ghost_market_search with query "slack"); if `cindy_slack` is mounted in this session, call its tools directly.'],
     ['cindy-discord', 'Built-in MCP server `cindy_discord` is a Cindy host toolset, not an installed plugin. Call `cindy_discord` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-im', 'Built-in MCP server `cindy_im` is a Cindy host toolset, not an installed plugin. Call `cindy_im` tools (`list_targets`, `send_message`, `send_file`) directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-feishu-bot', 'Built-in MCP server `cindy_feishu_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_feishu_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2378,6 +2383,7 @@ function getCindyGhostsMcpDeps(
       }
       return result;
     },
+    getRosterOptions: () => ports.readRosterOptions?.(),
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
@@ -2386,17 +2392,7 @@ function getCindyGhostsMcpDeps(
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
         ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
       visibleAtStartup = undefined;
-      return visible
-        .map((g) => {
-          const recall = ghostRecall(g);
-          return {
-            id: g.manifest.id,
-            ...(g.namespaceState === 'pending' ? {} : deliveryNamespaceFields(g)),
-            name: g.manifest.name,
-            ...(g.manifest.command ? { command: g.manifest.command } : {}),
-            ...(recall ? { recall } : {}),
-          };
-        });
+      return visible.map(ghost => ghostRosterItem(ghost));
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
     async listAwakeGhosts(): Promise<CindyGhostInfo[]> {

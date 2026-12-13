@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
@@ -18,15 +19,19 @@ import {
   getGitAvailableEpoch,
   recordGitProcessObserved,
 } from './gitAvailabilityState';
+import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
-const worktreeAdmission = new AsyncLocalStorage<() => void>();
+type GitAdmission = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+const worktreeAdmission = new AsyncLocalStorage<GitAdmission>();
 
-export function withWorktreeGitAdmission<T>(assertCurrent: () => void, run: () => Promise<T>): Promise<T> {
-  return worktreeAdmission.run(assertCurrent, run);
+export function withWorktreeGitAdmission<T>(
+  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'],
+): Promise<T> {
+  return worktreeAdmission.run({ assertCurrent, bindCwd }, run);
 }
 
 export interface GitExecResult {
@@ -118,6 +123,18 @@ interface Win32ProcRow {
 async function queryWin32ProcessTable(
   timeoutMs: number = WIN32_PS_QUERY_TIMEOUT_MS,
 ): Promise<Win32ProcRow[] | null> {
+  const nativeRows = listWin32ProcessesNative({
+    includeMemory: false,
+    includeCommandLine: false,
+    includeExecutablePath: false,
+  });
+  if (nativeRows !== null) {
+    return nativeRows.map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      created: row.creationTimeTicks ?? '',
+    }));
+  }
   try {
     const { stdout } = await execFileWithDiagnostics({
       source: 'worktree.git.process-table',
@@ -237,7 +254,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const diagnostic = beginExecFileDiagnostic('worktree.git');
+    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -295,6 +313,17 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const bind = worktreeAdmission.getStore()?.bindCwd;
+      if (bind) {
+        if (!cwd) throw new Error('Missing authorized Git directory');
+        const bound = bind(cwd);
+        const opened = statSync(bound, { bigint: true });
+        const named = statSync(cwd, { bigint: true });
+        if (!opened.isDirectory() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino) {
+          throw new Error('Git directory identity changed');
+        }
+        spawnOptions.cwd = bound;
+      }
       const posixUmask = opts?.posixUmask;
       if (posixUmask !== undefined && (process.platform === 'win32'
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
@@ -353,7 +382,7 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+        if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
           } catch {
@@ -666,7 +695,7 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
-  const assertCurrent = worktreeAdmission.getStore();
+  const assertCurrent = worktreeAdmission.getStore()?.assertCurrent;
   if (assertCurrent) {
     const assertBeforeSpawn = opts?.assertBeforeSpawn;
     opts = {

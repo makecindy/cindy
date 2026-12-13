@@ -6,6 +6,7 @@ import { Pressable, View } from 'react-native';
 import { ChevronDown, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread } from '@/device-link/remoteResourceCache';
@@ -127,7 +128,7 @@ export function useTeammateRowRenderer({
     const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
-    const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? true) : true;
+    const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
     const status = mergeTeammateTaskStatus(baseStatus, summary);
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
@@ -140,7 +141,7 @@ export function useTeammateRowRenderer({
     const rowEl = <TeammateRow rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
       active={rowActive}
       title={title} device={ambiguous ? deviceDisplayName(row.host.deviceId, row.host.deviceName, deviceNameSources) : undefined}
-      rawPreview={!generating && display.preview ? resolveRemoteText(display.preview, i18n.language) : ''}
+      rawPreview={!generating && (display.preview || row.chatPreview) ? resolveChatRowPreview(row, i18n.language) : ''}
       subtitle={display.subtitle ? resolveRemoteText(display.subtitle, i18n.language) : ''}
       avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
       avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
@@ -175,7 +176,7 @@ export function useTeammateRowRenderer({
     const groupTaskKey = `group:${groupId}`;
     const groupSummary = groupTaskSummaries?.get(groupId);
     const hasGroupTasks = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0 && onOpenTask);
-    const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? true;
+    const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? false;
     const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
     const groupOnline = groups.isOnline(entry.row.host);
     const groupMainUnread = isRemoteResourceUnread(

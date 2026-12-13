@@ -334,8 +334,6 @@ export interface ImOutboundCallerFacts {
   sessionRow: {
     source: string;
     status: string;
-    feishuOpenId: string | null;
-    imUserId: string | null;
     botId: string | null;
   } | null;
   channelScope: {
@@ -343,76 +341,147 @@ export interface ImOutboundCallerFacts {
     chatKind: 'direct' | 'group';
     requesterIsOwner: boolean;
   } | null;
-  hasGroupHistoryAccess: boolean;
-  hookExternalKeys: readonly string[];
+  sharedGuestTurnActive?: boolean;
+  accountScopedInput?: boolean;
 }
 
-const ORDINARY_OWNER_SOURCES = new Set([
+const ALLOWED_USER_SOURCES = new Set([
   'desktop',
   'scheduler',
   'plugin',
   'cindy-make',
   'learn',
-]);
-
-const DIRECT_IM_SOURCES = new Set([
   'telegram',
   'feishu',
   'discord',
   'discord-hook',
+  'slack',
   'wecom',
   'dingtalk',
   'wechat',
   'imessage',
 ]);
 
-const OFFICIAL_DM_KEY_RE = /^(telegram|feishu|discord):dm:/;
-
 export function evaluateImOutboundCallerPolicy(
   facts: ImOutboundCallerFacts,
 ): { allowed: true } | { allowed: false; code: string; message: string } {
-  const { sessionRow, channelScope, hasGroupHistoryAccess, hookExternalKeys } = facts;
+  const { sessionRow, channelScope, sharedGuestTurnActive = false, accountScopedInput } = facts;
   if (!sessionRow) {
     return { allowed: false, code: 'CALLER_UNAVAILABLE', message: 'Active task session could not be verified.' };
   }
   if (!['active', 'archived'].includes(sessionRow.status)) {
     return { allowed: false, code: 'PERMISSION_DENIED', message: 'Task session is not eligible for IM outbound messaging.' };
   }
-  if (sessionRow.botId !== null) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion tasks cannot use the owner IM outbound tool.' };
+  if (sharedGuestTurnActive) {
+    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Shared guest turns cannot send outbound IM messages.' };
   }
-  if (hasGroupHistoryAccess) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Group chat turns cannot send cross-channel IM messages.' };
+  if (sessionRow.botId !== null) {
+    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion tasks cannot use the user IM outbound tool.' };
   }
   if (channelScope !== null) {
     if (channelScope.companion) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion turns cannot use the owner IM outbound tool.' };
-    }
-    if (channelScope.chatKind === 'group') {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Group chat turns cannot send cross-channel IM messages.' };
+      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion turns cannot use the user IM outbound tool.' };
     }
     if (!channelScope.requesterIsOwner) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Only the Cindy owner can send outbound IM messages.' };
+      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Only the signed-in Cindy user can send outbound IM messages.' };
     }
+  } else if (accountScopedInput !== true) {
+    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Current turn is not authorized for user IM outbound messaging.' };
   }
-  for (const key of hookExternalKeys) {
-    if (!OFFICIAL_DM_KEY_RE.test(key)) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Sessions bound to a group or public channel cannot send cross-channel IM messages.' };
-    }
-  }
-  if (ORDINARY_OWNER_SOURCES.has(sessionRow.source)) {
-    return { allowed: true };
-  }
-  if (DIRECT_IM_SOURCES.has(sessionRow.source)) {
-    if (sessionRow.feishuOpenId?.startsWith('g/')) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Feishu group sessions cannot send cross-channel IM messages.' };
-    }
-    if (sessionRow.imUserId && (sessionRow.imUserId.startsWith('g/') || sessionRow.imUserId.startsWith('group/'))) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'IM group sessions cannot send cross-channel IM messages.' };
-    }
+  if (ALLOWED_USER_SOURCES.has(sessionRow.source)) {
     return { allowed: true };
   }
   return { allowed: false, code: 'PERMISSION_DENIED', message: `Session source "${sessionRow.source}" is not allowed to send outbound IM messages.` };
+}
+
+export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
+  getDb(): TDb | null;
+  getActiveAccountScopeKey(): string;
+  isAppSessionBoundaryPending(): boolean;
+  getSessionInstanceId(sessionId: string): string | undefined;
+  getInputBoundary(sessionId: string): string;
+  getInputKey(sessionId: string): string;
+  readChannelScope(context: LiziMcpSessionContext): {
+    companion: boolean;
+    chatKind: 'direct' | 'group';
+    requesterIsOwner: boolean;
+    assertCurrent?: () => void;
+  } | null;
+  isSharedGuestTurnActive(sessionId: string): boolean;
+  isActiveInputAccountScoped(sessionId: string): boolean;
+  loadSessionRow(
+    db: TDb,
+    sessionId: string,
+  ): Promise<{ source: string; status: string; botId: string | null } | null>;
+}
+
+export function createImOutboundCallerAuthorizer<TDb>(
+  deps: ImOutboundCallerAuthorizerDeps<TDb>,
+): ImOutboundMcpDeps['authorizeCaller'] {
+  return async (context) => {
+    const db = deps.getDb();
+    const accountScope = deps.getActiveAccountScopeKey();
+    const sessionId = context.sessionId;
+    if (!db || !sessionId || !context.sessionInstanceId) {
+      throw new ImOutboundError('CALLER_UNAVAILABLE', 'Active task session is unavailable.');
+    }
+    const inputBoundary = deps.getInputBoundary(sessionId);
+    const initialInputKey = deps.getInputKey(sessionId);
+    const initialScope = deps.readChannelScope(context);
+    const assertBoundary = () => {
+      if (
+        deps.isAppSessionBoundaryPending() ||
+        deps.getActiveAccountScopeKey() !== accountScope ||
+        deps.getDb() !== db ||
+        deps.getSessionInstanceId(sessionId) !== context.sessionInstanceId ||
+        deps.getInputBoundary(sessionId) !== inputBoundary ||
+        deps.readChannelScope(context) !== initialScope ||
+        deps.getInputKey(sessionId) !== initialInputKey
+      ) {
+        throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+      }
+    };
+    const assertCurrent = () => {
+      assertBoundary();
+      if (deps.isSharedGuestTurnActive(sessionId)) {
+        throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+      }
+      if (initialScope) {
+        if (initialScope.companion || !initialScope.requesterIsOwner) {
+          throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+        }
+        if (initialScope.assertCurrent) {
+          try {
+            initialScope.assertCurrent();
+          } catch {
+            throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+          }
+        }
+      } else if (!deps.isActiveInputAccountScoped(sessionId)) {
+        throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+      }
+    };
+    assertBoundary();
+    const row = await deps.loadSessionRow(db, sessionId);
+    assertBoundary();
+    const decision = evaluateImOutboundCallerPolicy({
+      sessionRow: row,
+      channelScope: initialScope
+        ? {
+            companion: initialScope.companion,
+            chatKind: initialScope.chatKind,
+            requesterIsOwner: initialScope.requesterIsOwner,
+          }
+        : null,
+      sharedGuestTurnActive: deps.isSharedGuestTurnActive(sessionId),
+      accountScopedInput: deps.isActiveInputAccountScoped(sessionId),
+    });
+    if (!decision.allowed) {
+      throw new ImOutboundError(decision.code, decision.message);
+    }
+    assertCurrent();
+    return { assertCurrent };
+  };
 }
 
 export interface ImOutboundAdapter {

@@ -19,6 +19,7 @@ import {
 import { resolveFeishuMediaUrl } from './mediaCache.js';
 import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
 import type {
   StreamingFinalizeOptions,
   StreamingPlanSnapshot,
@@ -242,12 +243,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private flushed: string;
   private plan: StreamingPlanSnapshot | null = null;
   private flushedPlanKey = '';
-  private pending: NodeJS.Timeout | null = null;
-  private inFlight: Promise<void> | null = null;
   private finalized = false;
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
   private finalPlan: StreamingPlanSnapshot | undefined;
+  private readonly flusher: SingleFlightFlusher;
 
   constructor(
     private readonly deps: FeishuStreamingDeps,
@@ -259,31 +259,30 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     this.buffer = '';
     this.flushed = initial;
     if (deps.bind) {
-      this.flushIntermediate = deps.bind(this.flushIntermediate.bind(this));
       this.doFinalize = deps.bind(this.doFinalize.bind(this));
     }
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: PATCH_THROTTLE_MS,
+      unrefTimer: true,
+      bind: deps.bind,
+      isActive: () => !this.finalized && this.deps.isCurrent(),
+      hasChanges: () =>
+        this.buffer !== this.flushed || planSnapshotKey(this.plan) !== this.flushedPlanKey,
+      run: () => this.flushIntermediate(),
+    });
   }
 
   append(delta: string): void {
     if (this.finalized) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   replace(fullText: string, options?: StreamingReplaceOptions): void {
     if (this.finalized) return;
     this.buffer = fullText;
     this.plan = options?.plan ?? null;
-    this.scheduleFlush();
-  }
-
-  private scheduleFlush(): void {
-    if (this.pending) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, PATCH_THROTTLE_MS);
-    this.pending.unref?.();
+    this.flusher.markDirty();
   }
 
   async finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void> {
@@ -295,26 +294,15 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     this.finalized = true;
     this.process = options?.process;
     this.finalPlan = options?.plan;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
-    }
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
     this.buffer = finalText;
     return this.doFinalize();
   }
 
   close(): void {
     this.finalized = true;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
-    }
+    this.flusher.cancel();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -325,21 +313,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
     const planSnapshot = this.plan;
     const planKey = planSnapshotKey(planSnapshot);
-    if (
-      this.finalized ||
-      !this.deps.isCurrent() ||
-      (this.buffer === this.flushed && planKey === this.flushedPlanKey)
-    ) {
-      return;
-    }
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
@@ -350,23 +325,18 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       text = this.initialPlaceholder;
     }
     const snapshot = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
-        if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
-        else await this.deps.updateCard(this.messageIdValue, card);
-        this.flushed = snapshot;
-        this.flushedPlanKey = planKey;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.deps.log.warn(
-          `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
-        );
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
+    try {
+      const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
+      if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
+      else await this.deps.updateCard(this.messageIdValue, card);
+      this.flushed = snapshot;
+      this.flushedPlanKey = planKey;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.deps.log.warn(
+        `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
+      );
+    }
   }
 
   private async doFinalize(): Promise<boolean> {

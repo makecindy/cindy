@@ -1,3 +1,4 @@
+import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -128,8 +129,7 @@ function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
 
-const CUSTOM_ROUTE_SELECTION_GUIDANCE =
-  '用户已配置自定义路由（custom_routes）。当用户提及路由名或用途角色（如「专家」「苦工」），或未指定具体模型由你选型时，优先按 custom_routes[].name 与 note 匹配并传 model_group: id；只有用户点名具体模型/引擎或无匹配自定义路由时，再从下方具体模型列表挑选。';
+const CUSTOM_ROUTE_SELECTION_GUIDANCE = routeSelectionGuidance('custom_routes', 'model_group');
 
 const DESCRIPTION = [
   '列出当前 host 可用的自定义路由（优先展示）及每个 agent 的 model id 目录候选, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。列入目录不保证上游账号准入。',

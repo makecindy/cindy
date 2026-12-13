@@ -4,6 +4,10 @@ import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
   type ProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  clearRemoteDeviceProviderModelsAutoRefreshUnsupported,
+  resetRemoteDeviceProviderModelsAutoRefresh,
+} from '@/lib/remoteProviderModelAutoRefresh';
 import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
 import { isTransientRemoteError, isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -49,6 +53,7 @@ export type DeviceProvidersEvent =
   | ({ status: 'ready' } & DeviceProvidersPayload)
   | { status: 'error'; error: string; unsupported: boolean };
 const listeners = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
+const observers = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -176,18 +181,21 @@ export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
 
 function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): void {
   for (const listener of listeners.get(deviceId) ?? []) listener(event);
+  for (const observer of observers.get(deviceId) ?? []) observer(event);
 }
 
 export function subscribeDeviceProviders(
   deviceId: string,
   listener: (event: DeviceProvidersEvent) => void,
+  options?: { observeOnly?: boolean },
 ): () => void {
-  const bucket = listeners.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
+  const subscriptions = options?.observeOnly ? observers : listeners;
+  const bucket = subscriptions.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
   bucket.add(listener);
-  listeners.set(deviceId, bucket);
+  subscriptions.set(deviceId, bucket);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) listeners.delete(deviceId);
+    if (bucket.size === 0) subscriptions.delete(deviceId);
   };
 }
 
@@ -288,14 +296,15 @@ export interface UseDeviceProvidersResult {
 }
 
 export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult {
-  const initialPayload = deviceId
-    ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? undefined
-    : undefined;
+  const initialFresh = deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const initialPayload = initialFresh ?? (
+    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) : null
+  );
   const [ownerDeviceId, setOwnerDeviceId] = useState<string | null>(
     initialPayload ? (deviceId ?? null) : null,
   );
   const [payload, setPayload] = useState<DeviceProvidersPayload>(initialPayload ?? EMPTY_PAYLOAD);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !!deviceId && !initialFresh);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);
 
@@ -407,17 +416,25 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
   }, [deviceId]);
 
   const ownsSelectedDevice = ownerDeviceId === (deviceId ?? null);
+  const syncCached = !ownsSelectedDevice && deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const syncRetained =
+    !ownsSelectedDevice && deviceId && !syncCached
+      ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })
+      : null;
   const selectedError = ownsSelectedDevice ? error : null;
   const selectedUnsupported = ownsSelectedDevice ? unsupported : false;
-  const selectedPayload =
-    ownsSelectedDevice && !(selectedError && selectedUnsupported) ? payload : EMPTY_PAYLOAD;
+  const selectedPayload = ownsSelectedDevice
+    ? !(selectedError && selectedUnsupported)
+      ? payload
+      : EMPTY_PAYLOAD
+    : syncCached ?? syncRetained ?? EMPTY_PAYLOAD;
 
   return {
     providers: selectedPayload.providers,
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),
-    loading: !!deviceId && (!ownsSelectedDevice || loading),
+    loading: !!deviceId && (ownsSelectedDevice ? loading : !syncCached),
     error: selectedError,
     unsupported: selectedUnsupported,
   };
@@ -542,6 +559,7 @@ export function evictDeviceProviders(
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
     subscriptionFetchedAt.delete(deviceId);
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
   inflight.delete(deviceId);
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
@@ -564,6 +582,7 @@ export function evictDeviceProviders(
 
 export function evictAllDeviceProviders(): void {
   allEvictGen += 1;
+  resetRemoteDeviceProviderModelsAutoRefresh();
   const devices = new Set([
     ...cache.keys(),
     ...displayCache.keys(),

@@ -71,7 +71,9 @@ export interface OutboundProxyResolverPorts {
 
 export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
   const systemProxyCache = new Map<string, CachedResolution>();
+  const inFlightSystemProxy = new Map<string, Promise<SystemProxyResolution>>();
   const lastLoggedByOrigin = new Map<string, string>();
+  let resolverGeneration = 0;
 
   function originForLog(upstreamUrl: string): string {
     try {
@@ -143,42 +145,57 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
         skippedUnsupported: cached.skippedUnsupported,
       };
     }
+    const existingFlight = inFlightSystemProxy.get(upstreamUrl);
+    if (existingFlight) return existingFlight;
     if (systemProxyCache.size >= SYSTEM_PROXY_CACHE_MAX_ENTRIES) systemProxyCache.clear();
     if (!ports.isAppReady()) return { value: null, unknownReason: 'app_not_ready' };
     const ses = ports.getProxySession();
     if (!ses || typeof ses.resolveProxy !== 'function') {
       return { value: null, unknownReason: 'session_unavailable' };
     }
-    let value: string | null = null;
-    let unknownReason: OutboundPathUnknownReason | undefined;
-    let skippedUnsupported = false;
-    try {
-      const resolved = await resolveProxyWithTimeout(ses, upstreamUrl);
-      value = resolved.value;
-      skippedUnsupported = resolved.skippedUnsupported;
-      if (resolved.timedOut) {
-        unknownReason = 'resolve_timeout';
-        log.warn('system proxy resolution timed out — using direct connection', {
+    const generation = resolverGeneration;
+    const flight = (async (): Promise<SystemProxyResolution> => {
+      let value: string | null = null;
+      let unknownReason: OutboundPathUnknownReason | undefined;
+      let skippedUnsupported = false;
+      try {
+        const resolved = await resolveProxyWithTimeout(ses, upstreamUrl);
+        value = resolved.value;
+        skippedUnsupported = resolved.skippedUnsupported;
+        if (resolved.timedOut) {
+          unknownReason = 'resolve_timeout';
+          log.warn('system proxy resolution timed out — using direct connection', {
+            upstream: originForLog(upstreamUrl),
+            timeoutMs: SYSTEM_PROXY_RESOLVE_TIMEOUT_MS,
+          });
+        }
+      } catch (err) {
+        unknownReason = 'resolve_failed';
+        log.warn('system proxy resolution failed — using direct connection', {
           upstream: originForLog(upstreamUrl),
-          timeoutMs: SYSTEM_PROXY_RESOLVE_TIMEOUT_MS,
+          err: err instanceof Error ? err.message : String(err),
+        });
+        value = null;
+      }
+      if (generation === resolverGeneration) {
+        systemProxyCache.set(upstreamUrl, {
+          value,
+          unknownReason,
+          skippedUnsupported,
+          expiresAt:
+            Date.now() + (unknownReason ? SYSTEM_PROXY_TIMEOUT_CACHE_TTL_MS : SYSTEM_PROXY_CACHE_TTL_MS),
         });
       }
-    } catch (err) {
-      unknownReason = 'resolve_failed';
-      log.warn('system proxy resolution failed — using direct connection', {
-        upstream: originForLog(upstreamUrl),
-        err: err instanceof Error ? err.message : String(err),
-      });
-      value = null;
+      return { value, unknownReason, skippedUnsupported };
+    })();
+    inFlightSystemProxy.set(upstreamUrl, flight);
+    try {
+      return await flight;
+    } finally {
+      if (inFlightSystemProxy.get(upstreamUrl) === flight) {
+        inFlightSystemProxy.delete(upstreamUrl);
+      }
     }
-    systemProxyCache.set(upstreamUrl, {
-      value,
-      unknownReason,
-      skippedUnsupported,
-      expiresAt:
-        Date.now() + (unknownReason ? SYSTEM_PROXY_TIMEOUT_CACHE_TTL_MS : SYSTEM_PROXY_CACHE_TTL_MS),
-    });
-    return { value, unknownReason, skippedUnsupported };
   }
 
   let _envResolver: ((upstreamUrl: string) => string | null) | null = null;
@@ -262,7 +279,9 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
   };
 
   function resetOutboundProxyResolverStateForTest(): void {
+    resolverGeneration += 1;
     systemProxyCache.clear();
+    inFlightSystemProxy.clear();
     lastLoggedByOrigin.clear();
     outboundPathByKey.clear();
   }
