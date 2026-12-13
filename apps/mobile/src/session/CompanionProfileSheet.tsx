@@ -471,7 +471,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const management = data?.panels.filter(item => ['restart', 'resume', 'delete'].includes(item.id) && item.action) ?? [];
   const home = <>
     <View style={styles.identity} testID="companionProfile.identity">
-      <RemoteCompanionAvatar avatar={data?.resource.display.avatar ?? resource?.display.avatar} deviceId={deviceId} name={name} online={online} size={AVATAR_SIZE} />
+      <RemoteCompanionAvatar botId={resource?.ref.id} avatar={data?.resource.display.avatar ?? resource?.display.avatar} deviceId={deviceId} name={name} online={online} size={AVATAR_SIZE} />
       <Text accessibilityRole="header" numberOfLines={2} style={styles.name}>{name}</Text>
     </View>
     <View style={styles.group}>{row('profile', Info)}{row('memory', Brain)}{row('models', Sparkles)}{openVoiceSettings ? row('voice', AudioLines, openVoiceSettings) : null}{row('skills', Settings2)}</View>

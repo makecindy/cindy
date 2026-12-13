@@ -69,7 +69,7 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   return <>
     <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
       mark={<>
-        <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={avatarOnline} size={CHAT_HEADER_MARK_SIZE} framed />
+        <RemoteCompanionAvatar botId={resource.ref.id} avatar={resource.display.avatar} name={name} deviceId={deviceId} online={avatarOnline} size={CHAT_HEADER_MARK_SIZE} framed />
         <CompanionPresenceRing active={working} width={1.5} />
       </>}
       title={name}

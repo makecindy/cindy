@@ -13,7 +13,7 @@ import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { chatHttpsUrl } from '@/chat/chatServerClient';
+import { companionImageUrl } from '@/chat/companionAvatar';
 import {
   CLOUD_SWITCH_POLL_MS, cloudCompanionMessages, cloudSwitchArrival, cloudSwitchAfterSetHome, cloudSwitchCandidates, cloudSwitchTick,
   type CloudSwitchCandidate, type CloudSwitchState,
@@ -96,9 +96,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const room = useCloudCompanionRoom(actorId, name, true);
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const cached = cachedBotItem(user?.id ?? '', TEAMMATE_COLLECTION_ID, deviceId, botId);
-  const imageUrl = useMemo(() => {
-    try { return actor?.avatar ? chatHttpsUrl(actor.avatar) : null; } catch { return null; }
-  }, [actor?.avatar]);
+  const imageUrl = home.supported && actor?.kind === 'bot' && actor.externalId === botId && actor.homeDeviceId === deviceId
+    ? companionImageUrl(actor.avatar) : null;
 
   const directorySnapshot = useRemoteDeviceDirectory();
   const identityDevices = useRemoteDeviceIdentity();

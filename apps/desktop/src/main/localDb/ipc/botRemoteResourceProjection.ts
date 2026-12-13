@@ -10,7 +10,7 @@ import type {
 import type { BotRemoteResourceSource } from './bots.js';
 import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { isCompanionShadowed } from '../../companion-cloud/homes.js';
-import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue.js';
+import { isCindyBotAvatarValue, isManagedBotAvatarUrl, isSingleBotAvatarGrapheme } from '../../../shared/botAvatarValue.js';
 
 export const TEAMMATES_REMOTE_COLLECTION_ID = 'teammates';
 export const BOT_REMOTE_RESOURCE_KIND = 'bot';
@@ -108,10 +108,23 @@ function followingDigest(sessionIds: readonly string[]): string {
   return createHash('sha256').update(sessionIds.join('\n')).digest('hex').slice(0, 16);
 }
 
+function botAvatarKind(value: string): string {
+  if (isCindyBotAvatarValue(value)) return 'asset';
+  if (isManagedBotAvatarUrl(value)) return 'media';
+  if (/^https:\/\/[^/\\\s]/i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (!url.username && !url.password) return 'image';
+    } catch {}
+  }
+  return isSingleBotAvatarGrapheme(value) ? 'emoji' : 'text';
+}
+
 export function botRemoteCollectionItemFromSource(
   source: BotRemoteResourceSource,
 ): RemoteCollectionItem {
   const fallbackText = Array.from(source.name.trim())[0] ?? 'C';
+  const avatarKind = botAvatarKind(source.avatar);
   const status = source.needsAttention
     ? { label: ATTENTION_COPY, tone: 'warning' as const }
     : STATUS_COPY[source.status] ?? { label: source.status || 'Unknown', tone: 'neutral' };
@@ -128,14 +141,8 @@ export function botRemoteCollectionItemFromSource(
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
       avatar: {
-        kind: source.avatar.startsWith('cindy://avatar/')
-          ? 'asset'
-          : isManagedBotAvatarUrl(source.avatar)
-            ? 'media'
-            : source.avatar
-              ? 'emoji'
-              : 'text',
-        value: source.avatar,
+        kind: avatarKind,
+        value: avatarKind === 'text' ? fallbackText : source.avatar,
         fallbackText,
         color: source.avatarColor,
       },

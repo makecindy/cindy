@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
+import { companionImageUrl, isCompanionGlyph } from '@/chat/companionAvatar';
+import { peekCachedCloudHome, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -23,6 +25,7 @@ const presets: Record<string, number> = {
 };
 
 const MAX_MEMORY_AVATARS = 256;
+const noSubscription = () => () => {};
 interface AvatarRead {
   failedFile: string | null;
   task: Promise<string | null>;
@@ -83,7 +86,7 @@ export function useCachedRemoteAvatarUri({
   const [image, setImage] = useState<{ request: string; failedFile: string | null; uri: string } | null>(null);
   const resolvedUri = image?.request === request && image.failedFile === failedFile ? image.uri
     : !failedFile ? resolvedAvatarUriCache.get(binding) ?? null : null;
-  const uri = resolvedUri === currentFailure?.terminalUri ? null : resolvedUri;
+  const uri = (!imageUrl && avatar?.kind !== 'media') || resolvedUri === currentFailure?.terminalUri ? null : resolvedUri;
   const rendered = { request, failedFile, uri };
   const current = useRef(rendered);
   current.current = rendered;
@@ -200,9 +203,25 @@ export function useCachedRemoteAvatarUri({
   };
 }
 
-export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online, size = 40, framed = false }: { avatar?: RemoteResourceAvatar; imageUrl?: string | null; deviceId: string; name: string; online: boolean; size?: number; framed?: boolean }) {
+export function RemoteCompanionAvatar({ avatar, imageUrl: explicitUrl, botId, deviceId, name, online, size = 40, framed = false }: {
+  avatar?: RemoteResourceAvatar; imageUrl?: string | null; botId?: string; deviceId: string; name: string;
+  online: boolean; size?: number; framed?: boolean;
+}) {
   const { colors } = useTheme();
   const value = avatar?.value || '';
+  const userId = useAuth().user?.id;
+  const realm = getActiveMobileSessionRealm();
+  const candidate = botId && deviceId && userId && (avatar?.kind === 'image' || avatar?.kind === 'emoji')
+    ? companionImageUrl(value) : null;
+  const readHome = () => candidate && userId ? peekCachedCloudHome(userId, realm) : null;
+  const home = useSyncExternalStore(candidate ? subscribeRemoteResourceCache : noSubscription, readHome, readHome);
+  const confirmedUrl = useMemo(() => {
+    if (!home?.supported) return null;
+    const actor = home.actors.find(actor => !actor.retired && actor.kind === 'bot'
+      && actor.externalId === botId && actor.homeDeviceId === deviceId);
+    return actor?.avatar === value ? candidate : null;
+  }, [botId, candidate, deviceId, home, value]);
+  const imageUrl = explicitUrl ?? confirmedUrl;
   const { uri, onImageError } = useCachedRemoteAvatarUri({ avatar, imageUrl, deviceId, online });
   const [failedPreset, setFailedPreset] = useState<string | null>(null);
   useEffect(() => { setFailedPreset(null); }, [value, online]);
@@ -217,7 +236,8 @@ export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online
       />
     );
   }
-  const glyph = avatar?.kind === 'emoji' ? value : avatar?.fallbackText || Array.from(name)[0];
+  const glyph = avatar?.kind === 'emoji' && isCompanionGlyph(value) ? value
+    : isCompanionGlyph(avatar?.fallbackText) ? avatar?.fallbackText : Array.from(name)[0];
   if (!framed) return <Text style={{ color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body }}>{glyph}</Text>;
   return <View style={[styles.frame, { width: size, height: size, backgroundColor: colors.surfaceChip }]}>
     <Text style={{ color: colors.textPrimary, fontSize: Math.round(size / 2), lineHeight: Math.round(size * 0.7) }}>{glyph}</Text>

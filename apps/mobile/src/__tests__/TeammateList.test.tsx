@@ -30,7 +30,7 @@ vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title, copy }: any) => el('div', null, title, copy),
   RemoteListSyncingPlaceholder: ({ testID }: any) => el('div', { 'data-testid': testID }),
   StatusDot: ({ tone }: any) => el('i', { 'data-testid': 'status-dot', 'data-tone': tone }) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ botId }: { botId: string }) => el('i', { 'data-avatar-bot': botId }) }));
 vi.mock('lucide-react-native', () => ({ RefreshCw: () => null, Search: () => null, X: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
@@ -74,6 +74,7 @@ it.each(['dark', 'light'] as const)('backs the real companion name and reply pre
     h.selected = selected;
     await render();
     const row = node.querySelector('button')!;
+    expect(row.querySelector('[data-avatar-bot]')?.getAttribute('data-avatar-bot')).toBe('bot');
     expect(row.textContent).toContain('Mimi');
     expect(row.textContent).toContain('Last reply');
     expect(row.getAttribute('data-fill')).toBe(selected === 'none' ? null :

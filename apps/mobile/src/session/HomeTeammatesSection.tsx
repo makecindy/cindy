@@ -771,7 +771,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
-        <StripAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />
+        <StripAvatar botId={botId} avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />
       </View>
       <TeammateStatusDot status={status} cutoutColor={activeFill} />
     </View>

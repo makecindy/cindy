@@ -269,7 +269,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
     VALUES ('task','Shared task','desktop','active','pi','fixture-model','/project','project',1,1)`);
   sqlite.exec(`INSERT INTO bot_profiles(id,display_name,description,avatar,avatar_color,status,current_version,created_at,updated_at)
-    VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
+    VALUES ('home-bot','Local label','','cindy-media://blobs/${'a'.repeat(64)}.png','violet','active',1,1,2),
       ('away-bot','Away copy','','🤖','violet','active',1,1,2),
       ('unclaimed-bot','Unclaimed copy','','🤖','violet','active',1,1,2),
       ('disabled-bot','Disabled copy','','🤖','violet','active',1,1,2);
@@ -610,7 +610,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       chatRoutes.push(route);
       if (route === '/me') return { actor: { id: 'human' }, deviceId: chatDeviceId, capabilities: { companionHome } };
       if (route === '/actors') { await onChatActors(); return [
-        { id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: homeBotDeviceId },
+        { id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', avatar: 'https://cdn.example/home.png', homeDeviceId: homeBotDeviceId },
         { id: 'actor-away', kind: 'bot', externalId: 'away-bot', name: 'Away buddy', homeDeviceId: 'laptop' },
         { id: 'actor-unclaimed', kind: 'bot', externalId: 'unclaimed-bot', name: 'Unclaimed buddy', homeDeviceId: null },
         { id: 'actor-disabled', kind: 'bot', externalId: 'disabled-bot', name: 'Disabled buddy', homeDeviceId: 'host', disabled: true },
@@ -1512,6 +1512,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const detail = await get();
     assert.equal(detail.ok, true, JSON.stringify(detail));
     assert.equal(detail.result.display.title, 'Home buddy');
+    const cloudAvatar = { kind: 'image', value: 'https://cdn.example/home.png', fallbackText: 'H', color: 'violet' };
+    assert.deepEqual(roster.result.items[0].display.avatar, cloudAvatar);
+    assert.deepEqual(detail.result.display.avatar, cloudAvatar);
     assert.deepEqual(detail.result.links, [{ rel: 'conversation', target: { kind: 'session', sessionId: 'home-session' } }]);
     assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
     assert.equal(roster.result.items[0].display.teammateActivity, undefined, 'the identity projection does not report live activity');

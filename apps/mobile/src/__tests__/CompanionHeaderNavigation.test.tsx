@@ -28,8 +28,8 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online }: { online: boolean }) =>
-  createElement('div', { 'data-testid': 'companion.avatar', 'data-online': String(online) }) }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online, botId }: { online: boolean; botId: string }) =>
+  createElement('div', { 'data-testid': 'companion.avatar', 'data-bot': botId, 'data-online': String(online) }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -127,6 +127,7 @@ it('keeps the header optimistic while the avatar waits for a usable connection',
   for (const avatarOnline of [false, true]) {
     await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online avatarOnline={avatarOnline} onBack={() => {}} onSearch={() => {}} />));
     expect(host.querySelector('[data-testid="companion.avatar"]')?.getAttribute('data-online')).toBe(String(avatarOnline));
+    expect(host.querySelector('[data-testid="companion.avatar"]')?.getAttribute('data-bot')).toBe('bot');
     expect(host.textContent).not.toContain('devices.resources.hostOffline');
   }
 });

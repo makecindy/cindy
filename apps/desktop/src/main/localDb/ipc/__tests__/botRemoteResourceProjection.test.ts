@@ -26,6 +26,22 @@ const source = {
 };
 
 describe('bot remote resource projection', () => {
+  it.each([
+    ['https://cdn.example/avatar.png', 'image'],
+    ['👩🏽‍💻', 'emoji'],
+    ['cindy://avatar/live/blackcat', 'asset'],
+  ])('projects %s without confusing images and glyphs', (avatar, kind) => {
+    expect(botRemoteCollectionItemFromSource({ ...source, avatar }).display.avatar).toMatchObject({ kind, value: avatar });
+  });
+
+  it.each(['https://user:pass@cdn.example/avatar', 'https://', 'http://example.org', 'file:///private/photo', 'two', ''])(
+    'does not expose invalid avatar %s as display text', avatar => {
+      expect(botRemoteCollectionItemFromSource({ ...source, avatar }).display.avatar).toMatchObject({
+        kind: 'text', value: 'S', fallbackText: 'S',
+      });
+    },
+  );
+
   it('projects user-facing primitives and a standard session link', () => {
     expect(botRemoteCollectionItemFromSource(source)).toMatchObject({
       ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },

@@ -294,7 +294,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
       unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     avatar={<>
       <View style={connected === false && !quiet ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
-        <TeammateAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={COMPANION_ROW_AVATAR_SIZE} framed />
+        <TeammateAvatar botId={botId} avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={COMPANION_ROW_AVATAR_SIZE} framed />
       </View>
       <TeammateStatusDot status={status} cutoutColor={activeFill} />
     </>}

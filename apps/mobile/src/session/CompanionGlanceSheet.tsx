@@ -83,7 +83,7 @@ export function CompanionGlanceSheet({
     onClosed={() => { setClosedVersion(value => value + 1); const action = pending.current; pending.current = null; action?.(); }}>
     <ScrollView contentContainerStyle={styles.content}>
       <View style={styles.header}>
-        <RemoteCompanionAvatar avatar={avatar} name={name} deviceId={deviceId} online={online} size={HEADER_AVATAR} framed />
+        <RemoteCompanionAvatar botId={botId} avatar={avatar} name={name} deviceId={deviceId} online={online} size={HEADER_AVATAR} framed />
         <Text numberOfLines={1} style={styles.headerName}>{name}</Text>
       </View>
       <Computers key={`${deviceId}:${closedVersion}`} botId={botId} deviceId={deviceId} deviceName={deviceName} online={online} cloudHome={cloudHome}

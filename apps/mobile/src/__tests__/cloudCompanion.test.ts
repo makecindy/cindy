@@ -22,6 +22,16 @@ const actor = (n: number, externalId: string, homeDeviceId: string | null, kind 
   ({ id: id(n), kind, externalId, name: externalId, avatar: null, homeDeviceId });
 
 describe('cloud companion rows', () => {
+  it.each([
+    ['https://cdn.example/home.png', 'image', 'https://cdn.example/home.png'],
+    ['https://bad@cdn.example/home.png', 'text', 'D'],
+    ['file:///private/avatar', 'text', 'D'],
+    ['👩🏽‍💻', 'emoji', '👩🏽‍💻'],
+  ])('projects the offline cloud avatar %s', (avatar, kind, value) => {
+    const [row] = cloudCompanionRows([], [{ ...actor(1, 'Demo', 'mac'), avatar }]);
+    expect(row.item.display.avatar).toMatchObject({ kind, value, fallbackText: 'D' });
+  });
+
   it('prefers live companion rows by host and keeps disk-only rows in order', () => {
     const current = row('bot', 'a');
     const stale = { ...current, item: { ...current.item, revision: 'old' } };

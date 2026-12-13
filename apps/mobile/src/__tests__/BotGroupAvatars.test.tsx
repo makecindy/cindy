@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   vi.stubGlobal('require', (path: string) => { if (path.endsWith('.png')) return 1; throw new Error('Unexpected native asset'); });
-  return { remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
+  return { cloud: vi.fn(), remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
     auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn() } };
 });
 vi.mock('react-native', async () => {
@@ -29,7 +29,7 @@ vi.mock('@/session/messageMarkdown', () => ({ parseMobileMarkdownInlines: () => 
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/session/CompanionListRow', () => ({ CompanionListRow: ({ avatar }: any) => avatar }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => null, readRemoteResourceSnapshot: async () => ({}),
+vi.mock('@/device-link/remoteResourceCache', () => ({ peekCachedCloudHome: h.cloud, cachedBotItem: () => null, readRemoteResourceSnapshot: async () => ({}),
   remoteResourceCacheRevision: () => 0, subscribeRemoteResourceCache: () => () => {}, isRemoteResourceUnread: () => false }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async (owner: string) => ({
   lookupAvatar: async (id: string) => { const uri = h.avatars.get(owner + id); return uri ? { uri } : null; },
@@ -38,7 +38,7 @@ vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async (owne
 import { chatGroupView, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 import { BotGroupAvatar, BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
 import { ChatInviteAvatar } from '@/chat/ChatInviteAvatar';
-import { clearRemoteCompanionAvatarMemoryCache } from '@/components/RemoteCompanionAvatar';
+import { clearRemoteCompanionAvatarMemoryCache, RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { BotGroupListRow } from '@/session/BotGroupList';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 
@@ -46,6 +46,44 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 beforeEach(() => { clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
+
+it.each(['emoji', 'image'])('only displays a %s URL confirmed by the current cloud home', async kind => {
+  const host = document.createElement('div'); root = createRoot(host);
+  const value = 'https://cdn.example/home.png';
+  const actor = { kind: 'bot', externalId: 'bot', homeDeviceId: 'mac', avatar: value };
+  const render = async (deviceId = 'mac', url = value) => {
+    await act(async () => root!.render(createElement(RemoteCompanionAvatar, {
+      botId: 'bot', deviceId, name: 'Demo', online: false, avatar: { kind, value: url, fallbackText: 'D' },
+    })));
+  };
+  let home = { supported: true, actors: [actor] };
+  h.cloud.mockImplementation((id, realm) => id === 'owner' && realm === 'global' ? home : null);
+  await render('wrong');
+  expect(host.textContent).toBe('D');
+  home = { supported: true, actors: [{ ...actor, externalId: 'other' }] };
+  await render();
+  expect(host.textContent).toBe('D');
+  home = { supported: false, actors: [actor] };
+  await render();
+  expect(host.textContent).toBe('D');
+  home = { supported: true, actors: [actor] };
+  await render('mac', 'https://stale.example/home.png');
+  expect(host.textContent).toBe('D');
+  expect(h.remoteMedia).not.toHaveBeenCalled();
+  await render();
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(value);
+  await act(async () => { h.failImage?.(); });
+  expect(host.textContent).toBe('D');
+  h.auth.user.id = 'other'; h.auth.accountGeneration++;
+  await render();
+  expect(host.textContent).toBe('D');
+  h.auth.user.id = 'owner'; h.auth.accountGeneration++;
+  const unsafe = 'https://user@cdn.example/home.png';
+  home = { supported: true, actors: [{ ...actor, avatar: unsafe }] };
+  await render('mac', unsafe);
+  expect(host.textContent).toBe('D');
+  expect(h.remoteMedia).not.toHaveBeenCalled();
+});
 
 it.each(['row', 'strip', 'header'] as const)('shows the group picture instead of the member collage in the %s mark', async (variant) => {
   const host = document.createElement('div'); root = createRoot(host);

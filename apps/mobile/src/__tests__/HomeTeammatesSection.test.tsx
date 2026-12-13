@@ -51,9 +51,9 @@ vi.mock('@/chat/useChatServer', () => ({
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar }: any) => {
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar, botId }: any) => {
   h.avatarRenders.push(name);
-  return el('i', { 'data-testid': `avatar.${name}` }, avatar?.value);
+  return el('i', { 'data-bot': botId, 'data-testid': `avatar.${name}` }, avatar?.value);
 } }));
 vi.mock('@/chat/cloudCompanion', () => ({ CLOUD_ROW_REVISION: 'cloud', cloudActorForRow: () => h.cloudActor, cloudCompanionRows: (items: unknown) => items }));
 vi.mock('@/session/teammateNavigation', () => ({ cloudCompanionRoute: () => '/cloud-chat' }));
@@ -261,6 +261,7 @@ it('keeps a 50-companion strip quiet through ten refreshes and updates only the 
   } } as any);
   await show(items);
   expect(h.avatarRenders).toHaveLength(50);
+  expect(byId('avatar.Bot 17')?.getAttribute('data-bot')).toBe('bot17');
   h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
   let latest = items;
   for (let index = 0; index < 10; index++) {
