@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import type { AgentEvent } from '@cindy/maker-core';
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTaskResponsibility } from '../botTaskResponsibility.js';
 import { beginTeammateTaskCreation } from '../teammateRefusalReceipt.js';
@@ -27,6 +28,7 @@ describe('classifyChildTaskTerminalFailure', () => {
     ['[PROVIDER_ROUTE_UNAVAILABLE] no route available'],
     ['[MODEL_UNAVAILABLE] model is currently unavailable'],
     ['LAZY_CREATE_FAILED: [MODEL_UNAVAILABLE] cannot start'],
+    ['LAZY_CREATE_FAILED: [MODEL_SELECTION_UNAVAILABLE] No subscription account is available'],
   ])('classifies model-unavailable failure %#', (error) => {
     expect(classifyChildTaskTerminalFailure(error)).toBe('model-unavailable');
   });
@@ -46,6 +48,8 @@ describe('classifyChildTaskTerminalFailure', () => {
     [{ providerGroupUsageLimit: { resetAtMs: null }, message: 'Group quota exhausted' }],
     [{ message: 'You have run out of credits or need a Grok subscription' }],
     ['[INSUFFICIENT_BALANCE] balance depleted'],
+    ['LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage('quota')],
+    [{ message: pluginPoolUnavailableMessage('quota', 1900000000000) }],
   ])('classifies quota-exceeded failure %#', (error) => {
     expect(classifyChildTaskTerminalFailure(error)).toBe('quota-exceeded');
   });
@@ -56,6 +60,9 @@ describe('classifyChildTaskTerminalFailure', () => {
     [{ message: 'socket hang up', reason: 'upstream-stream-interrupted' }],
     [{ status: 'cancelled', stopReason: 'cancelled', result: '' }],
     [{ message: 'Tool execution failed' }],
+    [pluginPoolUnavailableMessage('login')],
+    [pluginPoolUnavailableMessage('verification')],
+    [pluginPoolUnavailableMessage('cooling')],
   ])('returns null for non-matching or safety-refusal failure %#', (error) => {
     expect(classifyChildTaskTerminalFailure(error)).toBeNull();
   });

@@ -3676,6 +3676,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   cancel: (sessionId, token) => {
     const coordinator = agentInputCoordinatorHolder;
     const held = coordinator?.isSleepRecoveryPending(sessionId, token) === true;
+    const wasRecovering = coordinator?.hasNetworkRecoveryCandidate(sessionId, token) === true;
     if (coordinator?.isEndedRemoteRunWait(sessionId, token)) endedRemoteRuns.delete(sessionId);
     const saved = savedNetworkRecoveryWaits.get(sessionId);
     if (saved?.token === token && saved.record.remoteRead) {
@@ -3684,6 +3685,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       coordinator?.discardRemoteReadRecovery(sessionId, token, false);
     } else {
       coordinator?.cancelNetworkRecoveryWait(sessionId, token);
+      if (wasRecovering && !held) settleUndispatchedChildTaskFailureFromProjection(sessionId);
     }
     if (held) autoResumeBookkeeping.surfaceSuppressedError(sessionId, { force: true });
   },

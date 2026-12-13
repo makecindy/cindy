@@ -1033,6 +1033,38 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it('settles an undispatched model failure once when its offline recovery expires', async () => {
+    const sessionId = 'offline-child';
+    const item = makeQueuedItem('failed-input');
+    const error = '[MODEL_SELECTION_UNAVAILABLE] Model unavailable';
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const settle = vi.fn(() => coordinator.getRecoveryClientIdForFailureFallback(sessionId));
+    const wiring = loadNetworkRecoverySettingsWiring({
+      agentInputCoordinatorHolder: coordinator,
+      savedNetworkRecoveryWaits: new Map(),
+      settleUndispatchedChildTaskFailureFromProjection: settle,
+    });
+    const h = createHarness({
+      isCurrent: (id, token) => coordinator.isNetworkRecoveryWaitCurrent(id, token),
+      isLocallyOffline: () => true,
+      cancel: wiring.cancel,
+    });
+    const now = h.getNow();
+    const expiresAt = now + NETWORK_RECOVERY_MAX_WAIT_MS;
+    const token = coordinator.restoreNetworkRecovery(sessionId, { kind: 'queue-head', item, error }, 0)!;
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, expiresAt, 'network')).toBe(true);
+    expect(h.service.restore(sessionId, token, {
+      reason: 'network', firstFailedAt: now, expiresAt, onlineAttempts: 0, agentDeviceId: null,
+    })).toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+    await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
+    wiring.cancel(sessionId, token);
+    expect(settle).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(settle).toHaveReturnedWith(item.clientId);
+    expect(coordinator.getProjection(sessionId)).toMatchObject({ error, networkRecoveryWait: null });
+    h.service.dispose();
+  });
+
   it.each(['ready', 'invalid'] as const)('restores only the stopped remote error on restart (route %s)', async route => {
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
     const sessionId = 'stopped-remote-read';

@@ -100,6 +100,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
       ? { ...data, message: data.result }
       : error;
   const groupCode = botGroupRuntimeFailureCode(normalizedForGroupCode);
+  const parsedError = parseAgentErrorCode(text);
   const errorStatus =
     typeof data?.errorStatus === 'number'
       ? data.errorStatus
@@ -108,6 +109,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
         : undefined;
   if (
     groupCode === 'QUOTA_EXCEEDED' ||
+    (parsedError?.code === 'PLUGIN_ENGINE_POOL_UNAVAILABLE' && parsedError.fallback.split('\n', 1)[0] === 'quota') ||
     isBillingDepletionError(normalizedForGroupCode) ||
     isModelGroupConnectionOutOfCredit({
       message: text,
@@ -126,7 +128,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
   ) {
     return 'quota-exceeded';
   }
-  const parsedCode = text.length > 0 ? parseAgentErrorCode(text)?.code : undefined;
+  const parsedCode = parsedError?.code;
   const rawCode = typeof data?.code === 'string' ? data.code.trim().toUpperCase() : undefined;
   const hasBracketedModelCode = text.length > 0
     && [...text.matchAll(BRACKETED_ERROR_CODE_RE)].some((match) => MODEL_UNAVAILABLE_CODES.has(match[1]!));
