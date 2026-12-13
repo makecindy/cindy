@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recognizeLinuxDebDesktopName } from '../linuxDesktopName';
 
-type IpcHandler = (event: unknown, sessionId: unknown, intent?: unknown) => Promise<void> | void;
+type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown;
 
 const registeredHandlers = new Map<string, IpcHandler>();
 const setBadgeCount = vi.fn();
@@ -78,7 +78,10 @@ function setPlatform(value: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value, configurable: true });
 }
 
-async function freshService(platform: NodeJS.Platform = 'darwin') {
+async function freshService(
+  platform: NodeJS.Platform = 'darwin',
+  overrides: Partial<import('../appBadgeService').AppBadgeServiceDeps> = {},
+) {
   vi.resetModules();
   registeredHandlers.clear();
   setPlatform(platform);
@@ -96,6 +99,7 @@ async function freshService(platform: NodeJS.Platform = 'darwin') {
         : null,
     onSessionAttentionMarked,
     onSessionAttentionCleared,
+    ...overrides,
   });
   setBadgeCount.mockClear();
   dockSetBadge.mockClear();
@@ -631,5 +635,77 @@ describe('appBadgeService', () => {
     expect(service.getAttentionCount()).toBe(1);
     expect(setBadgeCount).toHaveBeenLastCalledWith(1);
     expect(dockSetBadge).toHaveBeenLastCalledWith('1');
+  });
+
+  it('mark-session-unread IPC broadcasts marked event and honors handler refusal', async () => {
+    const onSessionManualUnreadMarked = vi
+      .fn()
+      .mockResolvedValueOnce({ marked: true, completionToken: 'manual:tok-1' })
+      .mockResolvedValueOnce({ marked: false });
+    const service = await freshService('darwin', {
+      onSessionManualUnreadMarked,
+      onListManualUnread: () => ['s-manual'],
+    });
+    webContentsSend.mockClear();
+
+    const accepted = await registeredHandlers.get('notification:mark-session-unread')?.({}, 's-manual');
+    expect(accepted).toEqual({ marked: true, completionToken: 'manual:tok-1' });
+    expect(service.hasSessionAttention('s-manual')).toBe(true);
+    expect(webContentsSend).toHaveBeenCalledWith(service.SESSION_ATTENTION_MARKED_CHANNEL, {
+      sessionId: 's-manual',
+      completionToken: 'manual:tok-1',
+    });
+
+    webContentsSend.mockClear();
+    const refused = await registeredHandlers.get('notification:mark-session-unread')?.({}, 's-busy');
+    expect(refused).toEqual({ marked: false });
+    expect(service.hasSessionAttention('s-busy')).toBe(false);
+    expect(webContentsSend).not.toHaveBeenCalled();
+
+    const listed = await registeredHandlers.get(service.SESSION_MANUAL_UNREAD_LIST_CHANNEL)?.({});
+    expect(listed).toEqual(['s-manual']);
+  });
+
+  it('clear IPC with stale expectedCompletionToken does not clear badge or broadcast cleared', async () => {
+    const onClear = vi.fn().mockReturnValue(false);
+    const service = await freshService('darwin', { onSessionAttentionCleared: onClear });
+    service.markSessionNeedsAttention('s-stale');
+    webContentsSend.mockClear();
+
+    await registeredHandlers.get('notification:clear-session-attention')?.(
+      {},
+      's-stale',
+      'explicit',
+      'old-token',
+    );
+
+    expect(onClear).toHaveBeenCalledWith('s-stale', 'explicit', 'old-token');
+    expect(service.hasSessionAttention('s-stale')).toBe(true);
+    expect(webContentsSend).not.toHaveBeenCalled();
+  });
+
+  it('broadcasts confirmed completionToken and fromRemote for cross-device passive clears', async () => {
+    const onClear = vi
+      .fn()
+      .mockReturnValueOnce({ cleared: false })
+      .mockReturnValueOnce({ cleared: true, completionToken: 'manual:tok-9' });
+    const service = await freshService('darwin', { onSessionAttentionCleared: onClear });
+    service.markSessionNeedsAttention('s-remote');
+    webContentsSend.mockClear();
+
+    service.clearSessionAttention('s-remote', 'passive', undefined, { fromRemote: true });
+    expect(onClear).toHaveBeenLastCalledWith('s-remote', 'passive', undefined, { fromRemote: true });
+    expect(service.hasSessionAttention('s-remote')).toBe(true);
+    expect(webContentsSend).not.toHaveBeenCalled();
+
+    service.clearSessionAttention('s-remote', 'passive', 'manual:tok-9', { fromRemote: true });
+    expect(onClear).toHaveBeenLastCalledWith('s-remote', 'passive', 'manual:tok-9', { fromRemote: true });
+    expect(service.hasSessionAttention('s-remote')).toBe(false);
+    expect(webContentsSend).toHaveBeenCalledWith(service.SESSION_ATTENTION_CLEARED_CHANNEL, {
+      sessionId: 's-remote',
+      intent: 'passive',
+      completionToken: 'manual:tok-9',
+      fromRemote: true,
+    });
   });
 });
