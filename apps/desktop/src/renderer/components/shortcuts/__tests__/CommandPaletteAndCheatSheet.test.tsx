@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   dispatchCommand: vi.fn(() => true),
   dispatchInput: vi.fn(),
+  platform: 'darwin' as NodeJS.Platform,
   taskListMode: 'tasks' as 'tasks' | 'inbox',
   remoteSessions: [] as unknown[],
   requestRemoteSessionStatus: vi.fn(),
@@ -128,9 +129,9 @@ vi.mock('@/lib/appShortcutStore', async () => {
   const shared = await import('../../../../shared/appShortcuts');
   return {
     getAppShortcutCombos: (id: AppShortcutId) =>
-      shared.getEffectiveAppShortcuts({}, 'darwin').get(id) ?? [],
+      shared.getEffectiveAppShortcuts({}, mocks.platform).get(id) ?? [],
     getAppShortcutOverrides: () => ({}),
-    getAppShortcutPlatform: () => 'darwin',
+    getAppShortcutPlatform: () => mocks.platform,
     getAppShortcutLinuxX11: () => false,
     subscribeAppShortcuts: () => () => {},
   };
@@ -175,13 +176,18 @@ function statusTab(name: RegExp): HTMLElement {
   return screen.getByRole('tab', { name });
 }
 
+function setPlatform(platform: NodeJS.Platform) {
+  mocks.platform = platform;
+  (window as unknown as { electronAPI: unknown }).electronAPI = { platform };
+}
+
 describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.taskListMode = 'tasks';
     mocks.remoteSessions = [];
     Element.prototype.scrollIntoView = vi.fn();
-    (window as unknown as { electronAPI: unknown }).electronAPI = { platform: 'darwin' };
+    setPlatform('darwin');
   });
 
   afterEach(() => {
@@ -434,6 +440,43 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     allTab.focus();
     fireEvent.keyDown(allTab, { key: 'ArrowRight', metaKey: true });
     expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it.each(['win32', 'linux'] as const)('uses Ctrl+arrows for status tabs on %s', (platform) => {
+    setPlatform(platform);
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole('textbox');
+    const ctrlArrow = (key: 'ArrowLeft' | 'ArrowRight') =>
+      fireEvent.keyDown(input, { key, ctrlKey: true });
+    const expectSelectedTab = (status: 'active' | 'archived' | 'all') =>
+      expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
+        `ccAgent.sidebar.filterStatus.${status}`,
+      );
+
+    expect(screen.getByText('Ctrl+←', { selector: 'kbd' })).toBeTruthy();
+    expect(screen.getByText('Ctrl+→', { selector: 'kbd' })).toBeTruthy();
+
+    expect(fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true })).toBe(true);
+    expectSelectedTab('active');
+    expect(fireEvent.keyDown(input, { key: 'ArrowRight', ctrlKey: true, shiftKey: true })).toBe(true);
+    expectSelectedTab('active');
+
+    ctrlArrow('ArrowLeft');
+    expectSelectedTab('active');
+    ctrlArrow('ArrowRight');
+    expectSelectedTab('archived');
+    ctrlArrow('ArrowRight');
+    expectSelectedTab('all');
+    ctrlArrow('ArrowRight');
+    expectSelectedTab('all');
+    ctrlArrow('ArrowLeft');
+    expectSelectedTab('archived');
+    ctrlArrow('ArrowLeft');
+    expectSelectedTab('active');
   });
 
   it('shows per-tab matching counts only while a query is typed', () => {
