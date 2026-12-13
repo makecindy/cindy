@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { GhostModelPicker } from '../../../../desktop/src/main/cindy-brain/ghostModelPicker.js';
@@ -45,7 +45,7 @@ async function setup(t: TestContext, mode: 'delivery' | 'legacy' | 'profile' = '
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   await mkdir(profileDir, { recursive: true });
   await mkdir(importSource);
-  const empty = async () => assert.deepEqual((await readdir(profileDir)).filter(f => !f.startsWith(WRITER_ADMISSION_LEDGER_FILE)), []);
+  const empty = async () => assert.deepEqual((await readdir(profileDir)).filter(f => !f.startsWith(WRITER_ADMISSION_LEDGER_FILE) && f !== WRITER_ADMISSION_MARKER_FILE), []);
   const occupancy = mode === 'profile'
     ? await admitHostProfile(profileDir, join(root, 'drizzle'), {
       target: profileDir, importSource, assertCurrent: assertCutover,
