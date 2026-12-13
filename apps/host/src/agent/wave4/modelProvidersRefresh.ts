@@ -16,7 +16,7 @@ type Access = Pick<ReturnType<typeof createHostModelAccess>, 'gateway' | 'rotate
 
 export interface OwnerRefreshPorts extends Pick<Execution, 'maker' | 'subscription' | 'fallback'> {
   modelAccess: Access;
-  listProviders(options: CredentialsRotationScope & { ownerId: string; gateway: { endpoint: string; credential: string } | null; force?: boolean }): Promise<{ providers: ProviderView[] }>;
+  listProviders(options: CredentialsRotationScope & { ownerId: string; gateway: { endpoint: string; credential: string } | null; force?: boolean }): Promise<{ providers: ProviderView[]; error?: string }>;
   modelGroups: Pick<HostModelGroups, 'projectBinding'> & { handlers: Pick<HostModelGroups['handlers'], 'switchOffer'> };
   readRecovery: Execution['offers']['readRecovery'];
   projection: Omit<Execution['projection'], 'projectModelGroupBinding'>;
@@ -66,6 +66,7 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
       return child;
     }
     const capture = createHostModelRefreshSources(context, (_owner, check) => {
+      let listedXd: { error?: string } | null = null;
       const scope = (child = signal): CredentialsRotationScope => ({ signal: child, assertBeforeCommit() { child.throwIfAborted(); check(); } });
       const catalog = (force: boolean, child: AbortSignal) => {
         const { endpoint, credential } = ports.modelAccess.gateway;
@@ -81,8 +82,10 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
         refresh: {
           async listProviders() {
             if (previous && active.get('xd') !== previous.get('xd')) throw new Error('Provider refresh superseded');
-            const { providers } = await catalog(false, claimChild('xd'));
+            const result = await catalog(false, claimChild('xd'));
             check();
+            listedXd = result;
+            const { providers } = result;
             for (const provider of providers) {
               const id = provider.subscriptionAccountPool ?? provider.subscriptionPool ?? provider.id;
               if (!provider.connected || !isBuiltinRefreshableProviderId(id) || children.has(id)) continue;
@@ -94,8 +97,15 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
           async refreshProvider(id) {
             const guard = scope(children.get(id));
             guard.assertBeforeCommit();
-            if (id === 'xd') await catalog(true, guard.signal);
-            else await ports.refreshProvider(id, guard);
+            if (id === 'xd') {
+              const listed = listedXd;
+              listedXd = null;
+              const result = listed ?? await catalog(true, guard.signal);
+              guard.signal.throwIfAborted();
+              if (result.error) throw new Error(result.error);
+            } else {
+              await ports.refreshProvider(id, guard);
+            }
             guard.signal.throwIfAborted();
           },
           refreshCatalog: ports.refreshCatalog && (() => ports.refreshCatalog!(scope())),

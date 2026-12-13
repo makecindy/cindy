@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { randomBytes } from 'node:crypto';
+import type { ProviderView } from '@cindy/model-providers';
 import { createPreparedLinuxCredentialStore } from '../../credentials/store.mjs';
 import { createHostModelAccess } from '../model-access.js';
 import { createProviderCatalog } from '../providers.mjs';
@@ -51,6 +52,8 @@ async function fixture(context: TestContext) {
   const unused = (): never => assert.fail('Unexpected credential or network operation');
   const disk = await createPreparedLinuxCredentialStore({ userDataDir: profile, keyPromise: Promise.resolve(randomBytes(16)) });
   const control = { onRotate: async () => {}, onCatalog: async () => {}, onLogin: async (_signal: AbortSignal) => {},
+    onRefreshProvider: async (_id: 'anthropic' | 'openai' | 'xai'): Promise<void> => { unused(); },
+    providers: [] as ProviderView[],
     afterStatus() {}, afterProjection() {}, afterUsage() {}, onSwitch() {}, writes: 0, prices: 0, rates: 0, projections: 0, fetches: 0 };
   const config = createHostProviderConfig({ profileDir: profile, ownerId: 'fixture', openExternal: unused,
     credentials: { ...disk, write(key, value, guard) { disk.write(key, value, guard); control.writes++; } } });
@@ -63,7 +66,7 @@ async function fixture(context: TestContext) {
     } });
   await model.start();
   t.after(model.close);
-  const catalog = createProviderCatalog({ readProviders: async () => [],
+  const catalog = createProviderCatalog({ readProviders: async () => control.providers,
     fetchModels: async () => { control.fetches++; await control.onCatalog(); return { exchangeRate: 7, models: [] }; },
     readModels: () => [], applyModels() { control.projections++; control.afterProjection(); }, applyPricedModels() { control.prices++; },
     applyExchangeRate() { control.rates++; }, readHoldGeneration: () => generation, isProfileHeld: () => held });
@@ -87,7 +90,7 @@ async function fixture(context: TestContext) {
     refresh: { modelAccess: model, listProviders: catalog, maker: { refreshAgentLocalModels: unused }, subscription: () => null,
       fallback: unused, projection: { broadcastSessionPatched: unused, observeControl: unused },
       modelGroups: { projectBinding: unused, handlers: { switchOffer: async () => { control.onSwitch(); return null; } } },
-      readRecovery: () => null, refreshProvider: unused, onCodexModels: unused, onClaudeModels: unused },
+      readRecovery: () => null, refreshProvider: id => control.onRefreshProvider(id), onCodexModels: unused, onClaudeModels: unused },
     oauthStorage: { read: unused, readStrict: unused, write: unused, remove: unused },
     accounts: { current: window, quota: { source: () => 'credential', read: async op => {
       op.assertCurrent(); control.afterUsage(); return { status: 'unavailable', error: 'auth' }; }, bailian: unused, qianfan: unused }, vault: { execute: unused }, async login(op) {
@@ -224,4 +227,35 @@ test('a login during the automatic gateway listing cancels the old price and exc
   release.resume();
   await rejected;
   assert.deepEqual([f.control.prices, f.control.rates, f.control.projections], [0, 0, 0]);
+});
+
+test('connected XD auto-refresh reuses the listing catalog fetch while manual refresh still forces a fetch', async t => {
+  const f = await fixture(t);
+  f.control.providers = [{ id: 'xd', source: 'builtin', connected: true } as ProviderView];
+  assert.deepEqual(await f.request('a').refresh('maker:provider:models-auto-refresh', 'providers-open'), { ok: true });
+  assert.deepEqual([f.control.fetches, f.control.rates, f.control.prices, f.control.projections], [1, 1, 1, 1]);
+  assert.deepEqual(await f.request('a').refresh('maker:provider:models-refresh', 'xd'), { ok: true, providerId: 'xd' });
+  assert.deepEqual([f.control.fetches, f.control.rates, f.control.prices, f.control.projections], [2, 2, 2, 2]);
+});
+
+test('XD catalog fetch failures reject manual refresh and record failure cooldown for automatic retries', async t => {
+  const f = await fixture(t);
+  const refreshed: string[] = [];
+  f.control.providers = [
+    { id: 'xd', source: 'builtin', connected: true } as ProviderView,
+    { id: 'anthropic', source: 'builtin', connected: true } as ProviderView,
+  ];
+  f.control.onRefreshProvider = async id => { refreshed.push(id); };
+  f.control.onCatalog = async () => { throw new Error('gateway timeout'); };
+  assert.deepEqual(await f.request('a').refresh('maker:provider:models-auto-refresh', 'providers-open'), { ok: true });
+  assert.deepEqual(refreshed, ['anthropic']);
+  assert.deepEqual([f.control.fetches, f.control.rates, f.control.prices], [1, 0, 0]);
+  f.control.onCatalog = async () => {};
+  assert.deepEqual(await f.request('a').refresh('maker:provider:models-auto-refresh', 'network-restored'), { ok: true });
+  assert.deepEqual([f.control.fetches, f.control.rates, f.control.prices], [2, 1, 1]);
+  assert.deepEqual(await f.request('a').refresh('maker:provider:models-auto-refresh', 'network-restored'), { ok: true });
+  assert.equal(f.control.fetches, 2);
+  f.control.onCatalog = async () => { throw new Error('gateway timeout'); };
+  await assert.rejects(f.request('a').refresh('maker:provider:models-refresh', 'xd'), /model list refresh failed for 'xd'/);
+  assert.deepEqual([f.control.fetches, f.control.rates, f.control.prices], [3, 1, 1]);
 });
