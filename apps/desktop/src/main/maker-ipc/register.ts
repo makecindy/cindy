@@ -451,6 +451,7 @@ import {
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
+  updateScheduledModelBaselineIfUnchanged,
   writeScheduledModelBaselineIfProfileCurrent,
 } from './scheduledModelSelection';
 import {
@@ -6821,8 +6822,8 @@ async function unpinRoutedLocalAccount(sessionId: string, providerId: string): P
 async function recordScheduledPriorTaskAccount(sessionId: string, providerId: string): Promise<void> {
   const slot = localAccountBindingSlot(providerId);
   if (!slot) return;
-  const db = getDbClient().drizzle;
-  const [row] = await db.select({ baseline: sessions.scheduledModelBaseline })
+  const client = getDbClient();
+  const [row] = await client.drizzle.select({ baseline: sessions.scheduledModelBaseline })
     .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
   const baseline = parseScheduledModelBaseline(row?.baseline);
   if (!baseline || baseline.pendingBotProfileVersion) return;
@@ -6833,11 +6834,13 @@ async function recordScheduledPriorTaskAccount(sessionId: string, providerId: st
     ...baseline,
     priorTaskAccounts: { ...existing, [providerId]: prior },
   };
-  const updated = await db.update(sessions)
-    .set({ scheduledModelBaseline: JSON.stringify(nextBaseline) })
-    .where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row!.baseline!)))
-    .returning({ id: sessions.id });
-  if (!updated.length) {
+  const updated = await updateScheduledModelBaselineIfUnchanged(
+    client,
+    sessionId,
+    nextBaseline,
+    row!.baseline!,
+  );
+  if (!updated) {
     throw new Error('Scheduled model baseline changed before recording prior task account');
   }
 }

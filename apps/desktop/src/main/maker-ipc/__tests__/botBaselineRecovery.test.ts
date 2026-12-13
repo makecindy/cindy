@@ -10,7 +10,7 @@ import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity 
 import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
-import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { readSshCodexModelList } from '../../remote-ssh/codex-model-list';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { projectSessionRuntimeControl } from '../sessionRuntimeControl';
@@ -479,6 +479,12 @@ describe('SSH baseline restoration through production profile application', () =
         boundAccounts.delete(providerId);
       });
       const getDbClient = () => ({
+        exec: async (_sql: string, params: unknown[]) => {
+          const [nextBaseline, _id, expectedBaseline] = params as [string, string, string];
+          if (baseline !== expectedBaseline) return { changes: 0 };
+          baseline = nextBaseline;
+          return { changes: 1 };
+        },
         drizzle: {
           select: (cols: Record<string, unknown>) => ({
             from: () => ({
@@ -487,16 +493,6 @@ describe('SSH baseline restoration through production profile application', () =
                   if ('planMode' in cols) return [{ planMode: false }];
                   if ('baseline' in cols) return [{ baseline }];
                   return [{ providerId: currentProviderId, agentDeviceId: null }];
-                },
-              }),
-            }),
-          }),
-          update: () => ({
-            set: (patch: { scheduledModelBaseline?: string | null }) => ({
-              where: () => ({
-                returning: async () => {
-                  if (patch.scheduledModelBaseline !== undefined) baseline = patch.scheduledModelBaseline;
-                  return [{ id: 'task-acc' }];
                 },
               }),
             }),
@@ -511,15 +507,14 @@ describe('SSH baseline restoration through production profile application', () =
         id: 'id',
       };
       const eq = () => true;
-      const and = () => true;
       const recordScheduledPriorTaskAccount = registeredFunction('recordScheduledPriorTaskAccount', {
         localAccountBindingSlot: slotFor,
         getDbClient,
         sessions,
         eq,
-        and,
         parseScheduledModelBaseline,
         readDesktopModelGroupTaskAccount,
+        updateScheduledModelBaselineIfUnchanged,
       });
       const resolveScheduledBaselineRestoreProfile = registeredFunction('resolveScheduledBaselineRestoreProfile', {
         localAccountBindingSlot: slotFor,

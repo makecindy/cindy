@@ -164,6 +164,19 @@ export async function writeScheduledModelBaselineIfProfileCurrent(
   return result.changes === 1;
 }
 
+export async function updateScheduledModelBaselineIfUnchanged(
+  db: { exec: (sql: string, params: unknown[]) => Promise<{ changes: number }> },
+  sessionId: string,
+  nextBaseline: ScheduledModelBaseline,
+  expectedBaseline: string,
+): Promise<boolean> {
+  const result = await db.exec(
+    'UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ? AND scheduled_model_baseline = ?',
+    [JSON.stringify(nextBaseline), sessionId, expectedBaseline],
+  );
+  return result.changes === 1;
+}
+
 export { ScheduledModelSelectionBusyError };
 
 export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
