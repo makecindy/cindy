@@ -617,11 +617,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     client.config.autoReconnect = false;
     client.registerCallbackListener(TOPIC_ROBOT, (message) => {
       try { lease?.assertCurrent(); } catch { return; }
-      if (version !== this.connectionVersion || this.client !== client) return;
-      const messageAccountToken = this.host.accountScope?.capture();
-      if (!this.accountCurrent(messageAccountToken)) return;
+      if (version !== this.connectionVersion || this.client !== client || !this.accountCurrent(accountToken)) return;
       const acknowledge = () => this.ackDownstream(client, message);
-      void this.drain.track(this.acceptDownstream(message, version, messageAccountToken, acknowledge)).catch(() => {
+      void this.drain.track(this.acceptDownstream(message, version, accountToken, acknowledge)).catch(() => {
         this.log.warn("dingtalk durable admission failed; callback not acknowledged");
       });
     });
