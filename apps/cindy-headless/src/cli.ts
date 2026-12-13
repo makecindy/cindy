@@ -50,6 +50,11 @@ async function main(): Promise<void> {
     const manifestPath = requireFlag('--manifest');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
     const output = requireFlag('--output');
+    if ([
+      '--manifest', '--output', '--harness', '--features', '--model', '--provider', '--provider-name',
+      '--base-url', '--api', '--api-key-env-var', '--context-limit', '--max-output-tokens', '--mcp-config',
+      '--effort', '--gateway-model', '--exact-features',
+    ].includes(output)) throw new Error('--output is required');
     const mcpConfigPath = flag('--mcp-config');
     const mcpServers = mcpConfigPath
       ? JSON.parse(await readFile(mcpConfigPath, 'utf8')) as HeadlessProfile['mcpServers']
