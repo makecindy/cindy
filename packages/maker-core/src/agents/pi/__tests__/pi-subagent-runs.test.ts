@@ -2634,6 +2634,22 @@ describe('PI durable subagent run store', () => {
     await expect(readFile(path.join(root, terminalId, 'permission.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('rechecks the directory writer before publishing a subagent permission file', async () => {
+    const root = await makeRoot();
+    const run = '123e4567-e89b-42d3-a456-426614174014';
+    await writeStatus(root, status(run, { runtimeOwnerId: 'owner' }));
+    const directory = path.join(root, run);
+    const file = path.join(directory, 'permission.json');
+    await writeFile(file, 'original');
+    const assertCurrent = () => {
+      if (readdirSync(directory).some(name => name.startsWith('permission.json.tmp-'))) throw Error('writer retired');
+    };
+    await expect(syncPiSubagentPermissions(root, { readOnlyRoots: ['/retired'] }, 'owner', assertCurrent))
+      .rejects.toThrow('writer retired');
+    expect(await readFile(file, 'utf8')).toBe('original');
+    expect((await readdir(directory)).filter(name => name.startsWith('permission.json.tmp-'))).toEqual([]);
+  });
+
   it('hot-syncs permissions only into active runs owned by the current runtime', async () => {
     const root = await makeRoot();
     const ownedId = '123e4567-e89b-42d3-a456-426614174014';

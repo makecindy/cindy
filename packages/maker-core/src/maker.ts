@@ -126,6 +126,7 @@ interface SessionCreationObserver {
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
+  creationSource?: 'scheduler';
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
   agentKind: EngineKind;
@@ -644,7 +645,7 @@ export class Maker {
     });
 
     const startedAt = Date.now();
-    const { preserveStartupStoppedError, ...startOpts }: CreateSessionOptions = { ...opts };
+    const { preserveStartupStoppedError, creationSource, ...startOpts }: CreateSessionOptions = { ...opts };
     const notifyStartFailed = async (
       stage: SessionStartFailureContext['stage'],
       error: unknown,
@@ -747,6 +748,10 @@ export class Maker {
       signal?.throwIfAborted();
       if (nativeOwner.agentKind !== 'acp' && nativeOwner.providerId?.startsWith('acp-plugin:')) {
         throw new Error('A plugin provider requires its own engine');
+      }
+      if (startOpts.imProjectQuery && (!startOpts.readOnlyTools || startOpts.reviewMode || startOpts.botRuntimeProfile ||
+        startOpts[LOCAL_AGENT_CLIENT])) {
+        throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
       }
       if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
         || opts.agentKind === 'acp')) {
@@ -935,6 +940,7 @@ export class Maker {
           permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
+          ...(creationSource === 'scheduler' ? { creationSource } : {}),
           reviewMode: opts.reviewMode,
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
@@ -1073,6 +1079,7 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,

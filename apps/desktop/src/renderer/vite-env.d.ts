@@ -1386,6 +1386,7 @@ interface ElectronAPI {
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
     ) => () => void;
   };
+  openSettingsNavigation?: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab) => Promise<{ ok: true; deviceId: string }>;
   companionWallpapers?: {
     getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
     get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
@@ -3555,9 +3556,12 @@ interface ElectronAPI {
   /** 将对应 session 标记为需要关注，同步灵动岛状态。 */
   notificationMarkSessionAttention: (sessionId: string) => Promise<void>;
   /** 用户查看或处置对应 session 后，同步逐任务已读回执。 */
+  notificationMarkSessionUnread?: (sessionId: string) => Promise<{ marked: boolean; completionToken?: string }>;
+  notificationListManualUnread?: () => Promise<string[]>;
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
+    expectedCompletionToken?: string,
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3565,6 +3569,7 @@ interface ElectronAPI {
    * 红绿点一并清掉;本机自己发起的清除收到回声做幂等 no-op。
    */
   onSessionAttentionCleared: (callback: (payload: unknown) => void) => () => void;
+  onSessionAttentionMarked?: (callback: (payload: unknown) => void) => () => void;
   /** 用户点击系统通知后，主进程把对应 sessionId 广播过来，renderer 跳路由。 */
   onNotificationFocusSession: (callback: (sessionId: string) => void) => () => void;
 
@@ -4697,7 +4702,7 @@ interface ElectronAPI {
   /** 用户主动重启,让 beta 通道切换在下次冷启动前生效。 */
   relaunchForChannelChange: () => Promise<void>;
   /** 下载并校验指定版本；完成前不重启、不切换当前引擎。 */
-  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true }>;
+  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true; applied?: boolean }>;
   /** 已准备的目标只消费缓存；省略版本保留旧入口的指定引擎修复（Pi 单独管理）。 */
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string) => Promise<{ accepted: true }>;
   /** 打开 beta 前预检:探测 beta manifest 是否可达(HTTP 200)。 */
@@ -4768,7 +4773,7 @@ interface ElectronAPI {
 
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
-  onWindowHiddenChange: (callback: (hidden: boolean) => void) => () => void;
+  onWindowHiddenChange: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
 
   /** 系统级前进/后退导航事件（macOS swipe、Win/Linux app-command 侧键与触摸滚动边界）。 */
   onWindowNavigationGesture?: (
@@ -5852,7 +5857,7 @@ interface ElectronAPI {
           notificationsMuted?: boolean;
     snoozedUntil?: string | null;
           /** 收件箱「完成」一个保持打开的任务：被控端写入处理时间 inboxHandledAt。 */
-          inboxHandled?: string | null;
+          inboxHandled?: string | null | { reopen: string };
           status?: import('@/lib/ccAgent.types').SessionStatus;
           orcaRole?: import('@/lib/ccAgent.types').OrcaRole | null;
           /** 附加只读引用目录覆盖列表 (绝对路径)。 */
@@ -7270,7 +7275,7 @@ interface ElectronAPI {
         role?: string;
         label?: string;
         model?: string;
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
         fast?: boolean | 'ultrafast';
         /** 显式选定的模型来源(标准面板 per-worker 选择);缺省 = 跟随默认路由解析。 */
         providerId?: string | null;
@@ -7521,6 +7526,8 @@ interface ElectronAPI {
         locked: boolean,
         opts?: { expectedClearBoundaryMs?: number | null },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       setHold: (
         sessionId: string,
         clientId: string | null,
@@ -8384,7 +8391,7 @@ interface ElectronAPI {
       update: (id: string, patch: unknown) => Promise<unknown>;
       delete: (id: string) => Promise<void>;
       pause: (id: string) => Promise<unknown>;
-      resume: (id: string) => Promise<unknown>;
+      resume: (id: string, expected?: unknown) => Promise<unknown>;
       runNow: (id: string) => Promise<{ runId: string }>;
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
       webhookReceiver: () => Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'>;

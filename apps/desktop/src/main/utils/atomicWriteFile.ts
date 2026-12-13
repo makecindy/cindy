@@ -8,8 +8,9 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false, beforeRename?: () => void): void {
   for (let attempt = 0; ; attempt += 1) {
+    beforeRename?.();
     try {
       fs.renameSync(from, to);
       return;

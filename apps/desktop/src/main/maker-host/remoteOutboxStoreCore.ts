@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import path from 'node:path';
 import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
 import {
@@ -117,6 +119,7 @@ export type DesktopRemoteOutboxRecord =
 export interface DesktopRemoteOutboxStoreDeps {
   withMediaLock?: <T>(task: (beforePublish?: () => void) => Promise<T>) => Promise<T>;
   assertMediaAvailable?: (url: string) => void;
+  resolveProfileRoot?: () => string;
   resolveOwnerScope: () => string;
   resolveFilePath: () => string;
   isBoundaryPending?: () => boolean;
@@ -421,72 +424,209 @@ function collectMediaUrlsFromPayload(
   }
 }
 
-async function atomicWriteJson(filePath: string, payload: PersistedOutboxFile, assertCurrent: () => void): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fsPromises.mkdir(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  try {
-    await fsPromises.writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
-    assertCurrent();
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    await fsPromises.unlink(tmpPath).catch(() => undefined);
-    throw err;
+function changed(): never { return throwIpcError('PRECONDITION_FAILED', 'Outbox identity changed'); }
+function same(a: fs.BigIntStats, b: fs.BigIntStats) {
+  return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+}
+function version(stat: fs.BigIntStats | undefined) {
+  return stat && [stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+function accountRoot(dir: string) {
+  const stat = fs.lstatSync(dir, { bigint: true });
+  if (!stat.isDirectory() || !stat.ino || path.relative(dir, fs.realpathSync.native(dir)) !== '' ||
+      !path.isAbsolute(dir) || path.normalize(dir) !== dir) changed();
+  return stat;
+}
+function fileAt(file: string) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || !stat.ino || stat.nlink !== 1n)) changed();
+  return stat;
+}
+function checkedOpen(file: string, flags: number) {
+  const noFollow = fs.constants.O_NOFOLLOW;
+  if (!noFollow && process.platform !== 'win32') changed();
+  return fs.openSync(file, flags | (noFollow ?? 0), 0o600);
+}
+export function bindOutboxFile(filePath: string) {
+  const dir = path.dirname(filePath), root = accountRoot(dir);
+  const checkRoot = () => { if (!same(root, accountRoot(dir))) changed(); };
+  function withDisk<T>(operation: (disk: ReturnType<typeof openPinnedQueue>) => T) {
+    checkRoot();
+    const pin = pinDirectory(dir, dir);
+    try {
+      if (!same(pin.stat, root)) changed();
+      return operation(openPinnedQueue(path.join(pin.path, path.basename(filePath)), checkRoot));
+    } finally { pin.close(); }
   }
+  return {
+    checkRoot,
+    async readAsync() {
+      checkRoot();
+      const pin = pinDirectory(dir, dir);
+      try {
+        if (!same(pin.stat, root)) changed();
+        const file = path.join(pin.path, path.basename(filePath));
+        const expected = version(fileAt(file));
+        if (!expected) return { expected, raw: emptyFile() };
+        const handle = await fsPromises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+        try {
+          if (version(await handle.stat({ bigint: true })) !== expected) changed();
+          const bytes = await fsPromises.readFile(handle, 'utf8');
+          checkRoot();
+          if (version(fileAt(file)) !== expected || version(await handle.stat({ bigint: true })) !== expected) changed();
+          return { expected, raw: JSON.parse(bytes) as PersistedOutboxFile };
+        } finally { await handle.close(); }
+      } finally { pin.close(); }
+    },
+    read: () => withDisk(disk => disk.read()),
+    publish: (expected: string | undefined, state: PersistedOutboxFile, check: () => void) =>
+      withDisk(disk => disk.publish(expected, state, check)),
+  };
+}
+function openPinnedQueue(file: string, checkRoot: () => void) {
+  function checkFile(expected: string | undefined) {
+    checkRoot();
+    if (version(fileAt(file)) !== expected) changed();
+  }
+  function read(): { expected: string | undefined; raw: PersistedOutboxFile } {
+    checkRoot();
+    const expected = version(fileAt(file));
+    if (expected === undefined) return { expected, raw: { version: 1, nextSeq: 1, records: [] } };
+    const fd = checkedOpen(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      if (version(fs.fstatSync(fd, { bigint: true })) !== expected) changed();
+      checkFile(expected);
+      const bytes = fs.readFileSync(fd, 'utf8');
+      checkFile(expected);
+      return { expected, raw: JSON.parse(bytes) as PersistedOutboxFile };
+    } finally { fs.closeSync(fd); }
+  }
+  function publish(expected: string | undefined, state: PersistedOutboxFile, checkWrite: () => void) {
+    const payload = JSON.stringify(state);
+    const tmp = file + '.' + randomUUID() + '.tmp';
+    const check = () => { checkWrite(); checkFile(expected); };
+    check();
+    const fd = checkedOpen(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+    let owned: fs.BigIntStats | undefined;
+    function checkTemp() {
+      const current = fileAt(tmp);
+      if (!owned || !current || !same(owned, current)) changed();
+    }
+    try {
+      try {
+        owned = fs.fstatSync(fd, { bigint: true });
+        check(); checkTemp();
+        fs.writeFileSync(fd, payload);
+      } finally { fs.closeSync(fd); }
+      check(); checkTemp();
+      replacePinnedSibling(tmp, file, owned!.ino, true);
+      checkRoot();
+      const installed = fileAt(file);
+      if (!installed || !same(owned, installed)) changed();
+    } catch (primary) {
+      try {
+        checkRoot();
+        if (fileAt(tmp)) { checkTemp(); fs.unlinkSync(tmp); }
+      } catch (cleanup) {
+        throw new AggregateError([primary, cleanup], primary instanceof Error ? primary.message : 'Outbox publish failed', { cause: primary });
+      }
+      throw primary;
+    }
+  }
+  return { read, publish, checkRoot };
+}
+
+const pendingOutboxOperations = new Map<string, Promise<void>>();
+
+export function serializeOutboxOperation<T>(file: string, work: () => Promise<T>) {
+  const previous = pendingOutboxOperations.get(file) ?? Promise.resolve();
+  const result = previous.then(work);
+  const settled = result.then(() => {}, () => {});
+  pendingOutboxOperations.set(file, settled);
+  return result.finally(() => {
+    if (pendingOutboxOperations.get(file) === settled) pendingOutboxOperations.delete(file);
+  });
 }
 
 export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDeps) {
   const now = deps.now ?? Date.now;
 
-  let serialChain: Promise<unknown> = Promise.resolve();
+  type Target = {
+    scope: string; filePath: string; logicalPath: string; logicalRoot: string; physicalRoot: string; ancestor: string; identity: fs.BigIntStats;
+    disk?: ReturnType<typeof bindOutboxFile>; expected?: string;
+  };
 
-  function currentScope(): { scope: string; filePath: string } {
-    if (deps.isBoundaryPending?.()) {
-      throwIpcError('PRECONDITION_FAILED', 'Account boundary is changing');
+  function currentScope(): Target {
+    if (deps.isBoundaryPending?.()) throwIpcError('PRECONDITION_FAILED', 'Account boundary is changing');
+    const logicalPath = deps.resolveFilePath();
+    const dir = path.dirname(logicalPath);
+    let root = deps.resolveProfileRoot?.() ?? path.dirname(dir);
+    if (!deps.resolveProfileRoot) {
+      while (!fs.lstatSync(root, { bigint: true, throwIfNoEntry: false })) {
+        const parent = path.dirname(root);
+        if (parent === root) changed();
+        root = parent;
+      }
     }
-    return {
-      scope: deps.resolveOwnerScope(),
-      filePath: deps.resolveFilePath(),
-    };
+    const relative = path.relative(root, dir);
+    if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) changed();
+    const physical = fs.realpathSync.native(root);
+    const filePath = path.join(physical, relative, path.basename(logicalPath));
+    let ancestor = path.dirname(filePath);
+    while (!fs.lstatSync(ancestor, { bigint: true, throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
+    return { scope: deps.resolveOwnerScope(), filePath, logicalPath, logicalRoot: root, physicalRoot: physical, ancestor, identity: accountRoot(ancestor),
+      disk: ancestor === path.dirname(filePath) ? bindOutboxFile(filePath) : undefined };
   }
 
-  function assertScopeCurrent(expected: { scope: string; filePath: string }): void {
-    const active = currentScope();
-    if (active.scope !== expected.scope || active.filePath !== expected.filePath) {
+  function assertScopeCurrent(target: Target): void {
+    if (deps.isBoundaryPending?.() || deps.resolveOwnerScope() !== target.scope || deps.resolveFilePath() !== target.logicalPath)
       throwIpcError('PRECONDITION_FAILED', 'Account boundary changed during remote outbox operation');
-    }
+    if (fs.realpathSync.native(target.logicalRoot) !== target.physicalRoot || !same(target.identity, accountRoot(target.ancestor))) changed();
+    target.disk?.checkRoot();
   }
 
   function runSerial<T>(target: ReturnType<typeof currentScope>, fn: (beforePublish?: () => void) => Promise<T>): Promise<T> {
     const run = () => deps.withMediaLock ? deps.withMediaLock(fn) : fn();
-    const next = serialChain.then(run, run);
-    serialChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    const next = serializeOutboxOperation(target.filePath, run);
     return next.then(value => {
       assertScopeCurrent(target);
       return value;
     });
   }
 
-  async function loadLocked(target: { scope: string; filePath: string }) {
-    let raw: PersistedOutboxFile;
-    try {
-      raw = parseOutbox(JSON.parse(await fsPromises.readFile(target.filePath, 'utf8')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      raw = emptyFile();
-    }
+  async function loadLocked(target: Target) {
     assertScopeCurrent(target);
-    return normalizeFile(raw, now());
+    if (!target.disk && fs.existsSync(path.dirname(target.filePath))) target.disk = bindOutboxFile(target.filePath);
+    const snapshot = await target.disk?.readAsync();
+    target.expected = snapshot?.expected;
+    return normalizeFile(snapshot ? parseOutbox(snapshot.raw) : emptyFile(), now());
   }
 
-  function publish(target: ReturnType<typeof currentScope>, state: PersistedOutboxFile, beforePublish?: () => void) {
-    return atomicWriteJson(target.filePath, state, () => {
-      assertScopeCurrent(target);
-      beforePublish?.();
-    });
+  function publish(target: Target, state: PersistedOutboxFile, beforePublish?: () => void) {
+    const check = () => assertScopeCurrent(target);
+    check();
+    beforePublish?.();
+    check();
+    if (!target.disk) {
+      let current = target.ancestor;
+      let identity = target.identity;
+      for (const segment of path.relative(current, path.dirname(target.filePath)).split(path.sep)) {
+        check();
+        const parent = pinDirectory(target.ancestor, current);
+        try {
+          if (!same(parent.stat, identity)) changed();
+          const child = path.join(parent.path, segment);
+          try { fs.mkdirSync(child, { mode: 0o700 }); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
+          identity = fs.lstatSync(child, { bigint: true });
+        } finally { parent.close(); }
+        current = path.join(current, segment);
+        if (!same(identity, accountRoot(current))) changed();
+      }
+      target.disk = bindOutboxFile(target.filePath);
+    }
+    target.disk.publish(target.expected, state, check);
   }
 
   async function list(): Promise<DesktopRemoteOutboxRecord[]> {
@@ -586,7 +726,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
   function getAllProtectedMediaUrlsSync(): string[] {
     const target = currentScope();
     try {
-      return [...outboxMediaUrls(JSON.parse(fs.readFileSync(target.filePath, 'utf8')))];
+      return target.disk ? [...outboxMediaUrls(target.disk.read().raw)] : [];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;

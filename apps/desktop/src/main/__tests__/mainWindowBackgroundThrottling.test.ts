@@ -1,3 +1,5 @@
+import { broadcastWindowHiddenState } from '../windowHiddenBroadcast';
+import { setAwayCoverActive } from '../remote-desktop/privacyScreenPresence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -144,6 +146,30 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
     for (const event of ['hide', 'show', 'minimize', 'restore']) {
       expect(broadcastSource).toContain(`win.on('${event}', emit);`);
     }
+  });
+
+  it('仅离开遮罩单独触发隐藏时补充窗口实际可见的标记', () => {
+    const send = vi.fn();
+    const isMinimized = vi.fn(() => false);
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized,
+      webContents: { isDestroyed: () => false, send },
+    } as unknown as Parameters<typeof broadcastWindowHiddenState>[0];
+    const owner = {};
+    try {
+      broadcastWindowHiddenState(win);
+      setAwayCoverActive(owner, true);
+      broadcastWindowHiddenState(win);
+      isMinimized.mockReturnValue(true);
+      broadcastWindowHiddenState(win);
+    } finally {
+      setAwayCoverActive(owner, false);
+    }
+    expect(send.mock.calls).toEqual([
+      ['window-hidden-change', false],
+      ['window-hidden-change', true, false],
+      ['window-hidden-change', true],
+    ]);
   });
 
   it('页面加载完成后补发基线，避免 Renderer 惰性订阅错过隐藏态', () => {
