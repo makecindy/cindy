@@ -1,3 +1,4 @@
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -538,6 +539,7 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
 function useLatestHandler<A extends unknown[], R>(
@@ -732,6 +734,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  modelProviders,
+  modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
   companion = false,
@@ -816,6 +820,8 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -868,6 +874,7 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -3490,6 +3497,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
@@ -3631,6 +3639,7 @@ export function MessageRenderer({
               </View>
     </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
+    </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -6526,6 +6535,7 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 }
 
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
+  const directory = useContext(TurnModelProvidersContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -6544,7 +6554,7 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
