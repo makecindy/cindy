@@ -104,7 +104,7 @@ export function speechText(markdown: string): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
-    .replace(/[`*_~]/g, '')
+    .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
