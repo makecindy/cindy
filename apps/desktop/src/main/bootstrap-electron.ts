@@ -317,6 +317,7 @@ import {
   readUpdateRelaunchScheduleBusy,
 } from './updateRelaunchSafety';
 import {
+  cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
   prepare as binaryPrepare,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
@@ -2938,7 +2939,9 @@ configureLocalDbHostUi({
         type: 'error',
         title,
         message: title,
-        detail: `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
+        detail: code === 'DB_CORRUPT_NO_BACKUP'
+          ? detail
+          : `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
         buttons: ['好的'],
         defaultId: 0,
       });
@@ -5872,9 +5875,17 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionAttentionCleared: (sessionId, intent) => {
-      getAgentIslandService()?.handleSessionAttentionCleared(sessionId, intent);
-    },
+    onSessionManualUnreadMarked: (sessionId) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onListManualUnread: () =>
+      getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
+    onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
+      getAgentIslandService()?.handleSessionAttentionCleared(
+        sessionId,
+        intent,
+        expectedCompletionToken,
+        options,
+      ),
   });
 
   initNotificationService({
@@ -7869,6 +7880,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,
     ensureRipgrepReady: ensureBundledRipgrepReady,

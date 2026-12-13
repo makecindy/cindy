@@ -5,6 +5,8 @@ import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { messages, sessions } from '../schema';
 import { messageRowid } from '../retriedUserTurnSupersede.js';
+import { readGroupRunDeliveries } from '../../scheduler-host/cindyGroupDeliveryStore.js';
+import { BOT_GROUP_NO_REPLY_SENTINEL } from '../../../shared/botGroupChat.js';
 import { messageToCamel } from '../mapper';
 import { parseAgentMetaRecord } from '../messageMutations.js';
 import { throwIpcError, requireString } from '../../utils/ipcValidate';
@@ -128,19 +130,44 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
     if (clearedAtMs !== null) conds.push(gt(messages.createdAt, clearedAtMs));
     const whereExpr = and(...conds);
 
-    const rows = await db
+    const read = (batchLimit: number, cursor?: SQL) => db
       .select({
         ...getMessageSelectFields(),
         ...(outline ? { content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp() } : {}),
         rowid: messageRowid,
       })
       .from(messages)
-      .where(whereExpr)
+      .where(and(whereExpr, cursor))
       .orderBy(
         afterCursor ? asc(messages.createdAt) : desc(messages.createdAt),
         afterCursor ? asc(messageRowid) : desc(messageRowid),
       )
-      .limit(limit);
+      .limit(batchLimit);
+    const rows: Awaited<ReturnType<typeof read>> = [];
+    let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
+    let cursor: SQL | undefined;
+    while (rows.length < limit) {
+      const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
+      const batch = await read(batchLimit, cursor);
+      for (const row of batch) {
+        if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
+          const message = messageToCamel(row);
+          const meta = message.agentMeta;
+          const origin = meta?.origin;
+          if (origin?.kind === 'scheduler' && origin.runId && !meta?.parentUuid
+            && meta?.assistantPhase !== 'commentary' && !meta?.failedSamplingAttempt
+            && typeof message.content === 'string' && message.content.trim() === BOT_GROUP_NO_REPLY_SENTINEL
+            && (delivery ??= readGroupRunDeliveries())(origin.runId)?.text === 'SILENT') continue;
+        }
+        rows.push(row);
+        if (rows.length === limit) break;
+      }
+      if (batch.length < batchLimit || rows.length === limit) break;
+      const last = batch[batch.length - 1];
+      const compare = afterCursor ? gt : lt;
+      cursor = or(compare(messages.createdAt, last.createdAt),
+        and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
+    }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
     const restored = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, orderedRows) : orderedRows;
     const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), {

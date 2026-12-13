@@ -54,7 +54,7 @@ import { setSessionEffort } from '../../../desktop/src/main/maker-host/session-e
 import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './session-settings.mjs';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
-import { isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { isQuietScheduledOutput, projectScheduledGroupOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
 import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
@@ -662,7 +662,7 @@ export function createTurnExecutor(deps) {
       isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
     const ownerDb = deps.getOwner?.() ?? null;
     let receivedTerminalError = null;
-    const unsubscribe = session.onEvent(event => {
+    const handleEvent = event => {
       const learnTurn = turns.get(sessionId);
       if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
         && event.turnScope !== 'background' && event.sessionInstanceId !== session.instanceId) return;
@@ -878,6 +878,10 @@ export function createTurnExecutor(deps) {
         if (claim !== 'idle') recovery.settle(recoveryTerminal, claim, () => turn.settlement);
       }
       recordTurnUsage(session, event, history, usageSlot.consumed);
+    };
+    const unsubscribe = session.onEvent(event => {
+      const projected = projectScheduledGroupOutput(event, handleEvent);
+      if (projected) handleEvent(projected);
     });
     const unsubscribeStatus = session.onStatusChange?.(status => {
       if (status === 'closed' && bindings.get(sessionId)?.session === session) {

@@ -36,16 +36,13 @@ function accountFileIdentity(path: string): string {
   return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
 }
 
-export function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
+export async function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
   const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true });
   let imported: ImportedProfile | undefined;
   const locks: Database.Database[] = [];
   const accountDatabases = new Map<string, string>();
-  return acquireHostAdmission(profile, {
-    assertWritable() {
-      cutover?.assertCurrent();
-      if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
-    },
+  const occupancy = await acquireHostAdmission(profile, {
+    assertWritable: () => cutover?.assertCurrent(),
     async verifyRetirement(root) {
       if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover.assertCurrent();
@@ -115,4 +112,17 @@ export function admitHostProfile(profile: string, drizzleDir: string, cutover?: 
       for (const db of locks) prepareMigrationRuntimeManifest(db.name, drizzleDir, readMigrationStartVersion(db), true, imported?.publishManifest);
     },
   }, cutover !== undefined).finally(() => { for (const db of locks) db.close(); });
+  const lease = occupancy.admission;
+  return {
+    release: occupancy.release,
+    admission: lease && {
+      profile: lease.profile,
+      release: lease.release,
+      assertDeliveryCurrent: lease.assertCurrent,
+      assertCurrent() {
+        lease.assertCurrent();
+        if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
+      },
+    },
+  };
 }
