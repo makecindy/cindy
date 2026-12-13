@@ -35,11 +35,6 @@ const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
   },
   {
     file: 'app/sessions/[sessionId].tsx',
-    snippet: 'size={10}',
-    reason: '停止按钮实心 Square(填充块语义,非阶梯图标)',
-  },
-  {
-    file: 'app/sessions/[sessionId].tsx',
     snippet: 'strokeWidth={0}',
     reason: '实心填充图标,零描边为语义本身',
   },
