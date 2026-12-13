@@ -197,6 +197,16 @@ describe('Pi account-pool model window selection', () => {
     expect(getSessionEffort('pi-pool-window')).toBeNull();
   });
 
+  it('allows a fallback switch to a model with no effort tiers and drops the explicit effort to null', async () => {
+    const fixture = await selectPoolModel('hot', 'owner', { selection: { effort: 'high', fastMode: false },
+      selectionSource: 'fallback', effortExplicit: true });
+    setSessionEffort('pi-pool-window', 'high');
+    await expect(fixture.apply()).resolves.toMatchObject({ deferred: false, superseded: false });
+    expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(fixture.live.model).toBe(target);
+    expect(getSessionEffort('pi-pool-window')).toBeNull();
+  });
+
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {
     const fixture = await selectPoolModel('rebuild');
     expect(getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.pi?.some(model => model.id === target)).toBe(false);
