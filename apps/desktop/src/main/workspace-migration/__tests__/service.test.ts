@@ -8,6 +8,8 @@ import {
   cancelWorkspaceMove,
   captureWorkspaceResources,
   previewWorkspaceMove,
+  provisionDecoupledWorkspace,
+  recoverProvisionedWorkspace,
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
@@ -152,6 +154,52 @@ describe('offline workspace relocation', () => {
     expect(await fs.realpath(path.join(target, 'absolute-assets'))).toBe(
       await fs.realpath(path.join(source, 'assets')),
     );
+  });
+
+  it('does not publish a provisioned workspace through a profile junction retargeted during validation', async () => {
+    await fs.rm(source, { recursive: true });
+    const customRoot = path.join(temporary, 'custom-workspaces');
+    await fs.mkdir(customRoot);
+    await provisionDecoupledWorkspace(owner, bot, customRoot);
+    const provisioned = await receipt();
+    await fs.unlink(source);
+
+    const profile = path.dirname(path.dirname(owner));
+    const originalProfile = path.join(temporary, 'original-profile');
+    const replacementProfile = path.join(temporary, 'replacement-profile');
+    const replacementOwner = path.join(replacementProfile, path.relative(profile, owner));
+    const replacementWorkspace = path.join(replacementOwner, 'bots', bot, 'workspace');
+    const originalWorkspace = path.join(originalProfile, path.relative(profile, source));
+    await fs.rename(profile, originalProfile);
+    await fs.symlink(originalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.mkdir(path.dirname(replacementWorkspace), { recursive: true });
+
+    const targetValidationStarted = Promise.withResolvers<void>();
+    const finishTargetValidation = Promise.withResolvers<void>();
+    const originalLstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'lstat').mockImplementation(async (file, ...args) => {
+      const info = await originalLstat(file, ...args);
+      if (path.resolve(String(file)) === path.resolve(provisioned.value.target)) {
+        targetValidationStarted.resolve();
+        await finishTargetValidation.promise;
+      }
+      return info;
+    });
+
+    const recovery = recoverProvisionedWorkspace(owner, bot);
+    try {
+      await targetValidationStarted.promise;
+      await fs.unlink(profile);
+      await fs.symlink(replacementProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+      finishTargetValidation.resolve();
+
+      await expect(recovery).rejects.toThrow('Directory changed');
+      await expect(fs.lstat(replacementWorkspace)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.lstat(originalWorkspace)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      finishTargetValidation.resolve();
+      await recovery.catch(() => undefined);
+    }
   });
 
   it('keeps a profile junction retargeted during backup inspection from receiving the workspace link', async () => {

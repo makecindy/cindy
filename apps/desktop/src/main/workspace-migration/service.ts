@@ -1054,29 +1054,31 @@ async function publishProvisionedWorkspace(
   receipt: Receipt,
   assertWritable?: () => void,
 ): Promise<void> {
+  const physicalSource = capturedProfilePath(ownerRoot, source);
   await assertBotHome(ownerRoot, receipt.botId);
   if (!(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
     || !(await sameDirectory(receipt.target, receipt.targetIdentity))) {
     throw new Error('MOVED_WORKSPACE_UNAVAILABLE');
   }
+  assertCapturedProfileCurrent(ownerRoot);
   assertWritable?.();
-  await fs.symlink(receipt.target, source, process.platform === 'win32' ? 'junction' : 'dir');
-  const published = await fs.lstat(source, { bigint: true }).catch(() => null);
-  const resolved = await syncDirectory(path.dirname(source))
-    .then(() => fs.realpath(source))
+  await fs.symlink(receipt.target, physicalSource, process.platform === 'win32' ? 'junction' : 'dir');
+  const published = await fs.lstat(physicalSource, { bigint: true }).catch(() => null);
+  const resolved = await syncDirectory(path.dirname(physicalSource))
+    .then(() => fs.realpath(physicalSource))
     .catch(() => null);
   if (!published?.isSymbolicLink() || !resolved || path.relative(receipt.target, resolved) !== ''
     || !(await sameDirectory(path.dirname(resolved), receipt.parentIdentity))
     || !(await sameDirectory(resolved, receipt.targetIdentity))) {
-    const target = await fs.readlink(source).catch(() => null);
+    const target = await fs.readlink(physicalSource).catch(() => null);
     if (published?.isSymbolicLink() && target && path.relative(
       path.toNamespacedPath(receipt.target), path.toNamespacedPath(target),
     ) === '') {
-      const current = await fs.lstat(source, { bigint: true }).catch(() => null);
+      const current = await fs.lstat(physicalSource, { bigint: true }).catch(() => null);
       if (current?.isSymbolicLink() && workspaceEntryIdentity(current) === workspaceEntryIdentity(published)) {
         try {
-          await fs.unlink(source);
-          await syncDirectory(path.dirname(source));
+          await fs.unlink(physicalSource);
+          await syncDirectory(path.dirname(physicalSource));
         } catch (cause) {
           throw new Error('MOVED_WORKSPACE_UNAVAILABLE', { cause });
         }
