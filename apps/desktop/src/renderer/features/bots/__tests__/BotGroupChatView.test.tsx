@@ -4,8 +4,9 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
+import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
 import { useLayoutEffect, useState } from 'react';
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
@@ -2483,6 +2484,22 @@ describe('BotGroupChatView', () => {
       expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['咪咪', '小满']);
       fireEvent.keyDown(input, { key: 'Escape' });
     }
+  });
+
+  it.each([false, true])('syncs an accepted quote after reopening a thread (replaced: %s)', replaced => {
+    const useDraft = () => useBotGroupQuoteDraft('thread-reopen-' + replaced);
+    const first = renderHook(useDraft);
+    const sent = { messageId: 'first', sequence: 1, authorKind: 'bot' as const, authorName: 'Aster',
+      excerpt: 'First', attachmentCount: 0, attachmentName: null };
+    act(() => first.result.current.setQuoteDraft(sent));
+    const accept = first.result.current.acceptQuote;
+    first.unmount();
+    const reopened = renderHook(useDraft);
+    expect(reopened.result.current.quoteDraft).toBe(sent);
+    const next = { ...sent, messageId: 'second' };
+    if (replaced) act(() => reopened.result.current.setQuoteDraft(next));
+    act(() => accept(sent));
+    expect(reopened.result.current.quoteDraft).toBe(replaced ? next : null);
   });
 
   it.each(['standard', 'topic'] as const)('quotes a consecutive reply and retries in the same %s thread', async chatMode => {

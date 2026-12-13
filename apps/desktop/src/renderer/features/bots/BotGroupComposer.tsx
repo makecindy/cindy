@@ -628,10 +628,7 @@ export function BotGroupComposer({
     setTopicTitle('');
     setTopicComposerOpen(false);
     topicTitleRef.current = '';
-    if (sentQuote) {
-      quoteRef.current = null;
-      onQuoteChange?.(null);
-    }
+    if (sentQuote && !onQuoteAccepted) onQuoteChange?.(null);
     if (files.length > 0) {
       attachmentState.clearFiles();
       attachmentsRef.current = [];

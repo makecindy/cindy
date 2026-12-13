@@ -1,24 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { captureDraftRecoveryScope } from '@/lib/composerDraftStore';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { captureDraftRecoveryScope, subscribeDraftContent } from '@/lib/composerDraftStore';
 import type { BotGroupQuoteView } from '../../../shared/botGroupChat';
 
 export function useBotGroupQuoteDraft(attachmentScope: string) {
-  const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
-  const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
-    () => quoteDraftScope.get()?.botGroupQuote ?? null,
-  );
-  useEffect(() => {
-    const existing = quoteDraftScope.get();
-    if (!existing && !quoteDraft) return;
-    quoteDraftScope.save({
+  const scope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
+  const subscribe = useCallback((notify: () => void) => subscribeDraftContent(attachmentScope, notify), [attachmentScope]);
+  const quoteDraft = useSyncExternalStore(subscribe, () => scope.get()?.botGroupQuote ?? null);
+  const setQuoteDraft = useCallback((quote: BotGroupQuoteView | null) => {
+    const existing = scope.get();
+    if (!existing && !quote) return;
+    scope.save({
       ...existing, text: existing?.text ?? null, attachments: existing?.attachments ?? [],
-      botGroupQuote: quoteDraft ?? undefined,
+      botGroupQuote: quote ?? undefined,
     });
-  }, [quoteDraftScope, quoteDraft]);
+  }, [scope]);
   const acceptQuote = useCallback((sent: BotGroupQuoteView) => {
-    const existing = quoteDraftScope.get();
-    if (existing?.botGroupQuote === sent) quoteDraftScope.save({ ...existing, botGroupQuote: undefined });
-    setQuoteDraft(current => (current === sent ? null : current));
-  }, [quoteDraftScope]);
+    if (scope.get()?.botGroupQuote === sent) setQuoteDraft(null);
+  }, [scope, setQuoteDraft]);
   return { quoteDraft, setQuoteDraft, acceptQuote };
 }
