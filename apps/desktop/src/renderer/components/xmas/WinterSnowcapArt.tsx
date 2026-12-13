@@ -78,7 +78,7 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
       taps.length = 0; puffRef.current?.replaceChildren();
       render(performance.now(), true);
     };
-    const size = () => {
+    const size = (force = false) => {
       const r = canvas.getBoundingClientRect();
       const width = r.width;
       const height = r.height;
@@ -88,7 +88,7 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
         pause();
         return;
       }
-      const changed = width !== w || height !== h;
+      const changed = force || width !== w || height !== h;
       w = width;
       h = height;
       if (!changed) {
@@ -179,14 +179,14 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
       if (!inputFrame && !motion.matches && view.shown()) inputFrame = requestAnimationFrame(() => { inputFrame = 0; shed(); });
     };
     const reduced = () => { if (motion.matches) { pause(); elapsed = SNOW_TOTAL_SECONDS; render(performance.now(), true); } else start(); };
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(size);
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => size());
     resize?.observe(canvas);
     const unlisten = typing?.listen(queueShed);
     scope?.addEventListener('pointerdown', onTap, { passive:true, capture:true });
     const perch = canvas.parentElement?.parentElement;
     perch?.addEventListener(WINTER_CAT_IMPACT, onCat);
     motion.addEventListener('change', reduced);
-    loadSnowAtlas().then(atlas => { if (!disposed) { painter = makeSnowPainter(atlas); size(); } }).catch(e => { if (!disposed) console.warn('Unable to load snow rim', e); });
+    loadSnowAtlas().then(atlas => { if (!disposed) { painter = makeSnowPainter(atlas); size(true); } }).catch(e => { if (!disposed) console.warn('Unable to load snow rim', e); });
     return () => {
       disposed = true; halt(); resize?.disconnect();
       unlisten?.();
