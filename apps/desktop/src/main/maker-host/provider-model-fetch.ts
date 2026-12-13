@@ -6,4 +6,8 @@ export type { ProviderModelsFetchSpec, ProviderModelsFetchResult } from './provi
 export const {
   openAiModelsRequestKey, recentOpenAiModelList, invalidateOpenAiModelList,
   fetchSavedOAuthProviderModels, buildModelsFetchRequest, fetchProviderModels,
-} = createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryUrl, readGenericOAuthAccessToken });
+} = createProviderModelFetch({
+  outboundFetch,
+  deriveModelsDiscoveryUrl: (baseUrl, options) => deriveModelsDiscoveryUrl(baseUrl, options),
+  readGenericOAuthAccessToken: (providerId, oauth) => readGenericOAuthAccessToken(providerId, oauth),
+});
