@@ -206,6 +206,13 @@ describe('executePreRunHook', () => {
     expect(formatPreRunHookFailure(result)).toBe(
       `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
     );
+    const noisy = await withPreRunHookDiagnosis({
+      ...result, stderr: `Windows service lookup failed (10108)\r\n${result.stderr}`,
+    }, 'node gate.mjs', undefined);
+    expect(noisy.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(noisy)).toBe(formatPreRunHookFailure(result));
+    expect(formatPreRunHookFailure({ ...noisy, stderrTruncated: true })).toContain('10108');
+    expect(formatPreRunHookFailure({ ...noisy, error: 'explicit failure' })).toBe('pre-run hook failed: explicit failure');
   });
 
   it('recognizes a Node crash location before truncating a long path', () => {
@@ -225,6 +232,9 @@ describe('executePreRunHook', () => {
     ['blank message', '{\n  "error": {"message": "  \\n"}\n}', false, '{'],
     ['non-string message', '{\n  "error": {"message": 42}\n}', false, '{'],
     ['plain text', 'gh not found\nsecond line', false, 'gh not found'],
+    ['unrelated error', 'check failed\nError: detail\n    at test', false, 'check failed'],
+    ['location without stack', 'check failed\n/file.js:42\n^\nError: quoted', false, 'check failed'],
+    ['earlier error', 'Error: primary\nnode:internal/test:1\n^\nError: later\n    at fn', false, 'Error: primary'],
   ])('formats a failed hook with %s', (_case, stderr, stderrTruncated, reason) => {
     expect(formatPreRunHookFailure({
       status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
