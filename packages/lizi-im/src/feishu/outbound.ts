@@ -776,24 +776,33 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const TOPIC_ANCHOR_MAX_PAGES = 20;
+
 async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
   let target = resolveSendTarget(userId, opts);
   const lane = decodeLaneUserId(userId);
   if (!target && lane?.threadId) {
     const epoch = S().accountEpoch;
-    const res = await ensureClient().im.v1.message.list({
-      params: { container_id_type: 'thread', container_id: lane.threadId,
-        sort_type: 'ByCreateTimeDesc', page_size: 50 },
-    });
-    if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
-    ensureClient();
-    if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
     const pin = opts?.replyTo;
-    const anchor = res.data?.items?.find((item) =>
-      !item.deleted && item.message_id?.startsWith('om_') &&
-      item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
-      (!pin || !('topicBefore' in pin) || Number(item.create_time) <= pin.topicBefore));
-    if (pin && 'topicBefore' in pin) {
+    const before = pin && 'topicBefore' in pin ? pin.topicBefore : null;
+    let anchor: { message_id?: string } | undefined;
+    let pageToken: string | undefined;
+    for (let page = 0; page < TOPIC_ANCHOR_MAX_PAGES; page++) {
+      const res = await ensureClient().im.v1.message.list({
+        params: { container_id_type: 'thread', container_id: lane.threadId,
+          sort_type: 'ByCreateTimeDesc', page_size: 50, ...(pageToken ? { page_token: pageToken } : {}) },
+      });
+      if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
+      ensureClient();
+      if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
+      anchor = res.data?.items?.find((item) =>
+        !item.deleted && item.message_id?.startsWith('om_') &&
+        item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
+        (before === null || Number(item.create_time) <= before));
+      pageToken = res.data?.has_more ? res.data.page_token : undefined;
+      if (anchor || before === null || !pageToken) break;
+    }
+    if (before !== null) {
       if (!anchor?.message_id) throw new Error(`[feishu/outbound] no reply anchor for topic lane ...${userId.slice(-8)} — message dropped`);
       return replyTarget(anchor.message_id, false);
     }

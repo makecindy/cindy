@@ -5,7 +5,7 @@ const larkMocks = vi.hoisted(() => {
   const list = vi.fn<() => Promise<{ code: number; data: { items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean; create_time?: string;
     msg_type?: string; body?: { content: string };
-  }> } }>>(async () => ({ code: 0, data: { items: [] } }));
+  }>; has_more?: boolean; page_token?: string } }>>(async () => ({ code: 0, data: { items: [] } }));
   const create = vi.fn(async (payload: { params: unknown; data: { content: string } }) => {
     void payload;
     return { data: { message_id: 'om_created' } };
@@ -505,6 +505,21 @@ describe('feishu outbound lane routing', () => {
     await answer.finalize('answer');
     expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_q' } }));
     expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+  });
+
+  it('pages back past a busy topic to find the cold-topic result-only anchor', async () => {
+    const scheduled = await start('g/oc_group1/omt_t1', 'working', undefined, { resultOnly: true });
+    const later = String(Date.now() + 60_000);
+    larkMocks.list
+      .mockResolvedValueOnce({ code: 0, data: { has_more: true, page_token: 'p2', items: Array.from({ length: 50 }, (_, i) => (
+        { message_id: `om_new${i}`, thread_id: 'omt_t1', chat_id: 'oc_group1', create_time: later }
+      )) } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [
+        { message_id: 'om_saved', thread_id: 'omt_t1', chat_id: 'oc_group1', create_time: String(Date.now() - 60_000) },
+      ] } });
+    await scheduled.finalize('scheduled result');
+    expect(larkMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ page_token: 'p2' }) }));
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_saved' } }));
   });
 
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
