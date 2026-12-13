@@ -4,11 +4,18 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/hook-control/session-runner.ts"
+  - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
+  - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
+  - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
@@ -22,8 +29,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-09
-verifiedRevision: d180e8c3ced358eac0bf52eda7cbc9e16cac66fe
+verified: 2026-12-12
+verifiedRevision: 3fd38bdcf2188a17076ef5e31d176b2cb92dd6a3
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -31,9 +38,27 @@ verifiedRevision: d180e8c3ced358eac0bf52eda7cbc9e16cac66fe
    在桌面任务的输入框里输入 `@`，可以查找副本中的文件和文件夹。Claude Code 任务也会列出副本中定义的项目代理。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
+桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
+
+在已打开的桌面任务里，把鼠标移到输入框下方的存储提示上，可以查看占用和可清理空间。点击灰色占用数字打开 **使用中**，点击可清理提示或磁盘空间告警打开 **可清理**。
+
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+## 在飞书等聊天中继续项目任务
+
+在收件箱里对仍绑定聊天的任务点 **完成**，任务会移到 **已处理**。在原聊天中继续提问，Cindy 会沿用原任务和已有的工作区。也可以从 **已处理** 中点 **恢复任务**。如果要结束这段对话，请明确选择 **归档**。归档后再发消息会新建任务。
+
+使用官方机器人连接 Git 项目时，本机 Claude Code、Codex 和 Pi 可以先只读查询。需要修改项目文件时，Cindy 会准备独立 worktree，在同一个任务中继续。如果准备失败，原项目不会被修改，重新发送请求即可重试。使用 ACP 或远程引擎时，Cindy 会先准备 worktree。
+
+在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
+
+开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+
+## 在同一任务里切换模型
+
+在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 ## 恢复已归档任务的 worktree
 

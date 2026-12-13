@@ -124,6 +124,25 @@ test('native member reads match the Desktop store for batches, missing and archi
   assert.deepEqual(await read(single, 'lead'), []);
 });
 
+test('reads the current team for a Lead with an empty roster and a newer historical team', async t => {
+  const { db, windowRead } = await fixture(t);
+  db.update(orcaTeams).set({ status: 'completed', updatedAt: 30 }).where(eq(orcaTeams.id, 'team')).run();
+  db.insert(orcaTeams).values({
+    id: 'current-team', leadSessionId: 'lead', status: 'active', createdAt: 10, updatedAt: 20,
+  }).run();
+  const read = windowRead();
+
+  assert.deepEqual(await read(single, 'lead'), []);
+  const current = await read(teamByLead, 'lead') as { id: string; status: string };
+  assert.equal(current.id, 'current-team');
+  assert.equal(current.status, 'active');
+
+  db.update(orcaTeams).set({ status: 'cancelled' }).where(eq(orcaTeams.id, 'current-team')).run();
+  const historical = await read(teamByLead, 'lead') as { id: string; status: string };
+  assert.equal(historical.id, 'team');
+  assert.equal(historical.status, 'completed');
+});
+
 test('owner database replacement after SELECT and before HTTP delivery rejects the old result', async t => {
   const f = await fixture(t);
   f.beforeResponse(f.reopen);

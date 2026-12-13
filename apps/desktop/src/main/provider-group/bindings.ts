@@ -3,6 +3,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
 
 
@@ -161,7 +162,10 @@ function pendingRelease(
   cleanups: Readonly<Record<string, ProviderGroupBindingCleanup>>,
 ): boolean {
   const cleanup = cleanups[binding.providerId];
-  return cleanup !== undefined && (cleanup.keepMemberKeys === null || !cleanup.keepMemberKeys.includes(binding.memberKey));
+  return cleanup !== undefined && (
+    cleanup.keepMemberKeys === null ||
+    (!isPluginGroupProviderId(binding.providerId) && !cleanup.keepMemberKeys.includes(binding.memberKey))
+  );
 }
 
 async function finishPendingCleanups(assertCurrent: () => void, assertWritable?: () => void): Promise<void> {
@@ -325,6 +329,7 @@ async function writeReleases(
     assertCurrent();
     const stored = readProviderGroup(providerId);
     const current = stored ? withLocalProviderGroupAccounts(stored, providerId) : null;
+    if (current && isPluginGroupProviderId(providerId)) return;
     if (current && (keepMemberKeys === null || current.members.length !== keepMemberKeys.size
       || current.members.some((member) => !keepMemberKeys.has(member.key)))) return;
     await store.updateAtomic(({ value }) => {

@@ -6,7 +6,7 @@ import { PdfDocumentPreview } from "@/session/PdfDocumentPreview";
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { Image } from 'expo-image';
-import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-native';
@@ -29,7 +29,7 @@ import { errorText, resolvedUrlKind, sanitizeDiagnosticText } from '@/debug/file
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useAuth } from '@/auth/AuthContext';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { filePreviewFailureText } from '@/session/filePreviewFailure';
@@ -133,6 +133,13 @@ function avKindFor(pathOrName: string): 'video' | 'audio' | null {
   return null;
 }
 
+function blocksFullScreenPopGesture(pathOrName: string, previewKind?: FileBrowserGridItem['previewKind']): boolean {
+  return richTextKindOf(pathOrName) === 'html'
+    || richTextKindOf(pathOrName) === 'diagram'
+    || /\.(glb|gltf)$/i.test(pathOrName)
+    || (previewKind === 'pdf' && PDF_PREVIEWS_INLINE);
+}
+
 export default function RemoteFilePreviewScreen() {
   const { sessionId, deviceId } = useLocalSearchParams<{ sessionId: string; deviceId?: string;
   }>();
@@ -170,7 +177,7 @@ function RemoteFilePreviewContent() {
   const chromeFrame = usePreviewChromeFrame();
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
-  const { openLink } = useDeviceLink();
+  const { openLink } = useDeviceLinkActions();
   const auth = useAuth();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
@@ -532,6 +539,17 @@ function RemoteFilePreviewContent() {
     }];
   }, [current, lightboxUrl]);
 
+  const disableFullScreenPopGesture = current
+    ? blocksFullScreenPopGesture(current.relPath, current.previewKind)
+    : blocksFullScreenPopGesture(
+        singleAbsPath ?? initialRelPath,
+        /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
+      );
+  const previewScreenOptions = useMemo(
+    () => ({ fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined }),
+    [disableFullScreenPopGesture],
+  );
+
   if (!current || !siblings) {
     const pendingPath = singleAbsPath ?? initialRelPath;
     if (richTextKindOf(pendingPath) === 'html') {
@@ -539,6 +557,7 @@ function RemoteFilePreviewContent() {
       const noop = () => {};
       return (
         <SafeAreaView edges={[]} style={styles.safeArea} testID="filePreview.screen">
+          <Stack.Screen options={previewScreenOptions} />
           <View style={styles.centerFill}>
             {error ? (
               <>
@@ -558,6 +577,7 @@ function RemoteFilePreviewContent() {
             bottom={chromeFrame.bottom}
             left={chromeFrame.left}
             right={chromeFrame.right}
+            bottomRight={chromeFrame.bottomRight}
             canGoBack={false}
             canGoForward={false}
             source={false}
@@ -578,6 +598,7 @@ function RemoteFilePreviewContent() {
     }
     return (
       <SafeAreaView edges={[]} style={styles.safeArea} testID="filePreview.screen">
+        <Stack.Screen options={previewScreenOptions} />
         <View style={styles.centerFill}>
           {error ? (
             <>
@@ -599,6 +620,7 @@ function RemoteFilePreviewContent() {
           bottom={chromeFrame.bottom}
           left={chromeFrame.left}
           right={chromeFrame.right}
+          bottomRight={chromeFrame.bottomRight}
           busy
           pending
           onClose={() => goBackGuarded(router)}
@@ -612,6 +634,7 @@ function RemoteFilePreviewContent() {
 
   return (
     <SafeAreaView edges={[]} style={styles.safeArea} testID="filePreview.screen">
+      <Stack.Screen options={previewScreenOptions} />
       <FlatList
         style={{ flex: 1 }}
         onLayout={(event) => setMeasuredPageWidth(Math.max(1, event.nativeEvent.layout.width))}
@@ -847,6 +870,7 @@ function FilePreviewPage({
         bottom={chromeFrame.bottom}
         left={chromeFrame.left}
         right={chromeFrame.right}
+        bottomRight={chromeFrame.bottomRight}
       />
       ) : null}
     </View>
@@ -1270,7 +1294,7 @@ function TextPreviewPage({
       <HtmlWebsiteBrowser
     visit={website}
     insets={{ ...browserContentInset, left: insets.left, right: insets.right }}
-    chrome={{ top: browserTop, bottom: browserBottom, left: chromeFrame.left, right: chromeFrame.right, onClose: htmlBrowserActions.onClose }}
+    chrome={{ top: browserTop, bottom: browserBottom, left: chromeFrame.left, right: chromeFrame.right, bottomRight: chromeFrame.bottomRight, onClose: htmlBrowserActions.onClose }}
     onReturn={() => { setBrowserNavigation(null); setWebsite(null); }}
   />
     ) : (
@@ -1380,6 +1404,7 @@ function TextPreviewPage({
         bottom={browserBottom}
         left={chromeFrame.left}
         right={chromeFrame.right}
+        bottomRight={chromeFrame.bottomRight}
         source={richView === 'source'}
         onToggleSource={canRenderRich ? () => setRichView((value) => value === 'rendered' ? 'source' : 'rendered') : undefined}
       />
@@ -1403,6 +1428,7 @@ function TextPreviewPage({
           bottom={browserBottom}
           left={chromeFrame.left}
           right={chromeFrame.right}
+          bottomRight={chromeFrame.bottomRight}
           source={richView === 'source'}
           loading={richView === 'rendered' && !htmlError && (!htmlSnapshot.preview || navigation?.loading === true)}
           canGoBack={richView === 'source' || navigation?.canGoBack === true}

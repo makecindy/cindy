@@ -78,6 +78,7 @@ vi.mock('../host.js', () => ({
     open = state.open;
     openResource = state.openResource;
     localPackageAssets = () => undefined;
+    isLocalPluginView = () => Boolean(state.plugin);
     serverRevision = () => 'rev';
     allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;

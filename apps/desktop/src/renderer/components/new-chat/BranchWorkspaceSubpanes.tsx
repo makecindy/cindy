@@ -816,6 +816,14 @@ export interface WorkspaceCleanupEntryRowProps {
   onOpen: () => void;
 }
 
+function hasOnlyBranchClutter(summary: WorkspaceClutterSummary): boolean {
+  return (
+    summary.tier !== 'healthy' &&
+    summary.idleWorktreeCount === 0 &&
+    summary.failedCleanupCount === 0
+  );
+}
+
 export function WorkspaceCleanupEntryRow({
   summary,
   tier,
@@ -825,10 +833,12 @@ export function WorkspaceCleanupEntryRow({
   const { t } = useTranslation();
   if (!summary || tier === 'healthy') return null;
 
-  const isUrgent = tier === 'urgent';
-  const titleText = isUrgent
-    ? t('newChat.workspaceCleanup.entryUrgentTitle')
-    : t('newChat.workspaceCleanup.entrySuggestTitle');
+  const branchOnly = hasOnlyBranchClutter(summary);
+  const titleText = branchOnly
+    ? t('newChat.workspaceCleanup.branchOnlyTitle')
+    : tier === 'urgent'
+      ? t('newChat.workspaceCleanup.entryUrgentTitle')
+      : t('newChat.workspaceCleanup.entrySuggestTitle');
   const sizeText =
     summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
       ? formatBytes(summary.estimatedIdleBytes)
@@ -882,9 +892,11 @@ export function WorkspaceCleanupEntryRow({
             <div title={titleText} className="truncate text-12 font-medium text-[var(--text-primary)]">
               {titleText}
             </div>
-            <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
-              {subText}
-            </div>
+            {!branchOnly && (
+              <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
+                {subText}
+              </div>
+            )}
           </div>
         </div>
         <div className="inline-flex shrink-0 items-center gap-1">
@@ -1353,7 +1365,9 @@ export function WorkspaceCleanupPane({
                     </div>
                   ) : (
                     <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2.5 text-center text-12 text-[var(--text-secondary)]">
-                      {t('newChat.workspaceCleanup.noSafeItems')}
+                      {candidatesData?.items.length === 0 && hasOnlyBranchClutter(summary)
+                        ? t('newChat.workspaceCleanup.branchOnlyEmpty')
+                        : t('newChat.workspaceCleanup.noSafeItems')}
                     </div>
                   )}
 

@@ -26,6 +26,7 @@ import {
 	testGateLockIdentity,
 } from "../test-gate-lock.mjs";
 import {
+	applyVitestWorkerCapArgs,
 	buildPnpmArgs,
 	checkIncludeCoverage,
 	checkTestFiles,
@@ -111,6 +112,10 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
 		".github/workflows/dependency-download-check.yml",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
+
+	for (const file of ["docs/host/channel-coverage.md", "docs/host/channel-debt-baseline.json", "docs/host/debt-shards/im/event/key.json"]) {
+		assert.equal(classifyCiChanges([file]).host, true, file);
+	}
 
 	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
 	assert.equal(mobileUi.client, true);
@@ -3390,7 +3395,7 @@ test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on p
 test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
 	const req = createRequire(import.meta.url);
 	const vitestEntry = req.resolve("vitest/vitest.mjs");
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-")));
 	try {
 		const sampleDir = path.join(tmpDir, "packages", "sample");
 		const reporterDir = path.join(tmpDir, "scripts", "shared");
@@ -3488,4 +3493,202 @@ test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and pres
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	}
+});
+
+test("applyVitestWorkerCapArgs scales exclusive default workers and caps parallel workspaces without widening pinned low caps", () => {
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=forks", "--maxWorkers=8"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--pool=forks", "--maxWorkers=14"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers", "8"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers", "14"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=forks", "--maxWorkers=8"], {
+			workerCap: 3,
+			execution: "normal",
+		}),
+		["run", "--pool=forks", "--maxWorkers=3"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=threads", "--maxWorkers=4"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--pool=threads", "--maxWorkers=4"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=threads", "--maxWorkers=1"], {
+			workerCap: 14,
+			execution: "normal",
+		}),
+		["run", "--pool=threads", "--maxWorkers=1"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers=4"], {
+			workerCap: 2,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers=2"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers=8"], {
+			workerCap: undefined,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers=8"],
+	);
+});
+
+test("local Vitest uses a shared budget config only for workspaces without a config", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-workspace-budget-"));
+	try {
+		const cwd = "packages/sample";
+		const config = path.join(root, "scripts/shared/vitest-work-budget.mjs");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, "");
+		fs.mkdirSync(path.join(root, cwd), { recursive: true });
+		const run = async (env = {}, args = ["run"]) => {
+			const command = { type: "packageBin", bin: "vitest", args };
+			const workspace = { name: "sample", status: "required", cwd, tiers: { unit: { status: "required", command } } };
+			const [result] = await runPlannedTests({
+				root, manifest: { workspaces: [workspace] }, workspaceCwds: [cwd], env,
+				allFiles: [cwd + "/src/sample.test.ts"], tier: "unit",
+				runCommandImpl: async () => ({ exitCode: 0, output: "ok" }),
+			});
+			return result.args;
+		};
+		assert.deepEqual((await run()).slice(-2), ["--config", config]);
+		assert.ok(!(await run({ CI: "true" })).includes(config));
+		assert.ok(!(await run({}, ["run", "--config=custom.ts"])).includes(config));
+		fs.writeFileSync(path.join(root, cwd, "vite.config.mts"), "");
+		assert.ok(!(await run()).includes(config));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("runPlannedTests coordinates local Vitest worker budgets across concurrent and exclusive workspaces", async () => {
+	const makeWorkspace = (name, cwd, args, execution) => ({
+		name,
+		cwd,
+		status: "required",
+		tiers: {
+			unit: {
+				status: "required",
+				...(execution ? { execution } : {}),
+				command: { type: "packageBin", bin: "vitest", args },
+			},
+		},
+	});
+	const fakeManifest = {
+		workspaces: [
+			makeWorkspace("a", "packages/a", ["run", "--pool=threads", "--maxWorkers=8"]),
+			makeWorkspace("b", "packages/b", ["run", "--pool=threads"]),
+			makeWorkspace("c", "packages/c", ["run", "--pool=threads", "--maxWorkers=1"]),
+			makeWorkspace("d", "packages/d", ["run", "--pool=threads", "--maxWorkers=4"]),
+			makeWorkspace("desktop", "apps/desktop", ["run", "--pool=forks", "--maxWorkers=8"], "exclusive"),
+			makeWorkspace("mobile", "apps/mobile", ["run", "--pool=threads", "--maxWorkers=4"], "exclusive"),
+		],
+	};
+	const workspaceCwds = fakeManifest.workspaces.map((w) => w.cwd);
+	const allFiles = workspaceCwds.map((cwd) => `${cwd}/src/sample.test.ts`);
+
+	const highMemCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin" },
+		runCommandImpl: async (command, args, options) => {
+			highMemCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				command,
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(highMemCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/a").args.includes("--maxWorkers=3"));
+	assert.equal(highMemCalls.get("packages/b").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.equal(highMemCalls.get("packages/c").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/c").args.includes("--maxWorkers=1"));
+	assert.equal(highMemCalls.get("packages/d").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/d").args.includes("--maxWorkers=3"));
+	assert.equal(highMemCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, "14");
+	assert.ok(highMemCalls.get("apps/desktop").args.includes("--maxWorkers=14"));
+	assert.equal(highMemCalls.get("apps/mobile").env.CINDY_VITEST_MAX_WORKERS, "14");
+	assert.ok(highMemCalls.get("apps/mobile").args.includes("--maxWorkers=4"));
+
+	const overrideCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin", CINDY_VITEST_MAX_WORKERS: "6" },
+		runCommandImpl: async (_command, args, options) => {
+			overrideCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(overrideCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, "1");
+	assert.ok(overrideCalls.get("packages/a").args.includes("--maxWorkers=1"));
+	assert.equal(overrideCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, "6");
+	assert.ok(overrideCalls.get("apps/desktop").args.includes("--maxWorkers=6"));
+
+	const ciCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin", CI: "true" },
+		runCommandImpl: async (_command, args, options) => {
+			ciCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(ciCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, undefined);
+	assert.ok(ciCalls.get("apps/desktop").args.includes("--maxWorkers=8"));
+	assert.equal(ciCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, undefined);
+	assert.ok(ciCalls.get("packages/a").args.includes("--maxWorkers=8"));
+});
+
+test("createChildTestEnv propagates coordinated CINDY_VITEST_MAX_WORKERS case-insensitively", () => {
+	assert.deepEqual(
+		createChildTestEnv(
+			undefined,
+			{ PATH: "/bin", cindy_vitest_max_workers: "2" },
+			{ vitestMaxWorkers: 14 },
+		),
+		{ PATH: "/bin", CINDY_VITEST_MAX_WORKERS: "14" },
+	);
 });

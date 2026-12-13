@@ -43,7 +43,7 @@ const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
 const AVATAR_LARGE = 72;
 
-type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' } | { kind: 'companion'; actorId: string };
+type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' } | { kind: 'companion'; actorId: string };
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
 type Translate = (name: string, values?: Record<string, unknown>) => string;
 
@@ -80,13 +80,16 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const hostDecides = !direct && group.supportsSettingsManagement !== true;
   const manager = (membership.manager || hostDecides) && !dissolved;
   const canLeave = membership.canLeave && !dissolved;
-  const soleOwner = me?.role === 'owner' && group.members.length === 1;
+  const transferCandidates = dissolved ? [] : membership.transferCandidates;
+  const mustTransferToLeave = membership.mustTransferToLeave && !dissolved;
+  const mustDissolveToLeave = membership.mustDissolveToLeave && !dissolved;
   const ownBots = group.members.filter(member => member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true && !!member.actorId);
   const writable = manager && online && !archived && (!direct || management.editable);
   const selfWritable = direct && online && !archived && !dissolved && management.ready;
 
   const [page, setPage] = useState<Page>({ kind: 'home' });
   const [tab, setTab] = useState<'settings' | 'members'>('settings');
+  const [transferTargetId, setTransferTargetId] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
@@ -104,8 +107,15 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const companion = page.kind === 'companion' ? ownBots.find(member => member.actorId === page.actorId) : undefined;
   useEffect(() => {
     if ((page.kind === 'companion' && !companion) || ((page.kind === 'manage' || page.kind === 'edit') && !manager)
+      || (page.kind === 'transferLeave' && !mustTransferToLeave)
       || ((page.kind === 'profile' || page.kind === 'inviteBots') && dissolved)) setPage({ kind: 'home' });
-  }, [page.kind, companion, manager, dissolved]);
+  }, [page.kind, companion, manager, mustTransferToLeave, dissolved]);
+  useEffect(() => {
+    if (page.kind !== 'transferLeave') return;
+    if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
+      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+    }
+  }, [page.kind, transferCandidates, transferTargetId]);
 
   async function run(write: () => Promise<unknown>, fallbackKey = 'groupChat.groupSettings.saveFailed') {
     if (busyRef.current) return false;
@@ -123,8 +133,19 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     if (!await showConfirm({ title, message, cancelLabel: t('devices.common.cancel'), confirmLabel, destructive: true }) || live.current !== captured) return;
     await run(write, 'groupChat.lifecycle.failed');
   }
-  const lifecycle = (action: 'dissolve' | 'leave' | 'hide') => void confirmed(t(`groupChat.lifecycle.${action}`), t(`groupChat.lifecycle.${action}Note`),
-    t(`groupChat.lifecycle.${action}`), () => act(action, action === 'dissolve' ? { expectedRevision: group.revision } : undefined));
+  const lifecycle = (action: 'dissolve' | 'leave' | 'hide' | 'leaveAndDissolve') => {
+    const serverAction = action === 'leaveAndDissolve' ? 'dissolve' : action;
+    void confirmed(
+      t(`groupChat.lifecycle.${action}`),
+      t(`groupChat.lifecycle.${action}Note`),
+      t(`groupChat.lifecycle.${action}`),
+      () => act(serverAction, serverAction === 'dissolve' ? { expectedRevision: group.revision } : undefined),
+    );
+  };
+  const openTransferLeave = () => {
+    setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+    setPage({ kind: 'transferLeave' });
+  };
   const removing = useRef<string | null>(null);
   async function removeMember(member: BotGroupMemberView) {
     const captured = live.current;
@@ -182,14 +203,30 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
 
   let title = t('groupChat.settings.title');
   let content: ReactNode;
-  let trailing: { label: string; onPress(): void; disabled?: boolean; busy?: boolean; testID?: string } | undefined;
+  let trailing: { label: string; onPress(): void; disabled?: boolean; busy?: boolean; testID?: string; tone?: 'primary' | 'danger-solid' } | undefined;
   let dirty = false;
   if (page.kind === 'manage') {
     title = k('manage');
     content = <ManagePage k={k} group={group} owner={owner} writable={writable} online={online} busy={busy} direct={direct}
-      settings={settings} lifecycle={lifecycle} rename={direct ? undefined : openEdit}
+      settings={settings} rename={direct ? undefined : openEdit}
       archive={archive => void confirmed(k(archive ? 'archive' : 'unarchive'), k(archive ? 'archiveHint' : 'unarchiveHint'), k(archive ? 'archive' : 'unarchive'),
         () => management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})))} />;
+  } else if (page.kind === 'transferLeave') {
+    title = k('transferLeaveTitle');
+    const selectedTarget = transferCandidates.find(candidate => candidate.actorId === transferTargetId)?.actorId ?? transferCandidates[0]?.actorId ?? '';
+    content = <TransferLeavePage k={k} candidates={transferCandidates} selectedId={selectedTarget} busy={busy}
+      identityOf={identityOf} avatar={avatar} onSelect={setTransferTargetId} />;
+    trailing = {
+      label: k('transferLeaveConfirm'),
+      tone: 'danger-solid',
+      busy,
+      disabled: !online || !selectedTarget,
+      testID: 'botGroup.settings.transferLeaveConfirm',
+      onPress: () => {
+        if (!selectedTarget) return;
+        void run(() => act('leave', { transferToActorId: selectedTarget }), 'groupChat.lifecycle.failed');
+      },
+    };
   } else if (page.kind === 'edit') {
     title = k('editTitle');
     const name = draft.name.trim();
@@ -290,7 +327,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
         : <>
           {dissolved ? <Notice>{t('groupChat.lifecycle.dissolved')}</Notice> : null}
           {archived && !dissolved ? <Notice>{k('archived')}</Notice> : null}
-          {soleOwner && !archived && !dissolved ? <Notice>{k('soleOwnerHint')}</Notice> : null}
           <About k={k} group={group} canEdit={writable} canFill={direct} onEdit={openEdit} />
           {!dissolved && me?.actorId && (direct || maskRow || onMentionHistory || group.assistantComputers) ? <SettingsGroup title={k('me')} footer={maskRow ? k('maskHint') : null} testID="botGroup.settings.me">
             {direct ? <ActionInfoRow key="profile" lead={avatar(identityOf(me))} label={k('myProfile')} value={me.name} accessibilityLabel={k('myProfile')}
@@ -321,20 +357,32 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
               value={k(member.status === 'paused' ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])} accessibilityLabel={member.name}
               onPress={() => setPage({ kind: 'companion', actorId: member.actorId! })} testID={`botGroup.settings.teammate.${member.botId}`} />)}
           </SettingsGroup> : null}
-          {manager ? <SettingsGroup footer={k(owner ? 'manageHintOwner' : 'manageHintAdmin')} testID="botGroup.settings.manageGroup">
+          {manager ? <SettingsGroup footer={k('manageHintAdmin')} testID="botGroup.settings.manageGroup">
             <ActionInfoRow lead={<RowIcon><SlidersHorizontal size={iconSize.md} color={colors.textSecondary} /></RowIcon>} label={k('manage')}
               accessibilityLabel={k('manage')} onPress={() => setPage({ kind: 'manage' })} testID="botGroup.settings.manage" />
           </SettingsGroup> : null}
-          {group.supportsListRemoval ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup"
-            messages={[owner && !canLeave && !soleOwner && { text: k('leaveBlocked'), testID: 'botGroup.settings.leaveBlocked' }]}>
+          {!dissolved && (canLeave || mustTransferToLeave || mustDissolveToLeave || owner) ? <SettingsGroup
+            footer={mustDissolveToLeave ? k('leaveAndDissolveHint') : mustTransferToLeave ? k('transferLeaveRowHint') : k(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone')}
+            testID="botGroup.settings.leaveGroup">
+            {canLeave && group.supportsGroupLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
+              disabled={!online || busy} onPress={() => lifecycle('leave')} testID="botGroup.settings.leave" /> : null}
+            {mustTransferToLeave && group.supportsGroupLeave ? <ActionInfoRow destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
+              disabled={!online || busy} onPress={openTransferLeave} testID="botGroup.settings.leave" /> : null}
+            {mustDissolveToLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leaveAndDissolve')} accessibilityLabel={t('groupChat.lifecycle.leaveAndDissolve')}
+              disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('leaveAndDissolve')} testID="botGroup.settings.leaveAndDissolve" /> : null}
+            {owner && !mustDissolveToLeave ? <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.dissolve')} accessibilityLabel={t('groupChat.lifecycle.dissolve')}
+              disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('dissolve')} testID="botGroup.settings.dissolve" /> : null}
+          </SettingsGroup> : null}
+          {group.supportsListRemoval && (dissolved || archived) ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup">
             <ActionInfoRow chevron={false} label={t('groupChat.lifecycle.hide')} accessibilityLabel={t('groupChat.lifecycle.hide')}
               disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide" />
           </SettingsGroup> : null}
-          {canLeave && group.supportsGroupLeave ? <SettingsGroup footer={k(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone')} testID="botGroup.settings.leaveGroup">
-            <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.leave')} accessibilityLabel={t('groupChat.lifecycle.leave')}
-              disabled={!online || busy} onPress={() => lifecycle('leave')} testID="botGroup.settings.leave" />
-          </SettingsGroup> : null}
-          {!group.supportsListRemoval || (canLeave && !group.supportsGroupLeave)
+          {group.supportsListRemoval && !dissolved && !archived ? <Pressable accessibilityRole="button" accessibilityLabel={k('hideQuiet')}
+            disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide"
+            style={({ pressed }) => [styles.quietAction, pressed && mobileInteractionStyles.pressed, (!online || busy) && styles.inactive]}>
+            <Text style={styles.quietActionText}>{k('hideQuiet')}</Text>
+          </Pressable> : null}
+          {!group.supportsListRemoval || ((canLeave || mustTransferToLeave) && !group.supportsGroupLeave) || (owner && !group.supportsDissolve)
             ? <Text style={styles.note}>{t('groupChat.lifecycle.unavailable')}</Text> : null}
         </>}
     </>;
@@ -342,7 +390,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
 
   const footer = trailing ? <View style={styles.footer}>
     <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: home, testID: 'botGroup.settings.cancel' }} />
-    <MainWindowActionButton action={{ ...trailing, tone: 'primary' }} />
+    <MainWindowActionButton action={{ ...trailing, tone: trailing.tone ?? 'primary' }} />
   </View> : undefined;
   return <CompanionSheet visible={visible} title={title} onClose={() => { if (!dirty) onClose(); }} onClosed={onClosed} testID="botGroup.settings"
     preventDismiss={busy || dirty} onBack={page.kind !== 'home' ? home : undefined} footer={footer}>
@@ -431,10 +479,10 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   </>;
 }
 
-function ManagePage({ k, group, owner, writable, online, busy, direct, settings, lifecycle, archive, rename }: {
+function ManagePage({ k, group, owner, writable, online, busy, direct, settings, archive, rename }: {
   k: Translate; group: BotGroupRemoteChatData; owner: boolean; writable: boolean; online: boolean; busy: boolean; direct: boolean;
   settings(actionId: GroupSettingsActionId, input: Record<string, unknown>): Promise<boolean>;
-  lifecycle(action: 'dissolve'): void; archive(archive: boolean): void;
+  archive(archive: boolean): void;
   rename?(): void;
 }) {
   const { t } = useTranslation();
@@ -523,11 +571,39 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
     <SettingsGroup footer={k('archiveRowHint')}>
       <ActionInfoRow chevron={false} label={k('archive')} accessibilityLabel={k('archive')} disabled={!writable || busy} onPress={() => archive(true)} testID="botGroup.settings.archive" />
     </SettingsGroup>
-    {owner ? group.supportsDissolve ? <SettingsGroup footer={k('dissolveRowHint')}>
-      <ActionInfoRow chevron={false} destructive label={t('groupChat.lifecycle.dissolve')} accessibilityLabel={t('groupChat.lifecycle.dissolve')}
-        disabled={!online || busy} onPress={() => lifecycle('dissolve')} testID="botGroup.settings.dissolve" />
-    </SettingsGroup> : <Text style={styles.note}>{t('groupChat.lifecycle.unavailable')}</Text> : null}
     <Text style={[styles.note, styles.centered]}>{k('manageCaption')}</Text>
+  </>;
+}
+
+function TransferLeavePage({ k, candidates, selectedId, busy, identityOf, avatar, onSelect }: {
+  k: Translate; candidates: readonly BotGroupMemberView[]; selectedId: string; busy: boolean;
+  identityOf(member: BotGroupMemberView): BotGroupIdentity; avatar(identity: BotGroupIdentity): ReactNode;
+  onSelect(actorId: string): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  return <>
+    <Notice>{k('transferLeaveDescription')}</Notice>
+    <SettingsGroup title={k('transferLeaveLabel')} testID="botGroup.settings.transferLeaveList">
+      {candidates.map(member => {
+        const displayName = botGroupMentionDisplayName(member);
+        const actorId = member.actorId!;
+        const selected = actorId === selectedId;
+        const roleLabel = t(`groupChat.settings.roles.${member.role ?? 'member'}`);
+        return <Pressable key={actorId} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: busy }}
+          accessibilityLabel={`${displayName}, ${roleLabel}`} disabled={busy} onPress={() => onSelect(actorId)}
+          testID={`botGroup.settings.transferCandidate.${actorId}`}
+          style={({ pressed }) => [styles.choiceRow, pressed && mobileInteractionStyles.pressed, busy && styles.inactive]}>
+          {avatar(identityOf(member))}
+          <View style={styles.flex}>
+            <Text numberOfLines={1} style={styles.rowTitle}>{displayName}</Text>
+            <Text numberOfLines={1} style={styles.rowMeta}>{roleLabel}</Text>
+          </View>
+          {selected ? <Check size={iconSize.lg} color={colors.textPrimary} /> : null}
+        </Pressable>;
+      })}
+    </SettingsGroup>
   </>;
 }
 
@@ -711,5 +787,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   spinner: { paddingVertical: spacing.md },
   empty: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center', paddingVertical: spacing.lg },
   note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
+  quietAction: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
+  quietActionText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
 });

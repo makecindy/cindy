@@ -88,6 +88,9 @@ vi.mock('../../remote-desktop/captureWindow', () => ({
       this.liveContents = null;
     }
     assertSender() {}
+    retiringSender() {
+      return false;
+    }
     registered() {}
   },
 }));
@@ -1319,6 +1322,31 @@ describe('authorized file peer source', () => {
     const result = await download;
     expect(result?.size).toBe(5);
     await result?.dispose();
+  });
+  it('drops late replies and close notices from the transport window it is closing, while data calls stay denied', async () => {
+    type CaptureEvent = Parameters<DesktopCaptureWindow['assertSender']>[0];
+    const closing = { closing: true } as unknown as CaptureEvent;
+    const foreign = { foreign: true } as unknown as CaptureEvent;
+    const retiring = vi.spyOn(DesktopCaptureWindow.prototype, 'retiringSender')
+      .mockImplementation(event => event === closing);
+    const assertSender = vi.spyOn(DesktopCaptureWindow.prototype, 'assertSender')
+      .mockImplementation(event => {
+        if (event === closing || event === foreign) throw new Error('PERMISSION_DENIED');
+      });
+    try {
+      const { connection } = await connect();
+      expect(mock.handlers.get('file-peer:host:reply')!(closing, 'late', 'not-a-boolean')).toBeUndefined();
+      expect(mock.handlers.get('file-peer:host:closed')!(closing, connection, 'closed')).toBeUndefined();
+      expect(mock.handlers.get('file-peer:host:closed')!(closing, 'not-a-connection')).toBeUndefined();
+      await expect(open(connection)).resolves.toMatchObject({ size: 5 });
+      for (const channel of ['file-peer:host:reply', 'file-peer:host:closed'])
+        expect(() => mock.handlers.get(channel)!(foreign, connection)).toThrow('PERMISSION_DENIED');
+      for (const channel of ['file-peer:host:read', 'file-peer:host:write', 'file-peer:host:invoke'])
+        await expect(mock.handlers.get(channel)!(closing, connection, 'ticket', 0)).rejects.toThrow('PERMISSION_DENIED');
+    } finally {
+      retiring.mockRestore();
+      assertSender.mockRestore();
+    }
   });
   it('rejects another peer using a connection handle', async () => {
     const { connection } = await connect();

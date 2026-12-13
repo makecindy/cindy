@@ -12,10 +12,9 @@ import {
 } from '@/auth/authOwnerGeneration';
 import {
   hydrateDeviceIdentityCache,
-  normalizeDeviceDisplayName,
   reconcileDeviceIdentities,
 } from './deviceIdentityStore';
-import { MAX_DEVICE_NAME_LENGTH } from './deviceName';
+import { MAX_DEVICE_NAME_LENGTH, normalizeDeviceDisplayName } from './deviceName';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 import {

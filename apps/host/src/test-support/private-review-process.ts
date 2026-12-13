@@ -111,6 +111,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   }) as typeof db.tx;
   setCurrentDbClient(db, owner.dataOwnerId);
   setSessionOpeningModelAdmission(async body => body);
+  if (mode === 'window') return (await import('./window-review-host.js')).serveReviewWindow(profile, source, opened, db);
   if (mode === 'seed') {
     sqlite.prepare('INSERT INTO sessions (id,created_at,updated_at) VALUES (?,1,1)').run(source);
     process.send!({ file: sqlite.name });
@@ -173,6 +174,11 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   });
   if (mode === 'host' || mode === 'observe' || probe) {
     const run = createPrivateReviewRun(ports, { sourceSessionId: source, operationId, childId, owner, prepare,
+      ...(pause === 'transfer' && { async deliver(_input: unknown, check: () => void) {
+        check();
+        logEvent('delivery');
+        return 'delivered' as const;
+      } }),
       assertSource() { if (pause === 'unauthorized') throw new Error('source denied'); }, basis: { version: 1, source } }, abort.signal);
     if (pause === 'owner') owner.ownerGeneration += 2;
     if (pause === 'hold') holdGeneration += 2;
@@ -234,6 +240,6 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   await closed.promise;
   process.send!({ done: operationId });
 }
-main().then(() => { if (mode !== 'grant') process.disconnect!(); }, error => {
+main().then(() => { if (mode !== 'grant' && process.connected) process.disconnect!(); }, error => {
   process.send!({ error: String(error), cause: String(error.cause) }); process.disconnect!();
 });

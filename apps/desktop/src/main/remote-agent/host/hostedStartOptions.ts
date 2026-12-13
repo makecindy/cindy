@@ -49,6 +49,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(input.confirmRuntimeSelection ? { confirmHostedRuntimeSelection: true } : {}),
     workingDir: input.shadowDir,
     model: options.model,
+    ...(!input.guest && options.subscriptionReservePercent ? { subscriptionReservePercent: options.subscriptionReservePercent } : {}),
     ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort as StartSessionOptions['effort'] } : {}),
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),

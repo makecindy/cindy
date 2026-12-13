@@ -77,6 +77,7 @@ async function fileFixture(name: string, content: string): Promise<string> {
 
 function stubWindowsPathHelper(candidate: string, outcome = 'success', onFd?: (fd: number) => void) {
   if (process.platform !== 'win32') return null;
+  outbound.setWindowsHandleLoaderForTest(() => null);
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
     kill: vi.fn(() => {
@@ -136,6 +137,7 @@ describe('Feishu parent-chat file reuse', () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    outbound.setWindowsHandleLoaderForTest(null);
     vi.mocked(childProcess.spawn).mockRestore();
     outbound.unbindClient();
     await Promise.all(
@@ -197,9 +199,22 @@ describe('Feishu parent-chat file reuse', () => {
           .rejects.toThrow('NO_ACTIVE_FEISHU_SCOPE');
         expect(mocks.createMessage).toHaveBeenCalledTimes(1);
         const link = path.join(path.dirname(file), 'escape.md');
-        await fs.symlink(outside, link);
-        expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
-          .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        let createdFileLink = false;
+        try {
+          await fs.symlink(outside, link);
+          createdFileLink = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        }
+        if (createdFileLink) {
+          expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
+            .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        } else {
+          const escapedDir = path.join(path.dirname(file), 'escape-dir');
+          await fs.symlink(path.dirname(outside), escapedDir, 'junction');
+          expect(await outbound.sendReplyFile('g/oc_original', path.join(escapedDir, path.basename(outside)), path.dirname(file), 'task', undefined, () => true))
+            .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        }
         const hardLink = path.join(path.dirname(file), 'hard-escape.md');
         await fs.link(outside, hardLink);
         expect(await outbound.sendReplyFile('g/oc_original', hardLink, path.dirname(file), 'task', undefined, () => true))
@@ -653,6 +668,130 @@ describe('Feishu parent-chat file reuse', () => {
     }
   });
 
+  it('rejects missing paths, directories as leaf, invalid segments, and invalid fds without spawning PowerShell on Windows', async () => {
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-edge-'));
+    tempDirs.push(allowedRoot);
+    const subDir = path.join(allowedRoot, 'sub');
+    await fs.mkdir(subDir);
+    const targetFile = path.join(subDir, 'report.txt');
+    await fs.writeFile(targetFile, 'ok');
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const fileFd = fsSync.openSync(targetFile, fsSync.constants.O_RDONLY);
+    try {
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'report.txt']),
+      ).resolves.toBe(true);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'missing.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['missing-dir', 'report.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['..', 'report.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'report.txt:ads']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(-1, rootFd, ['sub', 'report.txt']),
+      ).resolves.toBe(false);
+      if (process.platform === 'win32') {
+        expect(childProcess.spawn).not.toHaveBeenCalled();
+      }
+    } finally {
+      fsSync.closeSync(fileFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
+  it('rejects a file reached through a leaf symlink', async () => {
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-leaf-link-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-leaf-secret-'));
+    tempDirs.push(allowedRoot, outsideRoot);
+    const outsideFile = path.join(outsideRoot, 'secret.txt');
+    await fs.writeFile(outsideFile, 'secret');
+    const linkFile = path.join(allowedRoot, 'alias.txt');
+    try {
+      await fs.symlink(outsideFile, linkFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const sourceFd = fsSync.openSync(outsideFile, fsSync.constants.O_RDONLY);
+    try {
+      await expect(
+        outbound.attestOpenFileWithinDirectory(sourceFd, rootFd, ['alias.txt']),
+      ).resolves.toBe(false);
+    } finally {
+      fsSync.closeSync(sourceFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
+  it('attests Windows handle path natively via koffi without spawning PowerShell', async () => {
+    if (process.platform !== 'win32') return;
+    const absPath = await fileFixture('原生路径.txt', 'native koffi');
+    const expectedPath = fsSync.realpathSync.native(absPath);
+    const fd = fsSync.openSync(absPath, fsSync.constants.O_RDONLY);
+    try {
+      const stat = fsSync.fstatSync(fd, { bigint: true });
+      await expect(
+        outbound.attestedRealPath(fd, { dev: String(stat.dev), ino: String(stat.ino) }),
+      ).resolves.toBe(expectedPath);
+      expect(childProcess.spawn).not.toHaveBeenCalled();
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  });
+
+  it('falls back to PowerShell containment helper when native koffi bindings are unavailable on Windows', async () => {
+    if (process.platform !== 'win32') return;
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-fallback-'));
+    tempDirs.push(allowedRoot);
+    const targetFile = path.join(allowedRoot, 'report.txt');
+    await fs.writeFile(targetFile, 'fallback');
+    outbound.setWindowsHandleLoaderForTest(() => null);
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const fileFd = fsSync.openSync(targetFile, fsSync.constants.O_RDONLY);
+    try {
+      for (const [stdoutText, exitCode, expected] of [
+        ['1', 0, true],
+        ['', 1, false],
+      ] as const) {
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(),
+          kill: vi.fn(),
+        });
+        vi.mocked(childProcess.spawn).mockImplementationOnce((_command, _args, options) => {
+          expect((options!.stdio as [number, string, number])[0]).toBe(rootFd);
+          expect((options!.stdio as [number, string, number])[2]).toBe(fileFd);
+          const encoded = (options!.env as Record<string, string>).CINDY_HANDLE_SEGMENTS;
+          expect(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))).toEqual(['report.txt']);
+          queueMicrotask(() => {
+            child.stdout.end(Buffer.from(stdoutText, 'utf8'));
+            child.emit('close', exitCode);
+          });
+          return child as unknown as childProcess.ChildProcess;
+        });
+        await expect(
+          outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['report.txt']),
+        ).resolves.toBe(expected);
+      }
+      expect(childProcess.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      fsSync.closeSync(fileFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
   it('uploads an image once and reuses its image_key for the parent chat', async () => {
     const absPath = await fileFixture('preview.png', 'trusted image');
     stubWindowsPathHelper(absPath);
@@ -733,6 +872,7 @@ describe('Feishu parent-chat file reuse', () => {
 
   it('does not attest a path-based fallback when the Windows helper is unavailable', async () => {
     const absPath = await fileFixture('report.txt', 'trusted report');
+    outbound.setWindowsHandleLoaderForTest(() => null);
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const realStat = fsSync.statSync.bind(fsSync);
     const stat = vi.spyOn(fsSync, 'statSync').mockImplementation(((

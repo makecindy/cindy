@@ -47,6 +47,7 @@ import {
 } from './ConversationSearchBox';
 import { CONVERSATION_SEARCH_KEEPALIVE_SELECTOR } from './searchResultTaskMenuModel';
 import {
+  attachArchivedWorkerSearchSessionIds,
   buildPersistentLocalProjects,
   type PersistentLocalProject,
   type ProjectNode as ProjectNodeData,
@@ -121,8 +122,13 @@ export function ConversationSearchProvider({
     persistentRemoteProjects,
   );
   const visibleProjects = useMemo(
-    () => visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope),
-    [projects, hiddenProjectKeys, projectKeyScope],
+    () =>
+      attachArchivedWorkerSearchSessionIds(
+        visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope),
+        sessions,
+        window.electronAPI.platform,
+      ),
+    [projects, hiddenProjectKeys, projectKeyScope, sessions],
   );
   const allowedSessionIds = useMemo(
     () =>
