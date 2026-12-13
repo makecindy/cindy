@@ -96,6 +96,29 @@ describe('repairMermaidSource', () => {
     expect(repairMermaidSource('// note\n' + chart + '\nX → Z')).toBe('%% note\n' + chart + '\nX --> Z');
   });
 
+  it.each([
+    'A[<b class="x">first → second</b>]',
+    'A{<i title="x">输入 ⇒ 输出</i>}',
+    'A{<i title="a}b">输入 ⇒ 输出</i>}',
+    'A(<span title="x">左 ⟶ 右</span>)',
+    'A[[<b class="x">前 → 后</b>]]',
+    'A[[<b title="]">前 → 后</b>]]',
+  ])('修复前置注释和节点外的连线时保留含引号的 HTML 标签 (%s)', (node) => {
+    const chart = 'flowchart TD\n' + node;
+    expect(repairMermaidSource('// note\n' + chart + ' --> B')).toBe('%% note\n' + chart + ' --> B');
+    expect(repairMermaidSource('// note\n' + chart + ' → B[先 → 后]')).toBe(
+      '%% note\n' + chart + ' --> B["先 → 后"]',
+    );
+  });
+
+  it.each(['加载', 'Δ', '端口1'])('保留双圆节点 %s 内的文字，只修复外部连线', (id) => {
+    const node = id + '(((入口 → 结果)))';
+    expect(repairMermaidSource('// note\nflowchart LR\n' + node)).toBe('%% note\nflowchart LR\n' + node);
+    expect(repairMermaidSource('// note\nflowchart LR\n' + node + ' → B')).toBe(
+      '%% note\nflowchart LR\n' + node + ' --> B',
+    );
+  });
+
   it('不把普通连线里的竖线当成下一条边的标签开头', () => {
     const chart = 'flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|g|D\nX → Z';
     expect(repairMermaidSource(chart)).toBe('flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|"g"|D\nX --> Z');

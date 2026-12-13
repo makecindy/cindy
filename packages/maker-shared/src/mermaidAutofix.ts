@@ -192,7 +192,7 @@ function repairFlowchart(source: string, leadingComment = false): string {
         if (end) preserve(match.index, end);
         continue;
       }
-      const unquotedNode = token.length > 2 && LABEL_BRACKET_ENDS.has(token[0])
+      const unquotedNode = token.length > 2 && token.at(-1) === LABEL_BRACKET_ENDS.get(token[0])
         && !/[A-Za-z0-9_-]/.test(source[match.index - 1]);
       if (match.groups?.title || match.groups?.directive || token.endsWith('@') || unquotedNode) {
         preserve(match.index, tokens.lastIndex);
@@ -215,12 +215,16 @@ function repairFlowchart(source: string, leadingComment = false): string {
         const newline = source.indexOf('\n', match.index);
         labelLineEnd = newline === -1 ? source.length : newline;
         const labelLine = source.slice(labelLineStart, labelLineEnd);
-        labelEnds = /--|==|-\.|@\{/.test(labelLine) ? indexLabelEnds(labelLine) : undefined;
+        const needsIndex = /--|==|-\.|@\{/.test(labelLine) || (leadingComment && labelLine.includes('"'));
+        labelEnds = needsIndex ? indexLabelEnds(labelLine) : undefined;
       }
       const offsets = shapeEnd ? labelEnds?.shapeEnds.get(shapeEnd) : labelEnds?.bracketEnds.get(bracketEnd!);
       const end = offsets?.[tokens.lastIndex - labelLineStart];
       if (end) {
         tokens.lastIndex = labelLineStart + end;
+        if (leadingComment && source.slice(match.index, tokens.lastIndex).includes('"')) {
+          preserve(match.index, tokens.lastIndex);
+        }
         continue;
       }
       if (labelLineEnd < lastLabelClose) {
