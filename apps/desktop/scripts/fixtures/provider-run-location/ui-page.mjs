@@ -118,10 +118,11 @@ export default {
       else assert.equal(await page.getByText(await ui.t('subscriptionAccounts.failed'), { exact: true }).count(), 0);
       if (ui.case !== 'recovery-success') {
         await ui.capture('07-after-cancel-or-failure');
-        await startLogin(2);
+        assert.notEqual(await startLogin(2), loginKey, 'retry must use a new login key');
         await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.finish(true));
       }
       await actions.getByRole('button', { name: await ui.t('settings.providers.button.disconnect'), exact: true }).waitFor();
+      await actions.getByText(await ui.t('settings.providers.pill.connected'), { exact: true }).waitFor();
       await openAiTitle.waitFor();
       await visibleAccount.waitFor();
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
