@@ -126,3 +126,49 @@ it('checks write admission at commit, preserves committed receipts across hold a
   try { expect(() => losesWrite.active(h, 'handoff', 2)).toThrow(); }
   finally { renameSync(file + '.old', file); losesWrite.releaseRetired(); }
 });
+
+it('shares credential locks across accounts and realms on the same profile until the original connection closes', () => {
+  const { desktop, d, state, profile, identity, guard, proof, assert } = fixture();
+  const leaseA = desktop.recover(d, 'boot-a', 0).lease!;
+  desktop.active(d, 'boot-a', 1);
+  const closedA = () => assert(state.closed);
+  const credA = leaseA.reserveCredential('wecom', 'shared-bot-id', closedA);
+
+  const otherAccount = createRegionalOwnership('desktop', { ...identity, dataOwnerId: 'other-account' }, guard, proof);
+  const leaseB = otherAccount.recover(d, 'boot-b', 0).lease!;
+  otherAccount.active(d, 'boot-b', 1);
+
+  const otherRealm = createRegionalOwnership('desktop', { ...identity, realm: 'cn' }, guard, proof);
+  const leaseC = otherRealm.recover(d, 'boot-c', 0).lease!;
+  otherRealm.active(d, 'boot-c', 1);
+
+  expect(() => leaseB.reserveCredential('wecom', 'shared-bot-id', () => {})).toThrow(/occupied/i);
+  expect(() => leaseC.reserveCredential('wecom', 'shared-bot-id', () => {})).toThrow(/occupied/i);
+
+  const otherBot = leaseB.reserveCredential('wecom', 'distinct-bot-id', () => {});
+  const otherPlatform = leaseC.reserveCredential('dingtalk', 'shared-bot-id', () => {});
+
+  desktop.prepare(d, 'handoff-a', 1);
+  expect(() => credA.releaseAfterClose()).toThrow();
+  expect(() => leaseB.reserveCredential('wecom', 'shared-bot-id', () => {})).toThrow(/occupied/i);
+
+  state.closed = true;
+  credA.releaseAfterClose();
+  state.drained = true;
+  desktop.drained(d, 'handoff-a', 2);
+
+  const takenByAccount = leaseB.reserveCredential('wecom', 'shared-bot-id', () => {});
+  expect(() => leaseC.reserveCredential('wecom', 'shared-bot-id', () => {})).toThrow(/occupied/i);
+  takenByAccount.releaseAfterClose();
+
+  const takenByRealm = leaseC.reserveCredential('wecom', 'shared-bot-id', () => {});
+  takenByRealm.releaseAfterClose();
+  otherBot.releaseAfterClose();
+  otherPlatform.releaseAfterClose();
+  otherAccount.releaseRetired();
+  otherRealm.releaseRetired();
+
+  for (const file of readdirSync(profile)) {
+    expect(file + readFileSync(join(profile, file)).toString('latin1')).not.toMatch(/shared-bot-id|distinct-bot-id/);
+  }
+});

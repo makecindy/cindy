@@ -223,7 +223,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
         if (!['wechat','wecom','dingtalk'].includes(platform)) refuse();
         const identityKey = digest(platform, id(actualBotId));
         if (claims.has(identityKey)) refuse();
-        const resource = exclusive(prefix + '-' + identityKey + '.credential.sqlite', check);
+        const resource = exclusive(path.join(root, 'regional-im-credential-' + identityKey + '.sqlite'), check);
         const token = Symbol();
         claims.set(identityKey, token);
         return {
