@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   writeBindings: vi.fn<(...args: unknown[]) => Promise<void>>(),
   txOrder: [] as string[],
   commits: [] as Array<Record<string, unknown>>,
+  commitError: null as Error | null,
+  warn: vi.fn<(...args: unknown[]) => void>(),
   sources: new Map<string, SourceSession>(),
   route: {
     agentKind: 'cc' as const,
@@ -58,7 +60,7 @@ vi.mock('../../localDb/provisionalSessions', () => ({ isProvisionalSession: () =
 vi.mock('../../git-context/prRefsStore.js', () => ({ recordPrRefsForImportedMessages: async () => {} }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({
-    warn: vi.fn(),
+    warn: (...args: unknown[]) => h.warn(...args),
     info: (message: string) => {
       if (message === 'session import job finished' || message === 'session import paused by admission change') h.settled();
     },
@@ -112,6 +114,7 @@ vi.mock('../handoff.js', () => ({
 vi.mock('../writer.js', () => ({
   runImportTx: async (args: Record<string, unknown>) => {
     if (args.action === 'commit') {
+      if (h.commitError) throw h.commitError;
       h.txOrder.push('commit');
       h.commits.push(args);
     }
@@ -164,6 +167,8 @@ describe('Claude session import native subscription account placement and bindin
     h.writeBindings.mockReset().mockResolvedValue(undefined);
     h.txOrder.length = 0;
     h.commits.length = 0;
+    h.commitError = null;
+    h.warn.mockReset();
     h.sources.clear();
     h.adapterOverride = null;
     h.route = {
@@ -236,6 +241,7 @@ describe('Claude session import native subscription account placement and bindin
     });
 
     expect(materialized.accountId).toBe(ACCOUNT_A);
+    expect(materialized.accountDir).toBe(accountADir);
     const projectKey = sanitizeClaudeProjectKey(cwd);
     const expectedAccountFile = path.join(accountADir, 'projects', projectKey, `${materialized.sdkSessionId}.jsonl`);
     const expectedSidecar = path.join(accountADir, 'projects', projectKey, materialized.sdkSessionId, 'subagents', 'note.txt');
@@ -248,7 +254,7 @@ describe('Claude session import native subscription account placement and bindin
     expect(verified).toEqual({ ok: true });
   });
 
-  it('skips paused accounts in fallback resolution when scheduler cannot pick an active account', async () => {
+  it('reports no usable account instead of falling back when the scheduler cannot pick one', async () => {
     h.claudePool = {
       strategy: 'expiring',
       accounts: [
@@ -257,16 +263,42 @@ describe('Claude session import native subscription account placement and bindin
       ],
     };
     h.pickAccount.mockRejectedValue(new Error('rate limited'));
+    expect(await resolveImportClaudeHome({ providerId: 'anthropic', model: 'claude-sonnet-4-6' }))
+      .toEqual({ unavailable: 'no-subscription-account' });
 
-    const resolved = await resolveImportClaudeHome({ providerId: 'anthropic', model: 'claude-sonnet-4-6' });
-    expect(resolved).toEqual({ accountId: ACCOUNT_A, dir: accountADir });
+    h.pickAccount.mockReset().mockResolvedValue(null);
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_PAUSED, paused: true, limit: 4, weight: 1 }] };
+    expect(await resolveImportClaudeHome({ providerId: 'anthropic', model: 'claude-sonnet-4-6' }))
+      .toEqual({ unavailable: 'no-subscription-account' });
+  });
 
-    h.claudePool = {
-      strategy: 'expiring',
-      accounts: [{ id: ACCOUNT_PAUSED, paused: true, limit: 4, weight: 1 }],
-    };
-    const allPaused = await resolveImportClaudeHome({ providerId: 'anthropic', model: 'claude-sonnet-4-6' });
-    expect(allPaused).toEqual({ dir: defaultClaudeDir });
+  it('rechecks the latest pool so an account paused while picking is not used', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: false, limit: 4, weight: 1 }] };
+    h.pickAccount.mockImplementation(async () => {
+      h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: true, limit: 4, weight: 1 }] };
+      return ACCOUNT_A;
+    });
+    expect(await resolveImportClaudeHome({ providerId: 'anthropic', model: 'claude-sonnet-4-6' }))
+      .toEqual({ unavailable: 'no-subscription-account' });
+  });
+
+  it('writes nothing and fails verification when no subscription account is usable', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_PAUSED, paused: true, limit: 4, weight: 1 }] };
+    h.pickAccount.mockResolvedValue(null);
+    const cwd = path.join(tmpRoot, 'repo-paused');
+    const session = await writeSourceTranscript('55555555-5555-4555-8555-555555555555', cwd);
+
+    const materialized = await claudeAdapter.materialize!(session, {
+      cindySessionId: 'imp-claude-paused-1',
+      ownerId: h.owner,
+      route: { providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    });
+
+    expect(materialized).toMatchObject({ unavailable: 'no-subscription-account' });
+    expect(materialized.accountId).toBeUndefined();
+    await expect(fsp.stat(path.join(defaultClaudeDir, 'projects'))).rejects.toThrow();
+    await expect(fsp.stat(path.join(accountPausedDir, 'projects'))).rejects.toThrow();
+    expect(await claudeAdapter.verify!(materialized, session)).toMatchObject({ ok: false, reason: 'native-unloadable' });
   });
 
   it('keeps claudeConfigDir when route does not use the Anthropic subscription pool', async () => {
@@ -294,12 +326,12 @@ describe('Claude session import native subscription account placement and bindin
     expect(verified).toEqual({ ok: true });
   });
 
-  it('writes task and native account bindings before commit on native import', async () => {
-    const key = 'claude:33333333-3333-4333-8333-333333333333';
+  function nativeImport(sourceSessionId: string, sdk: string) {
+    const key = `claude:${sourceSessionId}`;
     h.sources.set(key, {
       source: 'claude',
-      sourceSessionId: '33333333-3333-4333-8333-333333333333',
-      title: 'Bound Import',
+      sourceSessionId,
+      title: 'Native Import',
       cwd: path.join(tmpRoot, 'proj'),
       createdAt: 100,
       updatedAt: 200,
@@ -314,72 +346,69 @@ describe('Claude session import native subscription account placement and bindin
       read: async function* () {
         yield { key: '1', role: 'user', content: 'hello', createdAt: 100 };
       },
-      materialize: async () => ({ sdkSessionId: 'sdk-new-1', accountId: ACCOUNT_A }),
+      materialize: async () => ({ sdkSessionId: sdk, accountId: ACCOUNT_A, accountDir: accountADir }),
       verify: async () => ({ ok: true }),
     };
+    return key;
+  }
 
+  async function runImport(key: string) {
     const done = deferred();
     h.settled = done.resolve;
     const job = await startImport([key]);
     await done.promise;
+    return job.items[0]!;
+  }
 
-    const item = job.items[0]!;
+  it('writes task and native account bindings only after the session is committed', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: false, limit: 4, weight: 1 }] };
+    const item = await runImport(nativeImport('33333333-3333-4333-8333-333333333333', 'sdk-new-1'));
+
     expect(item.status).toBe('ready');
     expect(item.mode).toBe('native');
-    expect(h.txOrder).toEqual(['writeAccountBindings', 'commit']);
-    expect(h.writeBindings).toHaveBeenCalledOnce();
+    expect(h.txOrder).toEqual(['commit', 'writeAccountBindings']);
     expect(h.writeBindings.mock.calls[0]?.slice(0, 4)).toEqual([
       [`task:${item.sessionId}`, 'native:sdk-new-1'],
       'anthropic',
       ACCOUNT_A,
       'anthropic',
     ]);
-    expect(h.commits[0]).toMatchObject({
-      mode: 'native',
-      issue: null,
-      sessionPatch: { sdkSessionId: 'sdk-new-1' },
-    });
+    expect(h.commits[0]).toMatchObject({ mode: 'native', issue: null, sessionPatch: { sdkSessionId: 'sdk-new-1' } });
   });
 
-  it('falls back to handoff with native-unloadable when writing account bindings fails', async () => {
-    const key = 'claude:44444444-4444-4444-8444-444444444444';
-    h.sources.set(key, {
-      source: 'claude',
-      sourceSessionId: '44444444-4444-4444-8444-444444444444',
-      title: 'Binding Write Failure',
-      cwd: path.join(tmpRoot, 'proj-fail'),
-      createdAt: 100,
-      updatedAt: 200,
-      archived: false,
-      sizeBytes: 100,
-      locator: '{}',
-    });
-    h.adapterOverride = {
-      id: 'claude',
-      label: 'Claude Code',
-      native: 'cc',
-      read: async function* () {
-        yield { key: '1', role: 'user', content: 'hello', createdAt: 100 };
-      },
-      materialize: async () => ({ sdkSessionId: 'sdk-fail-1', accountId: ACCOUNT_A }),
-      verify: async () => ({ ok: true }),
-    };
-    h.writeBindings.mockRejectedValue(new Error('disk read-only'));
+  it('keeps the committed native session and logs only the error class when binding fails afterwards', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: false, limit: 4, weight: 1 }] };
+    h.writeBindings.mockRejectedValue(Object.assign(new Error(`EROFS: read-only file system, open '${tmpRoot}/x'`), { code: 'EROFS' }));
+    const item = await runImport(nativeImport('44444444-4444-4444-8444-444444444444', 'sdk-fail-1'));
 
-    const done = deferred();
-    h.settled = done.resolve;
-    const job = await startImport([key]);
-    await done.promise;
+    expect(item.mode).toBe('native');
+    expect(h.commits[0]).toMatchObject({ mode: 'native', sessionPatch: { sdkSessionId: 'sdk-fail-1' } });
+    const call = h.warn.mock.calls.find(([message]) => message === 'native import account binding write failed after commit');
+    expect(call?.[1]).toEqual({ key: 'claude:44444444-4444-4444-8444-444444444444', errorName: 'Error', code: 'EROFS' });
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain(tmpRoot);
+  });
 
-    const item = job.items[0]!;
-    expect(item.status).toBe('ready');
+  it('falls back to handoff without bindings when the account is paused before commit', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: true, limit: 4, weight: 1 }] };
+    const item = await runImport(nativeImport('66666666-6666-4666-8666-666666666666', 'sdk-paused-1'));
+
     expect(item.mode).toBe('handoff');
-    expect(h.txOrder).toEqual(['writeAccountBindings', 'commit']);
+    expect(h.txOrder).toEqual(['commit']);
+    expect(h.writeBindings).not.toHaveBeenCalled();
     expect(h.commits[0]).toMatchObject({
       mode: 'handoff',
       issue: 'native-unloadable',
       sessionPatch: { sdkSessionId: null },
       marker: expect.objectContaining({ id: 'm-1' }),
     });
+  });
+
+  it('leaves no bindings behind when the commit fails', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: ACCOUNT_A, paused: false, limit: 4, weight: 1 }] };
+    h.commitError = new Error('commit failed');
+    const item = await runImport(nativeImport('77777777-7777-4777-8777-777777777777', 'sdk-commit-fail'));
+
+    expect(item.status).toBe('failed');
+    expect(h.writeBindings).not.toHaveBeenCalled();
   });
 });

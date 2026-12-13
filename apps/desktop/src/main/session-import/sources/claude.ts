@@ -5,9 +5,10 @@ import path from 'node:path';
 import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
 
 import { claudeConfigDir } from '../../remote-agent/controller/projectFiles.js';
-import { pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { usableClaudeImportAccountDirectory } from '../../subscription-accounts/claudeHistoryAccount.js';
+import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
 import { pickSubscriptionPoolAccountId } from '../../subscription-accounts/runtime.js';
-import { accountDirectory, readPool } from '../../subscription-accounts/store.js';
+import { readPool } from '../../subscription-accounts/store.js';
 
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
 import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
@@ -39,9 +40,9 @@ export function resolveClaudeProjectsRoot(): string {
   return path.join(claudeConfigDir(), 'projects');
 }
 
-export async function resolveImportClaudeHome(
-  route?: ReadContext['route'],
-): Promise<{ dir: string; accountId?: string }> {
+export type ImportClaudeHome = { dir: string; accountId?: string } | { unavailable: 'no-subscription-account' };
+
+export async function resolveImportClaudeHome(route?: ReadContext['route']): Promise<ImportClaudeHome> {
   const providerId = route?.providerId?.trim() || null;
   const ref = providerId ? resolveSubscriptionPoolProvider(providerId) : null;
   if (!ref || ref.kind !== 'anthropic') return { dir: claudeConfigDir() };
@@ -51,15 +52,11 @@ export async function resolveImportClaudeHome(
   try {
     accountId = await pickSubscriptionPoolAccountId(ref.providerId, route?.model || undefined, { agent: 'claude-code' });
   } catch {
-    const unpaused = providerAccounts('anthropic', pool.accounts, ref.providerId).filter((account) => !account.paused);
-    const own = unpaused.length === 0 ? pinnedOwnAccount(ref) : undefined;
-    accountId = unpaused[0]?.id ?? (own && !pool.accounts.find((account) => account.id === own)?.paused ? own : null);
+    accountId = null;
   }
-  if (!accountId) return { dir: claudeConfigDir() };
-  return {
-    accountId,
-    dir: accountDirectory('anthropic', accountId, 'execution'),
-  };
+  const dir = accountId ? usableClaudeImportAccountDirectory(accountId) : null;
+  if (!accountId || !dir) return { unavailable: 'no-subscription-account' };
+  return { accountId, dir };
 }
 
 function sessionIdFromFile(file: string): string {
@@ -344,6 +341,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const context = importContext(oldId, ctx);
   const newId = context.id(oldId);
   const claudeHome = await resolveImportClaudeHome(ctx.route);
+  if ('unavailable' in claudeHome) return { sdkSessionId: newId, unavailable: claudeHome.unavailable };
   const cwd = session.cwd || os.homedir();
   const targetDir = path.join(claudeHome.dir, 'projects', sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
@@ -362,15 +360,17 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   }
   return {
     sdkSessionId: newId,
-    ...(claudeHome.accountId ? { accountId: claudeHome.accountId } : {}),
+    ...(claudeHome.accountId ? { accountId: claudeHome.accountId, accountDir: claudeHome.dir } : {}),
   };
 }
 
 async function verify(m: NativeMaterialization, session: SourceSession): Promise<VerifyOutcome> {
   const cwd = session.cwd || os.homedir();
+  if (m.unavailable) return { ok: false, reason: 'native-unloadable', detail: 'no usable subscription account' };
   let sawOwnRecord = false;
   try {
-    const claudeDir = m.accountId ? accountDirectory('anthropic', m.accountId, 'execution') : claudeConfigDir();
+    const claudeDir = m.accountId ? m.accountDir ?? usableClaudeImportAccountDirectory(m.accountId) : claudeConfigDir();
+    if (!claudeDir) return { ok: false, reason: 'native-unloadable', detail: 'subscription account no longer usable' };
     const target = path.join(claudeDir, 'projects', sanitizeClaudeProjectKey(cwd), `${m.sdkSessionId}.jsonl`);
     for await (const line of readLines(target, { maxBytes: HEAD_MAX_BYTES })) {
       const obj = parseJsonLine(line);

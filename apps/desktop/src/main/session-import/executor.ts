@@ -11,6 +11,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPa
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
+import { usableClaudeImportAccountDirectory } from '../subscription-accounts/claudeHistoryAccount.js';
 import { writeAccountBindings } from '../subscription-accounts/store.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
@@ -378,25 +379,12 @@ async function importOne(
         log.warn('native copy failed verification, falling back to handoff', { key, detail: outcome.detail });
       }
     }
-    if (mode === 'native' && materialized?.accountId && sdkSessionId) {
-      try {
-        await writeAccountBindings(
-          [`task:${sessionId}`, `native:${sdkSessionId}`],
-          'anthropic',
-          materialized.accountId,
-          route.providerId ?? undefined,
-          job.request.preSend,
-        );
-      } catch (err) {
-        if (err instanceof ImportAdmissionError || !importAdmitted(job)) throw err;
-        mode = 'handoff';
-        sdkSessionId = null;
-        nativeIssue = 'native-unloadable';
-        log.warn('native account binding write failed, falling back to handoff', {
-          key,
-          detail: err instanceof Error ? err.message : String(err),
-        });
-      }
+    const bindAccountId = mode === 'native' && sdkSessionId ? materialized?.accountId : undefined;
+    if (bindAccountId && usableClaudeImportAccountDirectory(bindAccountId) !== materialized?.accountDir) {
+      mode = 'handoff';
+      sdkSessionId = null;
+      nativeIssue = 'native-unloadable';
+      log.warn('native import account changed before commit, falling back to handoff', { key });
     }
     job.request.preSend();
     await writeImportCards({
@@ -435,6 +423,23 @@ async function importOne(
       sessionPatch: { sdkSessionId },
       ...(marker ? { marker } : {}),
     });
+    if (mode === 'native' && sdkSessionId && bindAccountId) {
+      try {
+        await writeAccountBindings(
+          [`task:${sessionId}`, `native:${sdkSessionId}`],
+          'anthropic',
+          bindAccountId,
+          route.providerId ?? undefined,
+          job.request.preSend,
+        );
+      } catch (err) {
+        log.warn('native import account binding write failed after commit', {
+          key,
+          errorName: err instanceof Error ? err.name : typeof err,
+          ...(typeof (err as { code?: unknown })?.code === 'string' ? { code: (err as { code: string }).code } : {}),
+        });
+      }
+    }
     Object.assign(item, {
       status: directoryIssue ? 'action' : 'ready',
       step: null,

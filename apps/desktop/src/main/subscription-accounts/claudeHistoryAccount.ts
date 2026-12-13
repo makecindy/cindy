@@ -67,6 +67,18 @@ export function findUnboundClaudeHistoryAccount(resumeSessionId: string): string
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+export function usableClaudeImportAccountDirectory(accountId: string): string | null {
+  const pool = readPool('anthropic');
+  const account = pool?.accounts.find((candidate) => candidate.id === accountId);
+  if (!pool || !account || account.paused) return null;
+  if (pool.disconnected && accountProviderId('anthropic', account.id) === 'anthropic') return null;
+  try {
+    return accountDirectory('anthropic', account.id, 'execution');
+  } catch {
+    return null;
+  }
+}
+
 export interface SubscriptionAccountUnavailableDiagnostics {
   provider: SubscriptionProvider | null;
   missingBindingKeys: Array<'task' | 'native'>;
