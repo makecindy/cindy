@@ -712,10 +712,9 @@ export function WorkerTeamView({
     const existingResidents = existingMembers?.filter((member) => member.executionDeviceId === deviceId) ?? [];
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
     const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
-    const subtitle = <DeviceStatus status={status} protocol={device?.protocol} description={device ? undefined : localDescription} />;
     const creating = creatingDevices?.has(deviceId);
-    const creationContext = device ? protocolKindLabel(device.protocol, t)
-      : t(lead.computer?.isCurrent === false ? 'orca.createWorker.leadComputer' : 'orca.createWorker.thisComputer');
+    const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
+      description={device ? undefined : localDescription} />;
     const canAddHere = canAdd && (!device || (device.online && device.supported));
     const add = !progress && <TeamAddMember
       name={singleDevice ? localLabel : name}
@@ -754,12 +753,7 @@ export function WorkerTeamView({
           </span>
           <div className="min-w-0 flex-1">
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
-            {creating ? (
-              <span className="flex items-center gap-1 text-12 text-[var(--status-info)]">
-                <TeamCreationSpinner size={10} />
-                <span className="truncate">{[t('orca.teamProgress.status.creating'), creationContext].filter(Boolean).join(' · ')}</span>
-              </span>
-            ) : subtitle}
+            {subtitle}
           </div>
           {!progress && residents.length === 0 && existingResidents.length === 0 && device && (
             <Button
@@ -1159,22 +1153,28 @@ function TeamMemberAvatar({ bot }: { bot?: BotAvatarProps['bot'] }) {
     : <SquareTerminal size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />;
 }
 
-function DeviceStatus({ status, protocol, description }: {
+function DeviceStatus({ status, protocol, creating, description }: {
   status: 'online' | 'offline' | 'needsUpdate';
   protocol?: ProtocolKind;
+  creating?: boolean;
   description?: string;
 }) {
   const { t } = useTranslation();
-  const label = description ?? (status === 'online'
-    ? [t('orca.createWorker.deviceOnline'), protocolKindLabel(protocol, t)].filter(Boolean).join(' · ')
-    : t(status === 'needsUpdate' ? 'orca.createWorker.deviceNeedsUpdate' : 'settings.remote.deviceUnavailable'));
+  const label = t(status === 'online' ? 'orca.createWorker.deviceOnline'
+    : status === 'needsUpdate' ? 'orca.createWorker.deviceNeedsUpdate' : 'ccAgent.sidebar.deviceGroup.offline');
+  const tooltip = protocolKindLabel(protocol, t) ?? description;
   return (
-    <span className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
-      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full',
-        status === 'online' ? 'bg-[var(--status-success)]'
-          : status === 'needsUpdate' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--text-tertiary)]')} />
-      <span className="truncate">{label}</span>
-    </span>
+    <Tip text={tooltip}>
+      <span tabIndex={protocol ? 0 : undefined} className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+        {creating ? <TeamCreationSpinner size={10} /> : (
+          <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full',
+            status === 'online' ? 'bg-[var(--status-success)]'
+              : status === 'needsUpdate' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--text-tertiary)]')} />
+        )}
+        <span className="truncate">{label}</span>
+        {creating && <span className="sr-only">{t('orca.teamProgress.status.creating')}</span>}
+      </span>
+    </Tip>
   );
 }
 

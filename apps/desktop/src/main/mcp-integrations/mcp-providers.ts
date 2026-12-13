@@ -1,7 +1,9 @@
+import { desktopCatalogContext } from '../model-groups/catalogDesktop.js';
+import { describeModelCatalog } from '../model-groups/modelCatalog.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
-import { listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -1961,12 +1963,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         withAccountDataAccess,
       }),
       listAvailableModels: async params => {
-        if (params.callerSessionId && isSessionSharedTaskActive(params.callerSessionId))
+        const id = params.callerSessionId;
+        if (id && isSessionSharedTaskActive(id))
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
-        return withAccountDataAccess(params.callerSessionId, async () => {
+        return withAccountDataAccess(id, async assertCurrent => {
           const svc = tryGetOrcaCollabService();
-          return svc ? svc.listAvailableModels(params)
-            : { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
+          if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
+          const { overview, ...request } = params;
+          if (!overview) return svc.listAvailableModels(request);
+          const canRead = () => id && !getPluginHostToolCaller() && !isSessionSharedTaskActive(id)
+            && !isSharedGuestTurnActive(id) && isActiveInputAccountScoped(id)
+            && readChannelToolScope({ sessionId: id, sessionInstanceId: getTaskActionSession(id)?.instanceId })?.requesterIsOwner !== false;
+          const caller = id && await getSessionRowSnapshotStrict(id);
+          if (!id || !caller || caller.status !== 'active' || caller.source === 'plugin' || caller.source === 'plugin-page'
+            || caller.source === 'shared' || caller.remoteHostId || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Account data unavailable' };
+          const result = await svc.listAvailableModels({ ...request, snapshotOnly: true });
+          if (!result.ok) return result;
+          await assertCurrent();
+          const selfDeviceId = getDeviceId();
+          const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
+          const context = local ? await desktopCatalogContext(overview, id, result.locations ?? []) : undefined;
+          await assertCurrent();
+          if (!canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Account data unavailable' };
+          return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
         });
       },
       sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
@@ -2675,6 +2694,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       isSavedTeamsSupported: supportsDesktopOrcaSavedTeamsTools,
       savedTeams: createOrcaSavedTeamsToolPort({
         service: getDesktopOrcaSavedTeamsService,
+        readActiveTeam: getActiveTeamByLead,
         readWorkers: listWorkersByLead,
         readWorkerPlacement: createSavedTeamWorkerPlacementReader({
           readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession,
@@ -2709,6 +2729,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       }),
       authorizeCall: authorizeTaskToolCall,
+      approveSavedTeamBatch: wrap((s, params) => s.approveSavedTeamBatch(params)),
       startTeam: wrap((s, params) => s.startTeam(params)),
       createWorker: wrap((s, params) => s.createWorker(params)),
       listWorkers: wrap((s, params) => s.listWorkers(params)),

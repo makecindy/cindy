@@ -783,7 +783,6 @@ export const MessageNavRail = memo(function MessageNavRail({
               distance: interactionDistance,
               isActive,
               inView,
-              isAutomation: entry.isAutomation,
             });
             const tickOpacity = dimmed ? NAV_RAIL_TICK_OPACITY * NAV_RAIL_IDLE_OPACITY
               : interactionDistance === 0 ? 1
@@ -805,7 +804,6 @@ export const MessageNavRail = memo(function MessageNavRail({
                 tabIndex={dimmed ? -1 : undefined}
                 aria-hidden={dimmed || undefined}
                 aria-current={isActive ? 'true' : undefined}
-                data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
                 data-message-nav-index={fullIdx}
                 onClick={() => {
                   const target = entries[resolveTargetIndex(fullIdx)];

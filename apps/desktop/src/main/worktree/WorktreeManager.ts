@@ -617,29 +617,28 @@ async function hasInheritedSparseCheckout(
   return true;
 }
 
-const BACKGROUND_CHECKOUT_EXCLUSIONS = ['.claude', '.sivi'];
+const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 
 async function checkoutRemainingPaths(
   worktreePath: string,
   options: GitExecOpts,
-  staged?: { checkedOut: readonly string[] | undefined },
+  stage?: { checkedOut: readonly string[] | null },
 ): Promise<void> {
-  const exclusions = staged ? BACKGROUND_CHECKOUT_EXCLUSIONS : [];
-  const paths = ['.', ...exclusions.map((name) => `:(exclude)${name}`)];
+  const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
+  const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
   try {
     await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, options);
-  } catch (err) {
-    if (!(err instanceof GitExecError) || err.exitCode !== 1 || err.cleanupUnconfirmed || err.aborted || err.timedOut) throw err;
-    if (staged && !staged.checkedOut) throw err;
-    const unmatched = paths.map((p) => `error: pathspec '${p}' did not match any file(s) known to git`);
-    const errors = err.stderr.trimEnd().split(/\r?\n/);
-    if (!errors.includes(unmatched[0]!) || errors.some((line) => !unmatched.includes(line))) throw err;
-
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
+      || error.cleanupUnconfirmed || stage?.checkedOut === null) throw error;
+    const unmatched = paths.map(name => `error: pathspec '${name}' did not match any file(s) known to git`);
+    const errors = error.stderr.trimEnd().split(/\r?\n/);
+    if (!errors.includes(unmatched[0]!) || errors.some(line => !unmatched.includes(line))) throw error;
     throwIfCreateAborted(options.signal);
     const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
     throwIfCreateAborted(options.signal);
-    const entries = stdout.split('\0').filter(Boolean);
-    if (entries.some((name) => !exclusions.includes(name) || !staged?.checkedOut?.includes(name))) throw err;
+    const checkedOut = excludes.filter(name => stage?.checkedOut?.includes(name));
+    if (stdout !== checkedOut.map(name => name + '\0').join('')) throw error;
   }
 }
 
@@ -654,7 +653,7 @@ async function stageCheckout(
   throwIfCreateAborted(signal);
 
   let existingPaths: string[] = [];
-  let selectiveFailed = false;
+  let checkedOut: string[] | null = null;
   try {
     const { stdout } = await gitExec(
       ['ls-tree', '--name-only', 'HEAD', '--', ...STAGE_CHECKOUT_PATHS],
@@ -665,11 +664,10 @@ async function stageCheckout(
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
+    if (existingPaths.length === 0) checkedOut = [];
   } catch (err) {
-    if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
     throwIfCreateAborted(signal);
     if (requireSelectiveCheckout()) throw err;
-    selectiveFailed = true;
     log.warn(
       `[stageCheckout] ls-tree failed for ${worktreePath}, skipping selective checkout:`,
       err instanceof Error ? err.message : String(err),
@@ -684,6 +682,7 @@ async function stageCheckout(
         worktreePath,
         { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
       ), signal, onQueueWaitStart);
+      checkedOut = existingPaths;
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
@@ -691,7 +690,6 @@ async function stageCheckout(
       if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
       throwIfCreateAborted(signal);
       if (requireSelectiveCheckout()) throw err;
-      selectiveFailed = true;
       log.warn(
         `[stageCheckout] selective checkout failed for ${worktreePath}:`,
         err instanceof Error ? err.message : String(err),
@@ -709,7 +707,7 @@ async function stageCheckout(
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
-    { checkedOut: selectiveFailed ? undefined : existingPaths },
+    { checkedOut },
   ), signal, onQueueWaitStart)
     .then(() => {
       log.info(

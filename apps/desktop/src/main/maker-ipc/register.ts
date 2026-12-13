@@ -859,7 +859,7 @@ import {
   isOrphanedTeamInit,
   linkBotToCollabSession,
   listWorkersByLead,
-  markTeamEnded,
+  markTeamEnded as markStoredTeamEnded,
   markWorkersStatusByTeam,
   markWorkerIdleIfStatus,
   restoreWorkerDoneIfIdle,
@@ -1382,7 +1382,7 @@ import {
   withRemoteWorkerDiagnostics,
 } from './orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
-import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
+import { approveSavedTeamBatch, startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
@@ -4681,9 +4681,11 @@ interface OrcaCollabService {
     dispatchOutcome?: CollabDispatchOutcome;
   }>;
   disableOrca: (leadSessionId: string) => Promise<{ ok: true }>;
+  approveSavedTeamBatch: NonNullable<import('@cindy/mcps').OrcaMcpDeps['approveSavedTeamBatch']>;
   startTeam: (params: {
     leadSessionId: string;
     workerPermissionMode?: OrcaWorkerPermissionMode;
+    savedTeam?: import('@cindy/mcps').SavedTeamStart;
   }) => Promise<
     | { ok: true; teamId: string; workerPermissionMode: OrcaWorkerPermissionMode; reused?: boolean }
     | { ok: false; errorCode: string; message: string }
@@ -4706,6 +4708,7 @@ interface OrcaCollabService {
     initialTaskImages?: string[];
     executionDeviceId?: string;
     agentDeviceId?: string | null;
+    savedTeam?: import('@cindy/mcps').SavedTeamWorkerCreation;
   }) => Promise<
     | {
         ok: true;
@@ -4890,6 +4893,7 @@ interface OrcaCollabService {
     | { ok: false; errorCode: string; message: string }
   >;
   listAvailableModels: (params: {
+    snapshotOnly?: boolean;
     agent?: EngineKind;
     callerSessionId?: string;
     executionDeviceId?: string;
@@ -8933,9 +8937,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   registerWorkerCreationPrefsIpc();
 
-  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode): void => {
+  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode, confirmedUpgrade?: boolean): void => {
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
+    if (confirmedUpgrade !== undefined) {
+      if (getWorkerPermissionModeFromCreationPrefs() === workerPermissionMode) return;
+      if (workerPermissionMode === 'bypassPermissions' && !confirmedUpgrade)
+        throwIpcError('PERMISSION_DENIED', 'Worker permission preference changed during the request');
+    }
     setWorkerCreationPrefsCache({ workerPermissionMode });
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
@@ -18501,18 +18510,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     return pluginTasks;
   };
-  const startOrcaTeamForCaller = async (leadSessionId: string, workerPermissionMode?: OrcaWorkerPermissionMode, assertCurrent?: (activationStarted?: boolean) => Promise<void>, completeOperation?: PluginTaskService['completeOperation'], persistWorkerPermissionMode?: false) => {
+  const startOrcaTeamForCaller = async (leadSessionId: string, workerPermissionMode?: OrcaWorkerPermissionMode, assertCurrent?: (activationStarted?: boolean) => Promise<void>, completeOperation?: PluginTaskService['completeOperation'], persistWorkerPermissionMode?: false, savedTeam?: import('@cindy/mcps').SavedTeamStart) => {
       try {
         const ownerEpoch = getCurrentDbClientSnapshot()?.clientEpoch;
+        if (savedTeam && await getActiveTeamByLead(leadSessionId))
+          return { ok: false as const, errorCode: 'ALREADY_ENABLED' as const, message: '当前协同已开启，请使用 create_workers。' };
+        savedTeam?.assertCurrent();
         const admittedLeadAgentKind = await assertLeadCollabProjectEnabled(leadSessionId);
         const startTeam = async (params: Parameters<typeof orcaLifecycleService.startTeam>[0]) => {
           const start = async () => {
             await assertCurrent?.();
-            return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
+            if (!savedTeam) return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
+            if (!await savedTeam.checkRevision())
+              return { ok: false as const, errorCode: 'CONFLICT' as const, message: '常用团队在确认期间发生变化，请重新读取并确认。' };
+            return orcaLifecycleService.startTeam({
+              ...params, admittedLeadAgentKind, requireNewTeam: true, confirmedWorkerPermissionUpgrade: savedTeam.confirmedUpgrade,
+            }, async () => {
+              savedTeam.assertCurrent();
+              await assertCurrent?.(true);
+            });
           };
           return completeOperation ? completeOperation(start) : start();
         };
-        if (persistWorkerPermissionMode === false) return await startTeam({ leadSessionId, workerPermissionMode, persistWorkerPermissionMode });
+        if (savedTeam || persistWorkerPermissionMode === false) return await startTeam({
+          leadSessionId, workerPermissionMode, persistWorkerPermissionMode: savedTeam?.persistWorkerPermissionMode ?? persistWorkerPermissionMode,
+        });
         return await startOrcaTeamWithPermissionGate(
           { leadSessionId, workerPermissionMode },
           {
@@ -19737,6 +19759,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
+  const markTeamEnded: typeof markStoredTeamEnded = async (id, status) => {
+    await markStoredTeamEnded(id, status);
+    orcaWorkerPermissionConfirmBridge.cleanupForTeam(id);
+  };
   const disableOrcaInternal = createOrcaTeamEnd({
     getActiveTeamByLead, getSessionOrcaRole, listWorkersByLead,
     clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),
@@ -20456,7 +20482,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getActiveTeamByLead,
     isOrphanedTeamInit,
-    createActiveTeam: async (leadSessionId) => createActiveTeam({ leadSessionId }),
+    createActiveTeam: async (leadSessionId) => {
+      const cleanup = orcaWorkerPermissionConfirmBridge.captureCleanupForReplacedTeam(leadSessionId);
+      const created = await createActiveTeam({ leadSessionId });
+      cleanup(created.id);
+      return created;
+    },
     setTeamWorkerPermissionMode: (teamId, mode) => setTeamWorkerPermissionMode(teamId, mode),
     getWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
     getLeadPermissionMode: async (leadSessionId) => {
@@ -22421,12 +22452,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveWorkerQueuedMessage: (params) => orcaTeamService.moveWorkerQueuedMessage(params),
     holdWorkerQueuedMessage: (params) => orcaTeamService.holdWorkerQueuedMessage(params),
     releaseOwnQueueHold: (params) => orcaTeamService.releaseOwnQueueHold(params),
-    startTeam: ({ leadSessionId, workerPermissionMode }) => startOrcaTeamForCaller(leadSessionId, workerPermissionMode),
-    createWorker: async (params) => {
-      params = { ...params, useCreationPrefs: true };
+    approveSavedTeamBatch: batch => approveSavedTeamBatch(batch, {
+      confirm: orcaWorkerPermissionConfirmBridge,
+      getActiveTeam: getActiveTeamByLead,
+      getCurrentWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
+      getLeadPermissionMode: id => maker.getSession(id)?.stablePermissionModeState?.mode ?? getSessionRowSnapshotStrict(id).then(row => row?.permissionMode),
+      copy: {
+        title: t('newChat.chatInput.fullAccessConfirmation.title'),
+        description: `${t('newChat.chatInput.fullAccessConfirmation.description')} ${t('newChat.chatInput.fullAccessConfirmation.note')}`,
+      },
+    }),
+    startTeam: ({ leadSessionId, workerPermissionMode, savedTeam }) => startOrcaTeamForCaller(leadSessionId, workerPermissionMode, undefined, undefined, undefined, savedTeam),
+    createWorker: async ({ savedTeam, ...params }) => {
       try {
         await assertLeadCollabProjectEnabled(params.leadSessionId);
-        return await orcaLifecycleService.createWorker(params);
+        if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });
+        return await orcaLifecycleService.createWorker({
+          ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
+          useCreationPrefs: false,
+        }, savedTeam.assertCurrent);
       } catch (err) {
         return {
           ok: false,
@@ -22886,7 +22930,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
       }
     },
-    listAvailableModels: async ({ agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
+    listAvailableModels: async ({ snapshotOnly, agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
       try {
         if (executionDeviceId === 'local' || executionDeviceId === getSelfDeviceId()) {
           executionDeviceId = undefined;
@@ -22916,7 +22960,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const sshLead = callerSessionId ? Boolean(await readSessionRemoteHostIdCached(callerSessionId)) : false;
         const readLocalRouteDiscovery = async () => {
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [] };
-          await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
+          if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const localProviders = await getDesktopProviderService({ allowSideEffects: false })
             .listProviders({ allowSideEffects: false, snapshotOnly: true })
             .catch(() => []);
@@ -22988,7 +23032,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(localRoutes.mergedProviderRoutes.length ? { mergedProviderRoutes: localRoutes.mergedProviderRoutes } : {}),
           };
         }
-        const providerRouting = await getProviderRoutingContext();
+        const providerRouting = snapshotOnly ? await readOrcaWorkerProviderRoutingContextSnapshot({
+          providerService: getDesktopProviderService({ allowSideEffects: false }), getCatalog: getActiveCatalog,
+        }) : await getProviderRoutingContext();
         const result: Record<
           string,
           Array<{
