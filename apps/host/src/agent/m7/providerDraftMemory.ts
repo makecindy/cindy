@@ -31,7 +31,11 @@ export function captureProviderDocument(ports: ProviderAuthority, caller: HostIp
     if (ports.admission() !== lease || lease.profile !== realpathSync.native(getUserDataDir()))
       throwIpcError('PRECONDITION_FAILED', 'Provider profile changed');
   };
-  const reply = () => { current(); (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease); };
+  const reply = () => {
+    current();
+    if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+    else lease.assertCurrent();
+  };
   const admit = () => { current(); lease.assertCurrent(); write(); };
   admit();
   caller.registerReplyCheck?.(() => { try { reply(); return true; } catch { return false; } });
