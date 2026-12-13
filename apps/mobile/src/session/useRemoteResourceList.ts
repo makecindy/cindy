@@ -5,7 +5,8 @@ import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useRevokedDevices, revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { botGroupViewTopic } from '@cindy/device-link';
@@ -72,8 +73,10 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const { user, accountGeneration } = useAuth();
   const revoked = useRevokedDevices();
   const { t, i18n } = useTranslation();
-  const { connectionEpoch, status, presenceVersion, getPresenceAvailability, invoke, openLink,
-    onRemoteResourceChanged, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLink();
+  const { getPresenceAvailability, invoke, openLink,
+    onRemoteResourceChanged, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLinkActions();
+  const targetDeviceIds = useMemo(() => targets.map((target) => target.deviceId), [targets]);
+  const { connectionEpoch, status, availabilityKey: presenceKey } = useDeviceLinkTargetsAvailability(targetDeviceIds);
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const owner = `${user?.id ?? ''}:${accountGeneration}`;
   const binding = JSON.stringify([owner, collectionId]);
@@ -97,7 +100,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const changedHosts = useRef(new Map<string, symbol>());
   const settledRef = useRef(false);
   settledRef.current = state.binding === binding && state.settled;
-  const presenceKey = targets.map((target) => `${target.deviceId}:${getPresenceAvailability(target.deviceId)}`).join('|');
   const readKey = JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, i18n.language]);
   const completedFullRead = useRef<string | null>(null);
   const validatedRead = useRef<string | null>(null);
@@ -127,7 +129,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const currentSub = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
     return entry.subscription !== null && entry.subscription === currentSub;
   }, [hostReadKey]);
-  void presenceVersion;
   useEffect(() => {
     generation.current += 1;
     deviceErrorsRef.current = {};

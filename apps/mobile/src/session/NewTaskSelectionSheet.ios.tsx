@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { ProjectPickerIcon } from './ProjectPickerIcon';
+import * as ProjectPickerIconModule from './ProjectPickerIcon';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { Button, ContextMenu, HStack, Image, Picker, ProgressView, RNHostView, Spacer, SwipeActions, Text, TextField, Toggle, useNativeState, type TextFieldRef } from '@expo/ui/swift-ui';
-import { accessibilityLabel, autocorrectionDisabled, buttonStyle, contentShape, controlSize, disabled, font, foregroundStyle, frame, onSubmit, pickerStyle, shapes, submitLabel, tag, textFieldStyle, textInputAutocapitalization, tint } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityLabel, autocorrectionDisabled, background, buttonStyle, contentShape, controlSize, disabled, font, foregroundStyle, frame, onSubmit, pickerStyle, shapes, submitLabel, tag, textFieldStyle, textInputAutocapitalization, tint } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
 import { workspacePathsEqual } from './workspaceSelection';
 import { iconSize, useTheme } from '@/theme';
@@ -17,8 +17,17 @@ import type { NewTaskSelectionSheetProps } from './NewTaskSelectionSheet';
 
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const glassStyle = useNativeGlassButtonStyle({ prominent: true });
+  const readIconSpecs = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'useProjectPickerIconSpecs')
+    ? ProjectPickerIconModule.useProjectPickerIconSpecs
+    : null;
+  const resolveLetterColors = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'resolveNativeProjectLetterColors')
+    ? ProjectPickerIconModule.resolveNativeProjectLetterColors
+    : null;
+  const workspaceIconSpecs = readIconSpecs
+    ? readIconSpecs(p.selectedDeviceId, p.workspaces)
+    : null;
   const [closingPage, setClosingPage] = useState<NewTaskSelectionSheetProps['page']>(p.page);
   useEffect(() => {
     if (p.page !== null) setClosingPage(p.page);
@@ -85,22 +94,49 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             onPress={p.onDialogue} testID="newSession.workspaceDialogueOption" />
         </Section>
         {p.workspaces.length ? <Section>
-          {p.workspaces.map(workspace => {
+          {p.workspaces.map((workspace, workspaceIndex) => {
             const canRemove = Boolean(workspace.removable && p.onRemoveWorkspace);
             const missingDir = workspace.exists === false;
             const removeAction = () => {
               if (!workspaceUnavailable) p.onRemoveWorkspace?.(workspace.workingDir);
             };
+            const iconSpec = workspaceIconSpecs?.[workspaceIndex];
+            const leadingIcon = iconSpec?.kind === 'letters' && resolveLetterColors ? (() => {
+              const badge = resolveLetterColors(colors, mode, iconSpec.color);
+              return (
+                <Text
+                  modifiers={[
+                    frame({ width: 24, height: 24 }),
+                    font({ size: 11, weight: 'semibold' }),
+                    foregroundStyle(badge.foreground),
+                    background(badge.background, shapes.roundedRectangle({ cornerRadius: 6 })),
+                  ]}
+                >
+                  {iconSpec.text}
+                </Text>
+              );
+            })() : iconSpec?.kind === 'emoji' ? (
+              <Text
+                modifiers={[
+                  frame({ width: 24, height: 24 }),
+                  font({ size: 17 }),
+                ]}
+              >
+                {iconSpec.text}
+              </Text>
+            ) : (
+              <RNHostView matchContents>
+                <View style={{ width: 24, height: 24 }}>
+                  <ProjectPickerIconModule.ProjectPickerIcon deviceId={p.selectedDeviceId} workingDir={workspace.workingDir} title={workspace.title} />
+                </View>
+              </RNHostView>
+            );
             const row = (
               <HStack key={workspace.workingDir} spacing={0}>
                 <ComposerNativeRow
                   title={workspace.title}
                   subtitle={missingDir ? `${t('session.new.recentDirMissing')} · ${workspace.workingDir}` : workspace.workingDir}
-                  leading={<RNHostView matchContents>
-                    <View style={{ width: 24, height: 24 }}>
-                      <ProjectPickerIcon deviceId={p.selectedDeviceId} workingDir={workspace.workingDir} title={workspace.title} />
-                    </View>
-                  </RNHostView>}
+                  leading={leadingIcon}
                   selected={p.workspaceKind === 'project' && workspacePathsEqual(p.workingDir, workspace.workingDir)}
                   disabled={workspaceUnavailable || workspace.disabled || missingDir}
                   onPress={() => {

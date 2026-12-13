@@ -77,7 +77,6 @@ import {
   replaceCachedSessionMessages,
 } from '@/session/mobileSessionMessageCache';
 import { readComposerDocumentDraftSync, readComposerDraftSync } from '@/session/composerDraftStore';
-import { hasSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { composerDocumentHasContent } from '@/session/composerDocument';
 import { getQuotes } from '@/session/chatQuoteStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '@/session/companionReplyQuote';
@@ -960,6 +959,7 @@ const subs = new Set<() => void>();
 const homeStatusSubs = new Set<() => void>();
 const sessionCatalogSubs = new Set<() => void>();
 const sessionRunningSubs = new Map<string, Set<() => void>>();
+const sessionUsageSubs = new Map<string, Set<() => void>>();
 const sessionMessagePreviewSubs = new Map<string, Set<() => void>>();
 setRemoteSessionStoreSizeSource(() => {
   let total = 0;
@@ -981,9 +981,11 @@ setRemoteSessionStoreSizeSource(() => {
 });
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();
+const pendingUsageSubSessionIds = new Set<string>();
 let homeStatusNotifyPending = false;
 let sessionCatalogNotifyPending = false;
 let notifyAllRunningSubsPending = false;
+let notifyAllUsageSubsPending = false;
 let notifyAllMessagePreviewsPending = false;
 const emptyMessages: RemoteMessage[] = [];
 const emptyPendingInteractions: PendingInteraction[] = [];
@@ -1327,11 +1329,14 @@ function hasComposerDraft(sessionId: string): boolean {
   if ((readComposerDraftSync(sessionId) ?? '').trim().length > 0) return true;
   const document = readComposerDocumentDraftSync(sessionId);
   if (document && composerDocumentHasContent(document)) return true;
-  if (hasSyncedComposerDraftSync(sessionId)) return true;
   return getQuotes(sessionId).length > 0;
 }
 
-function sessionStoreProtected(sessionId: string, includeVisible = true): boolean {
+function sessionStoreProtected(
+  sessionId: string,
+  includeVisible = true,
+  includeDrafts = true,
+): boolean {
   if (includeVisible && sessionMessageLifecycle.isVisible(sessionId)) return true;
   if (readSessionRunStatus(sessionId).isRunning) return true;
   if (sessionMakerTurnRunning.get(sessionId) === true) return true;
@@ -1339,7 +1344,7 @@ function sessionStoreProtected(sessionId: string, includeVisible = true): boolea
   if (protectedQuestions.has(sessionId)) return true;
   if ((inputProjections.get(sessionId)?.pendingQueue.length ?? 0) > 0) return true;
   if (sessionMessageLifecycle.hasLocalWork(sessionId)) return true;
-  if (retentionForSession(sessionId) === 'regular' && hasComposerDraft(sessionId)) return true;
+  if (includeDrafts && retentionForSession(sessionId) === 'regular' && hasComposerDraft(sessionId)) return true;
   return false;
 }
 
@@ -1630,6 +1635,7 @@ function enforceRegularMessageBudget(): boolean {
   let totalBytes = 0;
   const candidates: Array<{
     sessionId: string;
+    tier: number;
     accessOrder: number;
     count: number;
     bytes: number;
@@ -1640,9 +1646,10 @@ function enforceRegularMessageBudget(): boolean {
     const stats = messageListBudgetStats(list);
     totalCount += stats.count;
     totalBytes += stats.bytes;
-    if (!sessionStoreProtected(sessionId)) {
+    if (!sessionStoreProtected(sessionId, true, false)) {
       candidates.push({
         sessionId,
+        tier: hasComposerDraft(sessionId) ? 1 : 0,
         accessOrder: sessionLastAccessOrder.get(sessionId) ?? 0,
         count: stats.count,
         bytes: stats.bytes,
@@ -1655,7 +1662,7 @@ function enforceRegularMessageBudget(): boolean {
     totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
     && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
   ) return false;
-  candidates.sort((left, right) => left.accessOrder - right.accessOrder);
+  candidates.sort((left, right) => (left.tier - right.tier) || (left.accessOrder - right.accessOrder));
   let changed = false;
   for (const candidate of candidates) {
     if (
@@ -1937,6 +1944,8 @@ function emitNow(): void {
   const notifySessionCatalog = sessionCatalogNotifyPending;
   const notifyAllRunningSubs = notifyAllRunningSubsPending;
   const changedRunningSubSessionIds = [...pendingRunningSubSessionIds];
+  const notifyAllUsageSubs = notifyAllUsageSubsPending;
+  const changedUsageSubSessionIds = [...pendingUsageSubSessionIds];
   const notifyAllMessagePreviews = notifyAllMessagePreviewsPending;
   const changedPreviewSessionIds = [...pendingMessagePreviewSessionIds];
   const notifyAllMessageSubs = notifyAllMessageSubsPending;
@@ -1945,6 +1954,8 @@ function emitNow(): void {
   sessionCatalogNotifyPending = false;
   notifyAllRunningSubsPending = false;
   pendingRunningSubSessionIds.clear();
+  notifyAllUsageSubsPending = false;
+  pendingUsageSubSessionIds.clear();
   notifyAllMessagePreviewsPending = false;
   pendingMessagePreviewSessionIds.clear();
   notifyAllMessageSubsPending = false;
@@ -1971,6 +1982,21 @@ function emitNow(): void {
       }
     }
     for (const sub of runningCallbacks) sub();
+  }
+  if (notifyAllUsageSubs || changedUsageSubSessionIds.length > 0) {
+    const usageCallbacks = new Set<() => void>();
+    if (notifyAllUsageSubs) {
+      for (const sessionSubs of sessionUsageSubs.values()) {
+        for (const sub of sessionSubs) usageCallbacks.add(sub);
+      }
+    } else {
+      for (const sessionId of changedUsageSubSessionIds) {
+        for (const sub of sessionUsageSubs.get(sessionId) ?? []) {
+          usageCallbacks.add(sub);
+        }
+      }
+    }
+    for (const sub of usageCallbacks) sub();
   }
   if (notifyAllMessageSubs || changedMessageSubSessionIds.length > 0) {
     const messageCallbacks = new Set<() => void>();
@@ -2248,12 +2274,41 @@ function recomputeSessions(): void {
   for (const sessionId of [...sessionLiveActivity.keys()]) {
     if (!sessionDeviceIndex.has(sessionId)) deleteSessionLiveActivity(sessionId);
   }
+  const previousSubscribedUsage = sessionUsageSubs.size > 0
+    ? new Map<string, RemoteSessionUsage | undefined>(
+      [...sessionUsageSubs.keys()].map((id) => {
+        const prev = mergedSessionById.get(id);
+        return [id, prev ? {
+          totalCostUsd: prev.totalCostUsd,
+          totalCostUsdIsApproximate: prev.totalCostUsdIsApproximate,
+          totalMoney: prev.totalMoney,
+          totalTokenUsage: prev.totalTokenUsage,
+        } : undefined];
+      }),
+    )
+    : null;
   const sessionsChanged = !sameElementRefs(mergedSessions, next);
   if (sessionsChanged) mergedSessions = next;
   sessionCatalogNotifyPending = true;
   reconcileVisibleSessions();
   mergedSessionById.clear();
   for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+  if (previousSubscribedUsage) {
+    for (const [id, prevUsage] of previousSubscribedUsage) {
+      const nextSession = mergedSessionById.get(id);
+      const nextUsage: RemoteSessionUsage = nextSession
+        ? {
+          totalCostUsd: nextSession.totalCostUsd,
+          totalCostUsdIsApproximate: nextSession.totalCostUsdIsApproximate,
+          totalMoney: nextSession.totalMoney,
+          totalTokenUsage: nextSession.totalTokenUsage,
+        }
+        : EMPTY_SESSION_USAGE;
+      if (!sessionUsageEqual(prevUsage ?? EMPTY_SESSION_USAGE, nextUsage)) {
+        pendingUsageSubSessionIds.add(id);
+      }
+    }
+  }
   for (const [sessionId, previous] of previousStatusOwnership) {
     if (sessionDeviceIndex.get(sessionId) !== previous.indexed
       || mergedSessionById.get(sessionId)?.canonicalDeviceId !== previous.canonical) {
@@ -4485,6 +4540,7 @@ export const remoteSessionStore = {
           }
           reconcileVisibleSessions();
         }
+        pendingUsageSubSessionIds.add(sessionId);
         sessionCatalogNotifyPending = true;
         emit();
         return;
@@ -5808,6 +5864,7 @@ export const remoteSessionStore = {
       && turnInboxPolicy === undefined
       && !sessionById(sessionId)
       && !sessionLiveActivity.has(sessionId)
+      && !suppressedSessionActivity.has(sessionId)
       && !sessionRunning.has(sessionId)
       && !sessionRunStatus.has(sessionId)
       && !streamingAssistantClientIds.has(sessionId)
@@ -6401,6 +6458,7 @@ export const remoteSessionStore = {
     visibleSessions = [];
     mergedSessionById.clear();
     visibleSessionById.clear();
+    notifyAllUsageSubsPending = true;
     sessionCatalogNotifyPending = true;
     homeSessionProjectionCache.clear();
     if (homeSessions.length > 0) {
@@ -6728,6 +6786,16 @@ export const remoteSessionStore = {
     return () => {
       listeners.delete(cb);
       if (listeners.size === 0) sessionRunningSubs.delete(sessionId);
+    };
+  },
+
+  subscribeSessionUsage(sessionId: string, cb: () => void): () => void {
+    const listeners = sessionUsageSubs.get(sessionId) ?? new Set<() => void>();
+    listeners.add(cb);
+    sessionUsageSubs.set(sessionId, listeners);
+    return () => {
+      listeners.delete(cb);
+      if (listeners.size === 0) sessionUsageSubs.delete(sessionId);
     };
   },
 
@@ -7292,6 +7360,65 @@ export function useRemoteHomeSessions(): RemoteSession[] {
   );
 }
 
+const EMPTY_WORKSPACE_SESSIONS: readonly RemoteSession[] = [];
+
+function workspaceSessionsEqual(a: readonly RemoteSession[], b: readonly RemoteSession[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.id !== right.id
+      || left.status !== right.status
+      || left.workspaceKind !== right.workspaceKind
+      || left.orcaRole !== right.orcaRole
+      || left.projectDir !== right.projectDir
+      || left.workingDir !== right.workingDir
+      || left.remoteHostId !== right.remoteHostId
+      || left.lastActivityAt !== right.lastActivityAt
+      || left.userSendAt !== right.userSendAt
+      || left.updatedAt !== right.updatedAt
+      || left.createdAt !== right.createdAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function useRemoteDeviceWorkspaceSessions(deviceId: string): readonly RemoteSession[] {
+  const previousRef = useRef<readonly RemoteSession[]>(EMPTY_WORKSPACE_SESSIONS);
+  const read = useCallback(() => {
+    if (!deviceId) {
+      previousRef.current = EMPTY_WORKSPACE_SESSIONS;
+      return EMPTY_WORKSPACE_SESSIONS;
+    }
+    const all = remoteSessionStore.getSessions();
+    const filtered: RemoteSession[] = [];
+    for (const session of all) {
+      if (
+        session.deviceLinkDeviceId === deviceId
+        && !session.cacheSeeded
+        && session.status !== 'deleted'
+        && session.workspaceKind === 'project'
+        && session.orcaRole !== 'worker'
+      ) {
+        filtered.push(session);
+      }
+    }
+    const next = filtered.length === 0 ? EMPTY_WORKSPACE_SESSIONS : filtered;
+    if (workspaceSessionsEqual(previousRef.current, next)) return previousRef.current;
+    previousRef.current = next;
+    return next;
+  }, [deviceId]);
+  return usePausableRemoteSessionStoreSnapshot(
+    read,
+    read,
+    deviceId ? remoteSessionStore.subscribeSessionCatalog : NOOP_SUBSCRIBE,
+  );
+}
+
 export type RemoteSessionUsage = Pick<RemoteSession, 'totalMoney' | 'totalCostUsd' | 'totalCostUsdIsApproximate' | 'totalTokenUsage'>;
 const EMPTY_SESSION_USAGE: RemoteSessionUsage = {};
 
@@ -7307,6 +7434,10 @@ function sessionUsageEqual(a: RemoteSessionUsage, b: RemoteSessionUsage): boolea
 
 export function useRemoteSessionUsage(sessionId: string, enabled = true): RemoteSessionUsage {
   const previousRef = useRef<RemoteSessionUsage>(EMPTY_SESSION_USAGE);
+  const subscribe = useCallback(
+    (cb: () => void) => (enabled ? remoteSessionStore.subscribeSessionUsage(sessionId, cb) : () => {}),
+    [enabled, sessionId],
+  );
   const readUsage = useCallback(() => {
     const session = enabled ? sessionById(sessionId) : undefined;
     const next: RemoteSessionUsage = session
@@ -7319,7 +7450,7 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
   return usePausableRemoteSessionStoreSnapshot(
     readUsage,
     readUsage,
-    enabled ? remoteSessionStore.subscribeSessionCatalog : NOOP_SUBSCRIBE,
+    subscribe,
   );
 }
 

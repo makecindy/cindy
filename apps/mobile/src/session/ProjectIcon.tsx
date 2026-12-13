@@ -549,6 +549,16 @@ export function projectIconColor(
   return palette[color];
 }
 
+export function hasCachedAutomaticProjectIcon(
+  deviceId: string | null | undefined,
+  projectKey: string,
+): boolean {
+  if (!deviceId || !projectKey) return false;
+  const owner = getMobileAuthOwner();
+  const entry = autoCache.get(JSON.stringify([owner, deviceId, projectKey]))?.value;
+  return Boolean(entry && !entry.candidate && entry.image);
+}
+
 export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
