@@ -217,13 +217,6 @@ it('reads aliases over a retained path while the link is globally offline', asyn
   expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
   expect(settledView).toBe(true);
 });
-it('reads aliases over a retained path while the link is globally offline', async () => {
-  h.context.status = 'offline';
-  await act(async () => root.render(createElement(SnapshotProbe)));
-  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
-  expect(settledView).toBe(true);
-});
-});
 it('treats an unreachable device as settled instead of blocking the search', async () => {
   h.offline.add('a');
   await act(async () => root.render(createElement(SettledProbe)));
@@ -249,5 +242,5 @@ it('keeps the last good alias snapshot when the retry budget runs out after a su
   });
   expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
   expect(settledView).toBe(true);
-)
+});
 
