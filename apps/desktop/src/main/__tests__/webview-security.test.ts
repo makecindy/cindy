@@ -410,7 +410,7 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
       createWindow: (options: { webContents: WebContents }) => WebContents;
     };
     expect(response.action).toBe('allow');
-    expect(response.outlivesOpener).toBe(false);
+    expect(response.outlivesOpener).toBe(true);
     expect(response.overrideBrowserWindowOptions.webPreferences).toMatchObject({
       sandbox: true,
       nodeIntegration: false,
@@ -427,6 +427,12 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
+    const nestedResponse = popup.getOpenHandler()!({
+      url: 'https://accounts.example.com/nested',
+      disposition: 'foreground-tab',
+    }) as { action: string; outlivesOpener: boolean };
+    expect(nestedResponse.action).toBe('allow');
+    expect(nestedResponse.outlivesOpener).toBe(true);
     expect(host.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
       url,
       disposition: 'foreground-tab',
