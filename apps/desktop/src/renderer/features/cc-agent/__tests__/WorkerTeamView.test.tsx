@@ -635,7 +635,7 @@ describe('team planner device layout', () => {
     expect(screen.getByDisplayValue('Keep this draft.')).toBeTruthy();
   });
 
-  it('keeps one Lead particle stream while any device is creating and removes it on completion', () => {
+  it('keeps one moving Lead particle while any device is creating and removes it on completion', () => {
     const devices: WorkerTeamDevice[] = ['Mini', 'Studio', 'Other'].map(name => ({
       deviceId: name, name, platform: 'darwin', supported: true, online: true,
     }));
@@ -648,7 +648,7 @@ describe('team planner device layout', () => {
     for (const { name } of devices) fireEvent.click(screen.getByRole('button', { name: `${name} orca.createWorker.deviceOnline` }));
     const canvas = screen.getByTestId('worker-team-canvas');
     const line = canvas.querySelector('.worker-team-lead-line');
-    expect(line?.querySelector('.worker-team-creation-particles')).toBeNull();
+    expect(line?.querySelector('.worker-team-creation-particle')).toBeNull();
 
     view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     const creating = ['orca.createWorker.thisComputer', 'Mini', 'Studio'];
@@ -656,22 +656,19 @@ describe('team planner device layout', () => {
       .toEqual(['true', 'true', 'true']);
     expect(screen.getByRole('region', { name: 'Other' }).hasAttribute('data-creating')).toBe(false);
     expect(line?.getAttribute('height')).toBe('40');
-    const stream = line?.querySelector('.worker-team-creation-particles');
-    const particles = Array.from(stream?.querySelectorAll<SVGGElement>('.worker-team-creation-particle') ?? []);
-    expect(particles.map(particle => [
-      particle.style.offsetPath, particle.style.animationDelay,
-      Array.from(particle.children, circle => circle.getAttribute('r')),
-    ])).toEqual([0, 2, 4].map(step => [
-      `path("${line?.querySelector('path')?.getAttribute('d')}")`, `calc(var(--motion-base) * ${step})`, ['5', '2.8'],
-    ]));
+    const particles = line?.querySelectorAll<SVGGElement>('.worker-team-creation-particle');
+    expect(particles).toHaveLength(1);
+    const particle = particles?.[0];
+    expect(particle?.style.offsetPath).toBe(`path("${line?.firstElementChild?.getAttribute('d')}")`);
+    expect(particle?.querySelector('path')?.getAttribute('fill-opacity')).toBe('0.22');
+    expect(particle?.querySelector('circle')?.getAttribute('r')).toBe('3');
 
     view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     view.rerender(planner(new Set(['Studio'])));
-    expect(line?.querySelector('.worker-team-creation-particles')).toBe(stream);
-    expect(Array.from(stream?.querySelectorAll('.worker-team-creation-particle') ?? [])).toEqual(particles);
+    expect(line?.querySelector('.worker-team-creation-particle')).toBe(particle);
 
     view.rerender(planner(new Set()));
-    expect(canvas.querySelector('.worker-team-creation-particles')).toBeNull();
+    expect(canvas.querySelector('.worker-team-creation-particle')).toBeNull();
   });
 
   it.each(['system', 'Cindy'])('keeps creation status without particles with %s reduced motion', setting => {
@@ -689,7 +686,7 @@ describe('team planner device layout', () => {
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     expect(canvas.getByTestId('worker-team-local-grid')).toBeTruthy();
     expect(canvas.getByText('orca.teamProgress.status.creating · orca.createWorker.thisComputer')).toBeTruthy();
-    expect(screen.getByTestId('worker-team-canvas').querySelector('.worker-team-creation-particles')).toBeNull();
+    expect(screen.getByTestId('worker-team-canvas').querySelector('.worker-team-creation-particle')).toBeNull();
   });
 });
 

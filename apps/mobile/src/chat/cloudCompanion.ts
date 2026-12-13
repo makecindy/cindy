@@ -2,7 +2,7 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
-import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
+import { botGroupPictureAvatar, type BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { chatCursor, chatMessageAttachments, chatMessageText, type ChatActor, type ChatMessage, type ChatSetHomeResult } from './chatServerClient';
 
 export const CLOUD_SWITCH_TIMEOUT_MS = 90_000;
@@ -20,6 +20,8 @@ export const CLOUD_ROW_REVISION = 'cloud';
 function cloudAvatar(actor: ChatActor): RemoteResourceAvatar {
   const fallbackText = Array.from(actor.name.trim())[0] ?? 'C';
   const value = actor.avatar ?? '';
+  const picture = botGroupPictureAvatar(actor.name, value);
+  if (picture) return picture;
   const kind = value.startsWith('cindy://avatar/') ? 'asset' : value && !/^https?:/.test(value) ? 'emoji' : 'text';
   return { kind, value: kind === 'text' ? fallbackText : value, fallbackText };
 }

@@ -39,6 +39,7 @@ let resetGeneration = 0;
 
 export function clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId: string): void {
   unsupportedDevices.delete(deviceId);
+  inflight.delete(deviceId);
 }
 
 export function resetRemoteDeviceProviderModelsAutoRefresh(): void {
@@ -74,12 +75,12 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
     .then(
       () => {
         completed = true;
-        if (isDataOwnerGenerationCurrent(ownerGen) && resetGeneration === gen) {
+        if (isDataOwnerGenerationCurrent(ownerGen) && resetGeneration === gen && inflight.get(deviceId) === flight) {
           nextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS);
         }
       },
       (err: unknown) => {
-        if (!isDataOwnerGenerationCurrent(ownerGen) || resetGeneration !== gen) return;
+        if (!isDataOwnerGenerationCurrent(ownerGen) || resetGeneration !== gen || inflight.get(deviceId) !== flight) return;
         if (isUnsupportedChannelError(err)) {
           unsupportedDevices.add(deviceId);
           return;
