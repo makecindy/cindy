@@ -6,6 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const prMocks = vi.hoisted(() => ({
   successfulStatuses: new Map<string, unknown>(),
   registerPrConsumer: vi.fn((_sessionId: string, _deviceId?: string) => () => undefined),
+  usePrStatuses: vi.fn((_sessionId?: string) => ({
+    successfulStatuses: prMocks.successfulStatuses,
+    statuses: prMocks.successfulStatuses,
+    refreshError: false,
+    fetchStatusesForSession: vi.fn(),
+  })),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -13,12 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
-  usePrStatuses: () => ({
-    successfulStatuses: prMocks.successfulStatuses,
-    statuses: prMocks.successfulStatuses,
-    refreshError: false,
-    fetchStatusesForSession: vi.fn(),
-  }),
+  usePrStatuses: prMocks.usePrStatuses,
   usePrActions: () => ({
     registerPrConsumer: prMocks.registerPrConsumer,
     fetchStatusesForSession: vi.fn(),
@@ -55,6 +56,7 @@ function renderPill(sessionId: string, hostSessionId?: string) {
 }
 
 beforeEach(() => {
+  prMocks.usePrStatuses.mockClear();
   prMocks.successfulStatuses = new Map();
   prMocks.registerPrConsumer.mockReset();
   prMocks.registerPrConsumer.mockImplementation(() => () => undefined);
@@ -67,6 +69,7 @@ afterEach(() => {
 describe('SessionPrChip', () => {
   it('registers a PR consumer for the bare sender session and shows the chip once statuses load late', () => {
     const { rerender } = renderPill('device-9::sender-1');
+    expect(prMocks.usePrStatuses).toHaveBeenCalledWith('sender-1');
     expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-1', 'device-9');
     expect(screen.queryByRole('link')).toBeNull();
 
@@ -108,8 +111,10 @@ describe('SessionPrChip', () => {
     expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-9', 'device-host');
   });
 
-  it('shows no chip while the sender session has no successful PR status', () => {
+  it('queries statuses by the bare sender id and shows no chip while it has no successful PR status', () => {
     renderPill('sender-3');
+    expect(prMocks.usePrStatuses).toHaveBeenCalledWith('sender-3');
+    expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-3', undefined);
     expect(screen.queryByRole('link')).toBeNull();
   });
 });

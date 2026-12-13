@@ -264,6 +264,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && !isStreaming
     && !failedSamplingAttempt
     && !ghostRenderCard
+    && !replyAccess?.length
     && !(botStarterOptions && botStarterOptions.length > 0)
     && Boolean(displayContent.trim());
   const buddyReplyPill = buddyReplyCapsule && buddyLetterReplyTarget ? (

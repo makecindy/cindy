@@ -968,4 +968,32 @@ describe('buddy letter reply capsule targets', () => {
     const messages = [letter('letter-1'), reply('reply-1', 'letter-1', { systemCardType: 'mcp-app' })];
     expect(buddyLetterReplyTargets(messages).size).toBe(0);
   });
+
+  it('does not mark the owner answer when a buddy letter is steered into the owner turn', () => {
+    const messages = [
+      raw('owner-1', 'user'),
+      letter('letter-1', { delivery: 'steer' }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('marks a reply to a second buddy letter in a letter-opened turn', () => {
+    const messages = [
+      letter('letter-1'),
+      letter('letter-2'),
+      reply('reply-1', 'letter-2'),
+    ];
+    expect(buddyLetterReplyTargets(messages).has('reply-1')).toBe(true);
+  });
+
+  it('does not mark replies that still need reply access from the owner', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1', {
+        replyAccess: [{ block: 'remote-control', deviceId: null, delivered: false }],
+      }),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
 });

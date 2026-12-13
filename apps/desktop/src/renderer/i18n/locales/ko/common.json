@@ -19859,7 +19859,7 @@
     "botTaskLetter": {
       "replied": "회신",
       "ownReply": "내 답장",
-      "ownReplyToggle": "‘{{title}}’에 대한 답장 표시/숨기기",
+      "ownReplyToggle": "“{{title}}”에 대한 답장 표시/숨기기",
       "toggle": "“{{title}}” 회신 펼치기/접기",
       "openTask": "작업 열기"
     },

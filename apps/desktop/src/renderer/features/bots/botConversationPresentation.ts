@@ -352,8 +352,15 @@ export function buddyLetterReplyTargets(
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
   const byClientId = new Map(messages.map((message) => [message.clientId, message]));
   const targets = new Map<string, BuddyLetterReplyTarget>();
+  let turnOpener: ChatMessage | null = null;
   for (const message of messages) {
+    if (startsNewTurn(message)) {
+      turnOpener = message;
+      continue;
+    }
     if (message.role !== 'assistant' || !message.replyToClientId || message.systemCardType) continue;
+    if (message.replyAccess?.length) continue;
+    if (turnOpener && !isBuddyTaskLetterMessage(turnOpener)) continue;
     const target = byClientId.get(message.replyToClientId);
     if (!isBuddyTaskLetterMessage(target) || target?.automationOrigin?.kind !== 'session') continue;
     targets.set(message.clientId, {
