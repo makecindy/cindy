@@ -3519,9 +3519,12 @@ async function remoteInvokeLive(
       if (accelerated) return accelerated;
     }
     const invokeClient = client;
+    const needsSessionActivityPush = channel === 'notification:mark-session-unread'
+      && !isScopedPeer(deviceId)
+      && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId)
-        || (isSshTunnelOpenInvoke(channel, args) && !invokeClient.isLinkReady(deviceId)),
+        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
