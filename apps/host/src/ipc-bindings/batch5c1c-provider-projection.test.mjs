@@ -202,6 +202,28 @@ test('Host quota queries return named Claude and Codex pools from the read-only 
   const after = h.profileFacts();
   assert.equal(after.writes, before.writes);
   assert.deepEqual(diffFiles(before, after).filter(file => !file.endsWith('.db-shm')), []);
+
+  const codexAccount = expected.find(row => row.accountId === accountPrefix + '2');
+  const metered = { hasCredits: true, unlimited: false };
+  const empty = { hasCredits: false, unlimited: false };
+  const unlimited = { hasCredits: true, unlimited: true };
+  const zeroReading = { status: 'available', credits: 0, creditsUnlimited: false };
+  const unlimitedReading = { status: 'unlimited', credits: null, creditsUnlimited: true };
+  for (const [credits, reading] of [
+    [empty, zeroReading], [unlimited, unlimitedReading],
+    [{ ...unlimited, balance: null }, unlimitedReading],
+    [{ ...metered, balance: '0' }, zeroReading],
+    [{ ...metered, balance: '17' }, { status: 'available', credits: 17, creditsUnlimited: false }],
+  ]) {
+    await writeStoredAccountUsage('openai', codexAccount.accountId, { updatedAt: now, credits });
+    const result = await read(codexAccount.providerId);
+    assert.equal(result.status, 'available', JSON.stringify(credits));
+    assert.partialDeepStrictEqual(result.accounts, [{ accountId: codexAccount.accountId, updatedAtMs: now, ...reading }]);
+  }
+  for (const credits of [undefined, {}, metered, { ...unlimited, balance: 17 }]) {
+    await writeStoredAccountUsage('openai', codexAccount.accountId, { updatedAt: now, credits });
+    assert.equal((await read(codexAccount.providerId)).status, 'unavailable', JSON.stringify(credits));
+  }
 });
 
 test('Host quota queries share an owner-scoped Kimi request and expose only quota facts', async t => {

@@ -407,12 +407,10 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
       };
     }
   }
-  const rawCredits = codex.credits;
-  const credits = rawCredits && typeof rawCredits === 'object' &&
-    'hasCredits' in rawCredits && typeof rawCredits.hasCredits === 'boolean' &&
-    'unlimited' in rawCredits && typeof rawCredits.unlimited === 'boolean' &&
-    'balance' in rawCredits && (rawCredits.balance === null || typeof rawCredits.balance === 'string')
-    ? { hasCredits: rawCredits.hasCredits, unlimited: rawCredits.unlimited, balance: rawCredits.balance } : null;
+  const { hasCredits, unlimited, balance = null } = codex.credits && typeof codex.credits === 'object'
+    ? codex.credits as Record<string, unknown> : {};
+  const credits = typeof hasCredits === 'boolean' && typeof unlimited === 'boolean' && (balance === null || typeof balance === 'string')
+    ? { hasCredits, unlimited, balance } : null;
   if (Object.keys(buckets).length === 0 && !credits) return undefined;
   return {
     codex: {
