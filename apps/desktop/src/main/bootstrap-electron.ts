@@ -17,6 +17,7 @@ import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Po
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -518,6 +519,7 @@ import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
+  requestHostLocalMode,
   createHostGhostComposerRead,
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
@@ -1184,7 +1186,6 @@ import { startLegacyClaudeConfigMigration } from './maker-host/claude-legacy-con
 import { isNativeProviderAuthBound, isNativeProviderAuthRevoked } from './maker-host/nativeProviderAuthBinding.js';
 import {
   runGrokOAuthLogin,
-  cancelGrokOAuthLogin,
   logoutGrok,
   hasGrokOAuthLogin,
 } from './maker-host/grok-oauth-login.desktop.js';
@@ -1221,7 +1222,6 @@ import {
 import {
   isCustomProviderRuntimeKeyStorageKey,
   isRendererSafeStorageOperationAllowed,
-  providerSecretStorageKey,
   type ProviderSecretId,
   type RendererSafeStorageOperation,
 } from '../shared/providerSecrets.js';
@@ -1243,6 +1243,8 @@ import {
   resetSubagentModelSettings,
   writeSubagentModelSettingsPatch,
 } from './maker-host/subagent-model-settings-store.js';
+import { createCredentialFiles, createNativeOAuthCommands, type NativeProvider } from './stage5CredentialsCore.js';
+import { withCrossProcessLock } from './device-link/crossProcessLock.js';
 import { readLspModeSettings, writeLspModeEnabled } from './maker-host/lsp-mode-store.js';
 import { chatEmbeddingSettingsStore, readChatEmbeddingSettings } from './maker-host/chat-embedding-settings-store.js';
 import { createChatEmbeddingControl } from './maker-host/chatEmbeddingSettingsCore.js';
@@ -1451,6 +1453,7 @@ import {
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
   onAppSessionStable,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
@@ -1618,7 +1621,96 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
-let capturePickerDocument: ((sender: Electron.WebContents) => { signal: AbortSignal }) | undefined;
+let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
+let localModeClient: (() => HostClient | undefined) | undefined;
+const windowDocuments = new WeakMap<Electron.WebContents, AbortController>();
+function embeddedDocument(sender: Electron.WebContents) {
+  let current = windowDocuments.get(sender);
+  if (!current) {
+    current = new AbortController();
+    windowDocuments.set(sender, current);
+    const revoke = () => windowDocuments.get(sender)?.abort();
+    sender.once('destroyed', revoke);
+    sender.on('render-process-gone', revoke);
+    sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+      if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) revoke();
+    });
+    sender.on('did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
+    sender.on('did-stop-loading', () => {
+      if (windowDocuments.get(sender)?.signal.aborted) windowDocuments.set(sender, new AbortController());
+    });
+  }
+  return current.signal;
+}
+function embeddedDocumentCurrent(event: Electron.IpcMainInvokeEvent) {
+  const signal = embeddedDocument(event.sender);
+  const frame = event.senderFrame;
+  return () => !signal.aborted && event.senderFrame === frame;
+}
+if (!hostClientMode) app.on('web-contents-created', (_event, sender) => embeddedDocument(sender));
+let sessionLifetime = new AbortController();
+onAppSessionInvalidated(() => {
+  sessionLifetime.abort();
+  sessionLifetime = new AbortController();
+});
+const windowOwners = new WeakMap<AbortSignal, { lifetime: AbortSignal; owner: string; sender?: Electron.WebContents }>();
+function captureWindowAction(raw: unknown, expected?: unknown) {
+  const event = raw as Electron.IpcMainInvokeEvent;
+  const management = isCloudManagementInvocation(raw) ? cloudManagementExecution() : undefined;
+  if (!management) assertTrustedAppRendererEvent(event);
+  const frame = management ? undefined : event.senderFrame;
+  const tracked = !management && hostClientMode ? capturePickerDocument?.(event.sender) : undefined;
+  const origin = management?.signal ?? (hostClientMode ? tracked?.signal : embeddedDocument(event.sender));
+  if (!origin) throwIpcError('PRECONDITION_FAILED', 'Window unavailable');
+  const ownerScope = projectWindowOwnerStamp();
+  const ownerKey = () => JSON.stringify([activeOwnerScopeKey(), authManager.getActiveAuthRealm(), projectWindowOwnerStamp()]);
+  const lifetime = sessionLifetime.signal;
+  const owner = ownerKey();
+  let document = windowOwners.get(origin);
+  if (!document || document.lifetime !== lifetime || document.owner !== owner) {
+    document = { lifetime, owner, sender: management ? undefined : event.sender };
+    windowOwners.set(origin, document);
+  }
+  const signal = AbortSignal.any([origin, lifetime]);
+  const assertCurrent = () => {
+    if (signal.aborted || windowOwners.get(origin) !== document || isAppSessionBoundaryPending() ||
+        authManager.getAuthState().ownerBoundaryPending || owner !== ownerKey())
+      throwIpcError('PRECONDITION_FAILED', 'Window or account changed');
+    if (management) management.assertCurrent();
+    else {
+      assertTrustedAppRendererEvent(event);
+      if (frame !== event.senderFrame) throwIpcError('CONNECTION_CANCELLED', 'Window changed');
+    }
+  };
+  assertCurrent();
+  if (expected != null && !matchesHostIpcOwnerStamp(expected, ownerScope))
+    throwIpcError('INVALID_PARAMS', 'Provider owner changed');
+  return { assertCurrent, assertDelivery: assertCurrent, signal, document, ownerScope, id: tracked?.id,
+    caller: management ? 'management' as const : 'window' as const };
+}
+
+async function changeHostMode(event: Electron.IpcMainInvokeEvent, action: 'enter-local' | 'exit-local') {
+  const client = localModeClient?.();
+  const document = capturePickerDocument?.(event.sender);
+  if (!client?.instanceId || !document || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending)
+    throwIpcError('PRECONDITION_FAILED', 'Host local mode unavailable');
+  const frame = event.senderFrame;
+  const reply = await requestHostLocalMode(client, action, event, () => ({ ...document, assertCurrent() {
+    assertTrustedAppRendererEvent(event);
+    if (document.signal.aborted || event.senderFrame !== frame)
+      throwIpcError('PRECONDITION_FAILED', 'Host document changed');
+  } })) as authManager.AuthState;
+  const current = projectWindowOwnerStamp();
+  const attached = localModeClient?.();
+  const enter = action === 'enter-local';
+  if (!isDataOwnerPushStamp(reply) || reply.ownerBoundaryPending || reply.mode !== (enter ? 'local' : 'signed-out') ||
+      reply.dataOwnerId !== (enter ? LOCAL_PROFILE_DATA_OWNER_ID : null) || reply.ownerGeneration < current.ownerGeneration ||
+      (attached ? attached.instanceId !== client.instanceId : !matchesHostIpcOwnerStamp(reply, current)) ||
+      (reply.ownerGeneration === current.ownerGeneration && reply.dataOwnerId !== current.dataOwnerId))
+    throwIpcError('PRECONDITION_FAILED', 'Local mode change not confirmed');
+  return reply;
+}
+
 const memberProjectPicks = new WeakMap<AbortSignal, {
   owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
 }>();
@@ -2179,6 +2271,8 @@ function installHostClientMode(): boolean {
   };
   let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
+  localModeClient = () => hostConnectionState?.status === 'connected' && delegatedHostAuth.state &&
+    !delegatedHostAuth.state.hostUnavailable ? confirmedMigrationClient?.() : undefined;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
@@ -6640,11 +6734,11 @@ const registerIpcHandlers = () => {
   ipcMain.handle(MAKER_IPC_INVOKE.LSP_MODE_GET, async () => {
     return readLspModeSettings();
   });
-  ipcMain.handle(MAKER_IPC_INVOKE.LSP_MODE_SET, async (_e, enabled: unknown) => {
+  ipcMain.handle(MAKER_IPC_INVOKE.LSP_MODE_SET, async (event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'lsp mode enabled required (boolean)');
     }
-    writeLspModeEnabled(enabled);
+    writeLspModeEnabled(enabled, captureWindowAction(event).assertCurrent);
     return { effective: 'next-session' as const };
   });
 
@@ -6708,68 +6802,73 @@ const registerIpcHandlers = () => {
     if (isNativeProviderAuthBound('anthropic')) await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
     return { authorized: hasClaudeNativeLogin() };
   });
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, async (event, loginKeyInput?: unknown) => {
-    const loginKey = typeof loginKeyInput === 'string' ? loginKeyInput : undefined;
-    if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
-    const owner = activeOwnerScopeKey();
-    if (isAppSessionBoundaryPending() || !getActiveAppSession().dataOwnerId)
-      return { ok: false, reason: 'login_cancelled', authorized: false };
-    const management = cloudManagementExecution();
-    const key = management ? `cloud-${randomUUID()}` : loginKey;
-    const signal = beginClaudeCliLogin(key);
-    management?.onCancel(() => cancelClaudeCliLogin(key));
-    const result = await runClaudeCliLogin(signal);
-    management?.assertCurrent();
-    if (signal.aborted || owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-      return { ok: false, reason: 'login_cancelled', authorized: false };
-    if (!result.ok) return { ok: false, reason: result.reason, authorized: false };
-    resetProviderModelAutoRefreshCooldowns('anthropic');
-    connectClaudeNativeLogin();
-    await attachDefaultSubscriptionPool('anthropic');
-    requestAnthropicModelProbe();
-    void broadcastClaudeAuthStateChanged();
-    syncClaudeSubscriptionUsageForAuthChange();
-    return { ok: true, authorized: hasClaudeNativeLogin() };
-  });
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, async (event, ownerScopeInput?: unknown) => {
-      if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
-      const ownerScope = ownerScopeInput as { dataOwnerId: string | null; ownerGeneration: number } | undefined;
-      const active = getActiveAppSession();
-      const owner = activeOwnerScopeKey();
-      if (
-        isAppSessionBoundaryPending() ||
-        (ownerScope &&
-          (ownerScope.dataOwnerId !== active.dataOwnerId ||
-            ownerScope.ownerGeneration !== active.generation))
-      ) {
-        throwIpcError('INVALID_PARAMS', 'Provider owner changed');
+  const nativeOAuth = createNativeOAuthCommands({
+    authorized: provider => provider === 'claude' ? hasClaudeNativeLogin() : hasGrokOAuthLogin(),
+    async login(provider, context, document, method) {
+      if (provider === 'claude') {
+        const cli = beginClaudeCliLogin(randomUUID());
+        const signal = AbortSignal.any([cli, context.signal]);
+        return runClaudeCliLogin(signal, undefined, { assertCurrent: context.assertCurrent });
       }
-      try {
-        cancelClaudeCliLogin();
-        await disconnectSubscriptionPool('anthropic');
-        await disconnectClaudeNativeLogin();
-        if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-          return { authorized: false };
-        resetProviderModelAutoRefreshCooldowns('anthropic');
-      } catch (err) {
-        throwIpcError(
-          'INTERNAL',
-          `claude oauth logout failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      await broadcastClaudeAuthStateChanged();
-      if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-        return { authorized: false };
-      syncClaudeSubscriptionUsageForAuthChange();
-      await clearAnthropicDiscoveredModels();
-      return { authorized: hasClaudeNativeLogin() };
+      const { sender } = document as { sender?: Electron.WebContents };
+      return runGrokOAuthLogin({
+        method, cancellationSignal: context.signal, assertCurrent: context.assertCurrent,
+        onDeviceCode(code) {
+          context.assertCurrent();
+          if (!sender) return presentManagementDeviceCode(code);
+          sender.send(MAKER_PUSH.PROVIDER_OAUTH_PROGRESS, { providerId: 'xai', phase: 'device-code', ...code });
+        },
+      });
     },
-  );
-  ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, async (event, loginKey?: string) => {
-    assertTrustedAppRendererEvent(event);
-    cancelClaudeCliLogin(loginKey);
-    return { authorized: hasClaudeNativeLogin() };
+    async effect(provider, action, context) {
+      context.assertCurrent();
+      if (provider === 'claude') {
+        switch (action) {
+          case 'resetCooldown': return resetProviderModelAutoRefreshCooldowns('anthropic');
+          case 'bind': return connectClaudeNativeLogin();
+          case 'attachPool': return attachDefaultSubscriptionPool('anthropic');
+          case 'probe': return requestAnthropicModelProbe();
+          case 'broadcast': return broadcastClaudeAuthStateChanged();
+          case 'syncUsage': return syncClaudeSubscriptionUsageForAuthChange();
+          case 'detachPool': cancelClaudeCliLogin(); return disconnectSubscriptionPool('anthropic');
+          case 'unbind': return disconnectClaudeNativeLogin();
+          case 'clearModels': return clearAnthropicDiscoveredModels();
+        }
+      } else {
+        switch (action) {
+          case 'unbind': return logoutGrok('xai', context.assertCurrent);
+          case 'retainPresentation': return retainProviderPresentationAfterAuthChange('xai');
+          case 'resetCooldown': return resetProviderModelAutoRefreshCooldowns('xai');
+          case 'clearUsage': return clearXaiSubscriptionUsageSnapshot();
+          case 'clearModels': return clearXaiDiscoveredModels();
+          case 'discardDisk': return discardXaiModelsDiskCache();
+          case 'clearMedia': return clearXaiMediaModels();
+          case 'clearRateLimit': return clearXaiRateLimitSnapshot();
+          case 'syncUsage': return syncXaiSubscriptionUsageForAuthChange();
+          case 'broadcast': return broadcastXaiAuthStateChanged();
+          case 'refreshModels': return refreshXaiAfterLogin();
+        }
+      }
+      throwIpcError('INTERNAL', 'Unknown provider login action');
+    },
   });
+  async function loginNativeProvider(event: unknown, provider: NativeProvider, key?: string, method?: 'browser' | 'device') {
+    const cancelled = { ok: false, reason: 'login_cancelled', authorized: false };
+    const lease = captureWindowAction(event);
+    if (!lease.ownerScope.dataOwnerId) return cancelled;
+    try { return await nativeOAuth.login(provider, lease, key, method); }
+    catch (error) {
+      if (lease.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return cancelled;
+      throw error;
+    }
+  }
+  const providerIpc = cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) });
+  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, (event, key) =>
+    loginNativeProvider(event, 'claude', typeof key === 'string' ? key : undefined));
+  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, (event, owner) =>
+    nativeOAuth.logout('claude', captureWindowAction(event, owner)));
+  ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, (event, key?: string) =>
+    nativeOAuth.captureCancel('claude', captureWindowAction(event), key)());
 
   setSubscriptionAccountInvalidatedHandler((providerId) => {
     const scope = activeOwnerScopeKey();
@@ -6814,103 +6913,30 @@ const registerIpcHandlers = () => {
     await syncXaiSubscriptionUsageForAuthChange();
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
     broadcastXaiAuthStateChanged();
+    refreshXaiAfterLogin();
+    return true;
+  };
+  function refreshXaiAfterLogin() {
     void refreshXaiModelsFromHttp();
     void refreshProviderModelsManually('xai').catch((error) => {
       createLogger('xai-model-refresh').warn('xAI models refresh after login failed', {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    return true;
-  };
+  }
   setGrokDeviceLoginConnectedHandler(async (owner) => {
     await finishXaiLogin(owner);
   });
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, async (rawEvent, methodInput?: unknown) => {
-    if (!isCloudManagementInvocation(rawEvent)) assertTrustedAppRendererEvent(rawEvent as Electron.IpcMainInvokeEvent);
-    const event = rawEvent as Electron.IpcMainInvokeEvent;
-    if (methodInput !== undefined && methodInput !== 'browser' && methodInput !== 'device')
+  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, (event, method) => {
+    if (method !== undefined && method !== 'browser' && method !== 'device')
       throwIpcError('INVALID_ARGUMENT', 'Invalid xAI login method');
-    const method = methodInput as 'browser' | 'device' | undefined;
-    const management = cloudManagementExecution();
-    management?.onCancel(() => cancelGrokOAuthLogin());
-    const owner = activeOwnerScopeKey();
-    const result = await runGrokOAuthLogin({
-      method,
-      onDeviceCode:
-        method === 'device'
-          ? (code) => {
-              if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
-              if (management) {
-                presentManagementDeviceCode(code);
-                return;
-              }
-              try {
-                if (!event.sender.isDestroyed())
-                  event.sender.send(MAKER_PUSH.PROVIDER_OAUTH_PROGRESS, {
-                    providerId: 'xai',
-                    phase: 'device-code',
-                    ...code,
-                  });
-              } catch {
-              }
-            }
-          : undefined,
-    });
-    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-      return { ok: false, reason: 'login_cancelled', authorized: false };
-    if (result.ok)
-      return (await finishXaiLogin(owner))
-        ? { ok: true, authorized: true }
-        : { ok: false, reason: 'login_cancelled', authorized: false };
-    return {
-      ok: false,
-      reason: result.reason ?? 'unknown',
-      authorized: hasGrokOAuthLogin(),
-    };
+    return loginNativeProvider(event, 'xai', undefined, method);
   });
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, async (event, ownerScopeInput?: unknown) => {
-      if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
-      const ownerScope = ownerScopeInput as { dataOwnerId: string | null; ownerGeneration: number } | undefined;
-      const active = getActiveAppSession();
-      const owner = activeOwnerScopeKey();
-      if (
-        isAppSessionBoundaryPending() ||
-        (ownerScope &&
-          (ownerScope.dataOwnerId !== active.dataOwnerId ||
-            ownerScope.ownerGeneration !== active.generation))
-      ) {
-        throwIpcError('INVALID_PARAMS', 'Provider owner changed');
-      }
-      try {
-        cancelGrokOAuthLogin();
-        logoutGrok();
-        const presentation = retainProviderPresentationAfterAuthChange('xai');
-        resetProviderModelAutoRefreshCooldowns('xai');
-        await clearXaiSubscriptionUsageSnapshot();
-        await presentation;
-        if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-          return { ok: false, reason: 'login_cancelled', authorized: false };
-        clearXaiDiscoveredModels();
-        clearXaiMediaModels();
-      } catch (err) {
-        throwIpcError(
-          'INTERNAL',
-          `xai oauth logout failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      clearXaiRateLimitSnapshot();
-      await syncXaiSubscriptionUsageForAuthChange();
-      if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-        return { ok: false, reason: 'login_cancelled', authorized: false };
-      broadcastXaiAuthStateChanged();
-      return { authorized: hasGrokOAuthLogin() };
-    },
-  );
-  ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, async () => {
-    cancelGrokOAuthLogin();
-    return { authorized: hasGrokOAuthLogin() };
-  });
+  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, (event, owner) =>
+    nativeOAuth.logout('xai', captureWindowAction(event, owner)));
+  ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, event =>
+    nativeOAuth.captureCancel('xai', captureWindowAction(event))());
 
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
@@ -7193,57 +7219,35 @@ const registerIpcHandlers = () => {
     notifyLocalProvidersChanged();
   };
 
-  ipcMain.handle(
-    'safe-storage-store',
-    async (event: Electron.IpcMainInvokeEvent, key: string, value: string): Promise<boolean> => {
-      try {
-        assertTrustedAppRendererEvent(event);
-        if (!isValidRendererKey(key, 'store')) return false;
-        const filepath = resolveSafeStorageFilepath(key);
-        if (!filepath) return false;
-        if (!safeStorage.isEncryptionAvailable()) return false;
-        const encrypted = safeStorage.encryptString(value);
-        const keyOwnerScope = key === 'api_key' ? activeOwnerScopeKey() : null;
-        const prepareResult = await prepareApiKeyChangeMaybeRestartCodex(key);
-        if (!prepareResult.ok) return false;
-        const dir = path.dirname(filepath);
-        const hadPrevious = fs.existsSync(filepath);
-        const previousContent = hadPrevious ? fs.readFileSync(filepath, 'utf-8') : null;
-        const previousXdKey = key === 'api_key' ? getProviderSecretStore().get('xd') : null;
-        let mutated = false;
-        let finalized = false;
-        fs.mkdirSync(dir, { recursive: true });
-        try {
-          fs.writeFileSync(filepath, encrypted.toString('base64'), 'utf-8');
-          mutated = true;
-          const restartResult = await finalizeApiKeyChangeMaybeRestartCodex(key);
-          finalized = restartResult.ok;
-          if (restartResult.ok) {
-            if (key === 'api_key') {
-              if (activeOwnerScopeKey() === keyOwnerScope) {
-                noteCindyGatewayKeyReplaced(previousXdKey, value);
-              }
-              noteManualXdKeySaved();
-              notifyProviderKeyChanged('xd');
-            }
-            return true;
-          }
-          if (hadPrevious && previousContent !== null)
-            fs.writeFileSync(filepath, previousContent, 'utf-8');
-          else if (fs.existsSync(filepath)) fs.unlinkSync(filepath);
-          return false;
-        } finally {
-          if (!finalized) {
-            if (!mutated) cancelApiKeyChangeMaybeRestartCodex(key);
-          }
-        }
-      } catch (err) {
-        console.error('[safe-storage-store]', err);
-        cancelApiKeyChangeMaybeRestartCodex(key);
-        return false;
-      }
+  const credentialFiles = createCredentialFiles({
+    root: app.getPath('userData'), storageKey: resolveOwnerScopedSecretStorageKey,
+    encrypt(value) {
+      if (!safeStorage.isEncryptionAvailable() ||
+          (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'))
+        throwIpcError('PRECONDITION_FAILED', 'Encryption unavailable');
+      return safeStorage.encryptString(value);
     },
-  );
+    withWriter: (file, run) => withCrossProcessLock(path.join(path.dirname(path.dirname(file)), '.safe-storage.lock'),
+      { label: 'safe-storage' }, async lock => {
+        if (!lock.held) throwIpcError('PRECONDITION_FAILED', 'Credential store busy');
+        return run();
+      }),
+    prepare: prepareApiKeyChangeMaybeRestartCodex, finalize: finalizeApiKeyChangeMaybeRestartCodex,
+    cancel: cancelApiKeyChangeMaybeRestartCodex,
+    readPreviousXd: () => getProviderSecretStore().get('xd'),
+    notifyXd(value, previous) {
+      if (value === null) noteManualXdKeyRemoved();
+      else {
+        noteCindyGatewayKeyReplaced(previous, value);
+        noteManualXdKeySaved();
+      }
+      notifyProviderKeyChanged('xd');
+    },
+  });
+  ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
+    try { return await credentialFiles.store(captureWindowAction(event), key, value); }
+    catch { return false; }
+  });
 
   ipcMain.handle(
     'safe-storage-read',
@@ -7281,65 +7285,9 @@ const registerIpcHandlers = () => {
   );
 
   cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
-    'safe-storage-remove',
-    async (
-      event: unknown,
-      keyInput: unknown,
-    ): Promise<{ success: boolean; error?: string }> => {
-      const key = keyInput as string;
-      try {
-        if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
-        else if (key !== providerSecretStorageKey('xd')) return { success: false, error: 'invalid key' };
-        if (!isValidRendererKey(key, 'remove')) {
-          return { success: false, error: 'invalid key' };
-        }
-        const filepath = resolveSafeStorageFilepath(key);
-        if (!filepath) return { success: true };
-        const prepareResult = await prepareApiKeyChangeMaybeRestartCodex(key);
-        if (!prepareResult.ok) {
-          return { success: false, error: 'codex_restart_failed' };
-        }
-        const hadPrevious = fs.existsSync(filepath);
-        const previousContent = hadPrevious ? fs.readFileSync(filepath, 'utf-8') : null;
-        try {
-          if (fs.existsSync(filepath)) {
-            fs.unlinkSync(filepath);
-          }
-        } catch (err: unknown) {
-          if (!(
-            err instanceof Error &&
-            'code' in err &&
-            (err as NodeJS.ErrnoException).code === 'ENOENT'
-          )) {
-            console.error('[safe-storage-remove]', err);
-            cancelApiKeyChangeMaybeRestartCodex(key);
-            return {
-              success: false,
-              error: 'remove_failed',
-            };
-          }
-        }
-        const restartResult = await finalizeApiKeyChangeMaybeRestartCodex(key);
-        if (!restartResult.ok) {
-          if (hadPrevious && previousContent !== null) {
-            fs.mkdirSync(path.dirname(filepath), { recursive: true });
-            fs.writeFileSync(filepath, previousContent, 'utf-8');
-          }
-          return { success: false, error: 'codex_restart_failed' };
-        }
-        if (key === 'api_key') {
-          noteManualXdKeyRemoved();
-          notifyProviderKeyChanged('xd');
-        }
-        return { success: true };
-      } catch (err: unknown) {
-        console.error('[safe-storage-remove]', err);
-        cancelApiKeyChangeMaybeRestartCodex(key);
-        return {
-          success: false,
-          error: 'remove_failed',
-        };
-      }
+    'safe-storage-remove', async (event, key) => {
+      try { return await credentialFiles.remove(captureWindowAction(event), key as string); }
+      catch { return { success: false, error: 'remove_failed' }; }
     },
   );
 
@@ -7521,13 +7469,17 @@ const registerIpcHandlers = () => {
     authManager.cancelAddAccountLogin();
   });
 
-  ipcMain.handle('auth:enter-local', async () => {
+  ipcMain.handle('auth:enter-local', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostClientMode) return changeHostMode(event, 'enter-local');
     if (getActiveAppSession().mode === 'local') {
       return authManager.getAuthState();
     }
+    const documentCurrent = embeddedDocumentCurrent(event);
     await authManager.waitForSessionInvalidation();
+    if (!documentCurrent()) throwIpcError('PRECONDITION_FAILED', 'Window changed');
     try {
-      return await authManager.enterLocalMode();
+      return await authManager.enterLocalMode(documentCurrent);
     } catch (error) {
       if (error instanceof PiSubagentAccountBoundaryError) {
         throwIpcError(error.code, error.message);
@@ -7536,11 +7488,13 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:exit-local', async () => {
+  ipcMain.handle('auth:exit-local', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostClientMode) return changeHostMode(event, 'exit-local');
     if (getActiveAppSession().mode !== 'local') {
       throwIpcError('PRECONDITION_FAILED', 'Local mode is not active.');
     }
-    return authManager.exitLocalMode();
+    return authManager.exitLocalMode(embeddedDocumentCurrent(event));
   });
 
   ipcMain.handle('auth:refresh', async () => {
@@ -9864,6 +9818,7 @@ const registerIpcHandlers = () => {
       ipcMain.handle('task-export-directory:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
+          if (action === 'reset') return await taskExportDirectoryHandlers.reset(captureWindowAction(event));
           return await taskExportDirectoryHandlers[action]();
         } catch (error) {
           if (isIpcError(error)) throw error;
@@ -9876,23 +9831,21 @@ const registerIpcHandlers = () => {
       isSessionBusy: (id) => isSessionInTurn(id) || isSessionTurnPendingCompletion(id),
       chooseDirectory: chooseProjectsFolder,
     });
+    async function runProjectFromTask(event: Electron.IpcMainInvokeEvent, action: 'prepare' | 'chooseParent' | 'create', input: unknown) {
+      if (action === 'prepare') return await projectFromTaskHandlers.prepare(input);
+      const scope = captureWindowAction(event);
+      if (action === 'chooseParent') return await projectFromTaskHandlers.chooseParentForDocument(scope);
+      return await projectFromTaskHandlers.create(input, hostClientMode ? async directory => {
+        scope.assertCurrent();
+        if (!hostManagementIpcProxy) throwIpcError('PRECONDITION_FAILED', 'Host client is unavailable');
+        await hostManagementIpcProxy.invoke(findHostIpcEntry('projects-root:choose')!, [directory], scope);
+      } : undefined, scope);
+    }
     for (const action of ['prepare', 'chooseParent', 'create'] as const) {
       ipcMain.handle('create-project-from-task:' + action, async (event, input: unknown) => {
         assertTrustedAppRendererEvent(event);
         try {
-          if (hostClientMode && action === 'create') {
-            const owner = projectWindowOwnerStamp();
-            return await projectFromTaskHandlers.create(input, async directory => {
-              if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp()) || isAppSessionBoundaryPending()
-                || authManager.getAuthState().ownerBoundaryPending) {
-                throwIpcError('OWNER_CHANGED', 'Project directory account changed');
-              }
-              assertTrustedAppRendererEvent(event);
-              if (!hostManagementIpcProxy) throwIpcError('PRECONDITION_FAILED', 'Host client is unavailable');
-              await hostManagementIpcProxy.invoke(findHostIpcEntry('projects-root:choose')!, [directory]);
-            });
-          }
-          return await projectFromTaskHandlers[action](input);
+          return await runProjectFromTask(event, action, input);
         } catch (error) {
           if (isIpcError(error)) throw error;
           dbClientLog.warn('create project from task failed', {
@@ -11601,6 +11554,7 @@ let lastWorktreeMaintenanceDb: ReturnType<typeof tryGetDbClient> = null;
 const worktreeMaintenanceReadyWindows = new WeakSet<BrowserWindow>();
 
 function startReadyWorktreeMaintenance(): void {
+  if (hostClientMode) return;
   const isReady = () => !isQuitting && mainWindowRef !== null && !mainWindowRef.isDestroyed()
     && worktreeMaintenanceReadyWindows.has(mainWindowRef)
     && worktreeRuntimeCloseReady && getMakerIfReady() !== null && tryGetDbClient() !== null;
