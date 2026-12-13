@@ -297,4 +297,180 @@ describe('importSharedCodexThread', () => {
     expect(desktopThreadExists(THREAD_ID)).toBe(false);
     expect(reserveCodexForkCleanup(sourceThreadId, sourceThreadId)).toBeNull();
   });
+
+  it('commits primary threads row when thread_spawn_edges references an unimported child thread', async () => {
+    const existingChildId = '019dcd5a-6e54-7960-95e0-aa68117a28f3';
+    const missingChildId = '019dcd5a-6e54-7960-95e0-aa68117a28f4';
+    const db = new Database(stateDbPath);
+    db.exec(`
+      DROP TABLE thread_spawn_edges;
+      DROP TABLE thread_dynamic_tools;
+      CREATE TABLE thread_dynamic_tools (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL
+      );
+      CREATE TABLE thread_spawn_edges (
+        parent_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        child_thread_id TEXT NOT NULL PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'completed'
+      );
+    `);
+    db.prepare('INSERT INTO threads (id, cwd, rollout_path, source) VALUES (?, ?, ?, ?)')
+      .run(existingChildId, '/existing', '/existing/rollout.jsonl', 'desktop');
+    db.close();
+
+    const rows = {
+      ...stateRows(),
+      threadSpawnEdges: [
+        { parent_thread_id: THREAD_ID, child_thread_id: missingChildId, status: 'completed' },
+        { parent_thread_id: THREAD_ID, child_thread_id: existingChildId, status: 'completed' },
+      ],
+    };
+
+    const result = await importSharedCodexThread({
+      threadId: THREAD_ID,
+      stateRows: rows,
+      rolloutBuffer: Buffer.from('{"type":"session_meta"}\n'),
+      rolloutFilename: `rollout-2026-01-01-${THREAD_ID}.jsonl`,
+      newCwd: '/new/proj',
+      title: 'custom thread with subagents',
+      updatedAt: Date.now(),
+    });
+
+    expect(result.stateWritten).toBe(true);
+    expect(result.statePresent).toBe(true);
+
+    const check = new Database(stateDbPath, { readonly: true });
+    try {
+      expect(check.prepare('SELECT id, cwd FROM threads WHERE id = ?').get(THREAD_ID)).toEqual({
+        id: THREAD_ID,
+        cwd: '/new/proj',
+      });
+      expect(check.prepare('SELECT tool_name FROM thread_dynamic_tools WHERE thread_id = ?').all(THREAD_ID))
+        .toEqual([{ tool_name: 'browser' }]);
+      expect(check.prepare('SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = ?').all(THREAD_ID))
+        .toEqual([{ parent_thread_id: THREAD_ID, child_thread_id: existingChildId }]);
+      expect(check.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      check.close();
+    }
+  });
+
+  it('clears dangling nullable foreign keys on threads while preserving existing references', async () => {
+    const existingProjectId = 'proj-existing';
+    const missingSectionId = 'sec-missing';
+    const db = new Database(stateDbPath);
+    db.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE thread_sections (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      DROP TABLE threads;
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        cwd TEXT,
+        rollout_path TEXT,
+        source TEXT,
+        model_provider TEXT NOT NULL DEFAULT 'openai',
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        thread_section_id TEXT REFERENCES thread_sections(id) ON DELETE SET NULL,
+        created_at TEXT,
+        updated_at TEXT
+      );
+    `);
+    db.prepare('INSERT INTO projects (id, name) VALUES (?, ?)').run(existingProjectId, 'Existing');
+    db.close();
+
+    const missingProjectThreadId = '019dcd5a-6e54-7960-95e0-aa68117a28f5';
+    const rowsA = stateRows();
+    Object.assign(rowsA.threads[0]!, {
+      model_provider: 'custom',
+      project_id: existingProjectId,
+      thread_section_id: missingSectionId,
+    });
+    const resA = await importSharedCodexThread({
+      threadId: THREAD_ID,
+      stateRows: rowsA,
+      rolloutBuffer: Buffer.from('{"type":"session_meta"}\n'),
+      rolloutFilename: `rollout-2026-01-01-${THREAD_ID}.jsonl`,
+      newCwd: '/new/proj-a',
+      title: 'a',
+      updatedAt: Date.now(),
+    });
+
+    const rowsB = stateRows();
+    Object.assign(rowsB.threads[0]!, {
+      id: missingProjectThreadId,
+      model_provider: 'custom',
+      project_id: 'proj-missing',
+      thread_section_id: missingSectionId,
+    });
+    rowsB.threadDynamicTools = [];
+    const resB = await importSharedCodexThread({
+      threadId: missingProjectThreadId,
+      stateRows: rowsB,
+      rolloutBuffer: Buffer.from('{"type":"session_meta"}\n'),
+      rolloutFilename: `rollout-2026-01-01-${missingProjectThreadId}.jsonl`,
+      newCwd: '/new/proj-b',
+      title: 'b',
+      updatedAt: Date.now(),
+    });
+
+    expect(resA.stateWritten).toBe(true);
+    expect(resA.statePresent).toBe(true);
+    expect(resB.stateWritten).toBe(true);
+    expect(resB.statePresent).toBe(true);
+
+    const check = new Database(stateDbPath, { readonly: true });
+    try {
+      expect(check.prepare('SELECT model_provider, project_id, thread_section_id FROM threads WHERE id = ?').get(THREAD_ID))
+        .toEqual({ model_provider: 'custom', project_id: existingProjectId, thread_section_id: null });
+      expect(check.prepare('SELECT model_provider, project_id, thread_section_id FROM threads WHERE id = ?').get(missingProjectThreadId))
+        .toEqual({ model_provider: 'custom', project_id: null, thread_section_id: null });
+      expect(check.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      check.close();
+    }
+  });
+
+  it('commits primary threads row even when thread_spawn_edges has a deferred FK violation', async () => {
+    const missingChildId = '019dcd5a-6e54-7960-95e0-aa68117a28f6';
+    const db = new Database(stateDbPath);
+    db.exec(`
+      DROP TABLE thread_spawn_edges;
+      CREATE TABLE thread_spawn_edges (
+        parent_thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+        child_thread_id TEXT NOT NULL PRIMARY KEY REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+        status TEXT NOT NULL DEFAULT 'completed'
+      );
+    `);
+    db.close();
+
+    const rows = {
+      ...stateRows(),
+      threadSpawnEdges: [
+        { parent_thread_id: THREAD_ID, child_thread_id: missingChildId, status: 'completed' },
+      ],
+    };
+
+    const result = await importSharedCodexThread({
+      threadId: THREAD_ID,
+      stateRows: rows,
+      rolloutBuffer: Buffer.from('{"type":"session_meta"}\n'),
+      rolloutFilename: `rollout-2026-01-01-${THREAD_ID}.jsonl`,
+      newCwd: '/new/proj',
+      title: 'deferred fk test',
+      updatedAt: Date.now(),
+    });
+
+    expect(result.stateWritten).toBe(true);
+    expect(result.statePresent).toBe(true);
+
+    const check = new Database(stateDbPath, { readonly: true });
+    try {
+      expect(check.prepare('SELECT id FROM threads WHERE id = ?').get(THREAD_ID)).toEqual({ id: THREAD_ID });
+      expect(check.prepare('SELECT COUNT(*) AS n FROM thread_spawn_edges').get()).toEqual({ n: 0 });
+      expect(check.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      check.close();
+    }
+  });
 });

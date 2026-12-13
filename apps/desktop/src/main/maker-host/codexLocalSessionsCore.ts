@@ -2103,8 +2103,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     let previousState: ImportSharedCodexThreadResult['previousState'] = null;
     const foundDb = findLatestStateDb(home);
     const dbPath = foundDb && bind(foundDb);
-    if (dbPath && params.stateRows.threads.length > 0) {
-      const preExisting = readRawThreadRow(dbPath, params.threadId) !== null;
+    const preExisting = dbPath ? readRawThreadRow(dbPath, params.threadId) !== null : false;
+    if (dbPath && (preExisting || params.stateRows.threads.length > 0)) {
       let db: Database.Database | null = null;
       try {
         db = createBetterSqliteDatabase(dbPath);
@@ -2143,29 +2143,161 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             }
           }
         } else {
-          const insertRows = (table: string, rows: Array<Record<string, unknown>>, overrides: Record<string, SqlScalar>) => {
-            if (rows.length === 0 || !tableExists(targetDb, table)) return;
-            const targetColumns = getTableColumns(targetDb, table);
+          interface TableColumnInfo {
+            name: string;
+            notnull: number;
+            dflt_value: string | null;
+          }
+          interface ForeignKeyInfo {
+            id: number;
+            seq: number;
+            from: string;
+          }
+          interface ForeignKeyViolation {
+            rowid: number | bigint | null;
+            fkid: number;
+          }
+          const getTableColumnInfo = (table: string): TableColumnInfo[] =>
+            targetDb.pragma(`table_info(${quoteIdent(table)})`) as TableColumnInfo[];
+          const getForeignKeyMap = (table: string): Map<number, ForeignKeyInfo[]> => {
+            const list = targetDb.pragma(`foreign_key_list(${quoteIdent(table)})`) as ForeignKeyInfo[];
+            const grouped = new Map<number, ForeignKeyInfo[]>();
+            for (const item of list) {
+              const group = grouped.get(item.id) ?? [];
+              group.push(item);
+              grouped.set(item.id, group);
+            }
+            return grouped;
+          };
+          const rowForeignKeyViolations = (table: string, rowid: number | bigint): ForeignKeyViolation[] => {
+            const expected = BigInt(rowid);
+            const list = targetDb.pragma(`foreign_key_check(${quoteIdent(table)})`) as ForeignKeyViolation[];
+            return list.filter((item) => item.rowid === null || BigInt(item.rowid) === expected);
+          };
+          const runInsertOrIgnore = (
+            table: string,
+            columns: string[],
+            values: Record<string, SqlScalar>,
+          ): Database.RunResult => {
+            const colsSql = columns.map(quoteIdent).join(', ');
+            const placeholders = columns.map((c) => `@${c}`).join(', ');
+            return targetDb
+              .prepare(`INSERT OR IGNORE INTO ${quoteIdent(table)} (${colsSql}) VALUES (${placeholders})`)
+              .run(values);
+          };
+          const insertThreads = (
+            rows: Array<Record<string, unknown>>,
+            overrides: Record<string, SqlScalar>,
+          ): number => {
+            if (rows.length === 0 || !tableExists(targetDb, 'threads')) return 0;
+            const colInfo = getTableColumnInfo('threads');
+            const colByName = new Map(colInfo.map((col) => [col.name, col]));
+            const targetColumns = colInfo.map((col) => col.name);
+            const fkMap = getForeignKeyMap('threads');
+            if (fkMap.size > 0) targetDb.pragma('defer_foreign_keys = ON');
+            let inserted = 0;
             for (const raw of rows) {
               const row = deserializeSqlRow(raw);
-              const columns = targetColumns.filter((c) => c in row || c in overrides);
+              const columns = targetColumns.filter((c) => {
+                if (c in overrides) return true;
+                if (!(c in row)) return false;
+                const info = colByName.get(c);
+                if (row[c] === null && info?.notnull === 1 && info.dflt_value !== null) return false;
+                return true;
+              });
               if (columns.length === 0) continue;
-              const colsSql = columns.map(quoteIdent).join(', ');
-              const placeholders = columns.map((c) => `@${c}`).join(', ');
-              targetDb
-                .prepare(`INSERT OR IGNORE INTO ${quoteIdent(table)} (${colsSql}) VALUES (${placeholders})`)
-                .run({ ...pickColumns(row, columns), ...overrides });
+              const values: Record<string, SqlScalar> = { ...pickColumns(row, columns), ...overrides };
+              targetDb.exec('SAVEPOINT codex_import_thread');
+              try {
+                let res = runInsertOrIgnore('threads', columns, values);
+                if (res.changes > 0 && fkMap.size > 0) {
+                  const violations = rowForeignKeyViolations('threads', res.lastInsertRowid);
+                  if (violations.length > 0) {
+                    const columnsToNull = new Set<string>();
+                    for (const violation of violations) {
+                      for (const fk of fkMap.get(violation.fkid) ?? []) {
+                        if (!(fk.from in overrides) && colByName.get(fk.from)?.notnull === 0 && values[fk.from] !== null) {
+                          columnsToNull.add(fk.from);
+                        }
+                      }
+                    }
+                    if (columnsToNull.size > 0) {
+                      targetDb.exec('ROLLBACK TO SAVEPOINT codex_import_thread');
+                      for (const col of columnsToNull) values[col] = null;
+                      res = runInsertOrIgnore('threads', columns, values);
+                    }
+                  }
+                }
+                targetDb.exec('RELEASE SAVEPOINT codex_import_thread');
+                inserted += res.changes;
+              } catch (threadErr) {
+                targetDb.exec('ROLLBACK TO SAVEPOINT codex_import_thread');
+                targetDb.exec('RELEASE SAVEPOINT codex_import_thread');
+                throw threadErr;
+              }
+            }
+            return inserted;
+          };
+          const insertAuxiliaryRows = (table: string, rows: Array<Record<string, unknown>>): void => {
+            if (rows.length === 0 || !tableExists(targetDb, table)) return;
+            const colInfo = getTableColumnInfo(table);
+            const colByName = new Map(colInfo.map((col) => [col.name, col]));
+            const targetColumns = colInfo.map((col) => col.name);
+            const hasForeignKeys = getForeignKeyMap(table).size > 0;
+            for (const raw of rows) {
+              const row = deserializeSqlRow(raw);
+              const columns = targetColumns.filter((c) => {
+                if (!(c in row)) return false;
+                const info = colByName.get(c);
+                if (row[c] === null && info?.notnull === 1 && info.dflt_value !== null) return false;
+                return true;
+              });
+              if (columns.length === 0) continue;
+              const values = pickColumns(row, columns);
+              targetDb.exec('SAVEPOINT codex_import_aux');
+              try {
+                const res = runInsertOrIgnore(table, columns, values);
+                if (res.changes > 0 && hasForeignKeys && rowForeignKeyViolations(table, res.lastInsertRowid).length > 0) {
+                  targetDb.exec('ROLLBACK TO SAVEPOINT codex_import_aux');
+                  targetDb.exec('RELEASE SAVEPOINT codex_import_aux');
+                  log.warn('import shared codex thread: skipped auxiliary state row with missing foreign key target', {
+                    threadId: params.threadId,
+                    table,
+                  });
+                  continue;
+                }
+                targetDb.exec('RELEASE SAVEPOINT codex_import_aux');
+              } catch (auxErr) {
+                targetDb.exec('ROLLBACK TO SAVEPOINT codex_import_aux');
+                targetDb.exec('RELEASE SAVEPOINT codex_import_aux');
+                log.warn('import shared codex thread: skipped auxiliary state row', {
+                  threadId: params.threadId,
+                  table,
+                  error: auxErr instanceof Error ? auxErr.message : String(auxErr),
+                });
+              }
             }
           };
-          targetDb.transaction(() => {
-            insertRows('threads', params.stateRows.threads, {
+          const insertedThreads = targetDb.transaction(() =>
+            insertThreads(params.stateRows.threads, {
               cwd: params.newCwd,
               ...(rolloutPath ? { rollout_path: rolloutPath } : {}),
-            });
-            insertRows('thread_dynamic_tools', params.stateRows.threadDynamicTools, {});
-            insertRows('thread_spawn_edges', params.stateRows.threadSpawnEdges, {});
-          })();
-          stateWritten = true;
+            }),
+          )();
+          stateWritten = insertedThreads > 0;
+          if (stateWritten) {
+            try {
+              targetDb.transaction(() => {
+                insertAuxiliaryRows('thread_dynamic_tools', params.stateRows.threadDynamicTools);
+                insertAuxiliaryRows('thread_spawn_edges', params.stateRows.threadSpawnEdges);
+              })();
+            } catch (auxTxErr) {
+              log.warn('import shared codex thread: auxiliary state write failed', {
+                threadId: params.threadId,
+                error: auxTxErr instanceof Error ? auxTxErr.message : String(auxTxErr),
+              });
+            }
+          }
         }
       } catch (err) {
         log.warn('import shared codex thread: state write failed', {

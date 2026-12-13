@@ -9,6 +9,7 @@ import type Database from 'better-sqlite3';
 import { finalizeCodexCitationText } from '@cindy/maker-core';
 
 import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
+import { createLogger } from '../../logger.js';
 import { importRuntime } from '../sessionImportOwnership.js';
 import type { SqlRow, CodexThreadSummary } from '../../maker-host/codexLocalSessionsCore.js';
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
@@ -400,19 +401,148 @@ export async function copyNativeFile(source: string, target: string, check?: () 
   }
 }
 
-function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): void {
-  if (!dbPath) return;
+const log = createLogger('session-import-codex');
+
+type RetagThreadProviderOutcome =
+  | { ok: true; updated: boolean; provider: string }
+  | { ok: false; reason: 'no-db' | 'missing-column' | 'missing-row' | 'update-failed'; detail?: string };
+
+function isCindyModelProvider(provider: string): boolean {
+  return provider.startsWith('cindy_');
+}
+
+function isBuiltinCodexModelProvider(provider: string): boolean {
+  return provider === 'openai';
+}
+
+function isInsideDir(parentDir: string, candidatePath: string): boolean {
+  const resolvedParent = path.resolve(parentDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const rel = path.relative(resolvedParent, resolvedCandidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function shouldRewriteCodexHeader(header: Record<string, unknown> | null, modelProvider: string): boolean {
+  if (header?.type !== 'session_meta' || !isRecord(header.payload)) return false;
+  if (header.payload.history_mode === 'paginated') return false;
+  const current = str(header.payload.model_provider).trim();
+  return current !== modelProvider && !isCindyModelProvider(current);
+}
+
+function listDesktopStateDbs(desktopHome: string, primaryDb: string | null): string[] {
+  const matches: Array<{ n: number; file: string }> = [];
+  try {
+    for (const entry of fs.readdirSync(desktopHome, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const m = entry.name.match(/^state_(\d+)\.sqlite$/);
+      if (m) matches.push({ n: Number(m[1]), file: path.join(desktopHome, entry.name) });
+    }
+  } catch { }
+  matches.sort((a, b) => b.n - a.n);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (file: string | null) => {
+    if (!file) return;
+    const key = path.resolve(file);
+    if (seen.has(key)) return;
+    seen.add(key);
+    ordered.push(file);
+  };
+  add(primaryDb);
+  for (const item of matches) add(item.file);
+  return ordered;
+}
+
+function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): RetagThreadProviderOutcome {
+  if (!dbPath) return { ok: false, reason: 'no-db' };
   let db: Database.Database | null = null;
   try {
     db = createBetterSqliteDatabase(dbPath);
     db.pragma('busy_timeout = 5000');
-    const columns = (db.prepare('PRAGMA table_info(threads)').all() as Array<{ name: string }>).map((c) => c.name);
-    if (!columns.includes('model_provider')) return;
-    db.prepare("UPDATE threads SET model_provider = ? WHERE id = ? AND model_provider NOT LIKE 'cindy\\_%' ESCAPE '\\'")
-      .run(modelProvider, threadId);
+    const columns = (db.pragma('table_info(threads)') as Array<{ name: string }>).map((c) => c.name);
+    if (!columns.includes('model_provider')) return { ok: false, reason: 'missing-column' };
+    const selectProvider = db.prepare('SELECT model_provider FROM threads WHERE id = ? LIMIT 1');
+    const currentRow = selectProvider.get(threadId) as { model_provider?: unknown } | undefined;
+    if (!currentRow) return { ok: false, reason: 'missing-row' };
+    const current = str(currentRow.model_provider).trim();
+    if (isCindyModelProvider(current)) {
+      return { ok: true, updated: false, provider: current };
+    }
+    const res = db.prepare(
+      "UPDATE threads SET model_provider = ? WHERE id = ? AND (model_provider IS NULL OR model_provider NOT LIKE 'cindy\\_%' ESCAPE '\\')",
+    ).run(modelProvider, threadId);
+    const updatedRow = selectProvider.get(threadId) as { model_provider?: unknown } | undefined;
+    const after = str(updatedRow?.model_provider).trim();
+    if (isCindyModelProvider(after) || after === modelProvider) {
+      return { ok: true, updated: res.changes > 0, provider: after };
+    }
+    return { ok: false, reason: 'update-failed' };
+  } catch (err) {
+    return { ok: false, reason: 'update-failed', detail: err instanceof Error ? err.message : String(err) };
   } finally {
-    db?.close();
+    try { db?.close(); } catch { }
   }
+}
+
+function retagDesktopStateDbs(
+  desktopHome: string,
+  primaryDb: string | null,
+  resolvePath: (file: string) => string,
+  threadId: string,
+  modelProvider: string,
+): RetagThreadProviderOutcome {
+  const dbs = listDesktopStateDbs(desktopHome, primaryDb);
+  if (dbs.length === 0) return { ok: false, reason: 'no-db' };
+  let primaryOutcome: RetagThreadProviderOutcome = { ok: false, reason: 'no-db' };
+  for (let i = 0; i < dbs.length; i += 1) {
+    const outcome = retagThreadProvider(resolvePath(dbs[i]!), threadId, modelProvider);
+    if (i === 0) primaryOutcome = outcome;
+  }
+  if (!primaryOutcome.ok && primaryOutcome.reason !== 'no-db') {
+    log.warn('Codex thread provider retag did not update primary state DB', {
+      threadId,
+      reason: primaryOutcome.reason,
+      ...(primaryOutcome.detail ? { detail: primaryOutcome.detail } : {}),
+    });
+  }
+  return primaryOutcome;
+}
+
+function verifyThreadModelProvider(
+  payload: Record<string, unknown>,
+  row: SqlRow | null,
+): VerifyOutcome | null {
+  const isPaginated = payload.history_mode === 'paginated';
+  const headerProvider = str(payload.model_provider).trim();
+  const dbProvider = row ? str(row.model_provider).trim() : '';
+
+  if (dbProvider && !isCindyModelProvider(dbProvider)) {
+    return {
+      ok: false,
+      reason: 'native-unloadable',
+      detail: `Codex state still uses external model_provider "${dbProvider}"`,
+    };
+  }
+
+  if (!headerProvider || isCindyModelProvider(headerProvider)) {
+    return null;
+  }
+
+  if (isPaginated) {
+    if (isCindyModelProvider(dbProvider)) return null;
+    if (isBuiltinCodexModelProvider(headerProvider)) return null;
+    return {
+      ok: false,
+      reason: 'native-unloadable',
+      detail: `paginated Codex rollout retains external model_provider "${headerProvider}" without a retagged state row`,
+    };
+  }
+
+  return {
+    ok: false,
+    reason: 'native-unloadable',
+    detail: `Codex rollout header still uses external model_provider "${headerProvider}"`,
+  };
 }
 
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
@@ -427,14 +557,30 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const existingRollout = existing ? str(existing.rollout_path) : '';
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
-  if (existingRollout && fs.existsSync(existingRollout) && fs.statSync(existingRollout).size > 0) {
-    retagThreadProvider(desktopDb, loc.threadId, modelProvider);
+  if (
+    existingRollout
+    && isInsideDir(desktopHome, existingRollout)
+    && fs.existsSync(existingRollout)
+    && fs.statSync(existingRollout).size > 0
+  ) {
+    if (!isZstdPath(existingRollout)) {
+      const boundExisting = resolvePath(existingRollout);
+      const existingHeader = parseJsonLine((await readFirstLine(boundExisting)) ?? '');
+      if (shouldRewriteCodexHeader(existingHeader, modelProvider)) {
+        await writeMigratedTranscript(
+          openPlain(boundExisting),
+          boundExisting,
+          { agent: 'codex-provider', modelProvider },
+          ctx.assertCurrent,
+        );
+      }
+    }
+    ctx.assertCurrent?.();
+    retagDesktopStateDbs(desktopHome, foundDb, resolvePath, loc.threadId, modelProvider);
     return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
   }
   const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
-  const headerPayload = header && isRecord(header.payload) ? header.payload : null;
-  const rewriteHeader = !!headerPayload && headerPayload.history_mode !== 'paginated' &&
-    str(headerPayload.model_provider) !== modelProvider && !str(headerPayload.model_provider).startsWith('cindy_');
+  const rewriteHeader = shouldRewriteCodexHeader(header, modelProvider);
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
   const filename = path.basename(loc.file).replace(/\.zst$/, '');
   ctx.assertCurrent?.();
@@ -458,7 +604,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   if (!result.rolloutPath) throw new Error('Codex rollout could not be placed');
   ctx.assertCurrent?.();
   const writtenDb = findLatestStateDb(desktopHome);
-  retagThreadProvider(writtenDb && resolvePath(writtenDb), loc.threadId, modelProvider);
+  retagDesktopStateDbs(desktopHome, writtenDb, resolvePath, loc.threadId, modelProvider);
   for (const part of await ancestorChain(loc.home, loc.file)) {
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);
@@ -481,8 +627,9 @@ async function verify(m: NativeMaterialization): Promise<VerifyOutcome> {
   }
   if (!file) return { ok: false, reason: 'native-unloadable', detail: 'rollout missing in Cindy codex home' };
   const first = parseJsonLine((await readFirstLine(file)) ?? '');
-  const id = first && isRecord(first.payload) ? str(first.payload.id).toLowerCase() : '';
-  if (first?.type !== 'session_meta' || id !== m.sdkSessionId.toLowerCase()) {
+  const payload = first && isRecord(first.payload) ? first.payload : null;
+  const id = payload ? str(payload.id).toLowerCase() : '';
+  if (first?.type !== 'session_meta' || !payload || id !== m.sdkSessionId.toLowerCase()) {
     return { ok: false, reason: 'native-unloadable', detail: 'rollout header does not match the thread' };
   }
   try {
@@ -490,6 +637,8 @@ async function verify(m: NativeMaterialization): Promise<VerifyOutcome> {
   } catch (err) {
     return { ok: false, reason: 'native-unloadable', detail: err instanceof Error ? err.message : String(err) };
   }
+  const providerCheck = verifyThreadModelProvider(payload, row);
+  if (providerCheck) return providerCheck;
   return { ok: true };
 }
 
