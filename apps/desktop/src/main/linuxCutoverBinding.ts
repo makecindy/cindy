@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AdmissionError, withUnadoptedProfile, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -167,29 +167,84 @@ function hasWithdrawnReceipt(paths: LinuxPaths) {
   });
 }
 
+function directoryKey(stat: BigIntStats) {
+  return stat.dev + '/' + stat.ino;
+}
+
+function presentKey(path: string) {
+  const stat = present(path);
+  return stat && directoryKey(stat);
+}
+
+function recordedKey(value: unknown) {
+  if (typeof value !== 'string') return refuse();
+  const [dev, ino] = value.split('/');
+  if (!/^\d+$/.test(dev ?? '') || !/^\d+$/.test(ino ?? '')) return refuse();
+  return dev + '/' + ino;
+}
+
+function physicalLineage(path: string) {
+  if (!isAbsolute(path)) return refuse();
+  const keys = new Set<string>();
+  let nearest: string | undefined;
+  for (let current = path; ; current = dirname(current)) {
+    const link = present(current);
+    const resolved = link && statSync(current, { bigint: true, throwIfNoEntry: false });
+    if (link && !resolved) return refuse();
+    if (resolved) {
+      keys.add(directoryKey(resolved));
+      nearest ??= current;
+    }
+    if (dirname(current) === current) break;
+  }
+  if (nearest) for (let current = realpathSync.native(nearest); ; current = dirname(current)) {
+    keys.add(directoryKey(statSync(current, { bigint: true })));
+    if (dirname(current) === current) break;
+  }
+  return keys;
+}
+
+function sameDirectory(path: string, directory: string) {
+  const resolved = statSync(path, { bigint: true, throwIfNoEntry: false });
+  const key = presentKey(directory);
+  return !!resolved && !!key && directoryKey(resolved) === key;
+}
+
+function sealedTarget(paths: LinuxPaths) {
+  const receipt = readLinuxCutover(paths);
+  const sealed = join(paths.receipt, 'registry', 'sealed');
+  if (!lstatSync(sealed, { bigint: true, throwIfNoEntry: false })) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+  const seal = readLinuxRecord(sealed);
+  const registry = lstatSync(join(paths.source, '.dev-instances'), { bigint: true });
+  if (seal.receipt !== receipt.id || seal.ctime !== String(registry.ctimeNs) ||
+      (registry.mode & 0o7777n) !== 0o500n) return refuse();
+  return paths.target;
+}
+
 export function linuxDesktopTarget(paths: LinuxPaths, source: string, resetId?: string) {
   try {
     if (!lstatSync(paths.receipt, { bigint: true, throwIfNoEntry: false })) {
-      if (source === paths.source) {
+      if (source === paths.source || sameDirectory(source, paths.source)) {
         const registry = lstatSync(join(source, '.dev-instances'), { bigint: true, throwIfNoEntry: false });
         if (registry && (!registry.isDirectory() || (registry.mode & 0o200n) === 0n)) return refuse();
       }
       return;
     }
-    if (source !== paths.source) return refuse();
-    if (resetId !== undefined) {
+    if (source === paths.source) {
+      if (resetId === undefined) return sealedTarget(paths);
       ownedDirectory(paths.target);
       withUnadoptedProfile(paths.target, () => withdraw(paths, resetId));
       return;
     }
-    const receipt = readLinuxCutover(paths);
-    const sealed = join(paths.receipt, 'registry', 'sealed');
-    if (!lstatSync(sealed, { bigint: true, throwIfNoEntry: false })) throw new AdmissionError('WRITER_RESTART_REQUIRED');
-    const seal = readLinuxRecord(sealed);
-    const registry = lstatSync(join(paths.source, '.dev-instances'), { bigint: true });
-    if (seal.receipt !== receipt.id || seal.ctime !== String(registry.ctimeNs) ||
-        (registry.mode & 0o7777n) !== 0o500n) return refuse();
-    return paths.target;
+    if (resetId !== undefined) return refuse();
+    const receipt = readLinuxRecord(paths.receipt);
+    const sourceKeys = [recordedKey(receipt.source), presentKey(paths.source)];
+    const targetKeys = [recordedKey(receipt.target), presentKey(paths.target)];
+    const lineage = physicalLineage(source);
+    if (sourceKeys.some(key => key && lineage.has(key))) return refuse();
+    if (!targetKeys.some(key => key && lineage.has(key))) return;
+    if (source !== paths.target) return refuse();
+    return sealedTarget(paths);
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
     return refuse();

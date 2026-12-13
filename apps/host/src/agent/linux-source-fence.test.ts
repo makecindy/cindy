@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
@@ -53,6 +53,57 @@ test('a Linux source receipt accepts only the fixed physical target and the next
   mkdirSync(paths.target);
   assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'HANDOVER_UNVERIFIED' });
   assert.ok(lstatSync(registry).mode & 0o200);
+});
+
+test('a Linux receipt admits independent profiles and refuses physical aliases of its source or target', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { paths } = fixture(t);
+  const home = dirname(paths.source);
+  const id = JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8')).id as string;
+  const refused = (source: string, resetId?: string) =>
+    assert.throws(() => linuxDesktopTarget(paths, source, resetId), { code: 'HANDOVER_UNVERIFIED' }, source);
+  const independent = join(home, 'Independent');
+  mkdirSync(independent);
+  assert.equal(linuxDesktopTarget(paths, independent), undefined);
+  assert.equal(linuxDesktopTarget(paths, join(home, 'fresh', 'profile')), undefined);
+  symlinkSync(paths.source, join(home, 'source-alias'));
+  symlinkSync(join(paths.source, '.dev-instances'), join(home, 'registry-hop'));
+  symlinkSync(paths.target, join(home, 'target-alias'));
+  symlinkSync(join(home, 'missing'), join(home, 'dangling'));
+  mkdirSync(join(paths.source, 'nested'));
+  symlinkSync(join(paths.source, 'nested'), join(home, 'nested-alias'));
+  for (const source of [join(home, 'source-alias'), join(home, 'source-alias', 'fresh'), join(paths.source, 'nested'), join(home, 'nested-alias'),
+    join(paths.source, 'fresh', 'profile'), join(home, 'registry-hop') + '/..', join(home, 'registry-hop') + '/../fresh',
+    join(home, 'target-alias'), join(paths.target, 'fresh'), join(home, 'dangling'), join(home, 'dangling', 'fresh'), 'relative']) refused(source);
+  assert.throws(() => linuxDesktopTarget(paths, paths.target), { code: 'WRITER_RESTART_REQUIRED' });
+  refused(independent, id);
+  refused(paths.target, id);
+  assert.ok(existsSync(join(paths.receipt, 'record.json')));
+  const movedSource = join(home, 'moved-source');
+  renameSync(paths.source, movedSource);
+  try { refused(movedSource); refused(join(movedSource, 'fresh')); } finally { renameSync(movedSource, paths.source); }
+  const movedTarget = join(home, 'moved-target');
+  renameSync(paths.target, movedTarget);
+  try { refused(movedTarget); } finally { renameSync(movedTarget, paths.target); }
+  chmodSync(join(paths.receipt, 'record.json'), 0o644);
+  try { refused(independent); } finally { chmodSync(join(paths.receipt, 'record.json'), 0o600); }
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'WRITER_RESTART_REQUIRED' });
+  assert.equal(linuxDesktopTarget(paths, independent), undefined);
+});
+
+test('without a Linux receipt a sealed registry refuses aliases of the source but not independent profiles', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { paths, registry } = fixture(t, false);
+  const home = dirname(paths.source);
+  const alias = join(home, 'source-alias');
+  symlinkSync(paths.source, alias);
+  assert.equal(linuxDesktopTarget(paths, alias), undefined);
+  chmodSync(registry, 0o500);
+  for (const source of [paths.source, alias])
+    assert.throws(() => linuxDesktopTarget(paths, source), { code: 'HANDOVER_UNVERIFIED' }, source);
+  assert.equal(linuxDesktopTarget(paths, join(home, 'Independent')), undefined);
 });
 
 test('Linux retries interrupted import and publication, denies released registration and attaches at the target', {
@@ -193,6 +244,8 @@ test('a pending Linux import rejects stale registration proof and a fresh retire
     const occupancy = await admitHostProfile(paths.target, appData, next.cutover);
     occupancy.release();
     assert.equal(linuxDesktopTarget(paths, paths.source), paths.target);
+    assert.equal(linuxDesktopTarget(paths, paths.target), paths.target);
+    assert.throws(() => linuxDesktopTarget(paths, paths.target, id()), { code: 'HANDOVER_UNVERIFIED' });
     assert.throws(() => linuxDesktopTarget(paths, paths.source, id()), { code: 'HOST_PROFILE_ADOPTED' });
     assert.equal(readFileSync(join(paths.target, 'settings.json'), 'utf8'), '{"enabled":true}');
   } finally { next.release(); }
