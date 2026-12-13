@@ -19967,6 +19967,8 @@
     },
     "botTaskLetter": {
       "replied": "replied",
+      "ownReply": "my reply",
+      "ownReplyToggle": "Show or hide the reply to “{{title}}”",
       "toggle": "Show or hide the reply from “{{title}}”",
       "openTask": "Open session"
     },

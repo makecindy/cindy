@@ -20183,6 +20183,8 @@
     },
     "botTaskLetter": {
       "replied": "a répondu",
+      "ownReply": "ma réponse",
+      "ownReplyToggle": "Afficher ou masquer la réponse à « {{title}} »",
       "toggle": "Afficher ou masquer la réponse de « {{title}} »",
       "openTask": "Ouvrir la tâche"
     },

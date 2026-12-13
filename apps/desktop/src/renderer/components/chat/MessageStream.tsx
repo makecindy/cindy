@@ -9,7 +9,7 @@ import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds, type BuddyLetterReplyTarget } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
@@ -2741,6 +2741,7 @@ function renderWorkGroupChild(
     turnFinalAssistantClientIds: ReadonlySet<string>;
     subagentModelByToolUseId: ReadonlyMap<string, string>;
     userTurnUsageDetailsByAssistantId: ReadonlyMap<string, TurnUsageDetails>;
+    buddyLetterReplyTargets?: ReadonlyMap<string, BuddyLetterReplyTarget>;
   },
   highlightClientId?: string | null,
 ): ReactNode {
@@ -2799,6 +2800,7 @@ function renderWorkGroupChild(
         isContinuationTurnOwner={item.message.clientId === props.continuationTurnClientId}
         continuationInFlightProjectionCapability={props.continuationInFlightProjectionCapability}
         localFileRefs={props.localFileRefs}
+        buddyLetterReplyTarget={props.buddyLetterReplyTargets?.get(item.message.clientId)}
       />
     </div>
   );
@@ -3393,6 +3395,10 @@ export function MessageStream({
 
   const botTailReplyIds = useMemo(
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
+    [displayMessages, simplifiedBotConversation],
+  );
+  const buddyReplyTargets = useMemo(
+    () => (simplifiedBotConversation ? buddyLetterReplyTargets(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
   const allRenderItems = useMemo(() => {
@@ -6452,6 +6458,7 @@ export function MessageStream({
       turnFinalAssistantClientIds,
       subagentModelByToolUseId,
       userTurnUsageDetailsByAssistantId,
+      buddyLetterReplyTargets: buddyReplyTargets,
     }),
     [
       pluginUi,
@@ -6477,6 +6484,7 @@ export function MessageStream({
       turnFinalAssistantClientIds,
       subagentModelByToolUseId,
       userTurnUsageDetailsByAssistantId,
+      buddyReplyTargets,
     ],
   );
 
@@ -6861,6 +6869,7 @@ export function MessageStream({
                         assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
+                        buddyLetterReplyTarget={buddyReplyTargets?.get(msg.clientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
                         readOnly={readOnly}
@@ -7038,6 +7047,7 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
+  buddyLetterReplyTarget,
   readOnly = false,
   onDiagnoseError,
   askUserFollowUpEntry,
@@ -7070,6 +7080,7 @@ const MessageItem = memo(function MessageItem({
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   starterOptionsLocked?: boolean;
+  buddyLetterReplyTarget?: BuddyLetterReplyTarget;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   readOnly?: boolean;
@@ -7220,6 +7231,7 @@ const MessageItem = memo(function MessageItem({
             memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
+            buddyLetterReplyTarget={buddyLetterReplyTarget}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
             replyAccess={message.replyAccess}

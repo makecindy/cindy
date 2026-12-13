@@ -19969,6 +19969,8 @@
     },
     "botTaskLetter": {
       "replied": "hat geantwortet",
+      "ownReply": "meine Antwort",
+      "ownReplyToggle": "Antwort an „{{title}}“ anzeigen oder ausblenden",
       "toggle": "Antwort von „{{title}}“ ein- oder ausblenden",
       "openTask": "Aufgabe öffnen"
     },

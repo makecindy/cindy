@@ -1,5 +1,6 @@
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
-import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
+import { BotBuddyReplyPill, BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
+import type { BuddyLetterReplyTarget } from '@/features/bots/botConversationPresentation';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -140,6 +141,7 @@ interface AssistantMessageProps {
   userTurnUsageDetails?: TurnUsageDetails;
   modelMismatch?: ModelMismatchInfo;
   ghostReplyPending?: boolean;
+  buddyLetterReplyTarget?: BuddyLetterReplyTarget;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
@@ -178,6 +180,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   userTurnUsageDetails,
   modelMismatch,
   ghostReplyPending,
+  buddyLetterReplyTarget,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState(false);
@@ -186,6 +189,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const ghostRenderCard = renderCardEntry?.status === 'ready' ? renderCardEntry : null;
   const [showOriginal, setShowOriginal] = useState(false);
+  const [buddyReplyExpanded, setBuddyReplyExpanded] = useState(false);
 
   const makerKind: MakerAgentKind = agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -253,6 +257,25 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const botBubble = simplifiedBotConversation
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
+  const buddyReplyPreview = richAnswerText(displayContent)
+    .split('\n').find((line) => line.trim())?.trim() ?? '';
+  const buddyReplyCapsule = simplifiedBotConversation
+    && Boolean(buddyLetterReplyTarget)
+    && !isStreaming
+    && !failedSamplingAttempt
+    && !ghostRenderCard
+    && !(botStarterOptions && botStarterOptions.length > 0)
+    && Boolean(displayContent.trim());
+  const buddyReplyPill = buddyReplyCapsule && buddyLetterReplyTarget ? (
+    <BotBuddyReplyPill
+      senderSessionId={buddyLetterReplyTarget.senderSessionId}
+      senderTitle={buddyLetterReplyTarget.senderTitle ?? null}
+      hostSessionId={currentSessionId}
+      preview={buddyReplyPreview}
+      expanded={buddyReplyExpanded}
+      onToggle={() => setBuddyReplyExpanded((value) => !value)}
+    />
+  ) : null;
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
   const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
@@ -291,6 +314,20 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
+  if (buddyReplyCapsule && !buddyReplyExpanded) {
+    return (
+      <div
+        data-selection-quote-scope=""
+        className="flex w-full flex-col items-start gap-1.5"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onCopy={handleAssistantCopy}
+      >
+        {buddyReplyPill}
+      </div>
+    );
+  }
+
   return (
     <div
       data-selection-quote-scope=""
@@ -306,6 +343,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
         className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
       >
+        {buddyReplyCapsule ? buddyReplyPill : null}
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
