@@ -7,6 +7,8 @@ import {
 } from '../androidHandlers';
 import { IpcHarness } from './helpers/ipcHarness';
 
+const documentLease = () => ({ assertCurrent: vi.fn(), assertDelivery: vi.fn() });
+
 describe('android automation IPC handlers', () => {
   it('returns adb status through the injected backend summary', async () => {
     const harness = new IpcHarness();
@@ -20,10 +22,18 @@ describe('android automation IPC handlers', () => {
     };
     const getStatusSummary = vi.fn().mockResolvedValue({ ok: true, data: status });
 
-    registerAndroidAutomationHandlers(harness, { getStatusSummary });
+    registerAndroidAutomationHandlers(harness, { getStatusSummary }, documentLease);
 
     await expect(harness.invoke(MAKER_INVOKE.ANDROID_STATUS)).resolves.toEqual(status);
     expect(getStatusSummary).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a request without a document before probing any device', async () => {
+    const harness = new IpcHarness();
+    const getStatusSummary = vi.fn();
+    registerAndroidAutomationHandlers(harness, { getStatusSummary });
+    await expect(harness.invoke(MAKER_INVOKE.ANDROID_STATUS)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(getStatusSummary).not.toHaveBeenCalled();
   });
 
   it('normalizes adb business errors into structured Settings status', () => {
@@ -102,7 +112,7 @@ describe('android automation IPC handlers', () => {
       getSettingsState,
       setDefaultDeviceSerial,
       setAdbPathOverride,
-    });
+    }, documentLease);
 
     await expect(harness.invoke(MAKER_INVOKE.ANDROID_GET_CONFIG)).resolves.toMatchObject({
       value: { defaultDeviceSerial: null, adbPathOverride: null },
@@ -143,7 +153,7 @@ describe('android automation IPC handlers', () => {
       path: '/adb.exe',
       source: 'bundled',
     });
-    registerAndroidAutomationHandlers(harness, { prepareAdb });
+    registerAndroidAutomationHandlers(harness, { prepareAdb }, documentLease);
 
     await expect(harness.invoke(MAKER_INVOKE.ANDROID_PREPARE_ADB)).resolves.toEqual({
       supported: true,
@@ -158,7 +168,7 @@ describe('android automation IPC handlers', () => {
     const harness = new IpcHarness();
     registerAndroidAutomationHandlers(harness, {
       getStatusSummary: vi.fn().mockRejectedValue(new Error('backend crashed')),
-    });
+    }, documentLease);
 
     await expect(harness.invoke(MAKER_INVOKE.ANDROID_STATUS)).rejects.toMatchObject({
       code: 'INTERNAL',

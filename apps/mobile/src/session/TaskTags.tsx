@@ -541,7 +541,7 @@ export function TaskTagsPanel({
       }
     };
     sync();
-    return remoteSessionStore.subscribe(sync);
+    return (remoteSessionStore.subscribeSessionCatalog ?? remoteSessionStore.subscribe)(sync);
   }, [session.id, target]);
   useEffect(() => {
     const snapshot = JSON.stringify(session.tags ?? []);

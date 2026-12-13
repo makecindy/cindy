@@ -1,5 +1,6 @@
-import { useCallback, useState, type SetStateAction } from 'react';
+import { useCallback, useRef, useState, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { OrcaSavedTeam, OrcaSavedTeamsMutation } from '@cindy/maker-shared/orca-saved-teams';
 import type { ProviderView } from '@cindy/model-providers';
 import { ctx, mountPage, forbid, subscription, type UiPageContext } from '../../ui-page/harness';
 import { Button } from '../../../src/renderer/components/ui/button';
@@ -42,6 +43,7 @@ const models = [
   { id: 'fixture-model', name: 'Fixture Model', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
   { id: 'fixture-fast', name: 'Fixture Fast', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
   { id: 'fixture-buddy', name: 'Fixture Buddy', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
+  { id: 'fixture-long', name: 'Fixture Model With An Unusually Long Name For A Narrow Settings Panel', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
 ];
 const modelById = new Map(models.map((model) => [model.id, model]));
 const provider = {
@@ -68,8 +70,8 @@ const projects = ['cindy', 'design-system'].map((name) => ({
   path: `/projects/${name}`, name, description: `/projects/${name}`, missing: false,
 }));
 const remoteDevices: readonly WorkerTeamDevice[] = [
-  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, supportsCompanionWorker: true },
-  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true },
+  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, protocol: 'agent-net', supportsCompanionWorker: true },
+  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true, protocol: 'device-link' },
   { deviceId: 'laptop', name: 'MacBook Air', platform: 'darwin', online: true, supported: true },
   { deviceId: 'office', name: '办公室主机', platform: 'win32', online: true, supported: false },
   { deviceId: 'spare', name: '备用电脑', platform: 'darwin', online: false, supported: true },
@@ -154,16 +156,17 @@ function Fixture({ scenario }: { scenario: string }) {
     const large = [...multi, ...moreDevices.map(({ deviceId }, index) => ({ role: roleChoices[index], executionDeviceId: deviceId }))];
     const seeds = scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
-        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' ? multi
+        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' || scenario === 'v5-canvas' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
             : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'mini' }]
-              : base;
+              : scenario === 'v5-add' ? [] : base;
     return {
       members: seeds.map((seed, index) => ({
         id: `fixture-${index}`,
         values: {
           ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
           ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
+          ...(scenario === 'selected' && index === 0 ? { model: 'fixture-long' } : {}),
         },
       })),
       pinnedDevices: [],
@@ -189,19 +192,27 @@ function Fixture({ scenario }: { scenario: string }) {
   return (
     <>
       <div className="flex h-screen items-center justify-center bg-[var(--surface)]">
-        <Button data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
+        <Button data-ui-page-control data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
         open={open}
         onClose={() => setOpen(false)}
-        lead={{ name: 'Cindy 桌面客户端', modelLabel: 'Fixture Model' }}
+        lead={{
+          name: 'Cindy 桌面客户端',
+          agent: 'codex',
+          modelLabel: 'Fixture Model',
+          computer: scenario.startsWith('v5-')
+            ? { name: 'MacBook Pro', platform: 'darwin', isCurrent: true }
+            : undefined,
+        }}
+        autoOpenAddMember={scenario === 'v5-add'}
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}
         roles={roleChoices}
         companions={companions}
         limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: 5, hardLimit: 8 }}
-        favoritesContext={scenario === 'favorites-local'
+        favoritesContext={scenario.startsWith('favorites-')
           ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
           : undefined}
         restoreMember={restoreMember}
@@ -258,12 +269,13 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
   const values = member.values;
   const local = values.executionDeviceId === null;
   const devices = fixtureDevices(ctx.case);
-  const device = devices.find(({ deviceId }) => deviceId === values.executionDeviceId);
+  const currentOnChange = useRef(onChange);
+  currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
-    onChange((current) => ({
+    currentOnChange.current((current) => ({
       ...current, project: typeof next === 'function' ? next(current.project) : next,
     }));
-  }, [onChange]);
+  }, []);
   const project = useWorkerProjectSelection(true, 'fixture-lead', local, {
     active: local,
     draft: { value: values.project, onChange: setProject },
@@ -315,7 +327,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
       },
     }}
     moreSettings={{
-      moreSettingsSummary: device?.name ?? t('orca.workerProject.current'),
       project: local ? { selection: project, disabled: false, dialogueAllowed: true } : null,
       execution: devices.length > 0 && !values.selectedBotKey ? {
         devices: devices.filter((device) => device.online),
@@ -357,9 +368,35 @@ const capabilities = {
   ],
 };
 
+function fixtureFavorites(scenario: string) {
+  if (!scenario.startsWith('favorites-')) return {};
+  let favorites: OrcaSavedTeam[] = [];
+  let revision = 0;
+  const snapshot = () => ({ revision, favorites, legacyImport: { importedCount: 0 } });
+  return { orcaSavedTeams: {
+    get: async () => scenario === 'favorites-storage-unavailable'
+      ? { ok: false, reason: 'storage-unavailable' } : { ok: true, snapshot: snapshot(), canImport: false },
+    apply: async (_owner: unknown, operation: OrcaSavedTeamsMutation) => {
+      if (operation.kind === 'add') {
+        const id = 'fixture-release-review-' + ++revision;
+        favorites = [{ id, createdAt: 100, name: operation.name, members: operation.members, revision }, ...favorites];
+        return { ok: true, snapshot: snapshot(), valueId: id };
+      }
+      if (operation.kind === 'rename') {
+        revision++;
+        favorites = favorites.map(team => team.id === operation.id ? { ...team, revision, name: operation.name } : team);
+        return { ok: true, snapshot: snapshot(), valueId: operation.id };
+      }
+      return { ok: false, reason: 'invalid-input' };
+    },
+    onChanged: () => () => {},
+  } };
+}
+
 void mountPage({
   route: '/',
   host: (_ctx: UiPageContext) => ({
+    ...fixtureFavorites(_ctx.case),
     workerPrefsOwnerScopeKey: () => '0123456789abcdef0123',
     maker: {
       getCapabilities: async () => capabilities,
@@ -377,20 +414,14 @@ void mountPage({
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,
-    worktreeListBranches: async () => ({ branches: ['main', 'feature/team'] }),
+    worktreeListBranches: async () => ({ branches: [
+      'main',
+      _ctx.case === 'selected' ? 'feature/team-settings-with-a-long-worktree-source-and-no-word-breaks' : 'feature/team',
+    ] }),
     showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {
-    if (ctx.case === 'favorites-local') {
-      setDataOwnerGeneration('fixture-favorites');
-      if (!navigator.locks) Object.defineProperty(navigator, 'locks', {
-        value: { request: async <T,>(_name: string, callback: () => T) => callback() },
-      });
-      if (!crypto.randomUUID) {
-        let nextFavoriteId = 0;
-        Object.defineProperty(crypto, 'randomUUID', { value: () => `fixture-favorite-${++nextFavoriteId}` });
-      }
-    }
+    if (ctx.case.startsWith('favorites-')) setDataOwnerGeneration('fixture-favorites');
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,

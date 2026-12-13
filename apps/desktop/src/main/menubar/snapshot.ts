@@ -1115,6 +1115,9 @@ class Builder {
     const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
     const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
+    const queriedModels = new Set(
+      (models ?? []).map((item) => item.id?.trim().toLowerCase()).filter((id): id is string => Boolean(id)),
+    );
     return {
       id: source.id,
       dedupeKey: quotaGroupKey ? JSON.stringify([accountKey, quotaGroupKey])
@@ -1122,15 +1125,23 @@ class Builder {
       name: this.who(source),
       family: this.capacityFamily(source),
       plan: source.capacityPlan ?? source.plan,
-      windows: liveWindows.map((w) => ({
-        remainingPercent: clamp(100 - w.usedPercent, 0, 100),
-        resetsAtMs: w.resetsAtMs,
-        windowMinutes: w.windowMinutes,
-        kind: w.kind,
-        label: w.displayLabel ?? w.label,
-        groupKey: onePluginPool || (models !== undefined && pluginGroups.length === 1)
-          ? '' : quotaWindowGroupKey(quotaWindowScope(w)),
-      })),
+      windows: liveWindows.map((w) => {
+        const narrowedModels = w.models?.length && queriedModels.size > 0
+          ? w.models.filter((id) => queriedModels.has(id.trim().toLowerCase()))
+          : w.models;
+        const forwardedModels = narrowedModels && narrowedModels.length > 0 ? narrowedModels : w.models;
+        return {
+          remainingPercent: clamp(100 - w.usedPercent, 0, 100),
+          resetsAtMs: w.resetsAtMs,
+          windowMinutes: w.windowMinutes,
+          kind: w.kind,
+          label: w.displayLabel ?? w.label,
+          groupKey: onePluginPool || (models !== undefined && pluginGroups.length === 1)
+            ? '' : quotaWindowGroupKey(quotaWindowScope(w)),
+          ...(forwardedModels ? { models: forwardedModels } : {}),
+        };
+      }),
+      multiPoolAggregation: 'tightest',
       capacity: source.capacity ?? null,
       capacityGroupName,
       quotaGroupKey,
@@ -2245,7 +2256,9 @@ class Builder {
           kind: entry.window.kind,
           label: entry.window.displayLabel ?? entry.window.label,
           groupKey: onePluginPool ? '' : quotaWindowGroupKey(quotaWindowScope(entry.window)),
+          ...(entry.window.models ? { models: entry.window.models } : {}),
         })),
+        multiPoolAggregation: 'tightest',
         capacity: source.shared ? null : source.capacity ?? null,
         quotaGroupKey,
       }],

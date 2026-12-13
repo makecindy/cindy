@@ -367,6 +367,105 @@ Exact bundled library versions:
 Corresponding build recipes and pinned upstream source locations are available at the exact sharp-libvips tag above. The bundled libvips version is 8.18.8.
 
 ------------------------------------------------------------------------------
+@img/sharp-win32-arm64 embedded native libraries 0.35.6
+License: LicenseRef-Sharp-Third-Party-Licenses
+Source: https://github.com/lovell/sharp-libvips/tree/v1.2.4
+------------------------------------------------------------------------------
+# `@img/sharp-win32-arm64`
+
+Prebuilt sharp for use with Windows 64-bit ARM.
+
+## Licensing
+
+Copyright 2013 Lovell Fuller and others.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+[https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+This software contains third-party libraries
+used under the terms of the following licenses:
+
+| Library       | Used under the terms of                                                                                   |
+|---------------|-----------------------------------------------------------------------------------------------------------|
+| aom           | BSD 2-Clause + [Alliance for Open Media Patent License 1.0](https://aomedia.org/license/patent-license/)  |
+| cairo         | Mozilla Public License 1.1                                                                                |
+| cgif          | MIT License                                                                                               |
+| expat         | MIT License                                                                                               |
+| fontconfig    | [fontconfig License](https://gitlab.freedesktop.org/fontconfig/fontconfig/blob/main/COPYING) (BSD-like)   |
+| freetype      | [freetype License](https://git.savannah.gnu.org/cgit/freetype/freetype2.git/tree/docs/FTL.TXT) (BSD-like) |
+| fribidi       | LGPLv3                                                                                                    |
+| glib          | LGPLv3                                                                                                    |
+| harfbuzz      | MIT License                                                                                               |
+| highway       | BSD 3-Clause                                                                                              |
+| lcms          | MIT License                                                                                               |
+| libarchive    | BSD 2-Clause                                                                                              |
+| libexif       | LGPLv3                                                                                                    |
+| libffi        | MIT License                                                                                               |
+| libheif       | LGPLv3                                                                                                    |
+| libimagequant | [BSD 2-Clause](https://github.com/lovell/libimagequant/blob/main/COPYRIGHT)                               |
+| libnsgif      | MIT License                                                                                               |
+| libpng        | [libpng License](https://github.com/pnggroup/libpng/blob/master/LICENSE)                                  |
+| librsvg       | LGPLv3                                                                                                    |
+| libtiff       | [libtiff License](https://gitlab.com/libtiff/libtiff/blob/master/LICENSE.md) (BSD-like)                   |
+| libultrahdr   | MIT License                                                                                               |
+| libvips       | LGPLv3                                                                                                    |
+| libwebp       | New BSD License                                                                                           |
+| libxml2       | MIT License                                                                                               |
+| mozjpeg       | [zlib License, IJG License, BSD 3-Clause](https://github.com/mozilla/mozjpeg/blob/master/LICENSE.md)      |
+| pango         | LGPLv3                                                                                                    |
+| pixman        | MIT License                                                                                               |
+| proxy-libintl | LGPLv3                                                                                                    |
+| zlib-ng       | [zlib License](https://github.com/zlib-ng/zlib-ng/blob/develop/LICENSE.md)                                |
+
+Use of libraries under the terms of the LGPLv3 is via the
+"any later version" clause of the LGPLv2 or LGPLv2.1.
+
+Please report any errors or omissions via
+https://github.com/lovell/sharp-libvips/issues/new
+
+Exact bundled library versions:
+{
+  "aom": "3.15.3",
+  "archive": "3.8.11",
+  "cairo": "1.18.6",
+  "cgif": "0.5.4",
+  "exif": "0.6.26",
+  "expat": "2.11.0",
+  "ffi": "3.8.2",
+  "fontconfig": "2.18.4",
+  "freetype": "2.15.0",
+  "fribidi": "1.0.18",
+  "glib": "2.91.0",
+  "harfbuzz": "15.2.0",
+  "heif": "1.23.7",
+  "highway": "1.4.0",
+  "imagequant": "2.4.1",
+  "lcms": "2.20",
+  "mozjpeg": "0826579",
+  "pango": "1.58.2",
+  "pixman": "0.46.4",
+  "png": "1.6.59",
+  "proxy-libintl": "0.5",
+  "rsvg": "2.63.4",
+  "tiff": "4.7.2",
+  "uhdr": "2.0.2",
+  "vips": "8.18.8",
+  "webp": "1.6.0",
+  "xml2": "2.15.4",
+  "zlib-ng": "2.3.3"
+}
+
+Corresponding build recipes and pinned upstream source locations are available at the exact sharp-libvips tag above. The bundled libvips version is 8.18.8.
+
+------------------------------------------------------------------------------
 @img/sharp-win32-x64 embedded native libraries 0.35.6
 License: LicenseRef-Sharp-Third-Party-Licenses
 Source: https://github.com/lovell/sharp-libvips/tree/v1.2.4
@@ -4999,7 +5098,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-pi coding agent (runtime-downloaded binary) 1.9.0
+pi coding agent (runtime-downloaded binary) 1.9.1
 License: MIT
 Source: https://github.com/earendil-works/pi
 ------------------------------------------------------------------------------
@@ -5377,7 +5476,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (968 packages)
+SECTION 2: npm packages (975 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -5474,6 +5573,7 @@ SECTION 2: npm packages (968 packages)
 - @img/sharp-libvips-linux-x64@1.3.5 — LGPL-3.0-or-later — https://github.com/lovell/sharp-libvips
 - @img/sharp-linux-arm64@0.35.6 — Apache-2.0 — https://github.com/lovell/sharp
 - @img/sharp-linux-x64@0.35.6 — Apache-2.0 — https://github.com/lovell/sharp
+- @img/sharp-win32-arm64@0.35.6 — Apache-2.0 AND LGPL-3.0-or-later — https://github.com/lovell/sharp
 - @img/sharp-win32-x64@0.35.6 — Apache-2.0 AND LGPL-3.0-or-later — https://github.com/lovell/sharp
 - @isaacs/cliui@8.0.2 — ISC — https://github.com/yargs/cliui
 - @isaacs/fs-minipass@4.0.1 — ISC — https://github.com/npm/fs-minipass
@@ -5482,6 +5582,7 @@ SECTION 2: npm packages (968 packages)
 - @koromix/koffi-darwin-x64@3.5.0 — MIT — https://github.com/Koromix/koffi
 - @koromix/koffi-linux-arm64@3.5.0 — MIT — https://github.com/Koromix/koffi
 - @koromix/koffi-linux-x64@3.5.0 — MIT — https://github.com/Koromix/koffi
+- @koromix/koffi-win32-arm64@3.5.0 — MIT — https://github.com/Koromix/koffi
 - @koromix/koffi-win32-x64@3.5.0 — MIT — https://github.com/Koromix/koffi
 - @larksuiteoapi/node-sdk@1.71.1 — MIT — https://github.com/larksuite/node-sdk
 - @leichtgewicht/ip-codec@2.0.5 — MIT — https://github.com/martinheidegger/ip-codec
@@ -5510,17 +5611,19 @@ SECTION 2: npm packages (968 packages)
 - @modelcontextprotocol/sdk@1.32.2 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
 - @monogrid/gainmap-js@3.4.0 — MIT — https://github.com/MONOGRID/gainmap-js
 - @mozilla/readability@0.6.0 — Apache-2.0 — https://github.com/mozilla/readability
-- @napi-rs/canvas@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-darwin-arm64@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-darwin-x64@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-linux-arm64-gnu@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-linux-x64-gnu@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
-- @napi-rs/canvas-win32-x64-msvc@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-darwin-arm64@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-darwin-x64@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-linux-arm64-gnu@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-linux-x64-gnu@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-win32-arm64-msvc@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
+- @napi-rs/canvas-win32-x64-msvc@1.2.1 — MIT — https://github.com/Brooooooklyn/canvas
 - @napi-rs/woff-build@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-darwin-arm64@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-darwin-x64@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-linux-arm64-gnu@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-linux-x64-gnu@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
+- @napi-rs/woff-build-win32-arm64-msvc@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @napi-rs/woff-build-win32-x64-msvc@0.2.2 — MIT — https://github.com/Brooooooklyn/woff-build
 - @noble/hashes@1.8.0 — MIT — https://github.com/paulmillr/noble-hashes
 - @paralleldrive/cuid2@2.3.1 — MIT — https://github.com/ericelliott/cuid2
@@ -5529,6 +5632,7 @@ SECTION 2: npm packages (968 packages)
 - @parcel/watcher-darwin-x64@2.5.6 — MIT — https://github.com/parcel-bundler/watcher
 - @parcel/watcher-linux-arm64-glibc@2.5.6 — MIT — https://github.com/parcel-bundler/watcher
 - @parcel/watcher-linux-x64-glibc@2.5.6 — MIT — https://github.com/parcel-bundler/watcher
+- @parcel/watcher-win32-arm64@2.5.6 — MIT — https://github.com/parcel-bundler/watcher
 - @parcel/watcher-win32-x64@2.5.6 — MIT — https://github.com/parcel-bundler/watcher
 - @pkgjs/parseargs@0.11.0 — MIT — https://github.com/pkgjs/parseargs
 - @protobufjs/aspromise@1.1.2 — BSD-3-Clause — https://github.com/dcodeIO/protobuf.js
@@ -6143,7 +6247,7 @@ SECTION 2: npm packages (968 packages)
 - path-key@3.1.1 — MIT — https://github.com/sindresorhus/path-key
 - path-scurry@1.11.1 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
 - path-to-regexp@8.4.2 — MIT — https://github.com/pillarjs/path-to-regexp
-- pdfjs-dist@5.7.284 — Apache-2.0 — https://github.com/mozilla/pdf.js
+- pdfjs-dist@6.5.438 — Apache-2.0 — https://github.com/mozilla/pdf.js
 - picocolors@1.1.1 — ISC — https://github.com/alexeyraspopov/picocolors
 - picomatch@4.0.5 — MIT — https://github.com/micromatch/picomatch
 - pinyin-pro@3.29.5 — MIT — https://github.com/zh-lx/pinyin-pro
@@ -6279,6 +6383,8 @@ SECTION 2: npm packages (968 packages)
 - tar-stream@2.2.0 — MIT — https://github.com/mafintosh/tar-stream
 - thunky@1.1.0 — MIT — https://github.com/mafintosh/thunky
 - tinyexec@1.2.4 — MIT — https://github.com/tinylibs/tinyexec
+- tldts@6.1.86 — MIT — https://github.com/remusao/tldts
+- tldts-core@6.1.86 — MIT — https://github.com/remusao/tldts
 - tmp@0.2.7 — MIT — https://github.com/raszi/node-tmp
 - toidentifier@1.0.1 — MIT — https://github.com/component/toidentifier
 - trim-lines@3.0.1 — MIT — https://github.com/wooorm/trim-lines
@@ -6350,7 +6456,7 @@ SECTION 2: npm packages (968 packages)
 - zwitch@2.0.4 — MIT — https://github.com/wooorm/zwitch
 
 ==============================================================================
-SECTION 3: cargo packages (298 packages)
+SECTION 3: cargo packages (299 packages)
 ==============================================================================
 
 - adler2@2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
@@ -6612,6 +6718,7 @@ SECTION 3: cargo packages (298 packages)
 - windows@0.57.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
 - windows@0.58.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
 - windows@0.61.3 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+- windows_aarch64_msvc@0.52.6 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
 - windows_x86_64_msvc@0.52.6 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
 - windows-collections@0.2.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
 - windows-core@0.57.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
@@ -26785,7 +26892,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[118] Applies to: cargo:windows@0.57.0, cargo:windows@0.58.0, cargo:windows@0.61.3, cargo:windows_x86_64_msvc@0.52.6, cargo:windows-collections@0.2.0, cargo:windows-core@0.57.0, cargo:windows-core@0.58.0, cargo:windows-core@0.61.2, cargo:windows-future@0.2.1, cargo:windows-implement@0.57.0, cargo:windows-implement@0.58.0, cargo:windows-implement@0.60.2, cargo:windows-interface@0.57.0, cargo:windows-interface@0.58.0, cargo:windows-interface@0.59.3, cargo:windows-link@0.1.3, cargo:windows-link@0.2.1, cargo:windows-numerics@0.2.0, cargo:windows-result@0.1.2, cargo:windows-result@0.2.0, cargo:windows-result@0.3.4, cargo:windows-strings@0.1.0, cargo:windows-strings@0.4.2, cargo:windows-sys@0.59.0, cargo:windows-sys@0.61.2, cargo:windows-targets@0.52.6, cargo:windows-threading@0.1.0, cargo:windows-version@0.1.7
+[118] Applies to: cargo:windows@0.57.0, cargo:windows@0.58.0, cargo:windows@0.61.3, cargo:windows_aarch64_msvc@0.52.6, cargo:windows_x86_64_msvc@0.52.6, cargo:windows-collections@0.2.0, cargo:windows-core@0.57.0, cargo:windows-core@0.58.0, cargo:windows-core@0.61.2, cargo:windows-future@0.2.1, cargo:windows-implement@0.57.0, cargo:windows-implement@0.58.0, cargo:windows-implement@0.60.2, cargo:windows-interface@0.57.0, cargo:windows-interface@0.58.0, cargo:windows-interface@0.59.3, cargo:windows-link@0.1.3, cargo:windows-link@0.2.1, cargo:windows-numerics@0.2.0, cargo:windows-result@0.1.2, cargo:windows-result@0.2.0, cargo:windows-result@0.3.4, cargo:windows-strings@0.1.0, cargo:windows-strings@0.4.2, cargo:windows-sys@0.59.0, cargo:windows-sys@0.61.2, cargo:windows-targets@0.52.6, cargo:windows-threading@0.1.0, cargo:windows-version@0.1.7
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -30539,7 +30646,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[153] Applies to: npm:@img/sharp-darwin-arm64@0.35.6, npm:@img/sharp-darwin-x64@0.35.6, npm:@img/sharp-linux-arm64@0.35.6, npm:@img/sharp-linux-x64@0.35.6, npm:@img/sharp-win32-x64@0.35.6, npm:sharp@0.35.6
+[153] Applies to: npm:@img/sharp-darwin-arm64@0.35.6, npm:@img/sharp-darwin-x64@0.35.6, npm:@img/sharp-linux-arm64@0.35.6, npm:@img/sharp-linux-x64@0.35.6, npm:@img/sharp-win32-arm64@0.35.6, npm:@img/sharp-win32-x64@0.35.6, npm:sharp@0.35.6
 ------------------------------------------------------------------------------
 Apache License
 Version 2.0, January 2004
@@ -31331,7 +31438,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[171] Applies to: npm:@napi-rs/canvas@0.1.100
+[171] Applies to: npm:@napi-rs/canvas@1.2.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -31354,6 +31461,40 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+src/svg_doc/broken_image.png is Chromium's broken-image icon
+(third_party/blink/public/default_100_percent/blink/broken_image.png),
+used under the Chromium license:
+
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
 [172] Applies to: npm:@noble/hashes@1.8.0
@@ -31406,7 +31547,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[174] Applies to: npm:@parcel/watcher@2.5.6, npm:@parcel/watcher-darwin-arm64@2.5.6, npm:@parcel/watcher-darwin-x64@2.5.6, npm:@parcel/watcher-linux-arm64-glibc@2.5.6, npm:@parcel/watcher-linux-x64-glibc@2.5.6, npm:@parcel/watcher-win32-x64@2.5.6
+[174] Applies to: npm:@parcel/watcher@2.5.6, npm:@parcel/watcher-darwin-arm64@2.5.6, npm:@parcel/watcher-darwin-x64@2.5.6, npm:@parcel/watcher-linux-arm64-glibc@2.5.6, npm:@parcel/watcher-linux-x64-glibc@2.5.6, npm:@parcel/watcher-win32-arm64@2.5.6, npm:@parcel/watcher-win32-x64@2.5.6
 ------------------------------------------------------------------------------
 MIT License
 
@@ -41157,7 +41298,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[456] Applies to: npm:pdfjs-dist@5.7.284
+[456] Applies to: npm:pdfjs-dist@6.5.438
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -43540,7 +43681,24 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[522] Applies to: npm:tmp@0.2.7
+[522] Applies to: npm:tldts@6.1.86, npm:tldts-core@6.1.86
+------------------------------------------------------------------------------
+Copyright (c) 2017 Thomas Parisot, 2018 Rémi Berson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+[523] Applies to: npm:tmp@0.2.7
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -43565,7 +43723,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[523] Applies to: npm:toidentifier@1.0.1
+[524] Applies to: npm:toidentifier@1.0.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43590,7 +43748,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[524] Applies to: npm:trough@2.2.0
+[525] Applies to: npm:trough@2.2.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43615,7 +43773,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[525] Applies to: npm:ts-dedent@2.3.0
+[526] Applies to: npm:ts-dedent@2.3.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43640,7 +43798,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[526] Applies to: npm:ts-mixer@6.0.4
+[527] Applies to: npm:ts-mixer@6.0.4
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43665,7 +43823,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[527] Applies to: npm:tslib@2.8.1
+[528] Applies to: npm:tslib@2.8.1
 ------------------------------------------------------------------------------
 Copyright (c) Microsoft Corporation.
 
@@ -43681,7 +43839,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[528] Applies to: npm:tslog@4.11.0
+[529] Applies to: npm:tslog@4.11.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43706,7 +43864,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[529] Applies to: npm:tunnel-agent@0.6.0
+[530] Applies to: npm:tunnel-agent@0.6.0
 ------------------------------------------------------------------------------
 Apache License
 
@@ -43765,7 +43923,7 @@ If the Work includes a "NOTICE" text file as part of its distribution, then any 
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[530] Applies to: npm:turndown@7.2.4, npm:turndown-plugin-gfm@1.0.2
+[531] Applies to: npm:turndown@7.2.4, npm:turndown-plugin-gfm@1.0.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43790,7 +43948,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[531] Applies to: npm:type-fest@0.20.2
+[532] Applies to: npm:type-fest@0.20.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43803,7 +43961,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[532] Applies to: npm:typebox@1.1.39, npm:typebox@1.3.7
+[533] Applies to: npm:typebox@1.1.39, npm:typebox@1.3.7
 ------------------------------------------------------------------------------
 TypeBox
 
@@ -43830,7 +43988,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[533] Applies to: npm:undici@6.29.2, npm:undici@7.30.5, npm:undici@8.14.1, npm:undici-types@6.21.0, npm:undici-types@7.24.6
+[534] Applies to: npm:undici@6.29.2, npm:undici@7.30.5, npm:undici@8.14.1, npm:undici-types@6.21.0, npm:undici-types@7.24.6
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43855,7 +44013,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[534] Applies to: npm:unified@11.0.5, npm:vfile@6.0.3
+[535] Applies to: npm:unified@11.0.5, npm:vfile@6.0.3
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43880,7 +44038,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[535] Applies to: npm:unist-util-is@6.0.1
+[536] Applies to: npm:unist-util-is@6.0.1
 ------------------------------------------------------------------------------
 (The MIT license)
 
@@ -43906,7 +44064,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[536] Applies to: npm:universalify@2.0.1
+[537] Applies to: npm:universalify@2.0.1
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43930,7 +44088,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[537] Applies to: npm:unpipe@1.0.0
+[538] Applies to: npm:unpipe@1.0.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43956,7 +44114,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[538] Applies to: npm:unzipper@0.12.5
+[539] Applies to: npm:unzipper@0.12.5
 ------------------------------------------------------------------------------
 Copyright (c) 2012 - 2013 Near Infinity Corporation
 
@@ -43985,7 +44143,7 @@ Commits in this fork are (c) Ziggy Jonsson (ziggy.jonsson.nyc@gmail.com)
 and fall under same licence structure as the original repo (MIT)
 
 ------------------------------------------------------------------------------
-[539] Applies to: npm:uri-js@4.4.1
+[540] Applies to: npm:uri-js@4.4.1
 ------------------------------------------------------------------------------
 Copyright 2011 Gary Court. All rights reserved.
 
@@ -44000,7 +44158,7 @@ THIS SOFTWARE IS PROVIDED BY GARY COURT "AS IS" AND ANY EXPRESS OR IMPLIED WARRA
 The views and conclusions contained in the software and documentation are those of the authors and should not be interpreted as representing official policies, either expressed or implied, of Gary Court.
 
 ------------------------------------------------------------------------------
-[540] Applies to: npm:url-template@2.0.8
+[541] Applies to: npm:url-template@2.0.8
 ------------------------------------------------------------------------------
 Copyright (c) 2012-2014, Bram Stein
 All rights reserved.
@@ -44029,7 +44187,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[541] Applies to: npm:util-deprecate@1.0.2
+[542] Applies to: npm:util-deprecate@1.0.2
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -44057,7 +44215,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[542] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
+[543] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -44070,7 +44228,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[543] Applies to: npm:void-elements@3.1.0
+[544] Applies to: npm:void-elements@3.1.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -44096,7 +44254,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[544] Applies to: npm:vscode-languageserver-types@3.18.5
+[545] Applies to: npm:vscode-languageserver-types@3.18.5
 ------------------------------------------------------------------------------
 Copyright (c) Microsoft Corporation
 
@@ -44111,7 +44269,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[545] Applies to: npm:web-streams-polyfill@3.3.3
+[546] Applies to: npm:web-streams-polyfill@3.3.3
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -44137,7 +44295,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[546] Applies to: npm:which-module@2.0.1
+[547] Applies to: npm:which-module@2.0.1
 ------------------------------------------------------------------------------
 Copyright (c) 2016, Contributors
 
@@ -44154,7 +44312,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[547] Applies to: npm:workerpool@9.1.1
+[548] Applies to: npm:workerpool@9.1.1
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -44359,7 +44517,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[548] Applies to: npm:ws@8.21.1
+[549] Applies to: npm:ws@8.21.1
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
@@ -44383,7 +44541,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[549] Applies to: npm:xml@1.0.1
+[550] Applies to: npm:xml@1.0.1
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -44409,7 +44567,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[550] Applies to: npm:xml-js@1.6.11
+[551] Applies to: npm:xml-js@1.6.11
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -44434,7 +44592,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[551] Applies to: npm:xmlchars@2.2.0
+[552] Applies to: npm:xmlchars@2.2.0
 ------------------------------------------------------------------------------
 Copyright Louis-Dominique Dubeau and contributors to xmlchars
 
@@ -44456,7 +44614,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[552] Applies to: npm:y18n@4.0.3
+[553] Applies to: npm:y18n@4.0.3
 ------------------------------------------------------------------------------
 Copyright (c) 2015, Contributors
 
@@ -44473,7 +44631,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[553] Applies to: npm:yargs@15.4.1
+[554] Applies to: npm:yargs@15.4.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -44498,7 +44656,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[554] Applies to: npm:zod@4.6.7
+[555] Applies to: npm:zod@4.6.7
 ------------------------------------------------------------------------------
 MIT License
 
@@ -44523,7 +44681,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[555] Applies to: npm:zod-to-json-schema@3.25.2
+[556] Applies to: npm:zod-to-json-schema@3.25.2
 ------------------------------------------------------------------------------
 ISC License
 
@@ -44582,18 +44740,21 @@ Packages without a standalone license file (license per package.json):
 - npm:@koromix/koffi-darwin-x64@3.5.0 (MIT)
 - npm:@koromix/koffi-linux-arm64@3.5.0 (MIT)
 - npm:@koromix/koffi-linux-x64@3.5.0 (MIT)
+- npm:@koromix/koffi-win32-arm64@3.5.0 (MIT)
 - npm:@koromix/koffi-win32-x64@3.5.0 (MIT)
 - npm:@lit-labs/ssr-dom-shim@1.6.0 (BSD-3-Clause)
-- npm:@napi-rs/canvas-darwin-arm64@0.1.100 (MIT)
-- npm:@napi-rs/canvas-darwin-x64@0.1.100 (MIT)
-- npm:@napi-rs/canvas-linux-arm64-gnu@0.1.100 (MIT)
-- npm:@napi-rs/canvas-linux-x64-gnu@0.1.100 (MIT)
-- npm:@napi-rs/canvas-win32-x64-msvc@0.1.100 (MIT)
+- npm:@napi-rs/canvas-darwin-arm64@1.2.1 (MIT)
+- npm:@napi-rs/canvas-darwin-x64@1.2.1 (MIT)
+- npm:@napi-rs/canvas-linux-arm64-gnu@1.2.1 (MIT)
+- npm:@napi-rs/canvas-linux-x64-gnu@1.2.1 (MIT)
+- npm:@napi-rs/canvas-win32-arm64-msvc@1.2.1 (MIT)
+- npm:@napi-rs/canvas-win32-x64-msvc@1.2.1 (MIT)
 - npm:@napi-rs/woff-build@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-darwin-arm64@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-darwin-x64@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-linux-arm64-gnu@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-linux-x64-gnu@0.2.2 (MIT)
+- npm:@napi-rs/woff-build-win32-arm64-msvc@0.2.2 (MIT)
 - npm:@napi-rs/woff-build-win32-x64-msvc@0.2.2 (MIT)
 - npm:@sapphire/async-queue@1.5.5 (MIT)
 - npm:@sapphire/snowflake@3.5.5 (MIT)

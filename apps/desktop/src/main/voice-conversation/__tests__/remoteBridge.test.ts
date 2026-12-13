@@ -16,6 +16,12 @@ import type { CompanionCallDialogue } from '../dialogue.js';
 import { companionVoicePreference, resolveEffectiveVoiceCallConfig } from '../preferences.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
 import { VoiceConversationService } from '../service.js';
+import { isVoiceSessionBindingValid } from '../semanticExit.js';
+
+const querySession = vi.hoisted(() => vi.fn());
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({ queryOne: querySession }),
+}));
 
 function gatewayModel(): RealtimeVoiceModel {
   return {
@@ -88,6 +94,77 @@ describe('RemoteVoiceCallBridge', () => {
       sendToClient: (event: Record<string, unknown>) => peer?.send(JSON.stringify(event)),
     };
   }
+
+  it.each([
+    { name: 'verified controller can start realtime in an active provider-share task', allowed: true },
+    { name: 'provider-share realtime requires a verified controller even with a request flag', verified: false },
+    { name: 'provider-share realtime denies remote Host tasks', row: { remoteHostId: 'host' } },
+    { name: 'provider-share realtime denies other-device tasks', row: { agentDeviceId: 'other-device' } },
+    { name: 'provider-share realtime denies Orca Worker tasks', row: { orcaRole: 'worker' } },
+    { name: 'provider-share realtime denies bot-source tasks', row: { source: 'bot' } },
+    { name: 'provider-share realtime denies shared-source tasks', row: { source: 'shared' } },
+    { name: 'provider-share realtime denies hidden tasks', row: { hiddenAt: 1 } },
+    { name: 'provider-share realtime denies archived tasks', row: { status: 'archived' } },
+    { name: 'provider-share realtime denies non-active tasks', row: { status: 'deleted' } },
+    { name: 'verified controller cannot start speech synthesis in a provider-share task', mode: 'speech' as const },
+  ])('$name', async ({ allowed = false, verified = true, row, mode = 'realtime' }) => {
+    querySession.mockResolvedValue({
+      status: 'active',
+      hiddenAt: null,
+      source: 'user',
+      agentDeviceId: 'share:provider',
+      ...row,
+    });
+    const assertSession = async (id: string, allowProviderShare?: boolean) => {
+      if (!await isVoiceSessionBindingValid(id, allowProviderShare)) throw new Error('invalid_session');
+    };
+    const assertCompanion = async () => { throw new Error('invalid_companion'); };
+    const speechModels = (): VoiceConversationModel[] => [{
+      id: 'gpt-4o-mini-tts', name: 'Speech', providerId: 'xd', providerName: 'Cindy AI',
+      protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
+    }];
+    const endpoint = allowed ? await startMockRealtimeServer() : undefined;
+    const createDialogue = vi.fn<NonNullable<ConstructorParameters<typeof VoiceConversationService>[0]['createDialogue']>>(fakeDialogue);
+    const fetchSpeech = vi.fn();
+    const service = new VoiceConversationService({
+      owner: () => 'owner', hasDictation: () => false, assertSession, assertCompanion,
+      models: speechModels, createDialogue, createProvider: vi.fn(), fetch: fetchSpeech, emit: vi.fn(),
+      connection: () => ({ baseUrl: 'https://speech.test/v1', headers: {}, protocol: 'openai' }),
+      realtimeConnection: () => ({
+        url: endpoint?.url ?? 'ws://127.0.0.1:1', headers: {}, protocol: 'openai-realtime',
+      }),
+    });
+    const bridge = new RemoteVoiceCallBridge({
+      service, assertSession, assertCompanion, isChangingAccount: () => false, supportsReplyPlayback: true,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => normalizeVoiceInputSettings({
+        voiceCallMode: mode,
+        conversationSelection: { providerId: 'xd', modelId: 'gpt-4o-mini-tts', protocol: 'openai', voice: 'alloy' },
+      }),
+      realtimeModels: () => [gatewayModel()],
+      speechModels,
+    });
+    bridges.push(bridge);
+    const invoke = (op: 'probe' | 'start') => bridge.handleInvoke('phone', {
+      op, sessionId: 'task', callId: 'call', allowProviderShare: true,
+    }, vi.fn(), () => verified);
+    if (allowed) {
+      await expect(invoke('probe')).resolves.toMatchObject({ available: true, mode: 'realtime' });
+      expect(await invoke('probe')).not.toHaveProperty('readAloud');
+      await expect(invoke('start')).resolves.toMatchObject({ mode: 'realtime' });
+      expect(createDialogue).toHaveBeenCalledOnce();
+      expect(createDialogue.mock.calls[0]?.[0]).toMatchObject({ allowProviderShare: true });
+      await bridge.handleInvoke('phone', { op: 'end', callId: 'call' }, vi.fn());
+      await expect(bridge.handleInvoke('phone', {
+        op: 'open-reply', sessionId: 'task', callId: 'read', messageId: 'reply',
+      }, vi.fn(), () => verified)).rejects.toThrow('invalid_session');
+    } else {
+      await expect(invoke('probe')).resolves.toEqual({ available: false, reason: 'invalid_session' });
+      await expect(invoke('start')).rejects.toThrow('invalid_session');
+      expect(createDialogue).not.toHaveBeenCalled();
+    }
+    expect(fetchSpeech).not.toHaveBeenCalled();
+  });
 
   it('binds playback-only synthesis to the selected saved reply and controller', async () => {
     let busy = true;
@@ -866,7 +943,7 @@ describe('RemoteVoiceCallBridge', () => {
 
     const probe = await bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush);
     expect(probe).toMatchObject({ available: true, mode: 'speech', modelName: 'GPT-4o Mini TTS' });
-    expect(assertSession).toHaveBeenCalledWith('sess-plain');
+    expect(assertSession).toHaveBeenCalledWith('sess-plain', undefined);
 
     const started = await bridge.handleInvoke(
       'mobile-1',

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -90,6 +90,9 @@ it.each(['peer', 'external', 'retired-peer'])('first-use credential stores only 
 });
 
 it.each(['current', 'proxy', 'exit', 'status', 'spawn-error'])('Claude distinguishes a retired lease from a missing CLI: %s', async scenario => {
+  const realPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  onTestFinished(() => { Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }); });
   const root = await profile();
   const executable = path.join(root, 'fake-cli');
   const entered = latch(), release = latch(), owner = lease();

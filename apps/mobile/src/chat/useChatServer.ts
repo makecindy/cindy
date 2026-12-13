@@ -1340,12 +1340,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
     }
     if (action === 'stop') {
-      if (!enabled || !focused || !valid() || threadRootId) throw new Error('OWNER_CHANGED');
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
       if (input?.scope !== undefined && input.scope !== 'all') throw new Error('INVALID_PARAMS');
       const generation = accessGeneration.current;
       const current = () => valid() && stopOwnerRef.current === stopOwner && accessGeneration.current === generation;
       const operationId = (await import('expo-crypto')).randomUUID();
-      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current); } finally { if (valid()) reload(); }
+      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current, threadRootId); } finally { if (valid()) reload(); }
       return { effects: [] };
     }
     if (action === 'dissolve' || action === 'leave' || action === 'hide') {
@@ -1357,10 +1357,26 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         if (valid()) { accessGeneration.current++; page.current = null; setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
           await forgetRemoteResource(api.userId, groupId); await forgetChatMessages(groupId); }
       } else if (action === 'leave') {
-        try { await api.client.leave(groupId, operationId); } catch (error) { if (valid()) reload(); throw error; }
+        const transferToActorId = typeof input?.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
+        try { await api.client.leave(groupId, operationId, transferToActorId); } catch (error) { if (valid()) reload(); throw error; }
         if (valid()) loseAccess();
       } else {
-        try { await api.client.dissolve(groupId, input?.expectedRevision, operationId); } finally { if (valid()) reload(); }
+        try {
+          await api.client.dissolve(groupId, input?.expectedRevision, operationId);
+        } catch (error) {
+          if (valid()) reload();
+          throw error;
+        }
+        api.optimisticReads.forgetRoom(groupId);
+        forgetChatServerMediaRoom(groupId);
+        void hideCachedChatRooms(api.userId, api.realm, [groupId]);
+        if (valid()) {
+          accessGeneration.current++;
+          page.current = null;
+          setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
+          await forgetRemoteResource(api.userId, groupId);
+          await forgetChatMessages(groupId);
+        }
       }
       return { effects: [] };
     }

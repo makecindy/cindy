@@ -35,7 +35,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -2631,7 +2631,7 @@ function createMiniMaxResponsesCompatTransform(): RequestTransform {
       || typeof body.model !== 'string'
       || !isMiniMaxResponsesSession(ctx, body.model)
     ) return null;
-    return normalizeMiniMaxResponsesReasoning(body);
+    return normalizeMiniMaxResponsesRequest(body);
   };
 }
 
@@ -5035,6 +5035,19 @@ function bindThreadToSession(sessionId: string, threadId: string): void {
   return true;
 }
 
+function clearCodexThreadState(threadId: string): void {
+  codexThreadUpstreamOrigin.delete(threadId);
+  encryptedStripController.clear(threadId);
+  imageGenerationStripController.clear(threadId);
+  xaiModelInputStripController.clear(threadId);
+  responsesItemIdStripController.clear(threadId);
+  responsesItemIdLengthStripController.clear(threadId);
+  responsesReasoningContentStripController.clear(threadId);
+  responsesToolCallHistoryStripController.clear(threadId);
+  responsesToolAudioStripController.clear(threadId);
+  responsesCallIdLengthStripController.clear(threadId);
+}
+
 function clearSessionThreads(sessionId: string): string[] {
   const threadIds = Array.from(sessionToThreads.get(sessionId) ?? []);
   sessionToThreads.delete(sessionId);
@@ -5061,10 +5074,7 @@ function clearSessionThreads(sessionId: string): string[] {
       observedSubagentIdentityByThread.delete(threadId);
       httpRecoveryReasonByThread.delete(threadId);
       pendingHttpRecoveryStripByThread.delete(threadId);
-      responsesReasoningContentStripController.clear(threadId);
-      responsesToolCallHistoryStripController.clear(threadId);
-      responsesToolAudioStripController.clear(threadId);
-      responsesCallIdLengthStripController.clear(threadId);
+      clearCodexThreadState(threadId);
     }
   }
   return threadIds;
@@ -5081,11 +5091,11 @@ function clearSessionThreads(sessionId: string): string[] {
   return _handle !== null;
 } async function disposeCodexProxy(): Promise<void> {
   _disposeGeneration += 1;
+  desktopAnthropicImageCodec.clear();
   dumpSeq = 0;
   for (const threadId of threadToSession.keys()) {
     registry.delete(threadId);
-    responsesReasoningContentStripController.clear(threadId);
-    responsesToolCallHistoryStripController.clear(threadId);
+    clearCodexThreadState(threadId);
   }
   sessionToThread.clear();
   sessionToThreads.clear();

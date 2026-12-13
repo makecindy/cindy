@@ -386,18 +386,20 @@ describe('botGroupChatService', () => {
     }
   });
 
-  it('creates a group only with 2–6 usable Bots', async () => {
+  it('creates a group with 1–6 usable Bots', async () => {
     const harness = createHarness(() => 'NO_REPLY');
-    expect(await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] }))
+    expect(await harness.service.createGroup({ name: '空群', botIds: [] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.createGroup({ name: '有旧伙伴', botIds: ['mimi', 'gone'] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_UNAVAILABLE' });
     expect(await harness.service.createGroup({ name: '   ', botIds: ['mimi', 'abu'] }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const solo = await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] });
+    expect(solo.ok).toBe(true);
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
-      [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
+    expect(listed.ok && listed.groups.find((group) => group.id === groupId)?.members.map((m) => [m.name, m.actorKind])).toEqual([
+      ['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot'],
     ]);
   });
 
@@ -781,11 +783,12 @@ describe('botGroupChatService', () => {
         ('l1', 'mimi', 'lane-mimi', 'group', 'group:${groupId}', NULL),
         ('l2', 'abu', 'lane-abu', 'group', 'group:${groupId}', NULL);
     `);
-    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
+    expect(await harness.service.setMembers({ groupId, botIds: [] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.setMembers({ groupId, botIds: ['xiaoman', 'mimi', 'cindy'] })).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-abu']);
+    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toEqual({ ok: true });
     const detail = await harness.service.getGroup(groupId);
-    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['xiaoman', 'mimi', 'cindy']);
+    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['mimi']);
     expect(await harness.service.deleteGroup(groupId)).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-mimi']);
     expect(h.sqlite!.prepare("SELECT id, status FROM sessions ORDER BY id").all()).toEqual([

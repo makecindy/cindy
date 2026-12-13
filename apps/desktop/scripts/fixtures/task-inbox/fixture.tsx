@@ -76,7 +76,10 @@ const priorityContext = {
 declare global {
   interface Window { __replyToReady?: () => void }
 }
-const replySessions = ctx.case === 'reply'
+const replySessions = ctx.case === 'bound-im'
+  ? [{ ...sessions[0], id: 'im-task', title: '飞书 · 本周项目进度', source: 'feishu' as const, imInboxBound: true,
+      lastActivityAt: new Date(now - 5000).toISOString(), inboxHandledAt: null }, ...sessions.slice(1)]
+  : ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
   : ctx.case === 'cleared'
     ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
@@ -108,6 +111,11 @@ function Specimen() {
         onTogglePin={noop}
         onScheduleAction={noop}
         onAction={(id, action) => {
+          if (id === 'im-task' && (action === 'complete' || action === 'unarchive')) {
+            setItems(previous => previous.map(s => s.id === id
+              ? { ...s, inboxHandledAt: action === 'complete' ? new Date().toISOString() : null } : s));
+            return action === 'complete' ? 'marked-read' : 'handled';
+          }
           setItems((previous) =>
             previous.map((s) =>
               s.id === id

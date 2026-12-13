@@ -450,6 +450,18 @@ describe('TeammatesSection group chats', () => {
     expect(mocks.manage).not.toHaveBeenCalled();
   });
 
+  it('hides a cloud group from the sidebar context menu after confirmation', async () => {
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.groups = [group({ serverBacked: true, supportsListRemoval: true, revision: 3 })];
+    mocks.pathname = '/bots/groups/g1';
+    mocks.params = { groupId: 'g1' };
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hide' }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots');
+  });
+
   it('lists groups alongside teammates with an author preview and opens them', async () => {
     mocks.groups = [group(), group({ id: 'g2', name: '读书会', lastMessage: null, updatedAt: 1 })];
     mocks.pathname = '/bots/groups/g1';

@@ -13,7 +13,7 @@ import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccountOn }
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccountOn, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
-import { localAccountSourceName, localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
+import { localAccountSourceName, localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
@@ -94,3 +94,13 @@ registerModelGroupStartBridge({
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });
+
+export { resolveDesktopBoundScheduleModelGroup };
+
+export function commitDesktopBoundScheduleModelGroupDecision(decisionId: string): void {
+  try {
+    resolver.commit(decisionId);
+  } catch (error) {
+    log.warn('bound schedule model group commit failed', { error: String(error) });
+  }
+}

@@ -3,6 +3,7 @@ import {
   findModelGroupRoute,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupAutoSwitchFor,
   modelGroupAgentDeviceId,
   isAutoModelGroupId,
   modelGroupCandidateAccountId,
@@ -15,6 +16,9 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import { readModelGroupsConfigForSelected } from './store.js';
+import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
@@ -39,6 +43,15 @@ export interface ModelGroupSessionBinding {
   at: number;
   taskEffort?: true;
   taskEffortLevel?: string;
+  alignment?: ModelGroupPendingAlignment;
+  alignedAt?: number;
+  undoneAlignmentId?: string;
+}
+
+export interface ModelGroupPendingAlignment {
+  id: string;
+  routeId: string;
+  targetKey: string;
 }
 
 const VALID_EFFORT_RE = /^[a-z]{1,32}$/;
@@ -80,12 +93,22 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
+  const next = raw.alignment as Partial<ModelGroupPendingAlignment> | undefined;
+  const alignment = next && typeof next.id === 'string' && /^[a-f0-9]{64}$/.test(next.id)
+    && typeof next.routeId === 'string' && next.routeId.length > 0 && next.routeId.length <= MODEL_GROUP_LIMITS.id
+    && typeof next.targetKey === 'string' && next.targetKey.length > 0 && next.targetKey.length <= PICKED_KEY_MAX
+    ? { id: next.id, routeId: next.routeId, targetKey: next.targetKey } : undefined;
+  const alignedAt = typeof raw.alignedAt === 'number' && Number.isFinite(raw.alignedAt) ? raw.alignedAt : undefined;
   const taskEffortLevel = raw.taskEffort === true ? sanitizeTaskEffortLevel(raw.taskEffortLevel) : undefined;
   return selection && pickedKey && at !== null
     ? {
         selection,
         pickedKey,
         at,
+        ...(alignment ? { alignment } : {}),
+        ...(typeof raw.undoneAlignmentId === 'string' && /^[a-f0-9]{64}$/.test(raw.undoneAlignmentId)
+          ? { undoneAlignmentId: raw.undoneAlignmentId } : {}),
+        ...(alignedAt !== undefined ? { alignedAt } : {}),
         ...(raw.taskEffort === true ? { taskEffort: true as const } : {}),
         ...(taskEffortLevel ? { taskEffortLevel } : {}),
       }
@@ -191,6 +214,10 @@ async function readDispatchState(): Promise<BindingsState | null> {
   return null;
 }
 
+export async function readModelGroupAlignmentBindings(): Promise<ReadonlyMap<string, ModelGroupSessionBinding>> {
+  return (await readDispatchState())?.bindings ?? new Map();
+}
+
 export async function readModelGroupBindingForDispatch(sessionId: string): Promise<ModelGroupSessionBinding | null> {
   if (!validSessionId(sessionId)) return null;
   const state = await readDispatchState();
@@ -203,6 +230,34 @@ export async function readModelGroupRoutedAccount(sessionId: string, providerId:
   if (!entry || !accountId) return undefined;
   const [, keyProviderId, , agentDeviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
   return keyProviderId === providerId && !agentDeviceId ? accountId : undefined;
+}
+
+export async function readModelGroupReservePolicyForDispatch(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
+  const entry = await readModelGroupBindingForDispatch(sessionId);
+  if (!entry) return undefined;
+  const [, boundProviderId, boundModel, deviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
+  if ((deviceId || undefined) !== agentDeviceId || boundProviderId !== providerId || boundModel !== model) return undefined;
+  const config = readModelGroupsConfigForSelected();
+  const target = modelGroupRouteFor(config, entry.selection, Date.now());
+  if (target.outcome !== 'found') return undefined;
+  const candidate = target.route.candidates.find(row => modelGroupCandidateKey(row) === entry.pickedKey);
+  if (!candidate) return undefined;
+  const percent = Math.max(target.route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+  return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
+}
+
+export async function readModelGroupReserveForDispatch(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<number | undefined> {
+  return (await readModelGroupReservePolicyForDispatch(sessionId, providerId, model, agentDeviceId))?.percent;
 }
 
 export async function isModelGroupSessionDetachedForDispatch(sessionId: string): Promise<boolean> {
@@ -245,13 +300,18 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
+  options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
   const previous = state.bindings.get(sessionId);
   const sameRoute = !!previous && sameModelGroupSelection(previous.selection, selection);
+  const completed = options.completeAlignment;
+  if (completed && (!sameRoute || previous?.alignment?.id !== completed.id
+    || previous.alignment.targetKey !== completed.targetKey)) return false;
+  const alignment = !completed && sameRoute && previous?.pickedKey === pickedKey ? previous.alignment : undefined;
+  const alignedAt = completed ? now : previous?.alignedAt;
   const keepTaskEffort = options.taskEffort ?? (sameRoute && !!previous?.taskEffort);
   const nextTaskEffortLevel = keepTaskEffort
     ? (sanitizeTaskEffortLevel(options.taskEffortLevel) ?? (sameRoute ? previous?.taskEffortLevel : undefined))
@@ -260,6 +320,9 @@ export function bindModelGroupSession(
     selection,
     pickedKey,
     at: now,
+    alignment,
+    alignedAt,
+    ...(sameRoute && previous?.undoneAlignmentId ? { undoneAlignmentId: previous.undoneAlignmentId } : {}),
     ...(keepTaskEffort ? { taskEffort: true } : {}),
     ...(nextTaskEffortLevel ? { taskEffortLevel: nextTaskEffortLevel } : {}),
   });
@@ -269,6 +332,66 @@ export function bindModelGroupSession(
   if (!writeTo(file, state)) return false;
   notifyBindingChanged(sessionId);
   return true;
+}
+
+export function setModelGroupAlignment(
+  moves: readonly { sessionId: string; from: ModelGroupSessionBinding; alignment: ModelGroupPendingAlignment }[],
+): boolean {
+  const file = filePath();
+  if (!file) return false;
+  const state = readFrom(file, { repair: false });
+  for (const move of moves) {
+    const current = state.bindings.get(move.sessionId);
+    if (!current || current.at !== move.from.at || current.pickedKey !== move.from.pickedKey || current.alignment
+      || current.undoneAlignmentId !== move.from.undoneAlignmentId
+      || !sameModelGroupSelection(current.selection, move.from.selection)) return false;
+    const next = binding({ ...current, alignment: move.alignment });
+    if (!next?.alignment) return false;
+    state.bindings.set(move.sessionId, next);
+  }
+  if (!moves.length) return true;
+  if (!writeTo(file, state)) return false;
+  for (const move of moves) notifyBindingChanged(move.sessionId);
+  return true;
+}
+
+const applyingAlignments = new Map<string, ModelGroupPendingAlignment>();
+
+function alignmentClaimKey(file: string, sessionId: string): string {
+  return `${file}\u0000${sessionId}`;
+}
+
+export function claimModelGroupAlignment(sessionId: string, expected: ModelGroupPendingAlignment): (() => void) | null {
+  const file = filePath();
+  if (!file) return null;
+  const current = readFrom(file, { repair: false }).bindings.get(sessionId)?.alignment;
+  const key = alignmentClaimKey(file, sessionId);
+  if (current?.id !== expected.id || current.targetKey !== expected.targetKey || applyingAlignments.has(key)) return null;
+  applyingAlignments.set(key, expected);
+  return () => { applyingAlignments.delete(key); };
+}
+
+export function clearModelGroupAlignments(routeId: string, id: string, sessionId?: string): number {
+  const file = filePath();
+  if (!file) return 0;
+  const state = readFrom(file, { repair: false });
+  const cleared: string[] = [];
+  for (const [key, entry] of state.bindings) {
+    if ((sessionId && key !== sessionId) || entry.alignment?.routeId !== routeId || entry.alignment.id !== id
+      || applyingAlignments.get(alignmentClaimKey(file, key))?.id === id) continue;
+    const { alignment: _cleared, ...next } = entry;
+    state.bindings.set(key, { ...next, undoneAlignmentId: id });
+    cleared.push(key);
+  }
+  if (!cleared.length) return 0;
+  if (!writeTo(file, state)) return 0;
+  for (const key of cleared) notifyBindingChanged(key);
+  return cleared.length;
+}
+
+export function cancelPendingModelGroupAlignment(sessionId: string): void {
+  const alignment = readModelGroupSessionBinding(sessionId, { repair: false })?.alignment;
+  if (alignment) clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
 }
 
 export function markModelGroupSessionTaskEffort(sessionId: string, effort?: string): boolean {
@@ -418,6 +541,7 @@ export function projectModelGroupSessionBinding(params: {
   deferredRoute?: ModelGroupSelection;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
+  includeAlignment?: boolean;
 }): ModelGroupSessionBindingView | null {
   const { binding: entry, config, current, pending, deferredRoute, deferredEffort, deferredFastMode } = params;
   const selection = deferredRoute ?? entry?.selection;
@@ -463,11 +587,17 @@ export function projectModelGroupSessionBinding(params: {
     };
   }
   if (!matchedCurrent) return null;
+  const planned = params.includeAlignment !== false && entry.alignment && !current?.agentDeviceId
+    ? modelGroupAlignmentTarget(config, entry.selection, entry.alignment.targetKey, Date.now()) : null;
   return {
     selection: entry.selection,
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
+    ...(planned ? { alignmentTarget: {
+      agentKind: planned.agentKind, providerId: planned.providerId, model: planned.model,
+      ...(planned.accountId ? { accountId: planned.accountId } : {}),
+    } } : {}),
     ...currentAccountFields,
     ...taskEffortFields,
   };

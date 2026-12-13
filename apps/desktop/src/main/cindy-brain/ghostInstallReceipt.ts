@@ -1,3 +1,4 @@
+import { validByokDownloadHosts } from '../../shared/byokBridgeDownloadHosts.js';
 import { validMarketRouteChange, type MarketRouteChange } from '../plugin-market/ledger.js';
 import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
@@ -209,6 +210,7 @@ export interface GhostInstallReceipt {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  declaredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1313,9 +1315,21 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
   return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
+function networkManifestWithoutDeferredHosts(manifest: GhostManifest, deferred?: readonly string[]): GhostManifest {
+  if (!deferred?.length) return manifest;
+  if (!validByokDownloadHosts(deferred) || deferred.some(host => !manifest.network?.hosts.includes(host))
+      || manifest.network?.secrets?.length || manifest.network?.connections?.length) {
+    throw new Error('Invalid deferred download hosts');
+  }
+  const { network, ...rest } = manifest;
+  const hosts = network!.hosts.filter(host => !deferred.includes(host));
+  return hosts.length ? { ...rest, network: { ...network, hosts } } : rest;
+}
+
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
   approvedByokModelRelay?: readonly string[];
+  deferredDownloadHosts?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1355,7 +1369,8 @@ export function createGhostInstallReceipt(input: {
       ? { namespace: input.namespace ?? null }
       : {}),
     revision: input.revision ?? crypto.randomUUID(),
-    manifest: input.manifest,
+    manifest: networkManifestWithoutDeferredHosts(input.manifest, input.deferredDownloadHosts),
+    ...(input.deferredDownloadHosts?.length ? { declaredDownloadHosts: [...input.manifest.network!.hosts] } : {}),
     localeResources: input.localeResources,
     enabled: input.enabled,
     trust: input.trust,
@@ -1528,6 +1543,18 @@ function validateReceipt(
     }
     namespace = value.namespace === null ? null : value.namespace;
   }
+  const declaredDownloadHosts = value.declaredDownloadHosts;
+  if (declaredDownloadHosts !== undefined) {
+    const network = manifestResult.manifest.network;
+    if (!Array.isArray(declaredDownloadHosts)
+      || !declaredDownloadHosts.every((host): host is string => typeof host === 'string')
+      || !validByokDownloadHosts(declaredDownloadHosts)
+      || !declaredDownloadHosts.some(host => !network?.hosts.includes(host))
+      || network?.hosts.some(host => !declaredDownloadHosts.includes(host))
+      || network?.secrets?.length || network?.connections?.length) {
+      return { ok: false, reason: 'Invalid deferred download hosts' };
+    }
+  }
   if (value.legacyFirstPartyEligible !== undefined &&
       typeof value.legacyFirstPartyEligible !== 'boolean') {
     return { ok: false, reason: 'receipt legacyFirstPartyEligible 不合法' };
@@ -1583,6 +1610,7 @@ function validateReceipt(
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
+      ...(declaredDownloadHosts ? { declaredDownloadHosts } : {}),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),

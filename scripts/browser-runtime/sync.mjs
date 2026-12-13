@@ -2273,6 +2273,72 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
           ],
         ]),
     },
+    {
+      desc: 'pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `async function ensureManagedChromePortAvailable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  userDataDir: string,
+): Promise<void> {`,
+            `async function ensureManagedChromePortAvailable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  userDataDir: string,
+  launchOptions?: ManagedBrowserHeadlessOptions,
+): Promise<void> {`,
+          ],
+          [
+            `    const exe = resolveBrowserExecutable(resolved, profile);`,
+            `    const exe = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+          [
+            `function resolveBrowserExecutable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+): BrowserExecutable | null {
+  return resolveBrowserExecutableForPlatform(
+    { ...resolved, executablePath: profile.executablePath ?? resolved.executablePath },
+    process.platform,
+  );
+}`,
+            `function resolveBrowserExecutable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  launchOptions?: ManagedBrowserHeadlessOptions,
+): BrowserExecutable | null {
+  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
+  return resolveBrowserExecutableForPlatform(
+    { ...resolved, executablePath: profile.executablePath ?? resolved.executablePath },
+    process.platform,
+    { headless: headlessMode.headless },
+  );
+}`,
+          ],
+          [
+            `  await ensureManagedChromePortAvailable(resolved, profile, userDataDir);
+
+  const detectedExecutable = resolveBrowserExecutable(resolved, profile);`,
+            `  await ensureManagedChromePortAvailable(resolved, profile, userDataDir, launchOptions);
+
+  const detectedExecutable = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+          [
+            `    const replacement = resolveBrowserExecutable(resolved, profile);
+    if (!replacement || replacement.path === exe.path) return false;`,
+            `    const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);
+    if (!replacement || replacement.path === exe.path) return false;`,
+          ],
+          [
+            `    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile);`,
+            `    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+        ]),
+    },
   ],
   'extension/src/browser/chrome.executables.ts': [
     {
@@ -2348,6 +2414,89 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
     },
   ]);
 }`,
+    },
+    {
+      desc: 'prefer cached Playwright chrome-headless-shell on macOS when headless mode is requested to prevent Dock recent-apps pollution',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `/** Resolve the preferred Chromium-family executable for a platform. */
+export function resolveBrowserExecutableForPlatform(
+  resolved: ResolvedBrowserConfig,
+  platform: NodeJS.Platform,
+): BrowserExecutable | null {
+  if (resolved.executablePath) {
+    if (!exists(resolved.executablePath)) {
+      throw new Error(\`browser.executablePath not found: \${resolved.executablePath}\`);
+    }
+    return { kind: "custom", path: resolved.executablePath };
+  }
+
+  const detected = detectDefaultChromiumExecutable(platform);`,
+            `function findPlaywrightHeadlessShellExecutableMac(): BrowserExecutable | null {
+  const configured = normalizeOptionalString(process.env[PLAYWRIGHT_BROWSERS_PATH_ENV]);
+  const cacheDirs: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of [
+    configured && configured !== "0" ? configured : null,
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    process.arch === "arm64"
+      ? ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64", "chrome-headless-shell-mac"]
+      : ["chrome-headless-shell-mac-x64", "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac"];
+  const candidates: Array<BrowserExecutable> = [];
+  for (const browserPath of cacheDirs) {
+    const entries = readSortedDirNames(browserPath)
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter((entry): entry is { name: string; revision: number } => entry !== null)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of entries) {
+      for (const archDir of archDirs) {
+        candidates.push({
+          kind: "chromium",
+          path: path.join(browserPath, entry.name, archDir, "chrome-headless-shell"),
+        });
+      }
+    }
+  }
+  return findFirstExecutable(candidates);
+}
+
+/** Resolve the preferred Chromium-family executable for a platform. */
+export function resolveBrowserExecutableForPlatform(
+  resolved: ResolvedBrowserConfig,
+  platform: NodeJS.Platform,
+  opts?: { headless?: boolean },
+): BrowserExecutable | null {
+  if (resolved.executablePath) {
+    if (!exists(resolved.executablePath)) {
+      throw new Error(\`browser.executablePath not found: \${resolved.executablePath}\`);
+    }
+    return { kind: "custom", path: resolved.executablePath };
+  }
+
+  // LOCAL PATCH (Cindy, via sync.mjs): On macOS in headless mode, prefer
+  // Playwright's standalone chrome-headless-shell over desktop .app bundles
+  // so headless launches do not register duplicate icons in macOS Dock recent-apps.
+  if (platform === "darwin" && (opts?.headless ?? resolved.headless) === true) {
+    const headlessShell = findPlaywrightHeadlessShellExecutableMac();
+    if (headlessShell) {
+      return headlessShell;
+    }
+  }
+
+  const detected = detectDefaultChromiumExecutable(platform);`,
+          ],
+        ]),
     },
   ],
   'extension/src/browser/config.ts': [
