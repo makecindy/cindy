@@ -125,8 +125,8 @@
   gap: 8px;
 }
 
-.worker-team-device-members > * {
-  scroll-margin-bottom: 48px;
+.worker-team-device-members button {
+  scroll-margin-bottom: 56px;
 }
 
 .worker-team-device-add {

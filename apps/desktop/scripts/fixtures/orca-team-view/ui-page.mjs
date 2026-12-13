@@ -158,6 +158,15 @@ export default {
         await page.setViewportSize({ width: 780, height: 700 });
         const [canvasBox, addBox] = await Promise.all([canvas.boundingBox(), add.boundingBox()]);
         assert.ok(addBox.y >= canvasBox.y && addBox.y + addBox.height <= canvasBox.y + canvasBox.height);
+        const members = localGrid.locator('button[aria-pressed]');
+        await members.first().focus();
+        for (let index = 1; index < 7; index++) {
+          await page.keyboard.press('Tab');
+          const focused = members.nth(index);
+          assert.ok(await focused.evaluate(node => node === document.activeElement));
+          const [card, button] = await Promise.all([focused.boundingBox(), add.boundingBox()]);
+          assert.ok(card.y >= canvasBox.y && card.y + card.height <= button.y);
+        }
         await canvas.evaluate(node => { node.scrollTop = node.scrollHeight; });
         await assertLocalColumns([7]);
         await page.setViewportSize(ui.viewport);

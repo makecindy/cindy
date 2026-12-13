@@ -765,7 +765,7 @@ export function WorkerTeamView({
     const add = !progress && <TeamAddMember
       name={name}
       portalContainer={dialogContent}
-      description={subtitle}
+      description={device ? <DeviceStatus status={status} /> : subtitle}
       label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
       open={canAddHere && addDeviceId === deviceId}
       onOpenChange={(next) => setAddMemberOpen(deviceId, next)}

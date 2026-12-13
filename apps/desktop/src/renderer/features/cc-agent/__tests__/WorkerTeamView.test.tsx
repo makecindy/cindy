@@ -615,6 +615,21 @@ describe('team planner device layout', () => {
     expect(add.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('opens roles for the chosen computer without focusing its connection tooltip', async () => {
+    const device: WorkerTeamDevice = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true, protocol: 'agent-net' };
+    const user = userEvent.setup();
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} devices={[device]} />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    await user.click(screen.getByRole('button', { name: 'Mini orca.createWorker.deviceOnline' }));
+    const picker = screen.getByRole('dialog', { name: 'orca.teamView.addToComputer' });
+    await waitFor(() => expect(picker.contains(document.activeElement)).toBe(true));
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    await user.click(within(picker).getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    const remote = screen.getByRole('region', { name: 'Mini' });
+    expect(within(remote).getByRole('button', { pressed: true })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'orca.teamView.addToComputer' })).toBeNull();
+  });
+
   it.each(['full team', 'offline device'] as const)('forgets an open add popover when it becomes unavailable (%s)', (reason) => {
     const device: WorkerTeamDevice = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true };
     const onSubmit = vi.fn();
