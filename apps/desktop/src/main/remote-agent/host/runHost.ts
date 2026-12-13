@@ -187,6 +187,7 @@ export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
 export interface HostedStartInput {
   assertStartupCurrent?: () => void;
+  startupSignal?: AbortSignal;
   confirmRuntimeSelection?: true;
   localApplicationStorage?: string;
   groupProviderId?: string;
@@ -489,6 +490,7 @@ interface Run {
   closedAt?: number;
   archiveMarker?: string;
   closing: boolean;
+  startupAbort?: AbortController;
   handle?: AgentSessionHandle;
   tunnel?: RunTunnel;
   releaseAttachmentPreservation?: () => void;
@@ -1963,6 +1965,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function startRun(run: Run, payload: RemoteAgentOpenPayload, assertRelayResumeAuthority?: () => void): Promise<void> {
+    const startupAbort = new AbortController();
+    run.startupAbort = startupAbort;
+    const drainingCancelledStartup = () => run.closing && !run.handle;
     const assertRelayResumeCurrent = assertRelayResumeAuthority && (() => {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
       assertRelayResumeAuthority();
@@ -2095,11 +2100,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const localToolResult = await toolResultsInterceptor(request);
               if (localToolResult) return localToolResult;
             }
-            const replayed = mcpReplay?.(request, !startupComplete);
+            const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, !startupComplete);
             if (replayed) return replayed;
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
+            if (drainingCancelledStartup()) {
+              run.tunnel?.closeWs(connId);
+              return;
+            }
             (run.localWs ??= new Set()).add(connId);
             if (wsPath.split('?')[0] === EXEC_SERVER_WS_PATH) {
               execConns.add(connId);
@@ -2121,6 +2130,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             append(run, { t: 'ws', connId, kind: 'open', path: wsPath });
           },
           wsMessage: (connId, data) => {
+            if (drainingCancelledStartup()) return;
             const local = shortcut && execConns.has(connId) ? shortcut(data) : null;
             if (local !== null) {
               if (!startupComplete) execServerStats.answered += 1;
@@ -2233,6 +2243,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
           ...(run.groupProviderId ? { groupProviderId: run.groupProviderId } : {}),
           ...(assertRelayResumeCurrent ? { assertStartupCurrent: assertRelayResumeCurrent } : {}),
+          startupSignal: startupAbort.signal,
           requireGroupFastPolicy: payload.groupAssigned === true || !!payload.relay
             || !!deps.directGuestExecution?.sessionDelegated(run.controller, payload.sessionId),
           hostSessionId,
@@ -2325,6 +2336,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [handle.id, handle.requestSessionId], undefined, run.forkWorkspaceIds),
         );
       }
+      if (run.closing) return;
       handle.setInteractionResolver(async (request: InteractionRequest) => {
         const reply = await reverse(run, { type: 'interaction', request });
         if (reply.type === 'interaction') {
@@ -2363,6 +2375,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
+      if (run.startupAbort === startupAbort) run.startupAbort = undefined;
+      if (drainingCancelledStartup()) await run.tunnel?.close().catch(() => undefined);
       if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
       startupComplete = true;
       for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
@@ -3453,6 +3467,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (pending) return pending;
     run.switchTrace?.record('terminal', run.relay || reason === 'start-failed' ? 'unconfirmed' : 'closed');
     run.closing = true;
+    run.startupAbort?.abort(new Error('[REMOTE_AGENT_EXPIRED] the task has ended'));
     const finishing = Promise.resolve().then(() => finishRunOnce(run, reason, teardown, closeHandle, skipClosedEvent, mode));
     runFinishes.set(run, finishing);
     return finishing;
@@ -3562,7 +3577,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.ownerRoute = undefined;
     run.releaseAttachmentPreservation?.();
     run.releaseAttachmentPreservation = undefined;
-    await run.tunnel?.close().catch(() => undefined);
+    if (!run.startupAbort || run.handle) await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
     await imagePreparation.get(run);
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
