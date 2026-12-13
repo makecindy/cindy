@@ -172,6 +172,16 @@ const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 5_000;
 const STATE_INTERVAL_MS = 2_000;
 const MAX_REMEMBERED_CALLS = 256;
+const MCP_SESSION_PATH_RE = /^\/mcp\/[A-Za-z0-9_-]{1,64}$/;
+
+function isMcpSessionDeleteRequest(request: TunnelHttpRequest): boolean {
+  if (request.method.toUpperCase() !== 'DELETE') return false;
+  return MCP_SESSION_PATH_RE.test(request.path.split('?')[0]);
+}
+
+function isClosingRun(run: Pick<Run, 'closing' | 'closedAt'>): boolean {
+  return run.closing || run.closedAt !== undefined;
+}
 
 export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
@@ -1661,19 +1671,34 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function reverseHttp(run: Run, request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse> {
-    const reply = await reverse(run, {
-      type: 'http',
-      method: request.method,
-      path: request.path,
-      headers: request.headers,
-      ...(request.body ? { body: request.body.toString('base64') } : {}),
-    }, signal);
+    const mcpSessionDelete = isMcpSessionDeleteRequest(request);
+    if (mcpSessionDelete && isClosingRun(run) && !signal.aborted) {
+      return { status: 204, headers: [] };
+    }
+    let reply: RemoteAgentReply;
+    try {
+      reply = await reverse(run, {
+        type: 'http',
+        method: request.method,
+        path: request.path,
+        headers: request.headers,
+        ...(request.body ? { body: request.body.toString('base64') } : {}),
+      }, signal);
+    } catch (error) {
+      if (mcpSessionDelete && isClosingRun(run) && !signal.aborted) {
+        return { status: 204, headers: [] };
+      }
+      throw error;
+    }
     if (reply.type === 'http') {
       return {
         status: reply.status,
         headers: reply.headers,
         ...(reply.body ? { body: Buffer.from(reply.body, 'base64') } : {}),
       };
+    }
+    if (mcpSessionDelete && isClosingRun(run) && !signal.aborted) {
+      return { status: 204, headers: [] };
     }
     if (reply.type === 'error') {
       return {

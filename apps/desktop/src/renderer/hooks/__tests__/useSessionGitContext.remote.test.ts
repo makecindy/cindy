@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createElement, type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -22,6 +23,12 @@ import { createHostGitWatchClient } from '../../../main/host-git-watch';
 import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
+import {
+  __resetSecondaryWindowStateForTests,
+  applySecondaryWindowAssignment,
+} from '@/lib/secondaryWindow';
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(PrRefsProvider, null, children);
@@ -454,7 +461,7 @@ describe('useSessionGitContext remote routing', () => {
     unmount();
   });
 
-  it('被控端标记断线时跳过 PR 引用的隧道查询,重连后恢复', async () => {
+  it('被控端标记断线时跳过 HEAD 与 PR 引用的隧道查询,重连后恢复', async () => {
     const gitContext = makeGitContext();
     const invoke = vi.fn(async (_deviceId: string, channel: string) => {
       if (channel === 'git-context:get-for-session') {
@@ -471,26 +478,1008 @@ describe('useSessionGitContext remote routing', () => {
       deviceLink: { invoke },
     } as never;
 
-    const session = { ...sessionBase, deviceLinkDeviceId: 'device-1' };
+    const session = { ...sessionBase, id: 'session-disconnected-gate', deviceLinkDeviceId: 'device-1' };
     try {
       remoteProjectsStore.setDeviceSessions('device-1', 'Test Device', [session]);
       remoteProjectsStore.markDeviceDisconnected('device-1');
 
       const first = renderHook(() => useSessionGitContext(session), { wrapper });
-      await waitFor(() => expect(first.result.current.head?.branch).toBe('feature/offline'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(first.result.current.head).toBeNull();
+      expect(invoke).not.toHaveBeenCalledWith(
+        'device-1',
+        'git-context:get-for-session',
+        expect.anything(),
+      );
       expect(invoke).not.toHaveBeenCalledWith('device-1', 'git-context:pr-refs:list', [
-        'session-1',
+        'session-disconnected-gate',
       ]);
+
+      await act(async () => {
+        remoteProjectsStore.setDeviceSessions('device-1', 'Test Device', [session]);
+      });
+      await waitFor(() => expect(first.result.current.head?.branch).toBe('feature/offline'));
       first.unmount();
 
-      remoteProjectsStore.setDeviceSessions('device-1', 'Test Device', [session]);
       const second = renderHook(() => useSessionGitContext(session), { wrapper });
       await waitFor(() => {
-        expect(invoke).toHaveBeenCalledWith('device-1', 'git-context:pr-refs:list', ['session-1']);
+        expect(invoke).toHaveBeenCalledWith('device-1', 'git-context:pr-refs:list', [
+          'session-disconnected-gate',
+        ]);
       });
       second.unmount();
     } finally {
       remoteProjectsStore.removeDevice('device-1');
+    }
+  });
+});
+
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function makeRemoteEventHarness() {
+  const hiddenListeners = new Set<(hidden: boolean) => void>();
+  const presenceListeners = new Set<
+    (snap: {
+      deviceId: string;
+      online: boolean;
+      busy?: boolean;
+      remoteControlEnabled?: boolean;
+      appVersion?: string;
+    }) => void
+  >();
+  const statusListeners = new Set<
+    (payload: {
+      status: 'stopped' | 'connecting' | 'online';
+      directDataDeviceIds?: string[];
+      dataPathChangedDeviceId?: string;
+    }) => void
+  >();
+  const peerReopenedListeners = new Set<(payload: { deviceId: string }) => void>();
+  const peerResetListeners = new Set<(payload: { deviceId: string; offline?: boolean }) => void>();
+  const responsivenessListeners = new Set<
+    (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void
+  >();
+  const accessRevokedListeners = new Set<(payload: { deviceId: string }) => void>();
+  const controlTargetListeners = new Set<
+    (payload: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void
+  >();
+  const ownershipListeners = new Set<(payload: { standby: boolean }) => void>();
+  const makeSubscriber = <T,>(set: Set<(payload: T) => void>) => {
+    const unsub = vi.fn((cb: (payload: T) => void) => {
+      set.delete(cb);
+    });
+    const subscribe = vi.fn((cb: (payload: T) => void) => {
+      set.add(cb);
+      return () => unsub(cb);
+    });
+    return { subscribe, unsub, set };
+  };
+  const hidden = makeSubscriber(hiddenListeners);
+  const presence = makeSubscriber(presenceListeners);
+  const status = makeSubscriber(statusListeners);
+  const reopened = makeSubscriber(peerReopenedListeners);
+  const reset = makeSubscriber(peerResetListeners);
+  const responsiveness = makeSubscriber(responsivenessListeners);
+  const accessRevoked = makeSubscriber(accessRevokedListeners);
+  const controlTarget = makeSubscriber(controlTargetListeners);
+  const ownership = makeSubscriber(ownershipListeners);
+  return {
+    onWindowHiddenChange: hidden.subscribe,
+    deviceLinkEvents: {
+      onPresenceChanged: presence.subscribe,
+      onStatusChanged: status.subscribe,
+      onPeerLinkReopened: reopened.subscribe,
+      onPeerLinkReset: reset.subscribe,
+      onResponsivenessChanged: responsiveness.subscribe,
+      onAccessRevoked: accessRevoked.subscribe,
+      onControlTargetChanged: controlTarget.subscribe,
+      onOwnershipChanged: ownership.subscribe,
+    },
+    emitHidden: (value: boolean) => {
+      for (const cb of [...hiddenListeners]) cb(value);
+    },
+    emitPresence: (snap: {
+      deviceId: string;
+      online: boolean;
+      busy?: boolean;
+      remoteControlEnabled?: boolean;
+      appVersion?: string;
+    }) => {
+      for (const cb of [...presenceListeners]) cb(snap);
+    },
+    emitStatus: (payload: {
+      status: 'stopped' | 'connecting' | 'online';
+      directDataDeviceIds?: string[];
+      dataPathChangedDeviceId?: string;
+    }) => {
+      for (const cb of [...statusListeners]) cb(payload);
+    },
+    emitPeerReopened: (deviceId: string) => {
+      for (const cb of [...peerReopenedListeners]) cb({ deviceId });
+    },
+    emitPeerReset: (deviceId: string, offline?: boolean) => {
+      for (const cb of [...peerResetListeners]) cb({ deviceId, offline });
+    },
+    emitResponsiveness: (deviceId: string, unresponsive: boolean, recovered?: boolean) => {
+      for (const cb of [...responsivenessListeners]) cb({ deviceId, unresponsive, recovered });
+    },
+    emitAccessRevoked: (deviceId: string) => {
+      for (const cb of [...accessRevokedListeners]) cb({ deviceId });
+    },
+    emitControlTargetChanged: (deviceId: string, enabled: boolean) => {
+      for (const cb of [...controlTargetListeners]) {
+        cb({ deviceId, enabled, disabledControlDeviceIds: enabled ? [] : [deviceId] });
+      }
+    },
+    emitOwnershipChanged: (standby: boolean) => {
+      for (const cb of [...ownershipListeners]) cb({ standby });
+    },
+    listenerCounts: () => ({
+      hidden: hiddenListeners.size,
+      presence: presenceListeners.size,
+      status: statusListeners.size,
+      reopened: peerReopenedListeners.size,
+      reset: peerResetListeners.size,
+      responsiveness: responsivenessListeners.size,
+      accessRevoked: accessRevokedListeners.size,
+      controlTarget: controlTargetListeners.size,
+      ownership: ownershipListeners.size,
+    }),
+    unsubscribes: {
+      unsubHidden: hidden.unsub,
+      unsubPresence: presence.unsub,
+      unsubStatus: status.unsub,
+      unsubReopened: reopened.unsub,
+      unsubReset: reset.unsub,
+      unsubResponsiveness: responsiveness.unsub,
+    },
+  };
+}
+
+describe('useSessionGitContext remote polling gates, backoff, and recovery', () => {
+  it('pauses remote polling when window or document is hidden, uses background scheduling for timers, refreshes on visible, and cleans up on unmount', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let branchSeq = 0;
+    const invoke = vi.fn(
+      async (
+        _deviceId: string,
+        channel: string,
+        _args?: unknown[],
+        _scheduling?: { background?: boolean },
+      ) => {
+        if (channel === 'git-context:get-for-session') {
+          branchSeq += 1;
+          return {
+            workdir: '/controlled/repo',
+            head: { kind: 'branch', branch: `branch-${branchSeq}`, shortSha: null },
+            source: 'remote',
+          };
+        }
+        return [];
+      },
+    );
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-visibility-1', deviceLinkDeviceId: 'dev-vis' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+        expect(getForSessionCalls()[0]).toHaveLength(3);
+        expect(result.current.head?.branch).toBe('branch-1');
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+        expect(getForSessionCalls()[1][3]).toEqual({ background: true });
+        expect(result.current.head?.branch).toBe('branch-2');
+
+        await act(async () => {
+          harness.emitHidden(true);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          harness.emitHidden(false);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+        expect(getForSessionCalls()[2]).toHaveLength(3);
+        expect(result.current.head?.branch).toBe('branch-3');
+
+        await act(async () => {
+          setDocumentVisibility('hidden');
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          setDocumentVisibility('visible');
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+      } finally {
+        unmount();
+      }
+      expect(harness.listenerCounts()).toEqual({
+        hidden: 0,
+        presence: 0,
+        status: 0,
+        reopened: 0,
+        reset: 0,
+        responsiveness: 0,
+        accessRevoked: 0,
+        controlTarget: 0,
+        ownership: 0,
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(4);
+    } finally {
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers initial remote polling when mounted in a prewarmed spare secondary window until assigned', async () => {
+    vi.useFakeTimers();
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, '', '?secondaryWindow=1&spare=1');
+    __resetSecondaryWindowStateForTests();
+    const gitContext = makeGitContext();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === 'git-context:get-for-session'
+        ? {
+            workdir: '/controlled/repo',
+            head: { kind: 'branch', branch: 'assigned-branch', shortSha: null },
+            source: 'remote',
+          }
+        : [],
+    );
+    window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+    const session = { ...sessionBase, id: 'poll-spare-1', deviceLinkDeviceId: 'dev-spare' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(invoke).not.toHaveBeenCalled();
+        expect(result.current.head).toBeNull();
+
+        await act(async () => {
+          applySecondaryWindowAssignment({
+            assignmentId: 1,
+            sessionId: 'poll-spare-1',
+            deviceId: 'dev-spare',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(invoke).toHaveBeenCalledWith(
+          'dev-spare',
+          'git-context:get-for-session',
+          [expect.objectContaining({ sessionId: 'poll-spare-1' })],
+        );
+        expect(result.current.head?.branch).toBe('assigned-branch');
+      } finally {
+        unmount();
+      }
+    } finally {
+      __resetSecondaryWindowStateForTests();
+      window.history.replaceState(null, '', originalUrl);
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips remote polling while unresponsive, offline, or relay-stopped and wakes precisely on target peer recovery', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === 'git-context:get-for-session'
+        ? {
+            workdir: '/controlled/repo',
+            head: { kind: 'branch', branch: 'recovered-branch', shortSha: null },
+            source: 'remote',
+          }
+        : [],
+    );
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-circuit-1', deviceLinkDeviceId: 'dev-cb' };
+
+    unresponsiveDevicesStore.apply('dev-cb', true);
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60 * 60_000);
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(getForSessionCalls()).toHaveLength(0);
+
+        await act(async () => {
+          unresponsiveDevicesStore.apply('dev-cb', false);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+        expect(result.current.head?.branch).toBe('recovered-branch');
+
+        await act(async () => {
+          harness.emitPresence({ deviceId: 'dev-cb', online: false });
+          await vi.advanceTimersByTimeAsync(60 * 60_000);
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          harness.emitPresence({ deviceId: 'other-peer', online: true });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          harness.emitPresence({ deviceId: 'dev-cb', online: true });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          harness.emitStatus({ status: 'stopped' });
+          await vi.advanceTimersByTimeAsync(10 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          harness.emitStatus({ status: 'stopped', directDataDeviceIds: ['dev-cb'] });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          harness.emitStatus({ status: 'stopped', directDataDeviceIds: [] });
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          harness.emitStatus({ status: 'online' });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+      } finally {
+        unmount();
+      }
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off exponentially on transient failures up to 15m and resets immediately on success or reconnect', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let shouldFail = true;
+    const invoke = vi.fn(
+      async (
+        _deviceId: string,
+        channel: string,
+        _args?: unknown[],
+        _scheduling?: { background?: boolean },
+      ) => {
+        if (channel !== 'git-context:get-for-session') return [];
+        if (shouldFail) throw new Error('[DEVICE_LINK_TIMEOUT] SYNC_FAILED');
+        return {
+          workdir: '/controlled/repo',
+          head: { kind: 'branch', branch: 'healthy-again', shortSha: null },
+          source: 'remote',
+        };
+      },
+    );
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-backoff-1', deviceLinkDeviceId: 'dev-backoff' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(119_999);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+        expect(getForSessionCalls()[1][3]).toEqual({ background: true });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(239_999);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+
+        shouldFail = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(getForSessionCalls()).toHaveLength(5);
+        expect(result.current.head?.branch).toBe('healthy-again');
+
+        shouldFail = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(6);
+
+        shouldFail = false;
+        await act(async () => {
+          harness.emitPeerReopened('dev-backoff');
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(7);
+        expect(result.current.head?.branch).toBe('healthy-again');
+      } finally {
+        unmount();
+      }
+    } finally {
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops polling when channel is not allowed remotely until peer reconnects or upgrades', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let unsupported = true;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'git-context:get-for-session') return [];
+      if (unsupported) {
+        throw new Error(
+          "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:get-for-session' not allowed remotely",
+        );
+      }
+      return {
+        workdir: '/controlled/repo',
+        head: { kind: 'branch', branch: 'upgraded-host', shortSha: null },
+        source: 'remote',
+      };
+    });
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-unsupported-1', deviceLinkDeviceId: 'dev-old-host' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          harness.emitPresence({
+            deviceId: 'dev-old-host',
+            online: true,
+            appVersion: '0.1.174',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new Event('focus'));
+          await vi.advanceTimersByTimeAsync(30 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        unsupported = false;
+        await act(async () => {
+          harness.emitPresence({
+            deviceId: 'dev-old-host',
+            online: true,
+            appVersion: '0.1.175',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+        expect(result.current.head?.branch).toBe('upgraded-host');
+      } finally {
+        unmount();
+      }
+    } finally {
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents concurrent overlapping calls on focus/timer and retries immediately when recovery happens mid-flight', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    const pending: Array<{
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel !== 'git-context:get-for-session') return Promise.resolve([]);
+      return new Promise((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+    });
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-inflight-1', deviceLinkDeviceId: 'dev-inflight' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new Event('focus'));
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          harness.emitPeerReopened('dev-inflight');
+          pending.shift()!.reject(new Error('[DEVICE_LINK_TIMEOUT] stale failure'));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          pending.shift()!.resolve({
+            workdir: '/controlled/repo',
+            head: { kind: 'branch', branch: 'post-reopen', shortSha: null },
+            source: 'remote',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(result.current.head?.branch).toBe('post-reopen');
+      } finally {
+        unmount();
+      }
+    } finally {
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not bypass exponential backoff on routine online presence busy ticks or steady online status events', async () => {
+    vi.useFakeTimers();
+    setDocumentVisibility('visible');
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let shouldFail = true;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'git-context:get-for-session') return [];
+      if (shouldFail) throw new Error('[DEVICE_LINK_TIMEOUT] SYNC_FAILED');
+      return {
+        workdir: '/controlled/repo',
+        head: { kind: 'branch', branch: 'after-true-recovery', shortSha: null },
+        source: 'remote',
+      };
+    });
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const session = { ...sessionBase, id: 'poll-busy-1', deviceLinkDeviceId: 'dev-busy' };
+
+    try {
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        await act(async () => {
+          harness.emitPresence({ deviceId: 'dev-busy', online: true, busy: true, appVersion: '0.1.174' });
+          harness.emitPresence({ deviceId: 'dev-busy', online: true, busy: false, appVersion: '0.1.174' });
+          harness.emitPresence({ deviceId: 'dev-busy', online: true, busy: true, appVersion: '0.1.174' });
+          harness.emitStatus({ status: 'online' });
+          harness.emitStatus({ status: 'online' });
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+
+        shouldFail = false;
+        await act(async () => {
+          harness.emitPresence({ deviceId: 'dev-busy', online: false });
+          harness.emitPresence({ deviceId: 'dev-busy', online: true, busy: false, appVersion: '0.1.174' });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+        expect(result.current.head?.branch).toBe('after-true-recovery');
+      } finally {
+        unmount();
+      }
+    } finally {
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it('works with installHiddenAnimationGate when mounted hidden and honors access/control/ownership gates and shared-task peers', async () => {
+    vi.useFakeTimers();
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === 'git-context:get-for-session'
+        ? {
+            workdir: '/controlled/repo',
+            head: { kind: 'branch', branch: 'gate-branch', shortSha: null },
+            source: 'remote',
+          }
+        : [],
+    );
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const disposeGate = installHiddenAnimationGate();
+    const sharedPeer = sharedTaskHostPeer('task-1', 'host-1');
+    const session = {
+      ...sessionBase,
+      id: 'poll-gate-combo-1',
+      deviceLinkDeviceId: sharedPeer,
+    };
+
+    try {
+      setDocumentVisibility('hidden');
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(0);
+
+        await act(async () => {
+          setDocumentVisibility('visible');
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(1);
+        expect(result.current.head?.branch).toBe('gate-branch');
+
+        await act(async () => {
+          harness.emitStatus({ status: 'stopped' });
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          harness.emitAccessRevoked(sharedPeer);
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(2);
+
+        await act(async () => {
+          harness.emitPeerReopened(sharedPeer);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          harness.emitControlTargetChanged(sharedPeer, false);
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(3);
+
+        await act(async () => {
+          harness.emitControlTargetChanged(sharedPeer, true);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+
+        await act(async () => {
+          harness.emitOwnershipChanged(true);
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(getForSessionCalls()).toHaveLength(4);
+
+        await act(async () => {
+          harness.emitOwnershipChanged(false);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getForSessionCalls()).toHaveLength(5);
+      } finally {
+        unmount();
+      }
+    } finally {
+      disposeGate();
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['local', 'ssh'] as const)(
+    'keeps fixed 60s refresh cadence without backoff after transient %s getForSession errors',
+    async (mode) => {
+      vi.useFakeTimers();
+      const gitContext = makeGitContext();
+      let shouldFail = true;
+      gitContext.getForSession.mockImplementation(async () => {
+        if (shouldFail) throw new Error('transient ipc failure');
+        return {
+          workdir: mode === 'local' ? '/local/project' : '/srv/project',
+          head: { kind: 'branch', branch: 'recovered-branch', shortSha: null },
+          source: mode === 'local' ? 'local' : 'remote',
+        };
+      });
+      gitContext.listPrRefs.mockResolvedValue([]);
+      gitContext.getPrStatuses.mockResolvedValue([]);
+      const harness = makeRemoteEventHarness();
+      window.electronAPI = {
+        gitContext,
+        onWindowHiddenChange: harness.onWindowHiddenChange,
+        deviceLink: { invoke: vi.fn(), ...harness.deviceLinkEvents },
+      } as never;
+
+      const session =
+        mode === 'local'
+          ? { ...sessionBase, id: 'poll-local-no-backoff' }
+          : { ...sessionBase, id: 'poll-ssh-no-backoff', remoteHostId: 'ssh-no-backoff' };
+
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(1);
+        expect(result.current.head).toBeNull();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+          harness.emitHidden(true);
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
+
+        shouldFail = false;
+        await act(async () => {
+          harness.emitHidden(false);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(3);
+        expect(result.current.head?.branch).toBe('recovered-branch');
+      } finally {
+        unmount();
+        setDocumentVisibility('visible');
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('keeps local-control, access-revoked, and remote-disabled refusals isolated from routine presence and unrelated events', async () => {
+    vi.useFakeTimers();
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let mode: 'ok' | 'control-disabled' | 'access-revoked' | 'remote-disabled' = 'ok';
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'git-context:get-for-session') return [];
+      if (mode === 'control-disabled') {
+        throw new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally');
+      }
+      if (mode === 'access-revoked') {
+        throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked');
+      }
+      if (mode === 'remote-disabled') {
+        throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control off');
+      }
+      return {
+        workdir: '/controlled/repo',
+        head: { kind: 'branch', branch: 'isolated-refusal', shortSha: null },
+        source: 'remote',
+      };
+    });
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const deviceId = 'dev-refusal-isolation';
+    const session = { ...sessionBase, id: 'poll-refusal-iso', deviceLinkDeviceId: deviceId };
+
+    const { unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(1);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, false);
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: true, busy: false });
+        harness.emitPresence({ deviceId, online: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        harness.emitPeerReopened(deviceId);
+        harness.emitPeerReset(deviceId, false);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(1);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(2);
+
+      mode = 'control-disabled';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(3);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPeerReopened(deviceId);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(3);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(4);
+
+      mode = 'access-revoked';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(5);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(5);
+
+      await act(async () => {
+        harness.emitPeerReopened(deviceId);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(6);
+
+      mode = 'remote-disabled';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(7);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: true, busy: false });
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(7);
+
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(8);
+    } finally {
+      unmount();
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
     }
   });
 });

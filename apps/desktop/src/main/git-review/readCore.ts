@@ -9,6 +9,7 @@ import { isSafeGitObjectOid, isSafeGitPath, normalizeGitDiffIndexOid } from './g
 import { readImagePreview } from './imageReader.js';
 import { readMarkdownPreview } from './markdownReader.js';
 import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
+import { readFileStatus } from './statusReader.js';
 import { readSvnFileDiff } from './svnReader.js';
 import type {
   FileDiff,
@@ -155,11 +156,12 @@ export async function readReviewFileDiff(
     return { scope, diff: file ? await readSvnFileDiff(scope, file, request) : null };
   }
   if (request.source === 'staged' || request.source === 'unstaged') {
-    const status = await deps.readStatus(scope);
-    const diff = await readCappedFileDiff(status.scope, status, request.source, {
+    const target = {
       path: request.path,
       oldPath: request.oldPath ?? null,
-    }, request);
+    };
+    const status = await readFileStatus(scope, target);
+    const diff = await readCappedFileDiff(status.scope, status, request.source, target, request);
     return { scope: status.scope, diff };
   }
   if (request.source === 'commit') {
