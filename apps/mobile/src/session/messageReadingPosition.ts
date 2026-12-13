@@ -41,7 +41,12 @@ let queue: Promise<void> = Promise.resolve();
 let hydration: { owner: typeof owner; epoch: number; done: Promise<void> } | undefined;
 const hydrationListeners = new Set<() => void>();
 const touched = new Set<string>();
-const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
+type PositionEntry = { device: string; session: string; value?: MessageReadingPosition };
+const positions = new Map<string, PositionEntry>();
+const observers = new WeakMap<PositionEntry, {
+  handle: ReturnType<typeof positionHandle>;
+  listeners: Set<() => void>;
+}>();
 const bookmarkScopeKey = (device?: string, session?: string) => JSON.stringify([device, session]);
 
 export function installMessageReadingPositionStorage(port: ReadingPositionStorage | undefined): void {
@@ -293,13 +298,19 @@ export function clearPersistedMessageReadingPositions(accountKey?: string): Prom
   });
 }
 
-export function messageReadingPosition(device: string, session: string) {
-  const capturedOwner = syncOwner();
+function recentPosition(device: string, session: string) {
+  syncOwner();
   const key = bookmarkScopeKey(device, session);
   const entry = positions.get(key) ?? { device, session };
   positions.delete(key);
   positions.set(key, entry);
   while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
+  return entry;
+}
+
+function positionHandle(entry: PositionEntry) {
+  const capturedOwner = getMobileAuthOwner();
+  const key = bookmarkScopeKey(entry.device, entry.session);
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
@@ -314,12 +325,40 @@ export function messageReadingPosition(device: string, session: string) {
   };
 }
 
-export function clearMessageReadingPositions(device?: string, session?: string) {
+export function messageReadingPosition(device: string, session: string) {
+  return positionHandle(recentPosition(device, session));
+}
+
+export function observeMessageReadingPosition(device: string, session: string) {
+  const entry = recentPosition(device, session);
+  const observer = observers.get(entry) ?? { handle: positionHandle(entry), listeners: new Set<() => void>() };
+  observers.set(entry, observer);
+  return {
+    getSnapshot: () => observer.handle,
+    subscribe(notify: () => void) {
+      observer.listeners.add(notify);
+      return () => { observer.listeners.delete(notify); };
+    },
+  };
+}
+
+export function clearMessageReadingPositions(device?: string, session?: string, options?: { keepObservers: boolean }) {
   syncOwner();
   let removed = false;
+  const notify = new Set<() => void>();
   for (const [key, entry] of positions) {
     if ((device === undefined || device === entry.device) && (session === undefined || session === entry.session)) {
-      positions.delete(key);
+      const observer = options?.keepObservers && observers.get(entry);
+      if (observer) {
+        const next = { device: entry.device, session: entry.session };
+        positions.set(key, next);
+        observers.delete(entry);
+        observers.set(next, observer);
+        observer.handle = positionHandle(next);
+        for (const listener of observer.listeners) notify.add(listener);
+      } else {
+        positions.delete(key);
+      }
       touched.add(key);
       removed = true;
     }
@@ -327,4 +366,5 @@ export function clearMessageReadingPositions(device?: string, session?: string) 
   const pendingRead = hydration?.owner === owner && hydration.epoch === storageEpoch;
   if (pendingRead || (device !== undefined && session !== undefined)) touched.add(bookmarkScopeKey(device, session));
   if (removed || pendingRead) schedulePersist();
+  for (const listener of notify) listener();
 }
