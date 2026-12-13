@@ -5866,6 +5866,99 @@ it('reports only a top-level product safety refusal to the teammate receipt hand
   } finally { await h.dispose(); }
 });
 
+it('captures childTaskFailure once for terminal model/quota failures, skips paired done tails, and suppresses false reports when retry succeeds', async () => {
+  const h = harness(undefined, 'claude-code');
+  const gate = createDeferredProductTurnFailureGate();
+  const failedTails = new Map<string, number>();
+  Object.assign(h.dependencies, {
+    autoResumeBookkeeping: {
+      ...h.deps.autoResumeBookkeeping,
+      noteFailedTurnCompletionTail: (id: string, gen: number) => {
+        failedTails.set(id, gen);
+      },
+      consumeFailedTurnCompletionTail: (id: string, gen?: number) => {
+        if (gen === undefined || failedTails.get(id) !== gen) return false;
+        failedTails.delete(id);
+        return true;
+      },
+    },
+    deferUnsuccessfulProductTurn: (owner: Parameters<typeof gate.defer>[0]) => gate.defer(owner),
+  });
+  try {
+    h.emit(event('error', { reason: 'provider_quota_limit', message: 'Quota exhausted', isTerminal: true }, { sessionTurnGeneration: 1 }));
+    h.emit(event('done', { is_error: true, result: 'Quota exhausted' }, { sessionTurnGeneration: 1 }));
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledWith(
+      'task',
+      expect.objectContaining({
+        sessionId: 'task',
+        childTaskFailure: { kind: 'quota-exceeded' },
+      }),
+    );
+
+    h.deps.onUnsuccessfulProductTurn.mockClear();
+    h.deps.onSuccessfulProductTurn.mockClear();
+    h.emit(event('done', { raw: { id: 't2', status: 'failed' }, error: { message: 'model_not_found' } }, { source: 'codex', sessionTurnGeneration: 2 }));
+    expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledWith(
+      'task',
+      expect.objectContaining({
+        sessionId: 'task',
+        childTaskFailure: { kind: 'model-unavailable' },
+      }),
+    );
+
+    h.deps.onUnsuccessfulProductTurn.mockClear();
+    h.deps.onSuccessfulProductTurn.mockClear();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { sdkError: 'model_not_found', message: 'Model unavailable', isTerminal: true }, { sessionTurnGeneration: 3 }));
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(gate.pending('task')).toEqual(
+      expect.objectContaining({ childTaskFailure: { kind: 'model-unavailable' } }),
+    );
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+    h.emit(event('done', { result: 'Recovered after retry' }, { sessionTurnGeneration: 4 }));
+    expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+  } finally {
+    await h.dispose();
+  }
+});
+
+it('preserves childTaskFailure and originalExecution across deferred recovery failure and rebind', async () => {
+  const h = harness(undefined, 'claude-code');
+  const gate = createDeferredProductTurnFailureGate();
+  Object.assign(h.dependencies, {
+    deferUnsuccessfulProductTurn: (owner: Parameters<typeof gate.defer>[0]) => gate.defer(owner),
+  });
+  const replacement = {
+    ...h.session,
+    instanceId: 'replacement-instance',
+    getTurnGeneration: () => 0,
+  } as unknown as Session;
+  try {
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { reason: 'provider_quota_limit', message: 'Quota exhausted', isTerminal: true }, { sessionTurnGeneration: 1 }));
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    gate.rebindSession('task', replacement);
+    const settledOwners: unknown[] = [];
+    expect(
+      gate.settle('task', (owner) => owner.session === replacement, (owner) => {
+        settledOwners.push(owner);
+      }),
+    ).toBe(true);
+    expect(settledOwners).toHaveLength(1);
+    expect(settledOwners[0]).toMatchObject({
+      session: replacement,
+      childTaskFailure: { kind: 'quota-exceeded' },
+      originalExecution: { instanceId: h.session.instanceId, generation: 1 },
+    });
+  } finally {
+    await h.dispose();
+  }
+});
+
 describe('auto-resume turn-ended marker hold', () => {
   it.each(['abandon', 'pause', 'idle then abandon', 'close then abandon'] as const)(
     'settles a silent continuation in SQLite after %s', async (boundary) => {

@@ -892,7 +892,7 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     isMigratedLocalAccountGroup: () => scenario === 'migrated-binding',
     readSessionRow: async () => row, resolveImplicitProvider: async () => 'openai', persistRoute: async () => {}, hasAssistantHistory: async () => true,
     isFailoverEligible: eligibility.providerGroup, leaseRecovery: (...args) => coordinator.leaseUsageLimitRecovery(...args),
-    isLeaseCurrent: (...args) => coordinator.isUsageLimitRecoveryLeaseCurrent(...args), rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
+    isLeaseCurrent: (...args) => coordinator.isRecoveryLeaseCurrent(...args), rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
     cancelContinue: (...args) => coordinator.cancelUsageLimitWait(...args), isTurnRunning: () => live?.isTurnRunning() ?? false,
     continueSession: async (id, token, info, localMixedAccountSwitch) => {
       expect(localMixedAccountSwitch).toBe(true);
@@ -1389,7 +1389,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
     readSessionRow: async () => row(), resolveImplicitProvider: async () => providerId,
     persistRoute: async () => {}, hasAssistantHistory: async () => replies.length > 0, isFailoverEligible: async () => authorized,
     leaseRecovery: (...args) => coordinator.leaseUsageLimitRecovery(...args),
-    isLeaseCurrent: (...args) => coordinator.isUsageLimitRecoveryLeaseCurrent(...args),
+    isLeaseCurrent: (...args) => coordinator.isRecoveryLeaseCurrent(...args),
     rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
     cancelContinue: (...args) => coordinator.cancelUsageLimitWait(...args),
     isTurnRunning: () => live?.isTurnRunning() ?? false, hasLiveSession: () => !!live,
