@@ -259,6 +259,7 @@ export function createMobileLocalAttachmentUploadController(
     let preparation!: Promise<MobileLocalAttachmentUploadCandidate>;
     let rejectTimeout!: (error: Error) => void;
     const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
+    timeout.catch(() => undefined);
     const timer = setTimeout(() => {
       expired = true;
       rejectTimeout(new Error(i18n.t('composer.upload.timeout')));
@@ -337,6 +338,7 @@ export function createMobileLocalAttachmentUploadController(
     let rejectWait!: (error: Error) => void;
     let timedOut = false;
     const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
+    interrupted.catch(() => undefined);
     const onAbort = () => rejectWait(new Error(i18n.t(timedOut ? 'composer.upload.timeout' : 'composer.upload.cancelled')));
     signal.addEventListener('abort', onAbort);
     const timer = setTimeout(() => {
@@ -348,6 +350,10 @@ export function createMobileLocalAttachmentUploadController(
       interrupted,
     ]);
     try {
+      if (task.discarded || disposed) {
+        outcome = 'discarded';
+        return;
+      }
       if (signal.aborted) onAbort();
       const token = await step(task.token);
       if (!token) {
@@ -415,6 +421,7 @@ export function createMobileLocalAttachmentUploadController(
     let rejectWait!: (error: Error) => void;
     let timedOut = false;
     const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
+    interrupted.catch(() => undefined);
     const onAbort = () => rejectWait(new Error(i18n.t(timedOut ? 'composer.upload.timeout' : 'composer.upload.cancelled')));
     signal.addEventListener('abort', onAbort);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -436,11 +443,11 @@ export function createMobileLocalAttachmentUploadController(
     let uploadedAttachment: RemoteSerializedAttachment | undefined;
     const uploadToken = ready?.token ?? null;
     try {
-      if (signal.aborted) onAbort();
       if (!ready || task.discarded || disposed) {
         outcome = 'discarded';
         return;
       }
+      if (signal.aborted) onAbort();
       const { token, prepared, source, size } = ready;
       clearTimeout(timer);
       const uploadOpts = {

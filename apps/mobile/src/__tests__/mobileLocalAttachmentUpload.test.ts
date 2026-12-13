@@ -3,6 +3,7 @@ import { i18n } from '@/i18n';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
   preprocessMobileImageForUpload,
+  type MobileImagePreprocessOutput,
 } from '@/session/mobileImagePreprocess';
 import {
   MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES,
@@ -1342,4 +1343,40 @@ describe('size 未知图片在 preprocess 前先 statSize', () => {
     expect(uploads).toEqual([{ uri: expectedUploadUri, size: expectedUploadSize }]);
     expect(statSize.mock.calls.filter(([uri]) => uri === input.uri)).toHaveLength(1);
   });
+});
+
+describe('上传阶段与准备阶段取消不产生未捕获 rejection', () => {
+  it.each(['remove', 'removeAll', 'dispose'] as const)(
+    '在 pump 进入 uploading 与 runUpload 恢复之间触发 %s 不产生 unhandledRejection',
+    async (action) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        for (let tickDepth = 0; tickDepth <= 8; tickDepth += 1) {
+          let resolvePrep!: (out: MobileImagePreprocessOutput) => void;
+          const upload = vi.fn(async (c: { name: string }) => attachmentFor(c.name));
+          const { deps } = makeDeps({
+            preprocess: () => new Promise<MobileImagePreprocessOutput>((resolve) => { resolvePrep = resolve; }),
+            upload,
+          });
+          const controller = createMobileLocalAttachmentUploadController(deps);
+          controller.enqueue([candidate('race.jpg')], { token: 't' });
+          await flush();
+          resolvePrep({ uri: 'file:///cache/race.jpg', name: 'race.jpg', mimeType: 'image/jpeg', size: 100_000 });
+          for (let i = 0; i < tickDepth; i += 1) {
+            await Promise.resolve();
+          }
+          if (action === 'remove') controller.remove('local-attachment-upload-1');
+          else if (action === 'removeAll') controller.removeAll();
+          else controller.dispose();
+          await flush();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    },
+  );
 });
