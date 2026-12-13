@@ -2489,4 +2489,124 @@ describe('multi-device takeover and input recovery races', () => {
     await expect(heartbeat).rejects.toThrow('DESKTOP_STOPPED');
     void recovery;
   });
+  it.each(['desktop', 'screen'] as const)(
+    'waits for in-flight old-peer safety cleanup when the old peer stops before takeover activates (%s)',
+    async (kind) => {
+      const h = harness();
+      let finishMuteRestore!: () => void;
+      h.deps.stopHostMute = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishMuteRestore = resolve;
+          }),
+      );
+      if (kind === 'screen') {
+        h.deps.liveScreens = {
+          list: async () => [],
+          open: vi.fn(async () => ({
+            screen: {
+              plugin: 'plugin',
+              id: 'screen-1',
+              name: 'Device',
+              platform: 'ios' as const,
+              cornerRadius: 0,
+              maxTouches: 5,
+              keyboard: false,
+              buttons: [],
+            },
+            width: 390,
+            height: 844,
+          })),
+          close: vi.fn(),
+        };
+      }
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      let resolveCaps!: (value: Awaited<ReturnType<typeof h.deps.capabilities>>) => void;
+      const originalCaps = h.deps.capabilities;
+      const baseCaps = await originalCaps();
+      if (kind === 'desktop') {
+        h.deps.capabilities = vi.fn(
+          () =>
+            new Promise<typeof baseCaps>((resolve) => {
+              resolveCaps = resolve;
+            }),
+        );
+      }
+      let resolved = false;
+      const oldStopping =
+        kind === 'screen'
+          ? h.controller.request('phone', { op: 'stop', lease: first.lease })
+          : undefined;
+      const takeover = (
+        kind === 'desktop'
+          ? (h.controller.request('other', {
+              op: 'start',
+              displayId: '1',
+              takeover: true,
+              control: true,
+            }) as Promise<{ lease: string; controlling: boolean }>)
+          : (h.controller.request('other', {
+              op: 'start',
+              displayId: 'live-screen:screen-1',
+              screen: { plugin: 'plugin', id: 'screen-1' },
+              takeover: true,
+            }) as Promise<{ lease: string; controlling: boolean }>)
+      ).then((lease) => {
+        resolved = true;
+        return lease;
+      });
+      const midDesktopStop =
+        kind === 'desktop'
+          ? h.controller.request('phone', { op: 'stop', lease: first.lease })
+          : undefined;
+      if (kind === 'desktop') {
+        await Promise.resolve();
+        h.deps.capabilities = originalCaps;
+        resolveCaps(baseCaps);
+      }
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
+      expect(resolved).toBe(false);
+      expect(h.controller.state).toBeNull();
+      expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+      if (kind === 'screen') expect(h.deps.liveScreens!.open).not.toHaveBeenCalled();
+
+      finishMuteRestore();
+      const next = await takeover;
+      await oldStopping;
+      await midDesktopStop;
+      expect(resolved).toBe(true);
+      expect(h.controller.hasLease(next.lease)).toBe(true);
+      if (kind === 'desktop') {
+        expect(next.controlling).toBe(true);
+        expect(h.deps.startInput).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+  it.each(['control', 'presentation'] as const)(
+    'does not let a queued control:true override a subsequent %s release during input recovery',
+    async (explicitRelease) => {
+      for (const waitBeforeRelease of [false, true]) {
+        const h = harness();
+        const { lease } = await h.start();
+        await h.controller.request('phone', { op: 'control', lease, enabled: true });
+        if (waitBeforeRelease) {
+          vi.mocked(h.deps.startInput).mockImplementationOnce(() => new Promise<void>(() => {}));
+        }
+        const recovery = h.controller.releaseControl(true);
+        if (waitBeforeRelease) await Promise.resolve();
+        const enable = h.controller.request('phone', { op: 'control', lease, enabled: true });
+        const release =
+          explicitRelease === 'control'
+            ? h.controller.request('phone', { op: 'control', lease, enabled: false })
+            : h.controller.request('phone', { op: 'presentation', lease, enabled: true });
+        await expect(release).resolves.toEqual({ controlling: false });
+        await expect(enable).resolves.toEqual({ controlling: false });
+        if (!waitBeforeRelease) await recovery;
+        expect(h.controller.state).toEqual({ peer: 'phone', controlling: false });
+        expect(h.deps.startInput).toHaveBeenCalledTimes(waitBeforeRelease ? 2 : 1);
+      }
+    },
+  );
 });
