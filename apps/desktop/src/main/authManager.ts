@@ -2743,7 +2743,7 @@ function commitCloudAppSession(ownerId: string, authRealmChanged = false): void 
   } else {
     commitActiveAppSession('cloud', ownerId, authRealmChanged);
   }
-  if (authRealmChanged) notifyRenderer();
+  if (authRealmChanged && !isAppSessionBoundaryPending()) notifyRenderer();
 }
 
 async function migrateLocalProviderBindingsAfterCloudCommit(ownerId: string): Promise<void> {

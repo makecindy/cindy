@@ -659,4 +659,57 @@ describe('ModelGroupsSection route type selector', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(h.config.routes[0]?.name).toBe('资深专家'));
   });
+
+  it('lets users configure minimum quota reserve on new routes and preserves it across type conversion', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = { routes: [] };
+    render(<ModelGroupsSection />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const reserveSelect = within(detail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' });
+    fireEvent.click(reserveSelect);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'modelGroups.settings.reservePercent.off',
+      'modelGroups.settings.reservePercent.optionRecommended',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+    ]);
+    fireEvent.click(options[1]!);
+
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
+
+    fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));
+    const sourceDetail = await screen.findByTestId('model-groups-source-route');
+    await waitFor(() => {
+      expect(h.config.sourceRoutes?.[0]?.reservePercent).toBe(10);
+    });
+    expect(within(sourceDetail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' })).toBeTruthy();
+
+    fireEvent.click(within(sourceDetail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'modelGroups.title' })).toBeTruthy());
+    expect(document.querySelector('[data-source-route]')?.textContent).toContain('modelGroups.settings.reservePercent.summary');
+  });
+
+  it('saves autoReservePercent when setting minimum quota reserve on an auto provider route', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = {
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] },
+      ],
+    };
+    render(<ModelGroupsSection />);
+
+    openSourceRoute('auto:anthropic');
+    const autoDetail = await screen.findByTestId('model-groups-source-route');
+    fireEvent.click(within(autoDetail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' }));
+    const autoOptions = await screen.findAllByRole('option');
+    fireEvent.click(autoOptions[3]!);
+
+    await waitFor(() => expect(h.config.autoReservePercent).toEqual({ 'auto:anthropic': 20 }));
+  });
 });

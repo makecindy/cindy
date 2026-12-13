@@ -65,7 +65,7 @@ export function useSessionResourceCards(
     source,
     i18n.language,
   ]);
-  const scope = JSON.stringify([binding, connectionEpoch, status, running]);
+  const scope = JSON.stringify([binding, connectionEpoch, status]);
   const current = useRef(scope);
   current.current = scope;
   const refresh = useRef<() => void>(() => undefined);

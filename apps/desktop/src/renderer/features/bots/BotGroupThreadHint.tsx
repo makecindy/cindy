@@ -1,11 +1,10 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { createGroupMentionDismissals, GROUP_MENTION_HINT_MS } from '@cindy/maker-shared/botGroupMentions';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/button';
-import { ErrorNotice } from '@/components/ui/error-notice';
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupThreadSummary } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 import type { GroupMaskMention } from './groupMaskPresentation';
@@ -17,7 +16,39 @@ export function botGroupHintThreads(threads: readonly BotGroupThreadSummary[], o
   return threads.filter(thread => thread.rootId !== openRootId && thread.unread.count > 0 && (thread.unread.mentioned || thread.following === true));
 }
 
-const seen = (threads: readonly BotGroupThreadSummary[]) => new Map(threads.map(thread => [thread.rootId, thread.unread.latest ?? 0]));
+interface HintDismissal {
+  threads: ReadonlyMap<string, number>;
+}
+const EMPTY_DISMISSAL: HintDismissal = { threads: new Map() };
+const hintDismissals = new Map<string, HintDismissal>();
+const mentionDismissals = createGroupMentionDismissals();
+const dismissalListeners = new Set<() => void>();
+const MAX_DISMISSED_GROUPS = 200;
+
+function subscribeDismissals(listener: () => void) {
+  dismissalListeners.add(listener);
+  return () => { dismissalListeners.delete(listener); };
+}
+
+function useHintDismissal(groupId: string) {
+  const owner = getDataOwnerGeneration();
+  const scope = JSON.stringify([owner.dataOwnerId, owner.generation, groupId]);
+  const current = useSyncExternalStore(subscribeDismissals, () => hintDismissals.get(scope) ?? EMPTY_DISMISSAL);
+  const dismiss = (threads: readonly BotGroupThreadSummary[]) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const previous = hintDismissals.get(scope) ?? EMPTY_DISMISSAL;
+    const next = {
+      threads: new Map([...previous.threads, ...threads.map(thread => [thread.rootId, thread.unread.latest ?? 0] as const)]),
+    };
+    hintDismissals.delete(scope);
+    hintDismissals.set(scope, next);
+    if (hintDismissals.size > MAX_DISMISSED_GROUPS) hintDismissals.delete(hintDismissals.keys().next().value!);
+    for (const listener of dismissalListeners) listener();
+  };
+  const dismissedMentions = useSyncExternalStore(mentionDismissals.subscribe, () => mentionDismissals.get(scope));
+  return { current, dismiss, dismissedMentions, scope };
+}
+
 const hasNews = (threads: readonly BotGroupThreadSummary[], dismissed: ReadonlyMap<string, number>) =>
   threads.some(thread => (thread.unread.latest ?? 0) > (dismissed.get(thread.rootId) ?? -1));
 
@@ -59,40 +90,50 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
   );
 }
 
-export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, onReadMentions, onRetryMentionRead, saving = false, suppressed = false }: {
+export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, active = true }: {
+  groupId: string;
   threads: readonly BotGroupThreadSummary[];
   openRootId: string | null;
   onOpen: (rootId: string, focusMessageId?: string) => void;
   onOpenList?: (filter?: 'mine' | 'all') => void;
   mentions?: readonly GroupMaskMention[];
   onLocateMention?: (mention: GroupMaskMention) => void;
-  onReadMentions?: () => void;
-  onRetryMentionRead?: () => void;
-  saving?: boolean;
-  suppressed?: boolean;
+  active?: boolean;
 }) {
   const { t } = useTranslation();
-  const [listOpen, setListOpen] = useState(false);
-  useEffect(() => { if (suppressed) setListOpen(false); }, [suppressed]);
-  const [dismissed, setDismissed] = useState<ReadonlyMap<string, number>>(new Map());
-  const [dismissedMentions, setDismissedMentions] = useState<ReadonlySet<string>>(new Set());
-  const [dismissedReadError, setDismissedReadError] = useState(false);
-  useEffect(() => { if (!onRetryMentionRead) setDismissedReadError(false); }, [onRetryMentionRead]);
-  const hasMentionInbox = mentions.length > 0 || !!onRetryMentionRead;
-  const hinted = botGroupHintThreads(threads, openRootId);
-  const newMentions = mentions.some(entry => !dismissedMentions.has(entry.messageId));
-  if (!hasNews(hinted, dismissed) && !newMentions && !(onRetryMentionRead && !dismissedReadError) && !listOpen) return null;
+  const { current: dismissed, dismiss, dismissedMentions, scope } = useHintDismissal(groupId);
+  const fresh = mentions.filter(entry => !dismissedMentions.has(entry.messageId));
+  const batch = JSON.stringify(fresh.map(entry => entry.messageId).sort());
+  const dismissBatch = () => mentionDismissals.dismiss(scope, JSON.parse(batch) as string[]);
+  const visit = useRef({ scope, active: false, batch });
+  if (visit.current.scope === scope) visit.current.batch = batch;
+  useEffect(() => {
+    const token = { scope, active, batch };
+    visit.current = token;
+    if (!active) return;
+    return () => {
+      const leaving = JSON.parse(token.batch) as string[];
+      queueMicrotask(() => {
+        if (visit.current === token || visit.current.scope !== scope || !visit.current.active) mentionDismissals.dismiss(scope, leaving);
+      });
+    };
+  }, [scope, active]);
+  useEffect(() => {
+    if (!active || batch === '[]') return;
+    const timer = setTimeout(() => mentionDismissals.dismiss(scope, JSON.parse(batch) as string[]), GROUP_MENTION_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [scope, active, batch]);
+  const hasMentionInbox = active && fresh.length > 0;
+  const hinted = botGroupHintThreads(threads, openRootId).filter(thread => !mentions.some(mention => mention.threadRootId === thread.rootId));
+  const otherHint = hasNews(hinted, dismissed.threads);
+  if (!otherHint && !hasMentionInbox) return null;
   const mentioned = hinted.some(thread => thread.unread.mentioned);
-  const label = hasMentionInbox ? t('bots.groupChat.mask.catchup.title') + (mentions.length ? ` · ${mentions.length}` : '')
-    : hinted.length === 1 ? t(key('hintOne')) : t(key('hintMany'), { count: hinted.length });
-  const usePopover = hasMentionInbox || listOpen;
+  const label = hinted.length === 1 ? t(key('hintOne')) : t(key('hintMany'), { count: hinted.length });
   const open = (rootId: string, focusMessageId?: string) => {
-    setListOpen(false);
     if (focusMessageId) onOpen(rootId, focusMessageId);
     else onOpen(rootId);
   };
   const handlePrimaryClick = () => {
-    if (usePopover) { setListOpen(value => !value); return; }
     if (hinted.length === 1) {
       const single = hinted[0]!;
       open(single.rootId, single.unread.mentioned ? single.lastMention?.messageId : undefined);
@@ -107,50 +148,40 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
       open(first.rootId, first.unread.mentioned ? first.lastMention?.messageId : undefined);
     }
   };
-  const handleDismiss = () => {
-    setDismissed(new Map([...dismissed, ...seen(hinted)]));
-    setDismissedMentions(new Set(mentions.map(entry => entry.messageId)));
-    setDismissedReadError(!!onRetryMentionRead);
-    setListOpen(false);
-  };
+  const handleDismiss = () => dismiss(hinted);
   return (
-    <Popover open={usePopover && listOpen && !suppressed} onOpenChange={setListOpen}>
-      <PopoverAnchor asChild>
-        <div data-thread-hint="" className="pointer-events-auto absolute bottom-2 right-2 z-raised flex max-w-[calc(100%-16px)] items-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
-          <button type="button" data-testid="group-attention-hint" data-count={mentions.length}
-            aria-haspopup={usePopover ? 'dialog' : undefined} aria-expanded={usePopover ? listOpen : undefined}
-            onClick={handlePrimaryClick}
-            className={cn('flex min-w-0 items-center gap-2 rounded-full py-1.5 pl-3 pr-1 leading-5', FOCUS)}>
-            {hasMentionInbox ? <AtSign size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-              : <MessagesSquare size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />}
-            <UnreadDot />
-            <span className="truncate">{label}</span>
-            {mentioned && !hasMentionInbox ? <span className="shrink-0 font-medium"><span aria-hidden className="mr-1.5 font-normal text-[var(--text-tertiary)]">·</span>{t(key('hintMentioned'))}</span> : null}
+    <div className="pointer-events-none absolute bottom-2 right-2 z-raised flex max-w-[calc(100%-16px)] flex-col items-end gap-1">
+      {hasMentionInbox && <div data-thread-hint="" data-mention-hint="" className="pointer-events-auto flex max-w-full items-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
+        <button type="button" data-testid="group-mention-hint" data-count={fresh.length}
+          onMouseDown={event => event.preventDefault()} onClick={() => onLocateMention?.(fresh.at(-1)!)}
+          className={cn('flex min-w-0 items-center gap-2 rounded-full py-1.5 pl-3 pr-1 leading-5', FOCUS)}>
+          <AtSign size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+          <UnreadDot />
+          <span className="truncate">{t('bots.groupChat.mask.catchup.mentionedYou')} · {fresh.length}</span>
+        </button>
+        <Tip text={t(key('hintDismiss'))}>
+          <button type="button" data-testid="group-mention-dismiss" aria-label={t(key('hintDismiss'))} onMouseDown={event => event.preventDefault()} onClick={dismissBatch}
+            className={cn('mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
+            <X size={12} aria-hidden />
           </button>
-          <Tip text={t(key('hintDismiss'))}>
-            <button type="button" aria-label={t(key('hintDismiss'))} onClick={handleDismiss}
-              className={cn('mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
-              <X size={12} aria-hidden />
-            </button>
-          </Tip>
-        </div>
-      </PopoverAnchor>
-      <PopoverContent side="top" align="end" sideOffset={8} aria-label={t('bots.groupChat.mask.catchup.title')}
-        className="max-h-[420px] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto p-1.5">
-        {hasMentionInbox ? <section data-testid="group-mention-list">
-          <header className="flex items-center justify-between gap-3 px-2 py-1.5">
-            <h3 className="text-12 font-medium text-[var(--text-tertiary)]">{t('bots.groupChat.mask.catchup.title')}</h3>
-            {mentions.length > 0 && onReadMentions && <button type="button" disabled={saving || !!onRetryMentionRead} onClick={onReadMentions}
-              className={cn('min-h-8 text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50', FOCUS)}>{t('bots.groupChat.mask.catchup.markAll')}</button>}
-          </header>
-          {onRetryMentionRead && <ErrorNotice role="alert" className="mx-2 mb-2"
-            message={t('bots.groupChat.mask.catchup.markReadFailed')}
-            actions={<Button type="button" size="md" variant="secondary" disabled={saving} onClick={onRetryMentionRead}>{t('commonUi.retry')}</Button>} />}
-          {mentions.map(entry => <MentionRow key={entry.messageId} entry={entry} onLocate={() => { setListOpen(false); onLocateMention?.(entry); }} />)}
-        </section> : (
-          <p className="px-2 py-4 text-13 text-[var(--text-secondary)]">{t('bots.groupChat.mask.catchup.empty')}</p>
-        )}
-      </PopoverContent>
-    </Popover>
+        </Tip>
+      </div>}
+      {otherHint && <div data-thread-hint="" className="pointer-events-auto flex max-w-full items-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
+        <button type="button" data-testid="group-attention-hint" data-count={hinted.length}
+          onClick={handlePrimaryClick}
+          className={cn('flex min-w-0 items-center gap-2 rounded-full py-1.5 pl-3 pr-1 leading-5', FOCUS)}>
+          <MessagesSquare size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+          <UnreadDot />
+          <span className="truncate">{label}</span>
+          {mentioned ? <span className="shrink-0 font-medium"><span aria-hidden className="mr-1.5 font-normal text-[var(--text-tertiary)]">·</span>{t(key('hintMentioned'))}</span> : null}
+        </button>
+        <Tip text={t(key('hintDismiss'))}>
+          <button type="button" aria-label={t(key('hintDismiss'))} onMouseDown={event => event.preventDefault()} onClick={handleDismiss}
+            className={cn('mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
+            <X size={12} aria-hidden />
+          </button>
+        </Tip>
+      </div>}
+    </div>
   );
 }

@@ -30,7 +30,8 @@ export interface StartupInterruptedAutoResumeDeps {
 }
 
 export class StartupInterruptedAutoResumeRunner {
-  private readonly timers = new Set<unknown>();
+  private readonly timers = new Map<string, unknown>();
+  private readonly stopped = new Set<string>();
   private readonly covering = new Set<string>();
   private pendingDispatches = 0;
   private settledWaiters: Array<() => void> = [];
@@ -40,12 +41,21 @@ export class StartupInterruptedAutoResumeRunner {
 
   cancel(): void {
     this.cancelled = true;
-    for (const handle of this.timers) {
+    for (const handle of this.timers.values()) {
       this.deps.clearTimer(handle);
     }
     this.timers.clear();
     this.pendingDispatches = 0;
     this.flushSettledWaiters();
+  }
+
+  cancelSession(sessionId: string): void {
+    this.stopped.add(sessionId);
+    this.covering.delete(sessionId);
+    if (!this.timers.has(sessionId)) return;
+    this.deps.clearTimer(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
+    this.settle(sessionId, false);
   }
 
   isCovering(sessionId: string): boolean {
@@ -80,28 +90,30 @@ export class StartupInterruptedAutoResumeRunner {
       await this.deps.isEligible(sessionId).catch(() => false)
       && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false))
     )));
-    const eligible = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
-    if (this.cancelled || eligible.length === 0) {
+    const candidates = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
+    if (this.cancelled || candidates.length === 0) {
       return { mode: 'none', count: 0 };
     }
 
     const online = await this.deps.probeConnectivity().catch(() => false);
-    if (this.cancelled) return { mode: 'none', count: 0 };
+    const eligible = candidates.filter(id => !this.stopped.has(id));
+    if (this.cancelled || !eligible.length) return { mode: 'none', count: 0 };
 
     if (online) {
       this.pendingDispatches = eligible.length;
       this.deps.onBatchScheduled?.(eligible);
       eligible.forEach((sessionId, index) => {
+        if (this.stopped.has(sessionId)) { this.settle(sessionId, false); return; }
         this.covering.add(sessionId);
         const delayMs = Math.min(
           index * NETWORK_RECOVERY_STAGGER_STEP_MS,
           NETWORK_RECOVERY_STAGGER_MAX_MS,
         );
         const handle = this.deps.setTimer(() => {
-          this.timers.delete(handle);
+          if (!this.timers.delete(sessionId)) return;
           void this.dispatchStaggeredResume(sessionId);
         }, delayMs);
-        this.timers.add(handle);
+        this.timers.set(sessionId, handle);
       });
       this.deps.log('startup interrupted auto-resume scheduled (online)', {
         count: eligible.length,
@@ -112,6 +124,7 @@ export class StartupInterruptedAutoResumeRunner {
     let parked = 0;
     for (const sessionId of eligible) {
       if (this.cancelled) break;
+      if (this.stopped.has(sessionId)) continue;
       const ok = await this.deps.parkForNetworkRecovery(sessionId).catch((error) => {
         this.deps.log('startup interrupted auto-resume park failed', {
           sessionId,
@@ -119,7 +132,7 @@ export class StartupInterruptedAutoResumeRunner {
         });
         return false;
       });
-      if (ok) {
+      if (ok && !this.stopped.has(sessionId)) {
         parked += 1;
         this.covering.add(sessionId);
       }
@@ -134,9 +147,9 @@ export class StartupInterruptedAutoResumeRunner {
   private async dispatchStaggeredResume(sessionId: string): Promise<void> {
     let continued = false;
     try {
-      if (this.cancelled) return;
+      if (this.cancelled || this.stopped.has(sessionId)) return;
       if (!(await this.deps.isStillEligible(sessionId))) return;
-      if (this.cancelled) return;
+      if (this.cancelled || this.stopped.has(sessionId)) return;
       continued = await this.deps.resumeSessionNow(sessionId);
     } catch (error) {
       this.deps.log('startup interrupted auto-resume dispatch failed', {
@@ -144,14 +157,14 @@ export class StartupInterruptedAutoResumeRunner {
         error: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      if (!continued) this.covering.delete(sessionId);
-      if (!this.cancelled) {
-        this.deps.onDispatchSettled?.(sessionId, continued);
-        if (this.pendingDispatches > 0) {
-          this.pendingDispatches -= 1;
-          if (this.pendingDispatches === 0) this.flushSettledWaiters();
-        }
-      }
+      this.settle(sessionId, continued && !this.stopped.has(sessionId));
     }
+  }
+
+  private settle(sessionId: string, continued: boolean): void {
+    if (!continued) this.covering.delete(sessionId);
+    if (this.cancelled) return;
+    this.deps.onDispatchSettled?.(sessionId, continued);
+    if (--this.pendingDispatches === 0) this.flushSettledWaiters();
   }
 }

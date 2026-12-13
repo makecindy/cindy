@@ -1296,7 +1296,7 @@ export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
   syncDraftUrlsToMain();
 }
 
-let lastReportedDraftUrlsKey = '';
+let lastReportedDraftUrlsKey: string | null = null;
 function syncDraftUrlsToMain(): void {
   try {
     const urls = getAllDraftAttachmentUrls();
@@ -1395,3 +1395,5 @@ export function subscribeDraft(sessionId: string, handler: DraftChangeListener):
     if (s.size === 0) listeners.delete(key);
   };
 }
+
+if (typeof window !== 'undefined') syncDraftUrlsToMain();
