@@ -57,10 +57,10 @@ export interface SharedWiringServices extends LivePorts {
   readonly taskWriteAdmission: HostAssemblySources['localDbAdmission'];
 }
 
-type SessionLease = NonNullable<ReturnType<SessionControlAdmission['current']>>;
+type SessionLease = NonNullable<ReturnType<SessionControlAdmission['current']>> & { assertDeliveryCurrent?(): void };
 
 export function createSessionControlAdmission(
-  lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'> | null | undefined,
+  lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'> & { assertDeliveryCurrent?(): void } | null | undefined,
   readOwner: () => HostIpcOwnerStamp | null,
   onInvalidated: (listener: () => void) => () => void,
 ): (SessionControlAdmission & { dispose(): void }) | undefined {
@@ -83,14 +83,22 @@ export function createSessionControlAdmission(
       const key = closed ? null : ownerKey();
       if (key === null) return epoch = null;
       if (epoch?.key === key) return epoch.lease;
+      const checkOwner = () => {
+        if (epoch?.lease !== issued || ownerKey() !== key) {
+          if (epoch?.lease === issued) epoch = null;
+          throwIpcError('PRECONDITION_FAILED', 'Session writer lease retired');
+        }
+      };
       const issued: SessionLease = {
         profile: lease.profile,
         assertCurrent() {
-          if (epoch?.lease !== issued || ownerKey() !== key) {
-            if (epoch?.lease === issued) epoch = null;
-            throwIpcError('PRECONDITION_FAILED', 'Session writer lease retired');
-          }
+          checkOwner();
           lease.assertCurrent();
+        },
+        assertDeliveryCurrent() {
+          checkOwner();
+          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else lease.assertCurrent();
         },
       };
       epoch = { key, lease: issued };
@@ -210,14 +218,22 @@ export function createLiveRuntimePorts(source: {
       const catalog = c.instance.captureOrcaCatalogAuthority()(peer);
       if (!catalog?.()) return null;
       const guard = c.instance.captureRemoteAgentAccess(peer, access === 'read');
-      const check = () => {
-        c.check();
+      const checkConnection = () => {
         if (!catalog() || (access === 'write' && origin !== getDeviceLinkInvokeContext()))
           throwIpcError('PERMISSION_DENIED', 'Original device connection retired');
+      };
+      const check = () => {
+        c.check();
+        checkConnection();
         guard();
       };
+      const assertDeliveryCurrent = () => {
+        c.deliver();
+        checkConnection();
+        guard.assertDeliveryCurrent();
+      };
       check();
-      return { check, catalogCurrent() { try { check(); return true; } catch { return false; } } };
+      return { check, assertDeliveryCurrent, catalogCurrent() { try { check(); return true; } catch { return false; } } };
     },
     captureMakerMemory(directory: string, authorize: (operation: 'read' | 'update' | 'reset', path?: string, opening?: boolean) => void) {
       const c = capture(source.memory, () => {});
