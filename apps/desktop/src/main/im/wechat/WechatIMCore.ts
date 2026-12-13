@@ -270,10 +270,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   #newStore(db: DbClient, key: Uint8Array) {
     const instance = this.#instance;
-    return new WechatTaskStore(db, key, instance && (() => {
-      instance.assertCurrent();
-      this.#epoch?.signal.throwIfAborted();
-    }));
+    return new WechatTaskStore(db, key, instance?.assertCurrent, () => this.#epoch?.signal.throwIfAborted());
   }
 
   resetWorkingDirectory<T>(update: () => T) { return this.#queueLifecycle(async () => update()); }
@@ -1134,7 +1131,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       epoch.scope?.assertCurrent();
       await epoch.transport.notifyStop(this.#instance?.signal ?? new AbortController().signal);
     } catch (error) {
-      if (this.#instance) throw error;
+      if (this.#instance) {
+        scope?.assertCurrent();
+        epoch.scope?.assertCurrent();
+      }
       this.log.warn('WeChat stop notification failed', {
         code: machineErrorCode(error),
       });

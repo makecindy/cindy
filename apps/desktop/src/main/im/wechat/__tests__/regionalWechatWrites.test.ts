@@ -246,3 +246,63 @@ it('rejects an old poll transaction at its commit boundary', async () => {
     } finally { f.sql.close(); }
   }
 });
+
+it.each(['unbind', 'companion', 'revoked'])('rechecks ownership after a failed stop notification for %s', async mode => {
+  const f = fixture();
+  try {
+    await f.activate();
+    await f.im.init();
+    vi.mocked(f.live.notifyStop).mockImplementationOnce(async () => {
+      if (mode === 'revoked') f.state.hold++;
+      throw Error('offline');
+    });
+    if (mode === 'companion') {
+      await f.ops.setCompanion('buddy', true, f.request);
+      expect(readWechatChannelSettings(root).companionBotId).toBe('buddy');
+      expect(f.live.notifyStart).toHaveBeenCalledTimes(2);
+      expect(f.im.getState().phase).toBe('connected');
+    } else if (mode === 'revoked') {
+      await expect(f.im.unbind(f.request, root)).rejects.toThrow('PRECONDITION_FAILED');
+      expect(await f.store.getActiveBinding()).toMatchObject({ bindingEpoch: 'epoch' });
+    } else {
+      await f.im.unbind(f.request, root);
+      expect(await f.store.getActiveBinding()).toBeNull();
+    }
+    expect(f.live.notifyStop).toHaveBeenCalledOnce();
+  } finally { try { await f.im.dispose(); } finally { f.sql.close(); } }
+});
+
+it('settles running tasks and claimed sends on policy stop while rejecting new work and revoked commits', async () => {
+  const f = fixture();
+  const counts = vi.spyOn(WechatTaskStore.prototype, 'countQueuedTasks');
+  try {
+    await f.activate();
+    await f.im.init();
+    const store = counts.mock.contexts[0] as WechatTaskStore;
+    f.sql.exec(`INSERT INTO wechat_inbox(id,binding_epoch,platform_message_id,platform_seq,peer_id,received_at,
+      platform_created_at,expires_at,status,payload_json,context_nonce,context_ciphertext,context_tag)
+      VALUES('m','epoch','msg',1,'peer',1,1,200,'accepted_running','{}','n','c','t');
+      INSERT INTO wechat_outbox(id,binding_epoch,task_id,client_id,kind,chunk_index,text,status,next_retry_at,created_at)
+      VALUES('o','epoch','m','client','text',0,'message','sending',300,1)`);
+    const stopped = f.im.setCompatibilityDisabled(true);
+    const interrupt = () => store.commitInterrupted({ bindingEpoch: 'epoch', taskId: 'm', now: 100, errorCode: 'ABORTED' });
+    const status = () => f.sql.prepare('SELECT status FROM wechat_inbox').pluck().get();
+    f.state.check = () => { if (f.sql.inTransaction && status() === 'interrupted') throw Error('revoked'); };
+    const revoked = interrupt();
+    f.state.check = () => {};
+    const interrupted = interrupt();
+    const retry = store.recordOutboxFailure({ bindingEpoch: 'epoch', outboxId: 'o', nextRetryAt: 300,
+      terminal: false, errorCode: 'ABORTED' });
+    const lease = store.leaseNextTask({ bindingEpoch: 'epoch', now: 100 });
+    await Promise.all([
+      stopped,
+      expect(revoked).rejects.toThrow('revoked'),
+      expect(interrupted).resolves.toBe(true),
+      expect(retry).resolves.toMatchObject({ changed: true }),
+      expect(lease).rejects.toThrow(),
+    ]);
+    await f.im.setCompatibilityDisabled(false);
+    expect(status()).toBe('interrupted');
+    expect(f.sql.prepare('SELECT status FROM wechat_outbox').pluck().get()).toBe('pending');
+  } finally { try { await f.im.dispose(); } finally { f.sql.close(); } }
+});

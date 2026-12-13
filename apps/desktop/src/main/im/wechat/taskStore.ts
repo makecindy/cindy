@@ -119,18 +119,32 @@ export function runWechatWrite<T>(client: DbClient, check: () => void, operation
 
 type Transaction = keyof typeof transactions & keyof DbTxArgsByName & keyof DbTxResultByName;
 
-function taskDatabase(client: DbClient, check?: () => void) {
+const settlementTransactions = new Set<Transaction>([
+  'wechatReleaseDispatch',
+  'wechatCommitInterrupted',
+  'wechatCommitPreDispatchFailure',
+  'wechatCommitTerminal',
+  'wechatMarkOutboxDelivered',
+  'wechatRecordOutboxFailure',
+]);
+
+function taskDatabase(client: DbClient, check?: () => void, checkAdmission?: () => void) {
+  const admit = () => {
+    check?.();
+    checkAdmission?.();
+  };
   return {
     query: <T>(sql: string, params?: unknown[]) => client.query<T>(sql, params),
     queryOne: <T>(sql: string, params?: unknown[]) => client.queryOne<T>(sql, params),
     async tx<N extends Transaction>(name: N, args: DbTxArgsByName[N]): Promise<DbTxResultByName[N]> {
       if (!check) return client.tx(name, args);
       const epoch = name === 'wechatActivateBindingEpoch' || name === 'wechatUnbindCleanup' ? undefined : args.bindingEpoch;
-      return runWechatWrite(client, check, db => transactions[name](db, args) as DbTxResultByName[N], epoch);
+      const guard = settlementTransactions.has(name) ? check : admit;
+      return runWechatWrite(client, guard, db => transactions[name](db, args) as DbTxResultByName[N], epoch);
     },
     async exec(sql: string, params: unknown[], epoch: string) {
       if (!check) return client.exec(sql, params);
-      return runWechatWrite(client, check, db => db.prepare(sql).run(...params), epoch);
+      return runWechatWrite(client, admit, db => db.prepare(sql).run(...params), epoch);
     },
   };
 }
@@ -139,9 +153,9 @@ export class WechatTaskStore {
   readonly #db: ReturnType<typeof taskDatabase>;
   readonly #dataKey: Buffer;
 
-  constructor(db: DbClient, dataKey: Uint8Array, private readonly check?: () => void) {
+  constructor(db: DbClient, dataKey: Uint8Array, private readonly check?: () => void, checkAdmission?: () => void) {
     if (dataKey.byteLength !== 32) throw new Error('WeChat data key must be 32 bytes.');
-    this.#db = taskDatabase(db, check);
+    this.#db = taskDatabase(db, check, checkAdmission);
     this.#dataKey = Buffer.from(dataKey);
   }
 
