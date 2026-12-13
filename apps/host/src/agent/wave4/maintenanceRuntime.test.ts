@@ -271,7 +271,7 @@ test('a started tidy scheduler persists cadence and stops ticking once the runti
   let before = f.leaseReads();
   t.mock.timers.tick(5 * 60_000);
   assert.ok(f.leaseReads() > before);
-  await until(async () => !(await commands.tidyStatus()).running, 'startup tidy run');
+  await until(async () => f.demoted.length > 0 && !(await commands.tidyStatus()).running, 'startup tidy run');
   assert.equal(f.demoted.length, 1);
   f.runtime.retire();
   const periodic = intervals.mock.calls.at(-1)!.result;
