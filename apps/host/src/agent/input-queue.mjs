@@ -759,6 +759,20 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
+    function editLocalQueue(id, opts, check, edit) {
+      const boundary = parseControlBoundary(id, opts);
+      return mutate(id, async (state, admission) => {
+        const recheck = () => {
+          check();
+          assertEditBoundary(id, boundary);
+          assertTaskAcceptsInput(id);
+          if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
+        };
+        await prepareLocalQueueMove(id, deps.readSession, recheck);
+        recheck();
+        return edit();
+      }, boundary, true);
+    }
     async function awaitPreviousWriterSnapshot(id, state, admission, recheck) {
       if (!writerAdmission || !state.snapshotWriter || (!state.pendingSnapshotWrites && !state.persistenceError)
           || state.snapshotLease === writerAdmission.current()) {
@@ -2095,7 +2109,7 @@ export function createInputQueue(deps) {
                 }, rebind));
               }
               return stamped;
-            });
+            }, item.attachmentEditApproval);
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
@@ -2130,18 +2144,10 @@ export function createInputQueue(deps) {
         });
       },
       moveLocal(id, clientId, index, opts, check) {
-        const boundary = parseControlBoundary(id, opts);
-        return mutate(id, async (state, admission) => {
-          const recheck = () => {
-            check();
-            assertEditBoundary(id, boundary);
-            assertTaskAcceptsInput(id);
-            if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
-          };
-          await prepareLocalQueueMove(id, deps.readSession, recheck);
-          recheck();
-          return coordinator.move(id, clientId, index);
-        }, boundary, true);
+        return editLocalQueue(id, opts, check, () => coordinator.move(id, clientId, index));
+      },
+      mergeLocal(id, clientIds, opts, check) {
+        return editLocalQueue(id, opts, check, () => coordinator.mergeManualQueue(id, clientIds));
       },
       async move(id, clientId, index, options) {
         const anchor = requireQueueMoveAnchor(options);
