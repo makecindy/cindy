@@ -1640,6 +1640,11 @@ function embeddedDocument(sender: Electron.WebContents) {
   }
   return current.signal;
 }
+function embeddedDocumentCurrent(event: Electron.IpcMainInvokeEvent) {
+  const signal = embeddedDocument(event.sender);
+  const frame = event.senderFrame;
+  return () => !signal.aborted && event.senderFrame === frame;
+}
 if (!hostClientMode) app.on('web-contents-created', (_event, sender) => embeddedDocument(sender));
 let sessionLifetime = new AbortController();
 onAppSessionInvalidated(() => {
@@ -7465,9 +7470,11 @@ const registerIpcHandlers = () => {
     if (getActiveAppSession().mode === 'local') {
       return authManager.getAuthState();
     }
+    const documentCurrent = embeddedDocumentCurrent(event);
     await authManager.waitForSessionInvalidation();
+    if (!documentCurrent()) throwIpcError('PRECONDITION_FAILED', 'Window changed');
     try {
-      return await authManager.enterLocalMode();
+      return await authManager.enterLocalMode(documentCurrent);
     } catch (error) {
       if (error instanceof PiSubagentAccountBoundaryError) {
         throwIpcError(error.code, error.message);
@@ -7482,7 +7489,7 @@ const registerIpcHandlers = () => {
     if (getActiveAppSession().mode !== 'local') {
       throwIpcError('PRECONDITION_FAILED', 'Local mode is not active.');
     }
-    return authManager.exitLocalMode();
+    return authManager.exitLocalMode(embeddedDocumentCurrent(event));
   });
 
   ipcMain.handle('auth:refresh', async () => {

@@ -190,8 +190,9 @@ export async function createProjectFromTask(
       const { workingDir } = unwrap(await deps.validateProjectDirectory(target));
       check();
       if (sourceIdentity) {
-        taskPin = pinDirectory(sourceIdentity.physical, sourceIdentity.physical);
-        projectPin = pinDirectory(pinned.physical, child.physical);
+        lstatSync(sourceIdentity.physical);
+        taskPin = pinDirectory(sourceIdentity.physical, sourceIdentity.physical, { allowChildChanges: true });
+        projectPin = pinDirectory(pinned.physical, child.physical, { allowChildChanges: true });
         check();
         for (const name of await fs.readdir(taskPin.path)) {
           const entry = await moveEntry(path.join(taskPin.path, name), path.join(projectPin.path, name), check);

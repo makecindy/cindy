@@ -35,7 +35,7 @@ const bind = createGhostProductionCallbacks<{
   startReadyWorktreeMaintenance(): void;
 }>({
   source: new URL('../bootstrap-electron.ts', import.meta.url),
-  functions: ['captureWindowAction', 'embeddedDocument', 'loginNativeProvider', 'changeHostMode',
+  functions: ['captureWindowAction', 'embeddedDocument', 'embeddedDocumentCurrent', 'loginNativeProvider', 'changeHostMode',
     'runProjectFromTask', 'startReadyWorktreeMaintenance'],
   variables: ['windowDocuments', 'windowOwners', 'sessionLifetime', 'nativeOAuth'],
   callbacks: { enter: ['ipcMain.handle', 'auth:enter-local'], exit: ['ipcMain.handle', 'auth:exit-local'] },
@@ -151,6 +151,36 @@ it('requires the Host handoff and exact native mode receipt, with no local fallb
   const embedded = fixture();
   await embedded.api.enter(embedded.event);
   expect(embedded.authManager.waitForSessionInvalidation).toHaveBeenCalledBefore(embedded.authManager.enterLocalMode);
+});
+
+it.each(['wait', 'commit', 'current'])('binds embedded local mode entry to the original document: navigation during %s', async scenario => {
+  const f = fixture();
+  let validate: (() => boolean) | undefined;
+  f.authManager.waitForSessionInvalidation.mockImplementation(async () => { if (scenario === 'wait') f.navigate(); });
+  f.authManager.enterLocalMode.mockImplementation(async (check?: () => boolean) => {
+    validate = check;
+    if (scenario === 'commit') f.navigate();
+    return { mode: 'local' };
+  });
+  const result = f.api.enter(f.event);
+  if (scenario === 'wait') {
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+    expect(f.authManager.enterLocalMode).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(result).resolves.toEqual({ mode: 'local' });
+  expect(validate?.()).toBe(scenario === 'current');
+  f.navigate();
+  expect(validate?.()).toBe(false);
+});
+
+it('binds embedded local mode exit to the original document', async () => {
+  const f = fixture(false, { getActiveAppSession: () => ({ mode: 'local' }) });
+  await f.api.exit(f.event);
+  const [validate] = f.authManager.exitLocalMode.mock.calls[0] as unknown as [() => boolean];
+  expect(validate()).toBe(true);
+  f.navigate();
+  expect(validate()).toBe(false);
 });
 
 it('rejects the previous document’s selected directory before the project lock or creation', async () => {
