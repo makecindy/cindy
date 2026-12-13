@@ -539,7 +539,7 @@ export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
-const TurnTopAnchorReleaseContext = createContext<((expanding: boolean) => void) | null>(null);
+const TurnTopAnchorReleaseContext = createContext<((expanding: boolean | null, disclosureKey: string) => void) | null>(null);
 
 function useLatestHandler<A extends unknown[], R>(
   handler: ((...args: A) => R) | undefined,
@@ -942,13 +942,17 @@ export function MessageRenderer({
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
-  const disclosureResizePendingRef = useRef<boolean | null>(null);
+  const disclosureResizePendingRef = useRef(new Map<string, boolean>());
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
   }
-  const releaseTurnTopAnchor = useCallback((expanding = true) => {
-    disclosureResizePendingRef.current = expanding;
+  const releaseTurnTopAnchor = useCallback((expanding: boolean | null = true, disclosureKey = 'default') => {
+    if (expanding === null) {
+      disclosureResizePendingRef.current.delete(disclosureKey);
+      return;
+    }
+    disclosureResizePendingRef.current.set(disclosureKey, expanding);
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -1061,7 +1065,7 @@ export function MessageRenderer({
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
     processViewport.resume();
-    disclosureResizePendingRef.current = null;
+    disclosureResizePendingRef.current.clear();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
@@ -1300,7 +1304,7 @@ export function MessageRenderer({
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
             preservingHistory: readingOlderRef.current || !historyPositioningRef.current
-              || disclosureResizePendingRef.current !== null,
+              || disclosureResizePendingRef.current.size > 0,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
               ? programmaticScrollSettleAtRef.current : 0,
@@ -1328,7 +1332,7 @@ export function MessageRenderer({
     intent: 'follow' | 'explicit' = 'follow',
   ) => {
     if (intent === 'explicit') {
-      disclosureResizePendingRef.current = null;
+      disclosureResizePendingRef.current.clear();
       processViewport.resume();
       reopeningAnchorRef.current = null;
       dragStartOffsetYRef.current = null;
@@ -2882,7 +2886,7 @@ export function MessageRenderer({
 
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
-    disclosureResizePendingRef.current = null;
+    disclosureResizePendingRef.current.clear();
     takeOverEntryPosition();
     richContent?.onScroll();
     const nativeMetrics = {
@@ -3012,7 +3016,7 @@ export function MessageRenderer({
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
-    if (disclosureResizePendingRef.current !== null && nearBottomRef.current
+    if (disclosureResizePendingRef.current.size > 0 && nearBottomRef.current
       && inlineEditorCountRef.current === 0
       && previous.viewportHeight > viewportHeight && previous.contentHeight > viewportHeight
       && !readingOlderRef.current && !isUserControllingScroll()) {
@@ -3120,9 +3124,15 @@ export function MessageRenderer({
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, contentHeight: height };
-    if (disclosureResizePendingRef.current !== null) {
-      const expanding = disclosureResizePendingRef.current;
-      if (!expanding || height > previous.viewportHeight) disclosureResizePendingRef.current = null;
+    if (disclosureResizePendingRef.current.size > 0) {
+      const expanding = [...disclosureResizePendingRef.current.values()].some(Boolean);
+      if (!expanding) {
+        disclosureResizePendingRef.current.clear();
+      } else {
+        for (const [key, value] of disclosureResizePendingRef.current) {
+          if (!value) disclosureResizePendingRef.current.delete(key);
+        }
+      }
       if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0) {
         if (height <= previous.viewportHeight && !nearBottomRef.current) {
           nearBottomRef.current = true;
@@ -5955,15 +5965,17 @@ function WorkGroupCard({
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const disclosureKey = `work-group:${item.key}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
   const onActivatePreview = useCallback(() => {
-    releaseTurnTopAnchor?.(liveHeadless || !detailExpanded);
+    releaseTurnTopAnchor?.(liveHeadless || !detailExpanded, disclosureKey);
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle, releaseTurnTopAnchor]);
+  }, [detailExpanded, disclosureKey, liveHeadless, onExpandSummary, onToggle, releaseTurnTopAnchor]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const foldedChildren = useMemo(
@@ -6018,6 +6030,7 @@ function WorkGroupCard({
       {pluginHeader}
       <FoldablePanel
         chevronPosition={header.chevronPosition}
+        disclosureKey={disclosureKey}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
         collapsedBody={collapsedBody}
@@ -6186,10 +6199,12 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const disclosureKey = `work-thinking:${item.key}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
   const handleToggle = useCallback(() => {
-    releaseTurnTopAnchor?.(!expanded);
+    releaseTurnTopAnchor?.(!expanded, disclosureKey);
     toggleExpanded();
-  }, [expanded, releaseTurnTopAnchor, toggleExpanded]);
+  }, [disclosureKey, expanded, releaseTurnTopAnchor, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6343,6 +6358,7 @@ function FoldBodyReveal({ children, style }: { children: ReactNode; style: Style
 
 function FoldablePanel({
   blockId,
+  disclosureKey: controlledDisclosureKey,
   title,
   subtitle,
   children,
@@ -6362,6 +6378,7 @@ function FoldablePanel({
   chevronPosition = 'leading',
 }: {
   blockId?: string;
+  disclosureKey?: string;
   title: string;
   subtitle?: string;
   children: ReactNode;
@@ -6391,14 +6408,17 @@ function FoldablePanel({
     [setRecycledLocalExpanded],
   );
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const instanceKey = useId();
+  const disclosureKey = controlledDisclosureKey ?? `foldable:${blockId ?? instanceKey}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
-    releaseTurnTopAnchor?.(!expanded);
+    releaseTurnTopAnchor?.(!expanded, disclosureKey);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [expanded, rawToggleExpanded, releaseTurnTopAnchor]);
+  }, [disclosureKey, expanded, rawToggleExpanded, releaseTurnTopAnchor]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {

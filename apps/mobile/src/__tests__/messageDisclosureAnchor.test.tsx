@@ -90,7 +90,7 @@ function bodyStatement(name: string, functionName: string) {
   return statement;
 }
 
-const TurnTopAnchorReleaseContext = React.createContext<((expanding: boolean) => void) | null>(null);
+const TurnTopAnchorReleaseContext = React.createContext<((expanding: boolean | null, disclosureKey: string) => void) | null>(null);
 const leaf = () => null;
 const releaseTurnTopAnchorCode = bodyStatement('releaseTurnTopAnchor', 'MessageRenderer').getText(rendererSource);
 
@@ -106,14 +106,14 @@ const {
   createReleaseTurnTopAnchor: (
     anchoredTurnTopKeyRef: { current: string | null },
     anchoredTurnTopTargetIndexRef: { current: number | null },
-  ) => (expanding?: boolean) => void;
+  ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
     ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
     'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef) {',
-    '  const disclosureResizePendingRef = { current: null };',
+    '  const disclosureResizePendingRef = { current: new Map() };',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
@@ -121,6 +121,7 @@ const {
   ].join('\n'),
   {
     useState: React.useState,
+    useId: React.useId,
     useRef: React.useRef,
     useEffect: React.useEffect,
     useLayoutEffect: React.useLayoutEffect,
@@ -218,6 +219,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     const anchoredTurnTopTargetIndexRef = { current: initialAnchor.targetIndex };
     const nearBottomRef = { current: initialAnchor.key === null };
     const inspectSpy = vi.fn();
+    const releaseSpy = vi.fn();
     const state = {
       processLeadingSpace: null as number | null,
       alignItemsAtEnd: true,
@@ -245,6 +247,10 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
         anchoredTurnTopKeyRef,
         anchoredTurnTopTargetIndexRef,
       );
+      const trackedRelease = React.useCallback((expanding: boolean | null, disclosureKey: string) => {
+        releaseSpy(expanding, disclosureKey);
+        releaseTurnTopAnchor(expanding, disclosureKey);
+      }, [releaseTurnTopAnchor]);
       state.processLeadingSpace = processLeadingSpace;
       state.alignItemsAtEnd = processLeadingSpace === null;
       state.isAwayFromBottom = isAwayFromBottom;
@@ -253,14 +259,14 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
         { value: trackedInspect },
         React.createElement(
           TurnTopAnchorReleaseContext.Provider,
-          { value: releaseTurnTopAnchor },
+          { value: trackedRelease },
           renderChild(),
         ),
       );
     }
 
     act(() => root.render(React.createElement(ViewportHarness)));
-    return { anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, nearBottomRef, inspectSpy, state };
+    return { anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, nearBottomRef, inspectSpy, releaseSpy, state };
   }
 
   it('keeps short-session alignment and bottom state intact for WorkGroupCard, ExpandedWorkThinkingRow, and FoldablePanel', () => {
@@ -318,6 +324,9 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     const foldButton = host.querySelector<HTMLButtonElement>('[data-testid="message.foldToggle"]')!;
     act(() => foldButton.click());
     act(() => foldButton.click());
+    const keys = h.releaseSpy.mock.calls.filter(([expanding]) => expanding !== null).map(([, key]) => key);
+    expect(keys.every(key => typeof key === 'string' && key.length > 0)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
 
     expect(h.inspectSpy).not.toHaveBeenCalled();
     expect(h.state.processLeadingSpace).toBeNull();
