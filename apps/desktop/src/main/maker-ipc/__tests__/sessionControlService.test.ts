@@ -348,6 +348,22 @@ describe('session control domain service', () => {
       .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Native compact is unavailable' });
   });
 
+  it('passes the rebuild handoff path through and reports invalid or busy rebuilds as tool errors', async () => {
+    const { deps, service } = setup();
+    deps.runSessionAction.mockResolvedValueOnce({ ok: true, result: { status: 'rebuilt' } });
+    expect(await service.controlSession({ targetSessionId: 'target', action: 'rebuild', handoffPath: '/repo/handoff.md' }))
+      .toMatchObject({ ok: true, result: { status: 'rebuilt' } });
+    expect(deps.runSessionAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      targetSessionId: 'target', action: 'rebuild', handoffPath: '/repo/handoff.md',
+    }));
+    deps.runSessionAction.mockRejectedValueOnce(Object.assign(new Error('handoff_path is empty'), { code: 'INVALID_PARAMS' }));
+    expect(await service.controlSession({ targetSessionId: 'target', action: 'rebuild', handoffPath: '/repo/empty.md' }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: 'handoff_path is empty' });
+    deps.runSessionAction.mockRejectedValueOnce(Object.assign(new Error('Cannot rebuild while running'), { code: 'SESSION_RUNNING' }));
+    expect(await service.controlSession({ targetSessionId: 'target', action: 'rebuild', handoffPath: '/repo/handoff.md' }))
+      .toMatchObject({ ok: false, errorCode: 'SESSION_RUNNING' });
+  });
+
   it.each([
     ['compacted', { status: 'requested', tokensBefore: 200, estimatedTokensAfter: 100 }],
     ['noop', { status: 'requested', noop: true }],

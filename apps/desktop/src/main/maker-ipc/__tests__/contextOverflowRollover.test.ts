@@ -913,6 +913,44 @@ describe('createContextOverflowRollover', () => {
     expect(busy.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it('rebuilds the native session from a handoff note instead of the replay', async () => {
+    const deps = makeDeps([msg('user', 'old request', 'u1', 1), msg('assistant', 'old long answer', 'a1', 2)]);
+    const live = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    deps.getLiveSession.mockReturnValue(live);
+    await createContextOverflowRollover(deps).rebuildNativeSessionFromNote('s1', '# Next\nfinish step 3\n', vi.fn());
+    expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    const handoff = deps.setPendingHandoff.mock.calls[0]![1] as string;
+    expect(handoff).toContain('== Handoff note ==\n# Next\nfinish step 3');
+    expect(handoff).toContain('session_ids=["s1"]');
+    expect(handoff).not.toContain('old long answer');
+    expect(handoff.endsWith("== End of rebuild note; the user's new message follows ==")).toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', handoff, expect.objectContaining({
+      reason: 'native-session-recovery', handoffCoverage: 'condensed', sourceUserClientId: 'u1', expectedClearedAt: null,
+    }), expect.any(AbortSignal));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', handoff, 3);
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+  });
+
+  it('refuses a handoff note rebuild while the task is busy, remote, or cancelled', async () => {
+    const busy = makeDeps([msg('user', 'keep going', 'u1')]);
+    busy.getLiveSession.mockReturnValue({ isTurnRunning: () => false, listBackgroundTasks: () => [{}] });
+    await expect(createContextOverflowRollover(busy).rebuildNativeSessionFromNote('s1', 'note', vi.fn())).rejects.toThrow('running');
+    expect(busy.closeSession).not.toHaveBeenCalled();
+    expect(busy.commitRebuild).not.toHaveBeenCalled();
+
+    const remote = makeDeps([msg('user', 'keep going', 'u1')]);
+    remote.getSessionRow.mockResolvedValue({ ...await remote.getSessionRow(), remoteHostId: 'ssh-1' });
+    await expect(createContextOverflowRollover(remote).rebuildNativeSessionFromNote('s1', 'note', vi.fn())).rejects.toThrow('unavailable');
+    expect(remote.commitRebuild).not.toHaveBeenCalled();
+
+    const cancelled = makeDeps([msg('user', 'keep going', 'u1')]);
+    const recovery = createContextOverflowRollover(cancelled);
+    cancelled.closeSession.mockImplementationOnce(async () => { recovery.cancelRecovery('s1'); });
+    await expect(recovery.rebuildNativeSessionFromNote('s1', 'note', vi.fn())).rejects.toThrow();
+    expect(cancelled.commitRebuild).not.toHaveBeenCalled();
+    expect(cancelled.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it('does not commit an account handoff after the user stops recovery', async () => {
     const deps = makeDeps([msg('user', 'keep this context', 'u1')]);
     const recovery = createContextOverflowRollover(deps);

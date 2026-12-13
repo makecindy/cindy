@@ -1535,17 +1535,26 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const target = splitControlTarget(params.targetSessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
           if (target.remote) {
+            const action = params.action;
+            if (action === 'rebuild') {
+              return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'rebuild only supports tasks on this computer' };
+            }
             return runRemoteControl(params.callerSessionId, (remote) =>
               remote.controlSession({
                 deviceId: target.deviceId,
                 sessionId: target.sessionId,
                 callerSessionId: params.callerSessionId,
-                action: params.action,
+                action,
                 instructions: params.instructions,
               }), 'REMOTE_RESULT_UNKNOWN');
           }
-          return wrap((service, p: { targetSessionId: string; action: 'pause' | 'resume' | 'retry' | 'compact'; instructions?: string }) =>
-            service.controlSession(p))({ targetSessionId: target.sessionId, action: params.action, ...(params.instructions !== undefined ? { instructions: params.instructions } : {}) });
+          return wrap((service, p: { targetSessionId: string; action: 'pause' | 'resume' | 'retry' | 'compact' | 'rebuild'; instructions?: string; handoffPath?: string }) =>
+            service.controlSession(p))({
+            targetSessionId: target.sessionId,
+            action: params.action,
+            ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
+            ...(params.handoffPath !== undefined ? { handoffPath: params.handoffPath } : {}),
+          });
         },
         updateQueuedMessage: async (params) => {
           const target = splitControlTarget(params.targetSessionId);

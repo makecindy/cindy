@@ -38,8 +38,9 @@ export function applySessionExecutionPause(
 
 export async function runSessionExecutionAction(params: {
   targetSessionId: string;
-  action: 'pause' | 'resume' | 'retry' | 'compact';
+  action: 'pause' | 'resume' | 'retry' | 'compact' | 'rebuild';
   instructions?: string;
+  handoffPath?: string;
   beforeMutation: () => Promise<void>;
   beforeDelivery?: () => Promise<void>;
 }, deps: {
@@ -57,6 +58,7 @@ export async function runSessionExecutionAction(params: {
   };
   persist(id: string): Promise<void>;
   compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<unknown>;
+  rebuild?(id: string, handoffPath: string, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<void>;
   interactions?: SessionExecutionPauseInteractions;
 }) {
   const { targetSessionId: id, action, beforeMutation } = params;
@@ -74,6 +76,12 @@ export async function runSessionExecutionAction(params: {
       ...(typeof native?.tokensBefore === 'number' ? { tokensBefore: native.tokensBefore } : {}),
       ...(typeof native?.estimatedTokensAfter === 'number' ? { estimatedTokensAfter: native.estimatedTokensAfter } : {}),
       ...(typeof native?.noop === 'boolean' ? { noop: native.noop } : {}) } };
+  }
+  if (action === 'rebuild') {
+    if (!params.handoffPath) return { ok: false as const, errorCode: 'INVALID_ARGS', message: 'handoff_path is required for rebuild' };
+    if (!deps.rebuild) return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Native session rebuild is unavailable on this Host' };
+    await deps.rebuild(id, params.handoffPath, beforeMutation, beforeDelivery);
+    return { ok: true as const, result: { status: 'rebuilt' as const, effectiveBoundary: 'next_send' as const } };
   }
   if (action === 'pause' || action === 'resume') {
     const paused = action === 'pause';

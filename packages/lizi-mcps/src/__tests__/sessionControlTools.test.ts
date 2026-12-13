@@ -115,6 +115,28 @@ describe('cindy_helper session control tools', () => {
     expect(parse(await registry.call('control_session', { session_id: 'target', action: 'pause', instructions: 'summary' })))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
+  it('rebuilds a local task from a handoff file and rejects misplaced or contextless rebuilds', async () => {
+    const { deps, registry } = setup();
+    const controlSession = vi.fn(async () => ({ ok: true as const, result: { status: 'rebuilt' } }));
+    deps.controlSession = controlSession;
+    registerControlSessionTool(registry, deps);
+    expect(parse(await registry.call('control_session', {
+      session_id: 'local::target', action: 'rebuild', handoff_path: '/repo/progress/handoff.md',
+    }))).toMatchObject({ ok: true, action: 'rebuild', result: { status: 'rebuilt' } });
+    expect(controlSession).toHaveBeenCalledWith({
+      targetSessionId: 'target', action: 'rebuild', handoffPath: '/repo/progress/handoff.md',
+    });
+    expect(parse(await registry.call('control_session', { session_id: 'target', action: 'rebuild' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('control_session', { session_id: 'target', action: 'compact', handoff_path: '/repo/a.md' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    const contextless = setup({ sessionId: undefined });
+    contextless.deps.controlSession = controlSession;
+    registerControlSessionTool(contextless.registry, contextless.deps);
+    expect(parse(await contextless.registry.call('control_session', { session_id: 'target', action: 'rebuild', handoff_path: '/repo/a.md' })))
+      .toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+    expect(controlSession).toHaveBeenCalledTimes(1);
+  });
   it.each(['update', 'cancel', 'steer', 'move', 'hold'] as const)('allows plugin %s through the existing queue tool', async action => {
     const { deps, registry } = setup({ sessionId: undefined });
     deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
