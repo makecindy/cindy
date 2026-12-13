@@ -11,6 +11,32 @@ function urls(text: string): string[] {
 }
 
 describe('userMessageLinkify', () => {
+  it('keeps non-image filenames as text when the image suffix is only a prefix', () => {
+    expect(findLinkifyMatches('请看 /tmp/图标.svg.tsx 和 C:\\Art\\draft.PNG.bak')).toEqual([]);
+    expect(findLinkifyMatches('/tmp/logo.svgz /tmp/favicon.icon /tmp/photo.jpg2')).toEqual([]);
+  });
+
+  it('links the complete image path without consuming adjacent punctuation or paths', () => {
+    const first = '/tmp/图标.png.v2.JPEG';
+    const second = 'C:\\Art\\shot.webp';
+    const text = `请看 /tmp/a.svg.tsx，${first}、${second}.`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('preserves the two image targets around an unspaced arrow', () => {
+    const first = '/tmp/old.png';
+    const second = '/tmp/new.png';
+    expect(findLinkifyMatches(`${first}->${second}`).map(match => match.text)).toEqual([first, second]);
+  });
+
+  it('keeps a web image URL intact when its path contains multiple extensions', () => {
+    const url = 'https://example.com/assets/logo.svg.tsx';
+    expect(findLinkifyMatches(url)).toEqual([{ kind: 'url', index: 0, length: url.length, text: url }]);
+  });
+
   it('strips prose punctuation from plain-text URL matches', () => {
     expect(urls('看 https://example.com/path, 然后')).toEqual(['https://example.com/path']);
     expect(urls('看 https://example.com/path. 然后')).toEqual(['https://example.com/path']);

@@ -10,11 +10,12 @@ import {
   findMarkdownLabelStart,
   unescapeMarkdownLabelBrackets,
 } from '@/lib/deepLink';
+import { classifyMarkdownHref } from '@/lib/localPathResolver';
 import { stripDeepLinkPathPrefix } from '../../../shared/deepLinkSchemes';
 
 const URL_RE = new RegExp(`(${BARE_HTTP_URL_RE_SOURCE})`, 'g');
 const IMG_PATH_RE =
-  /([A-Za-z]:[\\/][^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico)|\/[^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico))/gi;
+  /(?:[A-Za-z]:[\\/]|\/)[^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico)\w*(?:[.-]\w+)*/gi;
 const SESSION_URL_RE = new RegExp(SESSION_DEEP_LINK_RE_SOURCE, 'g');
 const SESSION_MD_CLOSE_RE = new RegExp(
   `\\]\\((${SESSION_DEEP_LINK_RE_SOURCE})\\)`,
@@ -70,6 +71,7 @@ export function findLinkifyMatches(text: string): LinkifyMatch[] {
   }
   IMG_PATH_RE.lastIndex = 0;
   while ((m = IMG_PATH_RE.exec(text)) !== null) {
+    if (classifyMarkdownHref(m[0]) !== 'image-local') continue;
     matches.push({
       kind: 'img',
       index: m.index,
