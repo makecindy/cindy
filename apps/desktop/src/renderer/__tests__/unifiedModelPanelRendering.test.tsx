@@ -5065,7 +5065,7 @@ describe('Teammate settings with the real model picker', () => {
     await screen.findByRole('listbox');
     await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
     const flyout = await openRowFlyout('GPT-5.5');
-    const fast = await waitFor(() => { const radio = speedRadio(flyout, 'fast'); expect(radio).not.toBeNull(); return radio!; });
+    const fast = await within(flyout).findByRole('radio', { name: 'newChat.modelSelector.speed.fast' });
     await act(async () => { fireEvent.click(fast); });
     await act(async () => { fireEvent.keyDown(within(flyout).getByRole('slider'), { key: 'ArrowLeft' }); });
     await act(async () => { fireEvent.click(within(rowFor('GPT-5.5')).getByText('GPT-5.5')); });
@@ -5111,8 +5111,10 @@ it('uses an accessible engine icon in the Worker model field and keeps the full 
   const all = document.querySelector<HTMLButtonElement>('[data-rail-item="all"]');
   if (all && all.getAttribute('aria-pressed') !== 'true') fireEvent.click(all);
   const flyout = await openRowFlyout('GPT-5.6');
-  expect(within(flyout).getByRole('button', { name: /^Claude Code/ })).toBeTruthy();
-  expect(within(flyout).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+  await waitFor(() => {
+    expect(within(flyout).getByRole('button', { name: /^Claude Code/ })).toBeTruthy();
+    expect(within(flyout).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+  });
 });
 
 describe('harness configuration keeps the model menu open', () => {
