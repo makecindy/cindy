@@ -73,6 +73,7 @@ export interface BotImConnectionRecord {
   groupActivation?: Record<string, 'always'>;
   iMessageGroupRoutes?: Record<string, { botId: string; revision: string; authorization: string; replyMode: 'always' | 'mention' }>;
   discordChannelAccess?: BotImDiscordChannelAccess;
+  feishuResultOnly?: true;
   archivedTaskRows?: Record<string, number>;
   archivedTaskActivity?: Record<string, BotImTaskArchiveActivity>;
 }

@@ -15,6 +15,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
 import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
@@ -48,6 +49,7 @@ import {
   botImConnectionLaneArchiveSupported,
   adoptPersonalBot,
   botImConnectionDiscordChannelsSupported,
+  botImConnectionFeishuResultOnlySupported,
   botImConnectionGroupsSupported,
   discordChannelAccessSourceFor,
   botImConnectionLanesSupported,
@@ -57,6 +59,7 @@ import {
   maskBotImContextId,
   removeBotImConnection,
   resetBotImConnectionLane,
+  setBotImConnectionFeishuResultOnly,
   setBotImConnectionGroupActivation,
   useBotImConnections,
   type BotImConnectionApi,
@@ -252,6 +255,9 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                 {view.channel === 'discord' && im && botImConnectionDiscordChannelsSupported(im) ? (
                   <ConnectionDiscordChannels api={im} connectionId={view.id} botName={bot.name} deviceId={target.deviceId} />
                 ) : null}
+                {view.channel === 'feishu' && botImConnectionFeishuResultOnlySupported(im) ? (
+                  <ConnectionFeishuResultOnly api={im} view={view} onSaved={apply} />
+                ) : null}
                 {view.botContextId && botImConnectionLanesSupported(im) ? (
                   <ConnectionLanes api={im} connectionId={view.id} botName={bot.name}
                     platform={platformName(view)} deviceId={target.deviceId} />
@@ -434,6 +440,37 @@ function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api:
           />
         </div>
       ))}
+    </div>
+  );
+}
+
+function ConnectionFeishuResultOnly({ api, view, onSaved }: {
+  api: BotImConnectionApi | null;
+  view: BotImConnectionView;
+  onSaved: (payload: BotImConnectionListPayload) => void;
+}) {
+  const { t } = useBotTranslation();
+  const [pending, setPending] = useState<boolean | null>(null);
+  const checked = pending ?? view.feishuResultOnly === true;
+  const save = (enabled: boolean) => {
+    setPending(enabled);
+    void setBotImConnectionFeishuResultOnly(api, view.id, enabled)
+      .then(onSaved)
+      .catch(() => toast.error(t('bots.channels.feishuResultOnly.saveFailed')))
+      .finally(() => setPending(null));
+  };
+  return (
+    <div className="mt-3 flex items-center gap-3 border-t border-[var(--border-default)] pt-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-12 font-medium text-[var(--text-primary)]">{t('bots.channels.feishuResultOnly.title')}</div>
+        <p className="mt-0.5 text-11 leading-[1.5] text-[var(--text-tertiary)]">{t('bots.channels.feishuResultOnly.hint')}</p>
+      </div>
+      <Switch
+        aria-label={t('bots.channels.feishuResultOnly.title')}
+        checked={checked}
+        disabled={pending !== null}
+        onCheckedChange={save}
+      />
     </div>
   );
 }

@@ -5,9 +5,11 @@ import {
   sendFile,
   sendText,
   claimPatchableOpener,
+  advanceRoundAnchor,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  type ReplyPin,
 } from './outbound.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
@@ -224,6 +226,7 @@ export interface FeishuStreamingDeps {
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  resultOnly?: boolean;
 }
 
 export interface FeishuTurnCarrier {
@@ -340,6 +343,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     ) {
       return;
     }
+    if (this.deps.resultOnly) return;
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
@@ -544,17 +548,39 @@ function personalDeps(
   openId: string,
   opts: { threadTs?: string } | undefined,
   claimedOpener: boolean,
+  resultOnly = false,
+  pin: ReplyPin | null = null,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
   const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
   const stay = { ...opts, advanceRound: false };
+  const answerAt = pin ? { ...stay, replyTo: pin } : stay;
   return {
     isCurrent,
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
+      if (resultOnly) {
+        let sentId: string;
+        try {
+          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
+        } catch (err) {
+          if (messageId === null || !isCurrent()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn(`[feishu/streamingText] result-only send failed, answering on the opener: ${msg}`);
+          await patchCardRaw(messageId, card);
+          return messageId;
+        }
+        if (messageId !== null && isCurrent()) {
+          await patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/streamingText] result-only opener wrap-up failed: ${msg}`);
+          });
+        }
+        return sentId;
+      }
       if (messageId !== null) {
         try {
           await patchCardRaw(messageId, card);
@@ -595,10 +621,17 @@ export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
   opts?: { threadTs?: string },
+  delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
+  const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
+    const openerDeps = personalDeps(openId, opts, true, resultOnly, { messageId: claimed, replyInThread: false });
+    return new FeishuStreamingTextHandle(resultOnly ? { ...openerDeps, resultOnly } : openerDeps, claimed, initial);
+  }
+  if (resultOnly) {
+    const pin = advanceRoundAnchor(openId) ?? null;
+    return new FeishuStreamingTextHandle({ ...personalDeps(openId, opts, false, true, pin), resultOnly }, null, '');
   }
   const deps = personalDeps(openId, opts, false);
   const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
