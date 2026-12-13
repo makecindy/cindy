@@ -16486,8 +16486,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 另开新局，前番言谈已拭，重头说来~",
-          "help": "🤖 吾能为君效劳者如下：\n\n/new         另开新局（清今言谈之上下文）\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       易模型出阵\n/permission  调权柄之式（auto / bypass / ask 等）\n/ctr         远程接掌桌面端之某案（接掌中再发，可径换差事）\n/exctr       罢接掌，归于私聊\n/help        览吾所能\n\n有事方行而欲止之？径发 `!stop`，吾即止今之所行，并撤待列之讯；差事仍存，可续。\n\n平日径发讯即可，吾在此恭听~",
+          "new": "🌱 新差事已立，前言仍存于旧差事中。",
+          "help": "🤖 吾能为君效劳者如下：\n\n/new         立新差事，旧事之言仍存\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       易模型出阵\n/permission  调权柄之式（auto / bypass / ask 等）\n/ctr         远程接掌桌面端之某案（接掌中再发，可径换差事）\n/exctr       罢接掌，归于私聊\n/help        览吾所能\n\n有事方行而欲止之？径发 `!stop`，吾即止今之所行，并撤待列之讯；差事仍存，可续。\n\n平日径发讯即可，吾在此恭听~",
           "unknownCommand": "`{{cmd}}` 之令，吾未识也 🤔\n吾所识者：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接掌已罢，归于私聊。他日欲远程操持桌面端，再发 /ctr 可也",
           "detachedByRevoke": "⚠️ 君已于桌面端收回接掌，此后之讯归于私聊。",

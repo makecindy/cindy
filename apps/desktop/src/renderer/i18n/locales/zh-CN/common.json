@@ -16486,8 +16486,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 新存档已开 — 之前的对话清掉了，从头聊~",
-          "help": "🤖 我能帮你做这些：\n\n/new         开个新存档（清掉当前对话上下文）\n/project     切到某个项目目录干活（在 bot 这边跑，不接管 desktop）\n/model       换个模型上场\n/permission  调一下权限模式（auto / bypass / ask 等）\n/ctr         远程接管 desktop 上的某个项目（接管中再发可直接换任务）\n/exctr       结束接管，回到我们俩的私聊\n/help        看看我会啥\n\n有活儿在跑想让它停？直接发 `!stop`，我会立刻中止当前执行、把排队的消息也撤掉，任务保留可继续。\n\n平时直接发消息就行，我在听~",
+          "new": "🌱 新任务已创建。之前的消息仍在原任务里。",
+          "help": "🤖 我能帮你做这些：\n\n/new         创建新任务，保留原任务的消息\n/project     切到某个项目目录干活（在 bot 这边跑，不接管 desktop）\n/model       换个模型上场\n/permission  调一下权限模式（auto / bypass / ask 等）\n/ctr         远程接管 desktop 上的某个项目（接管中再发可直接换任务）\n/exctr       结束接管，回到我们俩的私聊\n/help        看看我会啥\n\n有活儿在跑想让它停？直接发 `!stop`，我会立刻中止当前执行、把排队的消息也撤掉，任务保留可继续。\n\n平时直接发消息就行，我在听~",
           "unknownCommand": "没认出 `{{cmd}}` 这个命令 🤔\n我能听懂的：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接管结束，咱们回到私聊频道。下次想远程操控 desktop 再 /ctr",
           "detachedByRevoke": "⚠️ 你在 desktop 那边把接管收回去了，后续消息回到我们俩的私聊。",

@@ -16555,8 +16555,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Mulai baru — obrolan sebelumnya sudah dihapus. Ayo mulai dari awal~",
-          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buka arsip baru (hapus konteks obrolan saat ini)\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
+          "new": "🌱 Tugas baru sudah dibuat. Pesan sebelumnya tetap tersimpan di tugas lama.",
+          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buat tugas baru dan simpan riwayat pesan di tugas lama\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
           "unknownCommand": "Perintah `{{cmd}}` tidak dikenali 🤔\nYang bisa dipahami: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Ambil alih selesai, kita kembali ke DM. Kirim /ctr lagi kalau mau mengendalikan desktop dari jarak jauh",
           "detachedByRevoke": "⚠️ Kamu mengakhiri ambil alih di desktop. Pesan berikutnya kembali ke DM kita.",

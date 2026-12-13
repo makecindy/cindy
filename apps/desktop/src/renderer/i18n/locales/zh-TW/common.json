@@ -16486,8 +16486,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 新存檔已開 — 之前的對話清掉了，從頭聊~",
-          "help": "🤖 我能幫你做這些：\n\n/new         開個新存檔（清掉目前對話上下文）\n/project     切到某個專案目錄做事（在 bot 這邊跑，不接管 desktop）\n/model       換個模型上場\n/permission  調一下權限模式（auto / bypass / ask 等）\n/ctr         遠端接管桌面端上的某個專案（接管中再發可直接換任務）\n/exctr       結束接管，回到我們倆的私訊\n/help        看看我會什麼\n\n有工作在跑想讓它停？直接發 `!stop`，我會立刻中止目前執行、把排隊的訊息也撤掉，任務保留可繼續。\n\n平時直接發訊息就好，我在聽~",
+          "new": "🌱 新任務已建立。先前的訊息仍在原任務中。",
+          "help": "🤖 我能幫你做這些：\n\n/new         建立新任務，保留原任務的訊息\n/project     切到某個專案目錄做事（在 bot 這邊跑，不接管 desktop）\n/model       換個模型上場\n/permission  調一下權限模式（auto / bypass / ask 等）\n/ctr         遠端接管桌面端上的某個專案（接管中再發可直接換任務）\n/exctr       結束接管，回到我們倆的私訊\n/help        看看我會什麼\n\n有工作在跑想讓它停？直接發 `!stop`，我會立刻中止目前執行、把排隊的訊息也撤掉，任務保留可繼續。\n\n平時直接發訊息就好，我在聽~",
           "unknownCommand": "沒認出 `{{cmd}}` 這個指令 🤔\n我聽得懂的：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接管結束，我們回到私訊頻道。下次想遠端操控桌面端再 /ctr",
           "detachedByRevoke": "⚠️ 你在桌面端收回了接管，後續訊息會回到我們倆的私訊。",
