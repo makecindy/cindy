@@ -215,7 +215,21 @@ it('checks follow-up writes inside the indexer even after a successful commit', 
 
 it('rejects a replaced export directory before creating the temporary share', async () => {
   const f = fixture();
-  f.state.afterRead = () => replace(f.output);
+  let blocked = false;
+  f.state.afterRead = () => {
+    try {
+      replace(f.output);
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      blocked = true;
+    }
+  };
+  if (process.platform === 'win32') {
+    await expect(f.write()).resolves.toMatchObject({ status: 'ok' });
+    expect(blocked).toBe(true);
+    expect(fs.existsSync(f.output + '-old')).toBe(false);
+    return;
+  }
   await expect(f.write()).rejects.toThrow('directory changed');
   expect(fs.readdirSync(f.output)).toEqual([]);
   expect(fs.readdirSync(f.output + '-old')).toEqual([]);
