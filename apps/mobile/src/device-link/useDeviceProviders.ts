@@ -67,9 +67,17 @@ export function useDeviceProviders(
   const recovering = !!deviceId && recoveringDeviceIds.has(deviceId);
   const canRereadOnEviction = useRef(true);
   canRereadOnEviction.current = status === 'online' && !recovering;
-  const [payload, setPayload] = useState<DeviceProvidersPayload>(
-    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
-  );
+  const [payloadState, setPayloadState] = useState<{
+    deviceId: string | undefined;
+    payload: DeviceProvidersPayload;
+  }>(() => ({
+    deviceId,
+    payload: deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
+  }));
+  const setPayload = (next: DeviceProvidersPayload) => setPayloadState({ deviceId, payload: next });
+  const payload = payloadState.deviceId === deviceId
+    ? payloadState.payload
+    : (deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDeviceId, setErrorDeviceId] = useState<string | null>(null);
@@ -179,7 +187,7 @@ export function useDeviceProviders(
     if (cached && reconnected) {
       setPayload(cached);
       setStaleDeviceId(null);
-      setLoading(true);
+      setLoading(false);
       setReadyFor(null);
       const requestGen = getDeviceProvidersGen(deviceId);
       fetchDeviceProvidersFresh(deviceId, () => maker.listProviders())

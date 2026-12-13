@@ -15954,6 +15954,7 @@
     }
   },
   "common": {
+    "save": "Guardar",
     "dismiss": "Cerrar"
   },
   "commonUi": {
@@ -17786,6 +17787,13 @@
       "syntheticContinueLabel": "Continuar la tarea inconclusa (instrucción del sistema)",
       "syntheticTriggerLabel": "Instrucción del sistema",
       "showMore_many": "{{count}} más",
+      "mergePrevious": "Combinar con el mensaje anterior",
+      "mergedMentionEdit": "Envía las referencias a archivos o carpetas en un mensaje aparte. Tu edición sigue abierta.",
+      "confirmAttachmentEdit": "Revisar la ubicación de los adjuntos",
+      "checkAttachmentGroups": "¿Guardar los adjuntos junto al texto indicado?",
+      "attachToWholeEdit": "No se pueden identificar los grupos originales. ¿Guardar los adjuntos restantes para todo el mensaje editado? Cancela para seguir editando.",
+      "mergePreviousGroup": "Combinar {{count}} mensajes consecutivos",
+      "mergeUnavailable": "Ya no se pueden combinar estos mensajes.",
       "holdAction": "Pausar envío",
       "releaseHoldAction": "Reanudar envío",
       "heldRowLabel": "En pausa desde este mensaje",
@@ -20359,7 +20367,10 @@
       "waitingWorkflowProgress": "Esperando a Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Procesando, {{name}}…",
       "issueTip": "{{name}}, prueba /issue para enviarnos comentarios o sugerencias",
-      "runningTool": "{{tool}} en ejecución…"
+      "runningTool": "{{tool}} en ejecución…",
+      "waitingBackgroundTool": "Esperando herramienta en segundo plano: {{tool}}",
+      "waitingBackgroundTools": "Esperando {{count}} herramientas en segundo plano: {{tool}}",
+      "waitingBackgroundToolGeneric": "Esperando herramienta en segundo plano…"
     },
     "remoteSession": {
       "reconnecting": "Se perdió la conexión con el dispositivo remoto. Reconectando…",
