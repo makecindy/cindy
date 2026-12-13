@@ -11335,4 +11335,136 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       await s2.stop();
     }
   });
+
+  it('auto-pauses an active schedule after two consecutive permission-blocked runs and resets on clean run or resume', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const forcedNotifications: Array<{ scheduleId: string; runId: string; errorMsg: string; autoPaused?: boolean }> = [];
+    let blockedTools: string[] | null = ['Shell'];
+
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () =>
+          blockedTools
+            ? { sessionId: 'sess-1', permissionBlocked: { count: blockedTools.length, tools: blockedTools } }
+            : { sessionId: 'sess-1' },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      notifyForcedFailure: (input) => {
+        forcedNotifications.push(input);
+      },
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = null;
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+
+      blockedTools = ['mcp__cindy__ghost_call'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = ['Shell'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+      expect(forcedNotifications).toHaveLength(1);
+      expect(forcedNotifications[0]!.scheduleId).toBe(sch.id);
+      expect(forcedNotifications[0]!.errorMsg).toContain('Auto-paused');
+      expect(forcedNotifications[0]!.autoPaused).toBe(true);
+      expect(forcedNotifications[0]!.errorMsg).toContain('mcp__cindy__ghost_call');
+      expect(forcedNotifications[0]!.errorMsg).toContain('Shell');
+
+      const runsBeforePausedTick = (await storage.listRuns(sch.id)).length;
+      clock.advance(10 * 60_000);
+      await scheduler.tick();
+      expect((await storage.listRuns(sch.id)).length).toBe(runsBeforePausedTick);
+
+      await scheduler.resume(sch.id);
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(1);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('resets the permission-block streak when a failed run intervenes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'blocked' | 'failed' = 'blocked';
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          if (mode === 'failed') throw new Error('boom');
+          return { sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+      for (const next of ['blocked', 'failed', 'blocked'] as const) {
+        mode = next;
+        clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+        await scheduler.tick();
+      }
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      mode = 'blocked';
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('does not keep a silentWhenIdle run silent when it was blocked on unattended permission', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => ({ sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } }),
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000, silentWhenIdle: true });
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      const [run] = await storage.listRuns(sch.id);
+      expect(run!.status).toBe('success');
+      expect(run!.readAt).toBeUndefined();
+    } finally {
+      await scheduler.stop();
+    }
+  });
 });

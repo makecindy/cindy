@@ -1,4 +1,4 @@
-import { authenticatedClientSingleton } from './host-cutover-launch.js';
+import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   cleanupLegacyDevShortcutOnce,
@@ -317,6 +317,7 @@ import {
   readUpdateRelaunchScheduleBusy,
 } from './updateRelaunchSafety';
 import {
+  cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
   prepare as binaryPrepare,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
@@ -2938,7 +2939,9 @@ configureLocalDbHostUi({
         type: 'error',
         title,
         message: title,
-        detail: `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
+        detail: code === 'DB_CORRUPT_NO_BACKUP'
+          ? detail
+          : `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
         buttons: ['好的'],
         defaultId: 0,
       });
@@ -7877,6 +7880,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,
     ensureRipgrepReady: ensureBundledRipgrepReady,
@@ -11298,7 +11302,12 @@ onQuit('review-artifact-snapshots', cleanupActiveReviewArtifactSnapshots, 'async
 onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
-onQuit('im', () => stopImConnection('quit'), 'async');
+onQuit('im', () => {
+  if (!app.isPackaged || process.platform !== 'darwin' || !process.argv.includes('--handover-to-host') ||
+      process.env.CINDY_HOST_API) return stopImConnection('quit');
+  return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
+    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'));
+}, 'async');
 onQuit(
   'pi-subagent-final-sweep',
   async () => {

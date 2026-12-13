@@ -69,6 +69,7 @@ import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
+  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -1731,6 +1732,17 @@ export async function bindSessionSubscriptionAccount(
   return true;
 }
 
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
+  return true;
+}
+
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {
   const found = poolFor(providerId);
   if (!found || found.off) return undefined;
@@ -2155,13 +2167,17 @@ function subscriptionPoolReadIssues(providerId: string): Array<'unreachable' | '
   return issues;
 }
 
-function codexAccountSupportsModel(state: OwnerRuntime, id: string, model: string | undefined): boolean {
-  if (!model || readLegacyCodexProviderId(id)) return true;
+function codexAccountModel(state: OwnerRuntime, id: string, model: string): CatalogModel | undefined {
   const info = state.cache.get(keyOf('openai', id));
   const catalog = state.codexModels.get(id);
-  return !!info?.auth.authenticated && !!catalog
-    && sameCodexModelAccount(catalog, info)
-    && catalog.models.some(entry => entry.id === model.replace(/^chatgpt\//, ''));
+  if (!info?.auth.authenticated || !catalog || !sameCodexModelAccount(catalog, info)) return undefined;
+  const modelId = model.replace(/^chatgpt\//, '');
+  return catalog.models.find(entry => entry.id === modelId);
+}
+
+function codexAccountSupportsModel(state: OwnerRuntime, id: string, model: string | undefined): boolean {
+  if (!model || readLegacyCodexProviderId(id)) return true;
+  return !!codexAccountModel(state, id, model);
 }
 async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info: AccountSnapshot): Promise<void> {
   const confirmed = info.lastConfirmed!;
@@ -3692,6 +3708,10 @@ export async function acquireSubscriptionAccount(
       },
       ...(provider === 'openai'
         ? {
+            readCodexModelEfforts: (modelId: string) => {
+              if (!isCurrentRuntime(state)) return undefined;
+              return codexAccountModel(state, selected, modelId)?.discoveredMetadata?.efforts;
+            },
             readCodexTokens: async (refresh?: boolean) => {
               assertCurrent();
               const tokens = await readNativeCodexTokens(directoryFor(provider, selected), refresh);

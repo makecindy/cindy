@@ -404,7 +404,7 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-it.each(['light', 'dark'] as const)('shows green for group task completion until an unread mention or a wait takes priority (%s)', async mode => {
+it.each(['light', 'dark'] as const)('keeps group activity quiet while showing real mentions and waits (%s)', async mode => {
   h.mode = mode;
   h.collapsed = true;
   h.showAvatars = false;
@@ -421,8 +421,10 @@ it.each(['light', 'dark'] as const)('shows green for group task completion until
   const dotColor = () => byId('home.teammatesAttention')?.getAttribute('data-fill');
 
   await renderGroup();
-  expect(dotColor()).toBe(palettes[mode].statusDone);
-  expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).not.toContain('devices.companions.avatarStatus.done');
+  await renderGroup({ workingCount: 1 });
+  expect(byId('home.teammatesAttention')).toBeNull();
 
   group.chatUnread = { count: 1, threadCount: 1, mentioned: true, threadMentioned: true };
   await renderGroup();

@@ -169,7 +169,9 @@ vi.mock('react-native', () => {
         }
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
       },
-      style: { paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
+      style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
+        flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
+        paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
         paddingLeft: [style].flat().filter(Boolean).findLast((item: any) => item.paddingLeft !== undefined)?.paddingLeft,
         paddingRight: [style].flat().filter(Boolean).findLast((item: any) => item.paddingRight !== undefined)?.paddingRight,
         opacity: [style].flat().filter(Boolean).findLast((item: any) => item.opacity !== undefined)?.opacity,
@@ -529,6 +531,7 @@ import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -970,6 +973,7 @@ describe('group timeline', () => {
     await render();
     expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'height' });
     expect(h.headerBlur).toEqual([]);
+    expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe('');
   });
 
   it('floats the iOS header on the task header blur instead of an opaque band', async () => {
@@ -1136,6 +1140,7 @@ describe('group timeline', () => {
     const height = content === 'offline notice' ? CHAT_HEADER_MIN_HEIGHT + 24 : 44;
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(height);
+    expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe(`${height + HEADER_BLUR_FADE_OUTSIDE}px`);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(height);
     if (content === 'offline notice') { h.chat.online = true; h.chat.hostOffline = false; await screen(); }
     else await act(async () => shareSelectionStore.exit());
@@ -1849,6 +1854,22 @@ describe('group composer', () => {
     expect(h.row.collapsedOverflowText).toBe(long);
   });
 
+  it('submits once from the hardware keyboard without dismissing the focused group editor', async () => {
+    await render(group({ openPlan: null }));
+    await act(async () => h.row.onFocus());
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    await type('看看这张');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await act(async () => { h.row.onHardwareSubmit(); h.row.onHardwareSubmit(); });
+    expect(h.chat.act.mock.calls.filter(([action]: unknown[]) => action === 'send')).toHaveLength(1);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '看看这张' }));
+    expect(h.row.value).toBe('');
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
     const originalId = '11111111-1111-4111-8111-111111111111';
@@ -2252,6 +2273,25 @@ describe('group composer', () => {
     await type('@Me @阿布 hello');
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
+  });
+
+  it.each(['ios', 'android'] as const)('keeps Cindy selectable in a shrinkable topic mention list (%s)', async os => {
+    h.platform.OS = os;
+    h.chat.server = true;
+    const members = Array.from({ length: 8 }, (_, index) => ({
+      botId: index ? `bot-${index}` : 'cindy', name: index ? `Cindy (${index})` : 'Cindy',
+      actorKind: 'bot' as const, assistant: index === 0, status: 'active' as const, avatar: '', avatarColor: '',
+    }));
+    await render(group({ openPlan: null, serverBacked: true, assistantEnabled: true, members,
+      messages: [message('root', 1, { content: 'Topic' })] }), 'ready', 'root', '');
+    await type('@cin');
+    expect(node.querySelector('[data-testid^="botGroup.mention."]')).toBe(byId('botGroup.mention.cindy'));
+    for (const id of ['botGroup.composerContainer', 'botGroup.composer', 'botGroup.mentionPicker']) {
+      expect(byId(id)!.style.flexShrink).toBe('1');
+    }
+    await click('botGroup.mention.cindy');
+    expect(h.row.value).toBe('@Cindy ');
+    expect(byId('botGroup.mentionPicker')).toBeNull();
   });
 
   it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {

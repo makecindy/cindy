@@ -1,3 +1,4 @@
+import type { OrcaOkResult } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import type { MemberTarget } from '../assembly/orca-profile-operations.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -995,13 +996,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     });
     registerOrcaWorkerControlHandlers(registry, {
       idleWorker: params => {
+        if (params.expectedStatus) return workerLifecyclePorts().idleWorker(params);
         const check = captureAuthority();
-        return team.idleWorker(params, { assertCurrent: async () => { check(); } });
+        return team.idleWorker(params, { assertCurrent: async () => check() });
       },
-      archiveWorker: params => {
-        const check = captureAuthority();
-        return team.archiveWorker({ ...params, beforeArchive: async () => { check(); } });
-      },
+      archiveWorker: params => workerLifecyclePorts().archiveWorker(params),
       updateWorker: input => team.updateWorker(input, captureAuthority()),
       logInfo: (message, fields) => log.info(message, fields),
     });
@@ -1047,6 +1046,41 @@ export function createHostOrca(ports: HostOrcaPorts) {
     await reloadWorkerPermissionMode(assertCurrent);
     return seeded;
   }
+  function workerLifecyclePorts(checkLease?: () => void, assertRequest = controllerAuthority.getStore()) {
+    const delivery = () => {
+      if (!current()) throwIpcError('PRECONDITION_FAILED', 'Account changed');
+      assertRequest?.();
+    };
+    const execute = async (leadId: string, operation: (writer: store.WorkerLifecycleWriter) => Promise<OrcaOkResult>) => {
+      const checkMaintenance = ports.captureNewWork?.();
+      const check = captureAuthority(() => { checkLease?.(); checkMaintenance?.(); });
+      const writer = store.captureWorkerLifecycleWriter(owner, leadId, check, delivery);
+      try {
+        const result = await operation(writer);
+        delivery();
+        return result;
+      } catch (error) {
+        delivery();
+        try { writer.write(); }
+        catch {
+          const workerId = writer.readReceipt();
+          if (workerId) return { ok: true as const, workerId };
+        }
+        throw error;
+      }
+    };
+    return {
+      assertDeliveryCurrent: delivery,
+      idleWorker: (params: Parameters<typeof team.idleWorker>[0]) =>
+        execute(params.callerLeadSessionId, writer => team.idleWorker({ ...params, expectedStatus: 'done' }, {
+          writer, assertCurrent: async () => writer.write(),
+        })),
+      archiveWorker: (params: { callerLeadSessionId: string; workerId: string }) =>
+        execute(params.callerLeadSessionId, writer => team.archiveWorker({ ...params, writer, beforeArchive: async () => writer.write() })),
+      logInfo: (message: string, fields?: Record<string, unknown>) => log.info(message, fields),
+    };
+  }
+
   function captureMemberRequest(assertAccess: () => void, target?: MemberTarget) {
     const check = captureAuthority(assertAccess);
     if (!target) return check;
@@ -1067,6 +1101,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
 
   return {
+    workerLifecyclePorts,
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
     projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
@@ -1076,12 +1111,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
       read: check => permissions.workerRoles.read(captureAuthority(check)),
       async apply(operation, check) {
         const assertCurrent = captureAuthority(check);
+        const generation = ports.input.profileHoldGeneration();
         const result = await permissions.workerRoles.apply(operation, assertCurrent);
         const mode = workerPermissionAfter(null, operation);
         if (mode) {
-          assertCurrent();
+          permissionGeneration = -1;
+          if (ports.input.profileHoldGeneration() !== generation) return result;
+          try { assertCurrent(); } catch { return result; }
           permissionMode = mode;
-          permissionGeneration = ports.input.profileHoldGeneration();
+          permissionGeneration = generation;
         }
         return result;
       },
