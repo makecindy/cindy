@@ -3,10 +3,20 @@ import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import { aggregateTeammateStatus, mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
-import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
+import {
+  localCompanionAvatarActivity,
+  localTeammateStatus,
+  remoteTeammateStatus,
+  groupTeammateStatus,
+} from './teammateRosterStatus';
+import { companionAvatarOwnerKey, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
+import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
+import type { CompanionCatState } from './companionCatState';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ReactElement, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
@@ -162,6 +172,134 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
     return () => observer.disconnect();
   }, [element]);
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
+}
+
+interface TeammateCatProps {
+  liveState?: CompanionCatState;
+  livePriority?: 'high' | 'normal';
+  sidebarPresenceKey?: string;
+  interactive?: boolean;
+}
+
+interface TeammateAvatarProps extends TeammateCatProps {
+  deviceId?: string;
+  sessionId?: string | null;
+  ownerId: string;
+  name: string;
+  avatar: string;
+  avatarUrl?: string | null;
+  avatarColor: string;
+  ownerKey: string;
+  size: 'row' | 'strip';
+  activity: CompanionAvatarActivity | null;
+}
+
+function sameTeammateAvatarActivity(
+  previous: CompanionAvatarActivity | null,
+  next: CompanionAvatarActivity | null,
+): boolean {
+  if (!previous || !next) return !previous && !next;
+  return previous.phase === next.phase
+    && previous.workingPhase === next.workingPhase
+    && previous.lastActivityAtMs === next.lastActivityAtMs
+    && previous.gracefulStopState === next.gracefulStopState
+    && previous.turnGeneration === next.turnGeneration
+    && previous.eventId === next.eventId
+    && previous.sessionId === next.sessionId
+    && previous.ownerId === next.ownerId
+    && previous.deviceId === next.deviceId
+    && previous.stream === next.stream
+    && previous.liveGeneration === next.liveGeneration;
+}
+
+function sameTeammateAvatarProps(previous: TeammateAvatarProps, next: TeammateAvatarProps): boolean {
+  return previous.deviceId === next.deviceId
+    && previous.sessionId === next.sessionId
+    && previous.ownerId === next.ownerId
+    && previous.name === next.name
+    && previous.avatar === next.avatar
+    && previous.avatarUrl === next.avatarUrl
+    && previous.avatarColor === next.avatarColor
+    && previous.ownerKey === next.ownerKey
+    && previous.size === next.size
+    && previous.liveState === next.liveState
+    && previous.livePriority === next.livePriority
+    && previous.sidebarPresenceKey === next.sidebarPresenceKey
+    && previous.interactive === next.interactive
+    && sameTeammateAvatarActivity(previous.activity, next.activity);
+}
+
+export const TeammateAvatar = memo(function TeammateAvatar({
+  deviceId,
+  sessionId,
+  ownerId,
+  name,
+  avatar,
+  avatarUrl,
+  avatarColor,
+  ownerKey,
+  size,
+  activity,
+  liveState,
+  livePriority,
+  sidebarPresenceKey,
+  interactive,
+}: TeammateAvatarProps): ReactElement {
+  if (isLiveBlackCatAvatar(avatar)) {
+    return (
+      <BotAvatar
+        bot={{ deviceId, name, avatar, avatarUrl, avatarColor }}
+        size={size}
+        liveState={liveState}
+        livePriority={livePriority}
+        sidebarPresenceKey={sidebarPresenceKey}
+        interactive={interactive}
+      />
+    );
+  }
+  if (deviceId) {
+    return (
+      <RemoteCompanionAvatar
+        deviceId={deviceId}
+        sessionId={sessionId ?? null}
+        ownerId={ownerId}
+        name={name}
+        avatar={avatar}
+        avatarUrl={avatarUrl}
+        avatarColor={avatarColor}
+        ownerKey={ownerKey}
+        size={size}
+      />
+    );
+  }
+  return (
+    <BotAvatar
+      bot={{ name, avatar, avatarUrl, avatarColor }}
+      size={size}
+      motion={{ ownerKey, activity }}
+    />
+  );
+}, sameTeammateAvatarProps);
+
+export function localCompanionAvatarProps(
+  bot: BotProfile,
+  activities: ReadonlyMap<string, AgentIslandSessionActivity>,
+): CompanionAvatarActivity | null {
+  const activity = localCompanionAvatarActivity(bot, activities);
+  if (!activity) return null;
+  return {
+    phase: activity.phase,
+    workingPhase: activity.workingPhase,
+    lastActivityAtMs: activity.lastActivityAtMs,
+    gracefulStopState: activity.gracefulStopState,
+    turnGeneration: activity.turnGeneration,
+    sessionId: activity.sessionId,
+  };
+}
+
+function botAvatarUrl(bot: BotProfile | RemoteBot): string | null {
+  const candidate = (bot as BotProfile & { avatarUrl?: string | null }).avatarUrl;
+  return typeof candidate === 'string' ? candidate : null;
 }
 
 export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
@@ -435,6 +573,20 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
+  const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
+    'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
+  const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number], cat: TeammateCatProps = {}) => ({
+    ...cat,
+    deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
+    sessionId: 'deviceId' in bot ? bot.sessionId : null,
+    ownerId: bot.id,
+    name: bot.name,
+    avatar: bot.avatar,
+    avatarUrl: botAvatarUrl(bot),
+    avatarColor: bot.avatarColor,
+    ownerKey: companionAvatarOwnerKey(bot),
+    activity: avatarActivityForBot(bot),
+  });
   const cindyStatus = aggregateTeammateStatus(cindyOptions.map(option => statusForBot(option.bot)));
   const hasMultipleCindys = cindyOptions.length > 1;
   const routeCindy = cindyOptions.find(option => option.key === cindyDeviceKey({ id: botId ?? '', deviceId }));
@@ -1461,20 +1613,21 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           const stripSessionId = !('deviceId' in stripBot) ? canonicalBotSessionId(stripBot) : stripBot.sessionId;
                           const stripOnline = 'deviceId' in stripBot ? stripBot.online : true;
                           return (
-                            <BotAvatar
-                              bot={stripBot}
-                              size="strip"
-                              livePriority={selected ? 'high' : 'normal'}
-                              sidebarPresenceKey={companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined)}
-                              liveState={resolveCompanionCatState({
-                                status,
-                                hasPendingChoice: stripBot.hasPendingChoice,
-                                activity: stripActivity,
-                                workingPhase: stripWorking,
-                                online: stripOnline,
-                                voiceActive: isCompanionVoiceActive(voiceActiveIds, stripSessionId, stripBot.id),
-                                typingActive: isCompanionTypingActive(typingActiveIds, stripSessionId),
+                            <TeammateAvatar
+                              {...avatarPropsForBot(stripBot, {
+                                livePriority: selected ? 'high' : 'normal',
+                                sidebarPresenceKey: companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined),
+                                liveState: resolveCompanionCatState({
+                                  status,
+                                  hasPendingChoice: stripBot.hasPendingChoice,
+                                  activity: stripActivity,
+                                  workingPhase: stripWorking,
+                                  online: stripOnline,
+                                  voiceActive: isCompanionVoiceActive(voiceActiveIds, stripSessionId, stripBot.id),
+                                  typingActive: isCompanionTypingActive(typingActiveIds, stripSessionId),
+                                }),
                               })}
+                              size="strip"
                             />
                           );
                         })()}
@@ -1730,21 +1883,22 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
                         )}>
                         <span className="relative flex shrink-0">
-                          <BotAvatar
-                            bot={bot}
-                            size="row"
-                            livePriority={selected ? 'high' : 'normal'}
-                            sidebarPresenceKey={companionPresenceKey(bot.id, bot.deviceId)}
-                            liveState={resolveCompanionCatState({
-                              status: remoteRowStatus,
-                              hasPendingChoice: bot.hasPendingChoice,
-                              activity: bot.teammateActivity,
-                              workingPhase: bot.generation?.phase,
-                              online: bot.online,
-                              voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
-                              typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
+                          <TeammateAvatar
+                            {...avatarPropsForBot(bot, {
+                              livePriority: selected ? 'high' : 'normal',
+                              sidebarPresenceKey: companionPresenceKey(bot.id, bot.deviceId),
+                              liveState: resolveCompanionCatState({
+                                status: remoteRowStatus,
+                                hasPendingChoice: bot.hasPendingChoice,
+                                activity: bot.teammateActivity,
+                                workingPhase: bot.generation?.phase,
+                                online: bot.online,
+                                voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
+                                typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
+                              }),
+                              interactive: true,
                             })}
-                            interactive
+                            size="row"
                           />
                         </span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
@@ -1853,19 +2007,20 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                     className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
                     <span className="relative flex shrink-0">
-                      <BotAvatar
-                        bot={bot}
-                        size="row"
-                        livePriority={selected ? 'high' : 'normal'}
-                        sidebarPresenceKey={companionPresenceKey(bot.id)}
-                        liveState={resolveCompanionCatState({
-                          status: localRowStatus,
-                          hasPendingChoice: bot.hasPendingChoice,
-                          activity,
-                          voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
-                          typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
+                      <TeammateAvatar
+                        {...avatarPropsForBot(bot, {
+                          livePriority: selected ? 'high' : 'normal',
+                          sidebarPresenceKey: companionPresenceKey(bot.id),
+                          liveState: resolveCompanionCatState({
+                            status: localRowStatus,
+                            hasPendingChoice: bot.hasPendingChoice,
+                            activity,
+                            voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
+                            typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
+                          }),
+                          interactive: true,
                         })}
-                        interactive
+                        size="row"
                       />
                     </span>
                     <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">

@@ -9,7 +9,7 @@ import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
@@ -446,6 +446,7 @@ interface MessageStreamProps {
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   workingDir: string;
   assistantAvatar?: ReactNode;
+  liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   botUnreadBoundaryAt?: number | null;
   onBotReadThrough?: (at: number) => void;
@@ -2989,6 +2990,7 @@ export function MessageStream({
   onDiagnoseError,
   workingDir,
   assistantAvatar,
+  liveAssistantAvatar,
   simplifiedBotConversation = false,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
@@ -3525,6 +3527,12 @@ export function MessageStream({
         ? botUnreadBoundaryItemKey(visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys)
         : null,
     [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
+  );
+  const liveBotAvatarKey = useMemo(
+    () => (simplifiedBotConversation && liveAssistantAvatar
+      ? latestBotAvatarItemKey(visibleMetadataItems, botContinuationKeys)
+      : null),
+    [simplifiedBotConversation, liveAssistantAvatar, visibleMetadataItems, botContinuationKeys],
   );
 
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
@@ -6313,6 +6321,9 @@ export function MessageStream({
       ) : undefined,
     [assistantAvatar, simplifiedBotConversation],
   );
+  const botAvatarFor = (key: string) => botContinuationKeys.has(key)
+    ? botReplyColumnSpacer
+    : key === liveBotAvatarKey ? liveAssistantAvatar : assistantAvatar;
   const renderBotArtifacts = useCallback(
     (content: ReactNode, renderItemKey?: string) => (
       <div data-render-item-key={renderItemKey}>
@@ -6645,9 +6656,7 @@ export function MessageStream({
                           startsUnread={botUnreadBoundaryKey === item.key}
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           compact={false}
-                          companionAvatar={simplifiedBotConversation
-                            ? botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar
-                            : undefined}
+                          companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
                         />
                       );
                     }
@@ -6754,7 +6763,7 @@ export function MessageStream({
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
                         localFileRefs={localFileRefs}
-                        assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
+                        assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
