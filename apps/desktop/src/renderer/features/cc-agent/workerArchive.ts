@@ -22,9 +22,13 @@ export function getWorkerArchiveDisplayName(worker: WorkerInfo, t: TFunction): s
 }
 
 export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction, target: WorkerInfo) {
+  const botName = target.bot?.name;
+  const name = botName && shouldShowWorkerLabel(target.role, target.label)
+    ? `${botName} #${target.label}`
+    : getWorkerArchiveDisplayName(target, t);
   return confirm({
     title: t('newChat.collaboration.archiveWorkerConfirmTitleName', {
-      name: getWorkerArchiveDisplayName(target, t),
+      name,
       defaultValue: 'Archive worker {{name}}?',
     }),
     description: target.executionDevice
