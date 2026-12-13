@@ -191,6 +191,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     { name: 'a bound BYOK model without catalog levels', bound: true, configured: false },
     { name: 'a non-BYOK ACP engine on the Cindy AI route', bound: false, configured: false },
   ])('uses the correct effort contract for $name', async ({ bound, configured }) => {
+    const workingDir = String.raw`D:\fixture\workspace`;
     const { sync } = await setupAuthority();
     state.boundByokModels = { [providerId]: [modelId] };
     const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'fixture-plugin', name: 'Droid' };
@@ -277,7 +278,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     });
     try {
       const handle = await agent.startSession({
-        sessionId: 'fixture-effort-task', workingDir: process.cwd(), model: modelId, effort: 'low',
+        sessionId: 'fixture-effort-task', workingDir, model: modelId, effort: 'low',
         providerId: pluginEngineHostRoutedProviderId(harnessKey, bound ? providerId : 'cindy'),
       });
       try {
@@ -301,7 +302,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
         if (!configured) {
           expect(handle.negotiatedCapabilities?.effortLevels.map(level => level.id)).toEqual(bound ? [] : ['low', 'max']);
           expect(requests.find(item => item.method === 'session/new')?.params).toEqual({
-            cwd: process.cwd(), mcpServers: [],
+            cwd: 'D:/fixture/workspace', mcpServers: [],
           });
           const prompts = requests.filter(item => item.method === 'session/prompt');
           expect(prompts).toHaveLength(3);
