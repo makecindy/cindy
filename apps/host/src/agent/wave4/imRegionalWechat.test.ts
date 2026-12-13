@@ -37,7 +37,8 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(source);
   const state = { held: false, hold: 0, starts: 0, stops: 0, sends: 0, polls: 0, changes: 0,
-    failStop: false, waitPoll: false, disabled: false, after() {}, before() {} };
+    failStop: false, waitPoll: false, disabled: false, ownerPending: false, partitionBlocked: false,
+    connectionBlocked: false, after() {}, before() {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource: source, assertCurrent() {},
     verifyRetirement: async dir => ({ profile: dir, inventory: 'complete', writerPids: [],
@@ -62,9 +63,10 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
   const credentials = await createCredentialStore({ userDataDir: profile, codec });
   const poll = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
   const runtime = createImRegionalWechat({
-    partition: { credentials, owner, realm: 'global', profile, assertCurrent() {} },
+    partition: { credentials, owner, realm: 'global', profile,
+      assertCurrent() { if (state.partitionBlocked) throw Error('partition lost'); } },
     admission: () => lease, desktopProfile: profile, readOwnerStamp: getActiveDataOwnerPushStamp,
-    readRealm: () => 'global', isOwnerBoundaryPending: () => false, holdGeneration: () => state.hold,
+    readRealm: () => 'global', isOwnerBoundaryPending: () => state.ownerPending, holdGeneration: () => state.hold,
     version: '1.2.3', config: { agentKind: 'claude-code', defaultModel: 'fixture', defaultPermissionMode: 'default' },
     host: { paths: { feishuMediaDir: ownerRoot }, ipc: { handle: unused, throwIpcError: unused, broadcast() {} }, httpPostForm: unused },
     providers: { wecom: unused, dingtalk: unused, async clearPersonalChannel(_, id, guard) { guard(); assert.equal(id, 'fixture'); } },
@@ -139,12 +141,17 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
     const evidence = { assertActive() {}, assertDrained() {}, assertRecovery() {}, preflight() {} };
     const identity = { profile, dataOwnerId: 'fixture', ownerGeneration: owner.ownerGeneration, realm: 'global' };
     const desk = createRegionalOwnership('desktop', { ...identity, instance: 'desktop' }, lease, evidence);
-    const control = { peerInstance: 'host', connectionId: 'test', assertConnectionCurrent() {}, assertCurrent() {} };
+    const control = { peerInstance: 'host', connectionId: 'test',
+      assertConnectionCurrent() { if (state.connectionBlocked) throw Error('connection lost'); }, assertCurrent() {} };
     desk.recover(control, 'boot', 0);
     desk.active(control, 'boot', 1);
     desk.prepare(control, 'transfer', 1);
     desk.drained(control, 'transfer', 2);
-    const host = createRegionalOwnership('host', { ...identity, instance: 'host' }, lease,
+    const lifetime = {
+      assertCurrent() { lease.assertCurrent(); if (state.hold !== 0) throw Error('hold changed'); },
+      assertDeliveryCurrent: lease.assertDeliveryCurrent,
+    };
+    const host = createRegionalOwnership('host', { ...identity, instance: 'host' }, lifetime,
       { ...evidence, assertDrained: runtime.assertDrained });
     cleanup.push(host.releaseRetired);
     const request = { ...control, peerInstance: 'desktop' };
@@ -294,4 +301,39 @@ test('regional notification replies retire with the serving runtime', async t =>
   assert.ok(f.valid());
   await f.runtime.retire();
   assert.ok(!f.valid());
+});
+
+for (const resume of [false, true]) {
+  test('regional retire confirms stop and releases credentials after write hold' + (resume ? ' resume' : ''), async t => {
+    deactivateImAccountBoundary();
+    const f = await setup(t, 'bound');
+    f.hold();
+    await assert.rejects(f.invoke('wechatBot:set-companion', ['buddy']));
+    f.state.failStop = true;
+    await assert.rejects(f.runtime.retire());
+    assert.throws(f.runtime.assertDrained);
+    assert.equal(f.state.stops, 1);
+    f.state.failStop = false;
+    if (resume) f.state.held = false;
+    await f.runtime.retire();
+    f.runtime.assertDrained();
+    assert.deepEqual([f.state.starts, f.state.stops], [1, 2]);
+    assert.ok(!getImOrchestrator('wechat'));
+  });
+}
+
+test('regional retire still fences remote stop when owner, partition, or lease connection is lost', async t => {
+  deactivateImAccountBoundary();
+  const f = await setup(t, 'bound');
+  f.hold();
+  for (const field of ['ownerPending', 'partitionBlocked', 'connectionBlocked'] as const) {
+    f.state[field] = true;
+    await assert.rejects(f.runtime.retire());
+    assert.throws(f.runtime.assertDrained);
+    assert.equal(f.state.stops, 0);
+    f.state[field] = false;
+  }
+  await f.runtime.retire();
+  f.runtime.assertDrained();
+  assert.deepEqual([f.state.starts, f.state.stops], [1, 1]);
 });

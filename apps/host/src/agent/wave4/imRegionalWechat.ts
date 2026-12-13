@@ -86,6 +86,11 @@ export function createImRegionalWechat(ports: Ports) {
           snapshot.clientEpoch !== clientEpoch || snapshot.client !== client || snapshot.userId !== owner) closed();
       partition.assertCurrent();
     }
+    function retained() {
+      identity();
+      assertRegionalDelivery(admission);
+      assertRegionalDelivery(lease);
+    }
     function admit() {
       identity();
       admission.assertCurrent();
@@ -93,9 +98,7 @@ export function createImRegionalWechat(ports: Ports) {
       if (ports.holdGeneration() !== generation) closed();
     }
     delivery = () => {
-      identity();
-      assertRegionalDelivery(admission);
-      assertRegionalDelivery(lease);
+      retained();
       if (phase === 'closed' || phase === 'closing') closed();
     };
     writable = () => {
@@ -166,10 +169,21 @@ export function createImRegionalWechat(ports: Ports) {
             authorizationObserver: onAuthorizationEvent ? { onEvent: onAuthorizationEvent } : undefined,
             fetch(input, init = {}) {
               const url = input.toString();
+              const isStop = new URL(url).pathname.endsWith('/ilink/bot/msg/notifystop');
               const check = () => {
-                if (new URL(url).pathname.endsWith('/ilink/bot/msg/notifystop')) admit();
-                else { writable(); if (ports.isCompatibilityDisabled()) closed(); }
-                claim?.assertCurrent();
+                if (isStop) {
+                  if (phase === 'closing') {
+                    retained();
+                    if (claim) assertRegionalDelivery(claim);
+                  } else if (phase === 'ready' || phase === 'starting') {
+                    admit();
+                    claim?.assertCurrent();
+                  } else closed();
+                } else {
+                  writable();
+                  if (ports.isCompatibilityDisabled()) closed();
+                  claim?.assertCurrent();
+                }
                 if (binding && !client.withMemberDatabase?.(db => db.prepare(
                   'SELECT 1 FROM wechat_sync_state WHERE is_active = 1 AND binding_epoch = ?',
                 ).get(binding.bindingEpoch))) closed();
