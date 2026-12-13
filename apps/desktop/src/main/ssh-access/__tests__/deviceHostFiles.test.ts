@@ -6,6 +6,7 @@ import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
 import { createDedicatedKey, loadDedicatedKey } from '../dedicatedKey.js';
 import { chooseDeviceAlias, deviceAliasSlug, deviceHostKeyAlias, isDeviceHostKeyAlias } from '../deviceHostNames.js';
 import { CINDY_KNOWN_HOSTS_HEADER, KnownHostsFileError, updateCindyKnownHosts } from '../knownHostsFile.js';
+import { normalizeSshDeviceAccessRecord } from '../sshDeviceAccessRecord.js';
 
 const KEY_1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
 const KEY_2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
@@ -14,6 +15,22 @@ const RSA = `ssh-rsa ${'A'.repeat(40)}`;
 let home: string;
 beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-device-host-files-')); });
 afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
+
+describe('device host endpoint records', () => {
+  const TARGET = 'cloud-host-0123456789abcdef';
+  const endpointOf = (endpoint: Record<string, unknown>) =>
+    normalizeSshDeviceAccessRecord({ targets: { [TARGET]: { status: 'ready', endpoint } } }).targets[TARGET]!.endpoint;
+
+  it('reads an endpoint without a transport as a direct address, and keeps a tunnel only on 127.0.0.1', () => {
+    const base = { user: 'ubuntu', port: 22, hostname: '10.0.0.5', hostKeys: [KEY_1] };
+    expect(endpointOf(base)).toEqual({ ...base, transport: 'direct' });
+    expect(endpointOf({ ...base, transport: 'carrier-pigeon' })).toEqual({ ...base, transport: 'direct' });
+    expect(endpointOf({ ...base, hostname: '127.0.0.1', port: 40_001, transport: 'tunnel' }))
+      .toEqual({ ...base, hostname: '127.0.0.1', port: 40_001, transport: 'tunnel' });
+    expect(endpointOf({ ...base, transport: 'tunnel' })).toBeNull();
+    expect(endpointOf({ ...base, hostname: 'localhost', transport: 'tunnel' })).toBeNull();
+  });
+});
 
 describe('device host names', () => {
   it.each([

@@ -385,6 +385,8 @@
       "saving": "Enregistrement…",
       "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
     },
+    "botReplyInThread": "Réponses des bots dans les fils",
+    "botReplyInThreadHint": "Cindy du groupe et les amis répondent dans le fil du message initial. Les fils existants restent inchangés.",
     "topicModeSection": "Mode sujets",
     "topicMode": "Mode sujets",
     "topicModeHint": "Organise le fil principal par sujets. Les réponses restent dans chaque sujet et ne peuvent pas être partagées dans le fil principal.",
@@ -567,6 +569,7 @@
   "mask": {
     "toolAccess": "Accès aux outils",
     "catchup": {
+      "mentionedYou": "Vous ont mentionné",
       "title": "Mentions me concernant",
       "me": "Moi",
       "markAll": "Tout marquer comme lu",

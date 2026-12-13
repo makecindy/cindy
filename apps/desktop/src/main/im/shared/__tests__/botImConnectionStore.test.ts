@@ -24,10 +24,12 @@ import {
   archiveBotImTaskRow,
   listBotImConnections,
   listBotImConnectionsForBot,
+  personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuReplySetting,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from '../botImConnectionStore';
@@ -175,6 +177,61 @@ describe('bot im connection store', () => {
     });
     expect(await setBotImConnectionDiscordChannelAccess('444444444444', { channels: [{ guildId, channelId }] })).toBeNull();
     expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
+  });
+
+  it('isolates Feishu preferences by account and connection and merges simultaneous writes', async () => {
+    const change = (id: string, setting: 'progressCard' | 'reactions', enabled: boolean) =>
+      setBotImConnectionFeishuReplySetting({ id, setting, enabled });
+    expect(personalFeishuReply()).toBeUndefined();
+    await change('personal', 'progressCard', false);
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    expect(readBotImConnection(id)?.feishuReply).toBeUndefined();
+    expect(personalFeishuReply()).toEqual({ progressCard: false });
+    h.owner = 'owner-b';
+    expect(personalFeishuReply()).toBeUndefined();
+    h.owner = 'owner-a';
+    expect(personalFeishuReply()).toEqual({ progressCard: false });
+    for (const target of [id, 'personal']) {
+      const read = () => target === id ? readBotImConnection(id)?.feishuReply : personalFeishuReply();
+      await Promise.all([change(target, 'progressCard', false), change(target, 'reactions', false)]);
+      expect(read()).toEqual({ progressCard: false, reactions: false });
+      await change(target, 'progressCard', true);
+      expect(read()).toEqual({ reactions: false });
+      await change(target, 'reactions', true);
+      expect(read()).toBeUndefined();
+    }
+    await change(id, 'reactions', false);
+    expect(personalFeishuReply()).toBeUndefined();
+    expect(readBotImConnection(id)?.feishuReply).toEqual({ reactions: false });
+  });
+
+  it('stores only explicit opt-outs for Feishu connections', async () => {
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    const other = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'telegram' });
+    const change = (id: string, enabled: boolean) =>
+      setBotImConnectionFeishuReplySetting({ id, setting: 'progressCard', enabled });
+    expect(await change(id, false)).toBe(true);
+    expect(readBotImConnection(id)?.feishuReply).toEqual({ progressCard: false });
+    expect(fs.readFileSync(file(), 'utf8')).toContain('"progressCard": false');
+    await change(id, true);
+    expect(readBotImConnection(id)).not.toHaveProperty('feishuReply');
+    expect(fs.readFileSync(file(), 'utf8')).not.toContain('feishuReply');
+    expect(await change(other.id, false)).toBe(false);
+    expect(await change('nope', false)).toBe(false);
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    raw.connections[id].feishuReply = { progressCard: 'no', reactions: 0 };
+    raw.connections[other.id].feishuReply = { progressCard: false };
+    fs.writeFileSync(file(), JSON.stringify(raw));
+    expect(readBotImConnection(id)).not.toHaveProperty('feishuReply');
+    expect(readBotImConnection(other.id)).not.toHaveProperty('feishuReply');
+  });
+
+  it('does not save a Feishu setting if the writer loses access while acquiring the lock', async () => {
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    const before = fs.readFileSync(file(), 'utf8');
+    const check = vi.fn<() => void>(() => { throw new Error('owner changed'); }).mockImplementationOnce(() => undefined);
+    await expect(setBotImConnectionFeishuReplySetting({ id, setting: 'reactions', enabled: false }, check)).rejects.toThrow('owner changed');
+    expect(fs.readFileSync(file(), 'utf8')).toBe(before);
   });
 
   it('persists row archives atomically per connection without changing its binding', async () => {

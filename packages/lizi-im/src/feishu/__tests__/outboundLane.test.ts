@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
   const request = vi.fn(async () => ({ code: 0 }));
-  const list = vi.fn<() => Promise<{ code: number; data: { items: Array<{
-    message_id: string; thread_id: string; chat_id: string; deleted?: boolean;
+  const list = vi.fn<() => Promise<{ code: number; data: { has_more?: boolean; page_token?: string; items: Array<{
+    message_id: string; thread_id: string; chat_id: string; deleted?: boolean; create_time?: string;
     msg_type?: string; body?: { content: string };
   }> } }>>(async () => ({ code: 0, data: { items: [] } }));
   const create = vi.fn(async (payload: { params: unknown; data: { content: string } }) => {
@@ -428,6 +428,99 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.reply).toHaveBeenLastCalledWith(
       expect.objectContaining({ path: { message_id: 'om_q2' } }),
     );
+  });
+
+  it('result-only group rounds reply to their own trigger messages', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    await first.finalize('first answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await second.finalize('second answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q2' } }),
+    );
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.patch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the result-only answer quoting its question after a mid-turn attachment', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const handle = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await outbound.sendText('g/oc_g', 'attachment sent before the answer');
+    await handle.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: { message_id: 'om_q1' },
+        data: expect.objectContaining({ msg_type: 'interactive', content: expect.stringContaining('answer') }),
+      }),
+    );
+  });
+
+  it('keeps each result-only answer on its own question when rounds overlap', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await first.finalize('first answer');
+    await second.finalize('second answer');
+    expect(larkMocks.reply.mock.calls.map((call) => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_q1', 'om_q2']);
+  });
+
+  it('sends a result-only turn that started without a question to the group without taking a later question', async () => {
+    const scheduled = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    await scheduled.finalize('scheduled result');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { receive_id_type: 'chat_id' } }),
+    );
+
+    const answer = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await answer.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+  });
+
+  it('keeps a cold-topic result-only turn off a question that arrives while it runs', async () => {
+    const before = String(Date.now() - 60_000);
+    const scheduled = await start('g/oc_group1/omt_t1', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_group1/omt_t1', 'om_q');
+    larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
+      { message_id: 'om_q', thread_id: 'omt_t1', chat_id: 'oc_group1', create_time: String(Date.now() + 60_000) },
+      { message_id: 'om_saved', thread_id: 'omt_t1', chat_id: 'oc_group1', create_time: before },
+    ] } });
+    await scheduled.finalize('scheduled result');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_saved' } }));
+
+    const answer = await start('g/oc_group1/omt_t1', 'working', undefined, { resultOnly: true });
+    await answer.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ path: { message_id: 'om_q' } }));
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds the original topic past a page of newer messages', async () => {
+    const topic = { thread_id: 'omt_t1', chat_id: 'oc_group1' };
+    const handle = await start('g/oc_group1/omt_t1', undefined, undefined, { resultOnly: true });
+    larkMocks.list.mockResolvedValueOnce({ code: 0, data: {
+      items: [{ ...topic, message_id: 'om_new', create_time: String(Date.now() + 60_000) }],
+      has_more: true, page_token: 'older',
+    } }).mockResolvedValueOnce({ code: 0, data: {
+      items: [{ ...topic, message_id: 'om_saved', create_time: String(Date.now() - 60_000) }],
+    } });
+    await handle.finalize('scheduled result');
+    expect(larkMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({
+      params: expect.objectContaining({ page_token: 'older' }),
+    }));
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: { message_id: 'om_saved' } }));
   });
 
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
@@ -1128,7 +1221,12 @@ describe('private notification topic output', () => {
     },
   );
 
-  it.each(['body', 'thrown'] as const)('does not downgrade a known topic on 230072 (%s)', async shape => {
+  it.each([
+    ['body', false],
+    ['thrown', false],
+    ['body', true],
+    ['thrown', true],
+  ] as const)('does not downgrade a known topic on 230072 (%s, pinned=%s)', async (shape, pinned) => {
     const lane = 'g/oc_topic_chat/omt_existing';
     outbound.pushPatchableOpener(lane, 'om_opener', 'om_trigger');
     outbound.claimPatchableOpener(lane);
@@ -1138,7 +1236,9 @@ describe('private notification topic output', () => {
     } else {
       larkMocks.reply.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: 230072 }));
     }
-    await expect(outbound.sendText(lane, 'topic answer')).rejects.toThrow();
+    const replyTo = pinned ? outbound.advanceRoundAnchor(lane) ?? undefined : undefined;
+    if (pinned) expect(replyTo).toEqual({ messageId: 'om_trigger', replyInThread: true });
+    await expect(outbound.sendCardRaw(lane, { body: 'topic answer' }, { replyTo })).rejects.toThrow();
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
     expect(larkMocks.reply.mock.calls[0]?.[0].data).toHaveProperty('reply_in_thread', true);
     expect(larkMocks.create).not.toHaveBeenCalled();

@@ -16,6 +16,7 @@ import {
   createOrcaTeamService,
   evaluateOrcaDeliveryScope,
   findFocusTargetWorker,
+  ORCA_AUTO_BRIDGE_FAILURE_HEADER,
   type DispatchWorkerMessageResult,
   type OrcaTeamServiceDeps,
   type OrcaWorkerRecordSnapshot,
@@ -161,7 +162,8 @@ describe('model Orca cleanup authority', () => {
       cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
       captureSessionRecycleScope: vi.fn(), archiveWorkersByTeam,
       reconcileInactiveTeamWorkersForLead: vi.fn(), recycleSessionWorktreeForStatusChange: vi.fn(),
-      markTeamEnded: async () => { events.push('team ended'); },
+      markStoredTeamEnded: async () => { events.push('team ended'); },
+      orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
       markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: { releaseEnded: vi.fn() },
       setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
       log: { warn: vi.fn(), info: vi.fn() },
@@ -292,7 +294,8 @@ describe('model Orca cleanup authority', () => {
         reconcileInactiveTeamWorkersForLead: vi.fn(async () => { if (phase === 'before-close') allowed = false; return ['worker-session-1']; }),
         recycleSessionWorktreeForStatusChange: vi.fn(), captureSessionRecycleScope: vi.fn(),
         cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
-        markTeamEnded: vi.fn(), markWorkersStatusByTeam: vi.fn(), archiveWorkersByTeam: archive,
+        markStoredTeamEnded: vi.fn(), markWorkersStatusByTeam: vi.fn(), archiveWorkersByTeam: archive,
+        orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
         orcaWorkerResumeScheduler: { cancel: vi.fn() },
         broadcastToAllWindows: vi.fn(), MAKER_PUSH: { ORCA_WORKER_CHANGED: 'changed' }, log: { info: vi.fn(), warn: vi.fn() },
         orcaRemoteWorkers: { releaseEnded: vi.fn(async () => undefined) },
@@ -5070,5 +5073,61 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     expect(dispatchFactsForTurn('lead-1', 0)).toHaveLength(1);
     service.forgetSessionMemoryState('lead-1');
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
+  });
+
+  it('marks an idle worker error and auto-bridges a blocked-head failure notice to Lead on rejected input', async () => {
+    const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+    const broadcastOrcaWorkerChanged = vi.fn<OrcaTeamServiceDeps['broadcastOrcaWorkerChanged']>();
+    const { getWorker, service, setWorker } = createDeps({
+      sendAutoBridgeToLead,
+      broadcastOrcaWorkerChanged,
+    });
+    setWorker(createWorker({ status: 'idle' }));
+
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-initial',
+      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+    });
+
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    expect(sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith(
+      'lead-1',
+      expect.stringContaining(ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+      'worker-1',
+      undefined,
+      'orca-blocked:qm-initial',
+    );
+    const body = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(body).toContain('subscription account is unavailable');
+    expect(body).toContain('qm-initial');
+    expect(body).toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'idle' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-persisted',
+      error: 'LAZY_CREATE_FAILED: startup failed after persistence',
+      location: 'active-turn',
+    });
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    const persistedBody = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(persistedBody).toContain('was saved in Worker worker-session-1\'s history');
+    expect(persistedBody).not.toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'running' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-running',
+      error: 'LAZY_CREATE_FAILED: boom',
+    });
+    expect(getWorker().status).toBe('running');
+    expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 });

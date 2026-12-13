@@ -17,17 +17,21 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDev
 const queryValues = vi.hoisted(() => ({
   profiles: new Map<boolean, unknown>(),
   topics: [{ sessionId: 'topic', rootClientId: 'root', replyCount: 2, lastReplyAt: 1000 }],
+  rootMessages: [] as unknown[],
+  calls: [] as Array<{ device: string; channel: string; args: unknown }>,
 }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string) => {
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (device: string, channel: string, args: unknown) => {
+  queryValues.calls.push({ device, channel, args });
+  if (channel === 'local-db:messages:around-client-id') return { value: queryValues.rootMessages, online: h.online };
   if (channel !== 'local-db:bots:get') return { value: queryValues.topics, online: h.online };
   if (!queryValues.profiles.has(h.supported)) queryValues.profiles.set(h.supported, { dmThreadsSupported: h.supported, canonicalSessionId: 'main' });
   return { value: queryValues.profiles.get(h.supported), online: h.online };
 } }));
-vi.mock('@/components/AppText', () => ({ Text: 'span' }));
-vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => null }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: unknown }) => createElement('span', null, children as never) }));
+vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: ({ content }: { content: string }) => createElement('span', null, content) }));
 vi.mock('@/session/ChatThreadSummary', () => ({ ChatThreadSummary: () => null }));
 vi.mock('@/theme', () => ({ fontWeight: {}, lineHeight: {}, spacing: {}, typeScale: {}, useThemedStyles: () => ({}) }));
-import { useCompanionThreads } from '@/session/CompanionThreads';
+import { CompanionThreadRoot, useCompanionThreads } from '@/session/CompanionThreads';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -41,6 +45,7 @@ const message = { source: { id: 'db-root', clientId: 'root' }, body: 'Plan the l
 async function render() { await act(async () => root.render(createElement(Probe))); }
 beforeEach(() => {
   vi.clearAllMocks(); h.supported = true; h.online = true; h.focused = true; h.generation = 1; h.ready = true;
+  queryValues.calls = []; queryValues.rootMessages = [];
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
@@ -116,4 +121,31 @@ it('keeps its identity through short readiness blips and still refuses to open w
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('loads the root message of an old thread from its creating computer', async () => {
+  const container = document.createElement('div');
+  act(() => root.unmount());
+  root = createRoot(container);
+  queryValues.rootMessages = [{
+    id: 'msg-1',
+    clientId: 'root-1',
+    role: 'assistant',
+    content: 'Original root answer',
+    createdAt: 1_000,
+  }];
+  await act(async () => root.render(createElement(CompanionThreadRoot, {
+    deviceId: 'old-mac',
+    rootSessionId: 'old-main',
+    rootClientId: 'root-1',
+    companionName: 'Design Bot',
+    enabled: true,
+  })));
+  expect(queryValues.calls).toContainEqual({
+    device: 'old-mac',
+    channel: 'local-db:messages:around-client-id',
+    args: ['old-main', 'root-1', { radius: 0 }],
+  });
+  expect(container.textContent).toContain('Design Bot');
+  expect(container.textContent).toContain('Original root answer');
 });

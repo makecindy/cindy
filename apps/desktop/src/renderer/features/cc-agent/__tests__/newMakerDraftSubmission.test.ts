@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -61,7 +62,7 @@ import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../..
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
 import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
-import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import {
   buildTaskCreationPreview,
@@ -326,6 +327,7 @@ async function submit(options: {
   rememberedPluginEngineDeviceId?: string;
   localAlternate?: boolean | AlternateDraftModel['recentScope'];
   presetEffort?: Effort;
+  untouchedDraft?: boolean;
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
@@ -371,6 +373,7 @@ async function submit(options: {
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
+    onDemand?: boolean;
     sourceBranch: string;
     sparseProfile?: string | null;
     confirmedIneligible?: boolean | null;
@@ -604,7 +607,7 @@ async function submit(options: {
     resolveDraftPluginSourceRoute,
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
-    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
+    isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
@@ -622,6 +625,8 @@ async function submit(options: {
     setAlternateModel: vi.fn(),
     setAlternateDraftModel,
     localAlternate,
+    draftModelChosenByUser: !!localAlternate,
+    savedDraft: { defaultTupleCustomized: !options.untouchedDraft },
     activeRestoredWorkdir: null,
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
@@ -768,7 +773,7 @@ async function submit(options: {
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
     classifyRemoteWorktreeDiscardFailure,
     getRemoteWorktreeCleanupPendingMessage,
-    precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
+    onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
     getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
@@ -780,7 +785,7 @@ async function submit(options: {
   };
   if (options.defaultSourceBranch) {
     const worktreeState = {
-      wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
+      wtRef: {}, wtEnabled: true, wtOnDemand: options.worktree?.onDemand ?? false, wtOneOff: null, wtExistingWorktree: null,
       wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
       wtSourceBranch: options.sourceBranch ?? '', wtSparseProfile: null,
       wtBranchPreferenceReady: true,
@@ -1525,6 +1530,16 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('passes the on-demand mode, engine, branch and sparse profile to local worktree creation', async () => {
+    const result = await submit({
+      agentKind: 'pi',
+      worktree: { enabled: true, onDemand: true, sourceBranch: 'release', sparseProfile: 'client' },
+    });
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'pi', sourceBranch: 'release', sparseProfile: 'client',
+    }));
+  });
+
   it('drops the local worktree create reply before updating the next account’s send time', async () => {
     const result = await submit({ switchOwnerDuringCreate: true, worktree: { enabled: true, sourceBranch: 'main' } });
     expect(result.ipcCreate).toHaveBeenCalledOnce();
@@ -1987,6 +2002,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ providers: [provider(), provider('other', ['high'])], providerId: 'other', effort: 'high' });
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0].effort).toBe('high');
+    expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it('uses the recommended effort for an untouched Claude API draft through the first send', async () => {
+    const id = 'custom:claude-api';
+    const model = 'claude-sonnet-5-5';
+    const source = provider(id, ['low', 'medium', 'high']);
+    source.agents = ['claude-code'];
+    source.models = {
+      'claude-code': [{ ...source.models.pi![0], id: model, defaultEffort: 'high' }],
+    };
+    const result = await submit({
+      agentKind: 'claude-code', providers: [source], providerId: id, model, untouchedDraft: true,
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createSession.mock.calls[0][0]).toMatchObject({ model, providerId: id, effort: 'high' });
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
   });
   it.each([
@@ -3051,6 +3081,96 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(isExcludedDraftFallback([provider()], { providerId, model: modelId, persistedAgentKind: 'pi' }, result)).toBe(false);
   });
 
+  describe.each(['send', 'goal'] as const)('%s when route hits minimum quota reserve', entry => {
+    const providers = [provider(), provider('independent')];
+    const unavailableBelow: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'main', model: modelId,
+        modelName: modelId, sourceName: 'Main', state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: { usedPercent: 92, resetAtMs: null, windowMs: 7 * 24 * 3600_000 },
+      }],
+    };
+    const unavailableZeroOnReserved: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'main', model: modelId,
+        modelName: modelId, sourceName: 'Main', state: 'skipped', why: 'limited', reservePercent: 10, quota: { usedPercent: 100, resetAtMs: null, windowMs: 7 * 24 * 3600_000 },
+      }],
+    };
+    it.each([
+      ['belowReserve', unavailableBelow, providerId],
+      ['belowReserve', unavailableBelow, 'independent'],
+      ['zero-quota reserved', unavailableZeroOnReserved, providerId],
+      ['zero-quota reserved', unavailableZeroOnReserved, 'independent'],
+    ] as const)('hard-stops (%s) instead of falling back to %s and retains the draft', async (_label, unavailable, fallbackId) => {
+      const result = await submit({ entry, providerId: fallbackId, providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('modelGroups.why.belowReserve');
+      else expect(String(result.errors.at(-1))).toContain('modelGroups.why.belowReserve');
+    });
+  });
+
+  it('hard-stops Desktop send when activePluginEngine uses a smart source route that hits belowReserve', async () => {
+    const pluginProviderId = 'acp-plugin:demo:engine';
+    const pluginModelId = 'acp-model-1';
+    const sourceRoutes: ModelGroupsConfig = {
+      routes: [{
+        id: 'src:plugin-acp',
+        name: pluginModelId,
+        strategy: 'order',
+        reservePercent: 10,
+        parent: { id: 'merged-acp', name: 'Merged ACP' },
+        candidates: [{ agentKind: 'acp', providerId: pluginProviderId, model: pluginModelId }],
+      }],
+    };
+    const activePluginEngine: ActivePluginEngine = {
+      engine: {
+        providerId: pluginProviderId,
+        pluginId: 'demo',
+        engineId: 'engine',
+        name: 'Demo Engine',
+        deviceId: null,
+        connected: true,
+        models: [{ id: pluginModelId, name: 'ACP Model 1', efforts: [] }],
+        permissionModes: [],
+        defaultPermissionMode: 'default',
+        supportsEffort: false,
+      } as unknown as ActivePluginEngine['engine'],
+      modelId: pluginModelId,
+      effort: null,
+      permissionMode: 'default',
+    };
+    const unavailable: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Merged ACP',
+      trace: [{
+        agentKind: 'acp',
+        providerId: pluginProviderId,
+        model: pluginModelId,
+        modelName: 'ACP Model 1',
+        sourceName: 'Demo Engine',
+        state: 'skipped',
+        why: 'belowReserve',
+        reservePercent: 10,
+        quota: null,
+      }],
+    };
+    const result = await submit({
+      entry: 'send',
+      activePluginEngine,
+      sourceRoutes,
+      modelGroupRoute: unavailable,
+    });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.toastError).toHaveBeenCalledWith('modelGroups.why.belowReserve');
+  });
+
   describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
     const providers: ProviderView[] = [
       provider(), { ...provider('old-b'), subscriptionPoolAlias: true, subscriptionPoolTarget: providerId }, provider('independent'),
@@ -3445,7 +3565,7 @@ describe('plugin engine draft collaboration', () => {
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
       setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
-      consumePendingRemoteCollab: enable, sessionsStore: { forceRefresh: vi.fn() },
+      consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
       sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,

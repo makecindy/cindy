@@ -2080,7 +2080,7 @@ describe('new session model', () => {
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
     expect(hookBlock).toContain('deviceConnectionEpoch,');
-    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
+    expect(source).toContain('useDeviceLinkNewSessionState(selectedDeviceId)');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');
@@ -2918,6 +2918,29 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
       expect(deps, `effect deps 应包含 ${dep}`).toContain(dep);
     }
   });
+
+  it('keeps firstMessage typing subscriptions isolated outside NewRemoteSessionScreen render boundary', () => {
+    const screenStart = source.indexOf('export default function NewRemoteSessionScreen()');
+    const paletteStart = source.indexOf('function NewSessionComposerPalette(');
+    const inputStart = source.indexOf('function NewSessionComposerInput(');
+    const goalStart = source.indexOf('function NewSessionGoalSheetForm(');
+    expect(screenStart).toBeGreaterThan(-1);
+    expect(paletteStart).toBeGreaterThan(screenStart);
+    expect(inputStart).toBeGreaterThan(paletteStart);
+    expect(goalStart).toBeGreaterThan(inputStart);
+    const screenBody = source.slice(screenStart, paletteStart);
+    const paletteBody = source.slice(paletteStart, inputStart);
+    const inputBody = source.slice(inputStart, goalStart);
+    expect(screenBody).not.toContain('useSyncExternalStore(firstMessageStore.subscribe');
+    expect(screenBody).not.toContain('useMobileVoiceRecordingTimer(');
+    expect(screenBody).toContain('<NewSessionComposerPalette');
+    expect(screenBody).toContain('<NewSessionComposerInput');
+    expect(screenBody).toContain('<NewSessionGoalSheetForm');
+    expect(screenBody).toContain('effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };');
+    expect(paletteBody).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(source.slice(goalStart)).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(inputBody).toContain('useSyncExternalStore(\n    store.subscribe,\n    store.getSnapshot,');
+  });
 });
 
 describe('closed saved model requires reselection', () => {
@@ -3267,5 +3290,64 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
       model: 'grok-4.7',
       effort: 'high',
     });
+  });
+
+  it('preserves explicit and cross-harness new-session model selections across transient catalog refreshes', () => {
+    const auto = 'auto/group-1';
+    const provider = (id: string, source: 'organization' | 'builtin', models: string[]) => ({
+      id,
+      name: id,
+      source,
+      connected: true,
+      agents: ['pi', 'claude-code'],
+      auth: { method: 'apiKey' },
+      routing: { pi: {}, 'claude-code': {} },
+      models: {
+        pi: models.map((m) => ({ id: m, name: m, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 })),
+        'claude-code': [],
+      },
+    }) as unknown as ProviderModelRow['provider'];
+    const poolNew = provider('pool-new', 'organization', [auto]);
+    const poolOld = provider('pool-old', 'organization', []);
+    const piRows: ProviderModelRow[] = [{
+      provider: poolNew,
+      model: { id: auto, displayName: auto, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 },
+    }];
+    const fresh: DeviceProvidersPayload = { providers: [poolNew, poolOld] };
+    const explicitAutoDraft = newSessionDraft({
+      agentKind: 'pi',
+      model: auto,
+      providerId: 'pool-old',
+      effort: 'high',
+      fastMode: true,
+    });
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'claude-code',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'pi',
+        catalogLoading: true,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: null,
+      }),
+    ).toMatchObject({ model: auto, providerId: 'pool-new' });
   });
 });

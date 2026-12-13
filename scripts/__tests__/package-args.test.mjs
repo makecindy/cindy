@@ -43,7 +43,9 @@ test('package Node options add headroom and preserve explicit limits and unrelat
 test('Desktop package and build launch Node with the expected heap, arguments and exit status', (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-heap-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const desktop = path.join(temp, 'desktop with spaces');
+  const desktop = path.join(temp, 'apps', 'desktop with spaces');
+  fs.mkdirSync(path.join(temp, 'scripts/shared'), { recursive: true });
+  fs.copyFileSync(new URL('../shared/local-work-budget.mjs', import.meta.url), path.join(temp, 'scripts/shared/local-work-budget.mjs'));
   for (const rel of ['scripts/forge-cli.mjs', 'scripts/ci/package-lib.mjs']) {
     const dest = path.join(desktop, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });

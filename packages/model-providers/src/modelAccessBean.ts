@@ -42,6 +42,7 @@ export const MODEL_ACCESS_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ModelEffort = (typeof MODEL_ACCESS_EFFORTS)[number];
 
@@ -187,6 +188,7 @@ export interface ModelRegistryEntry
     Pick<ModelMetadata, "mode" | "modalities" | "officialDocs">,
     Omit<ModelRegistryEntryBase, "defaultEffort" | "perAgent"> {
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   defaultEffort?: ModelEffort | null;
   perAgent?: Partial<Record<ModelAgent, ModelRegistryAgentOverride>>;
   newSessionDefault?: ModelAccessV2Agent[];

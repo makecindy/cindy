@@ -1133,7 +1133,7 @@ describe('removeWorktreeForSession', () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-bg-abort-'));
     try {
       const base = path.join(tmpRoot, 'repo');
-      fsSync.mkdirSync(base, { recursive: true });
+      fsSync.mkdirSync(path.join(base, '.claude'), { recursive: true });
       const recoveryKey = 'recovery-key-bg-abort-123456';
       let bgCheckoutSignal: AbortSignal | undefined;
       let sawBgCheckout = false;
@@ -1148,7 +1148,6 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
-        if (args.join(' ') === 'ls-tree -z --name-only HEAD') return { stdout: 'tracked.txt\0', stderr: '' };
         if (args[0] === 'checkout' && args.includes(':(exclude).claude')) {
           sawBgCheckout = true;
           bgCheckoutSignal = opts?.signal;

@@ -20,7 +20,7 @@ interface CodexModelRaw {
   additional_speed_tiers?: unknown;
 }
 
-const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 const INTERNAL_CODEX_MODEL_IDS: ReadonlySet<string> = new Set(['codex-auto-review']);
 
@@ -89,6 +89,8 @@ export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
         contextWindow: m.context_window,
         supportsImageInput:
           inputModalities !== undefined ? inputModalities.includes('image') : undefined,
+        supportsAudioInput:
+          inputModalities !== undefined ? inputModalities.includes('audio') : undefined,
         efforts: Array.isArray(m.supported_reasoning_levels) ? efforts : undefined,
         defaultEffort: m.default_reasoning_level,
         supportsFastMode,
@@ -100,7 +102,10 @@ export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
       contextWindow,
       ...(contextWindowMax !== undefined ? { contextWindowMax } : {}),
       ...(inputModalities !== undefined
-        ? { supportsImageInput: inputModalities.includes('image') }
+        ? {
+            supportsImageInput: inputModalities.includes('image'),
+            supportsAudioInput: inputModalities.includes('audio'),
+          }
         : {}),
       ...(contextWindowVerified ? { contextWindowVerified: true } : {}),
       efforts: efforts as CatalogModel['efforts'],
@@ -150,11 +155,20 @@ export function mapCodexAppServerModelsToCatalog(
       ...(Array.isArray(raw.additionalSpeedTiers) ? raw.additionalSpeedTiers : []),
     ];
     const supportsFastMode = tiers.some((tier) => tier === 'priority' || tier === 'fast');
+    const inputModalities =
+      Array.isArray(raw.inputModalities) &&
+      raw.inputModalities.every((value) => typeof value === 'string')
+        ? raw.inputModalities
+        : undefined;
     const model: CatalogModel = {
       id: slug,
       discoveredMetadata: pickModelMetadata({
         name: str(raw.displayName),
         description: str(raw.description),
+        supportsImageInput:
+          inputModalities !== undefined ? inputModalities.includes('image') : undefined,
+        supportsAudioInput:
+          inputModalities !== undefined ? inputModalities.includes('audio') : undefined,
         efforts: Array.isArray(raw.supportedReasoningEfforts) ? efforts : undefined,
         defaultEffort: requestedDefault,
         supportsFastMode:
@@ -167,6 +181,12 @@ export function mapCodexAppServerModelsToCatalog(
       sortOrder: index,
       ...(str(raw.description) ? { description: raw.description } : {}),
       contextWindow: 272_000,
+      ...(inputModalities !== undefined
+        ? {
+            supportsImageInput: inputModalities.includes('image'),
+            supportsAudioInput: inputModalities.includes('audio'),
+          }
+        : {}),
       efforts: efforts as CatalogModel['efforts'],
       defaultEffort,
       status: 'active',

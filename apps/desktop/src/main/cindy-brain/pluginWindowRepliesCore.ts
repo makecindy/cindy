@@ -4,6 +4,7 @@ type ReplyKind = 'picker' | 'form' | 'forge';
 interface PendingReply { kind: ReplyKind; current(): boolean; expires: number }
 
 export function createPluginWindowReplies(now = Date.now) {
+  const resolving = new WeakSet<PendingReply>();
   const pending = new WeakMap<object, Map<string, PendingReply>>();
   return {
     issue(document: object, kind: ReplyKind, requestId: string, current: () => boolean, timeout: number) {
@@ -15,12 +16,25 @@ export function createPluginWindowReplies(now = Date.now) {
     },
     permits(document: object | null, kind: ReplyKind, id: string) {
       const entry = document && pending.get(document)?.get(id);
-      return !!entry && entry.kind === kind && entry.expires > now() && entry.current();
+      return !!entry && entry.kind === kind && !resolving.has(entry) && entry.expires > now() && entry.current();
+    },
+    reservePicker(document: object | null, id: string) {
+      const requests = document && pending.get(document);
+      const entry = requests?.get(id);
+      if (!requests || !entry || entry.kind !== 'picker' || resolving.has(entry)) return null;
+      resolving.add(entry);
+      return {
+        current: () => entry.expires > now() && entry.current() && requests.get(id) === entry,
+        settle(accepted: boolean) {
+          if (accepted && requests.get(id) === entry) requests.delete(id);
+          resolving.delete(entry);
+        },
+      };
     },
     consume(document: object | null, kind: ReplyKind, requestId: string): boolean {
       const requests = document && pending.get(document);
       const entry = requests?.get(requestId);
-      if (!entry || entry.kind !== kind) return false;
+      if (!entry || entry.kind !== kind || resolving.has(entry)) return false;
       requests!.delete(requestId);
       return entry.expires > now() && entry.current();
     },
@@ -51,21 +65,34 @@ type WindowReplyChannel = 'ghosts:model-picker:resolve' | 'ghosts:form:resolve' 
 export interface WindowReplyTarget {
   document: object | null;
   replies: ReturnType<typeof createPluginWindowReplies>;
-  picker(id: string, route: unknown, options?: { cleared?: boolean; decisionChoice?: unknown }): Promise<{ handled: boolean; accepted: boolean }>;
+  picker(id: string, route: unknown, options?: { cleared?: boolean; decisionChoice?: unknown; replyCurrent?: () => boolean }): Promise<{ handled: boolean; accepted: boolean }>;
   form(id: string, answer: unknown): boolean;
   forge(id: string, confirmed: boolean): boolean;
 }
 
-export async function resolvePluginWindowReply(channel: WindowReplyChannel, raw: unknown, target: WindowReplyTarget) {
+export async function resolvePluginWindowReply(channel: WindowReplyChannel, raw: unknown, target: WindowReplyTarget, assertWritable?: () => void) {
   const p = raw as { requestId?: unknown; route?: unknown; cleared?: unknown; decisionChoice?: unknown; answer?: unknown; confirmed?: unknown } | null;
   const id = p?.requestId;
   if (!p || typeof id !== 'string' || !id || id.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid plugin window response');
+  assertWritable?.();
   if (channel === 'ghosts:model-picker:resolve') {
-    if (!target.replies.permits(target.document, 'picker', id)) return { handled: false, accepted: false };
-    const options = p.cleared === true || p.decisionChoice !== undefined ? {
-      ...(p.cleared === true ? { cleared: true } : {}), ...(p.decisionChoice !== undefined ? { decisionChoice: p.decisionChoice } : {}),
-    } : undefined;
-    return target.picker(id, p.route, options);
+    const claim = target.replies.reservePicker(target.document, id);
+    let accepted = false;
+    try {
+      if (!claim?.current()) return { handled: false, accepted: false };
+      const result = await target.picker(id, p.route, {
+        ...(p.cleared === true ? { cleared: true } : {}),
+        ...(p.decisionChoice !== undefined ? { decisionChoice: p.decisionChoice } : {}),
+        replyCurrent() {
+          assertWritable?.();
+          return claim.current();
+        },
+      });
+      accepted = result.accepted;
+      return result;
+    } finally {
+      claim?.settle(accepted);
+    }
   }
   if (channel === 'ghosts:form:resolve')
     return { handled: target.replies.consume(target.document, 'form', id) && target.form(id, p.answer) };

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -33,9 +33,14 @@ export async function startBackup(t: { onTestFinished: (fn: () => Promise<void>)
   let output = '';
   for (const pipe of [child.stdout!, child.stderr!]) pipe.on('data', chunk => { output = (output + chunk).slice(-5000); });
   t.onTestFinished(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform === 'win32' && child.pid) {
+        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      }
+      child.kill('SIGKILL');
+    }
     await exited;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const [status] = await Promise.race([once(child, 'message'), exited.then(() => { throw new Error(output); })]);
   const config = { ...JSON.parse(await readFile(path.join(root, 'host-endpoint.json'), 'utf8')),

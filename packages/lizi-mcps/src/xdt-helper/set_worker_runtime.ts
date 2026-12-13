@@ -6,7 +6,7 @@ import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { LOCAL_AGENT_DEVICE, resolveProviderDevicePatch } from './create_worker.js';
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 type WorkerRuntimeAgent = 'claude-code' | 'codex' | 'pi';
 type WorkerRuntimeEffort = (typeof EFFORT_VALUES)[number];
 

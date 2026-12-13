@@ -132,9 +132,9 @@ export function getDefaultModelForVendor(
   return flagged ?? firstByCatalogOrder(list) ?? list[0];
 }
 
-const COLD_START_CC_MODEL_ID = 'claude-opus-5';
-const COLD_START_CODEX_MODEL_ID = 'gpt-5.6-sol';
-const COLD_START_PI_MODEL_ID = 'claude-sonnet-5';
+const COLD_START_CC_MODEL_ID = 'claude-opus-5-5';
+const COLD_START_CODEX_MODEL_ID = 'gpt-6.3-astra';
+const COLD_START_PI_MODEL_ID = 'claude-sonnet-5-5';
 
 export function coldStartModelIdForVendor(vendorKey: 'cc' | 'codex' | 'pi'): string {
   return vendorKey === 'codex'
@@ -145,5 +145,5 @@ export function coldStartModelIdForVendor(vendorKey: 'cc' | 'codex' | 'pi'): str
 }
 
 function coldStartLabelForVendor(vendorKey: 'cc' | 'codex' | 'pi'): string {
-  return vendorKey === 'codex' ? 'GPT-5.6-Sol' : vendorKey === 'pi' ? 'Sonnet 5' : 'Opus 5';
+  return vendorKey === 'codex' ? 'GPT-6.3 Astra' : vendorKey === 'pi' ? 'Sonnet 5.5' : 'Opus 5.5';
 }

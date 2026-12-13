@@ -101,7 +101,16 @@ export async function prefetchRemoteHistories(
           updateDetachedRemoteHistoryView(deviceId, session.id, merged);
         }
         const version = historyPrefetchVersion(session);
-        if (version !== undefined) prefetchedAt.set(keyFor(deviceId, session.id), { version, current: authority.current });
+        if (version !== undefined) {
+          const prefetchKey = keyFor(deviceId, session.id);
+          prefetchedAt.delete(prefetchKey);
+          prefetchedAt.set(prefetchKey, { version, current: authority.current });
+          while (prefetchedAt.size > 64) {
+            const oldest = prefetchedAt.keys().next().value;
+            if (oldest === undefined) break;
+            prefetchedAt.delete(oldest);
+          }
+        }
       }
     }
   } catch {
