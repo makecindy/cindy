@@ -38,13 +38,13 @@ import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
 import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readPreference, type CompanionCloudKeyVersion, type CompanionStoreTransfer } from './store.js';
-import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
+import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue, type CompanionPreferenceValues } from './uploader.js';
 
 export interface CompanionCloudHost {
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
   homes: CompanionHomeRegistry;
   openState: (endpoint: string, humanActorId: string, current: () => boolean) => CompanionCloudState;
-  readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValue[]>;
+  readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValues>;
   hasProjectAutomations?: (botId: string) => Promise<boolean>;
   hasLocalData?: (botId: string) => Promise<boolean>;
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
@@ -249,6 +249,7 @@ export function startCompanionCloud(input: {
       const fileGuards = new Set(localValues.flatMap(({ assertLocalFilesCurrent }) => assertLocalFilesCurrent ? [assertLocalFilesCurrent] : []));
       const assertFilesCurrent = () => {
         assertCurrent();
+        localValues.assertWorkspaceCurrent?.();
         for (const guard of fileGuards) guard();
       };
       const waiting = waitCloudSyncSettled();

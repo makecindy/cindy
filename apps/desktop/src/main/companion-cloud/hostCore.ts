@@ -47,6 +47,7 @@ import {
   COMPANION_SKILL_FILES_PREFIX,
   COMPANION_WORKBENCH_KEY,
   type CompanionPreferenceValue,
+  type CompanionPreferenceValues,
 } from './uploader.js';
 
 function profileTemplateId(capabilitiesJson: string | null, identitySource: string): string | null {
@@ -120,14 +121,17 @@ function captureCompanionWorkspace(botId: string) {
 
 export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts, 'listMcpServers' | 'readModelChain' | 'projectIo'>) {
   const readMcpServerNames = createMcpServerNamesReader(ports.listMcpServers, activeOwnerScopeKey);
-  return async function readCompanionValues(botId: string, selfDeviceId: string | null = null): Promise<CompanionPreferenceValue[]> {
+  return async function readCompanionValues(botId: string, selfDeviceId: string | null = null): Promise<CompanionPreferenceValues> {
     const { userDataDir, assertReady, assertProfileCurrent, ownerScopeKey } = captureCompanionWorkspace(botId);
     const [row] = await getDbClient().drizzle
       .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson })
       .from(botProfiles)
       .leftJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
       .where(eq(botProfiles.id, botId)).limit(1);
-    if (!row) return [];
+    if (!row) {
+      await assertReady();
+      return Object.assign([], { assertWorkspaceCurrent: assertProfileCurrent });
+    }
     await assertReady();
     const folder = await readBotProfileFolder(userDataDir, botId, { strict: true }).finally(assertProfileCurrent);
     const templateId = profileTemplateId(row.capabilities, folder.identitySource);
@@ -162,7 +166,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
     await assertReady();
-    return values;
+    return Object.assign(values, { assertWorkspaceCurrent: assertProfileCurrent });
   }
 }
 

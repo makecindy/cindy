@@ -32,6 +32,7 @@ export interface CompanionPreferenceValue {
   localFiles?: LocalBotSkillFile[];
   assertLocalFilesCurrent?: () => void;
 }
+export type CompanionPreferenceValues = CompanionPreferenceValue[] & { assertWorkspaceCurrent?: () => void };
 export const COMPANION_READ_INCOMPLETE = 'COMPANION_READ_INCOMPLETE';
 
 const PROFILE_FIELDS = ['name', 'description', 'soul', 'systemPrompt', 'user'] as const;

@@ -16,11 +16,13 @@ it('reads through a relocated profile and rejects an in-flight snapshot when it 
   const profile = path.join(temp, 'profile');
   const original = path.join(temp, 'original');
   const replacement = path.join(temp, 'replacement');
+  const emptyReplacement = path.join(temp, 'empty-replacement');
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   const raw = new Database(':memory:');
   try {
     await fs.mkdir(original);
     await fs.mkdir(replacement);
+    await fs.mkdir(emptyReplacement);
     await fs.symlink(original, profile, linkType);
     configureUserDataDir(profile);
     commitVolatileAppSession('cloud', 'sync-owner');
@@ -46,9 +48,11 @@ it('reads through a relocated profile and rejects an in-flight snapshot when it 
         upsertAutomation: async () => {}, removeAutomation: async () => {}, setAutomationPaused: async () => {},
       },
     });
-    expect(await readValues('test-bot')).toContainEqual(expect.objectContaining({
+    const snapshot = await readValues('test-bot');
+    expect(snapshot).toContainEqual(expect.objectContaining({
       key: COMPANION_PROFILE_KEY, value: expect.objectContaining({ soul: 'Original companion' }),
     }));
+    expect(typeof snapshot.assertWorkspaceCurrent).toBe('function');
 
     const readFile = fs.readFile.bind(fs);
     const parallelReads: Promise<unknown>[] = [];
@@ -71,6 +75,14 @@ it('reads through a relocated profile and rejects an in-flight snapshot when it 
     await expect(readValues('test-bot')).rejects.toBe(permissionError);
     replaceProfile = true;
     await expect(readValues('test-bot')).rejects.toThrow('Directory changed');
+    expect(() => snapshot.assertWorkspaceCurrent?.()).toThrow('Directory changed');
+    raw.exec("DELETE FROM bot_profiles WHERE id = 'test-bot'");
+    const emptySnapshot = await readValues('test-bot');
+    expect(emptySnapshot).toHaveLength(0);
+    expect(typeof emptySnapshot.assertWorkspaceCurrent).toBe('function');
+    await fs.unlink(profile);
+    await fs.symlink(emptyReplacement, profile, linkType);
+    expect(() => emptySnapshot.assertWorkspaceCurrent?.()).toThrow('Directory changed');
     expect(spy).toHaveBeenCalledWith(soul, 'utf8');
   } finally {
     vi.restoreAllMocks();

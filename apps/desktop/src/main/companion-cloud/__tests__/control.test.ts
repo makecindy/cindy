@@ -36,7 +36,8 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   readValues?: CompanionCloudHost['readValues']; syncProfile?: (botId: string) => Promise<void>;
   turnActive?: () => boolean; homeLink?: CompanionCloudHost['homeLink']; stopBotTurns?: CompanionCloudHost['stopBotTurns'];
   canonicalSession?: CompanionCloudHost['canonicalSession']; paused?: (botId: string) => boolean; refreshForeground?: () => Promise<void>;
-  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store']; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
+  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store'];
+  cloudSync?: Parameters<typeof startCompanionCloud>[0]['cloudSync']; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: options.home }];
   const handler: ApiHandler = options.handler ?? ((route, method) => {
     if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: MIA, revision: 1 }] : { revision: 1 };
@@ -72,10 +73,36 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
     api: options.backgroundIdentityApi, isDeferred: options.identityDeferred ?? (() => false) } } : {}),
     backgroundMirror: options.backgroundMirror, store: options.store, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
     bots: () => actors.filter(a => a.homeDeviceId === (options.selfDeviceId ?? 'desk') && !state.isDemoted(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
-    actors: () => actors, refresh, refreshForeground: options.refreshForeground, publish, onShadowChanged, log, ...(options.syncProfile ? { syncProfile: options.syncProfile } : {}),
+    actors: () => actors, refresh, refreshForeground: options.refreshForeground, publish, onShadowChanged, log,
+    ...(options.cloudSync ? { cloudSync: options.cloudSync } : {}), ...(options.syncProfile ? { syncProfile: options.syncProfile } : {}),
     ...(options.paused ? { paused: options.paused } : {}) });
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
+
+it('rejects a profile snapshot when the workspace changes during cloud-sync settling', async () => {
+  const settling = Promise.withResolvers<void>();
+  const readStarted = Promise.withResolvers<void>();
+  let isWorkspaceCurrent = true;
+  let isSettling = false;
+  const t = setup({ home: 'desk',
+    cloudSync: { read: () => ({ off: false }), set: () => {}, offIds: () => [], settling: () => isSettling ? settling.promise : undefined },
+    readValues: async () => {
+      isSettling = true;
+      readStarted.resolve();
+      return Object.assign([{ key: 'companion.profile.v1', value: MIA }], { assertWorkspaceCurrent: () => {
+        if (!isWorkspaceCurrent) throw new Error('Directory changed');
+      } });
+    },
+  });
+
+  const syncing = t.runtime.syncNow();
+  await readStarted.promise;
+  isWorkspaceCurrent = false;
+  settling.resolve();
+  await syncing;
+
+  expect(t.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+});
 
 it.each(['empty', 'stale'])('keeps restored memory when an upload with %s local data resumes after a failed manual takeover', async localData => {
   const key = 'companion.memory.v1:user_restored.md';
