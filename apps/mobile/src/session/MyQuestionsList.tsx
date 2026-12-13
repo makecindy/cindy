@@ -77,14 +77,16 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
       );
       const current = item.clientId === currentId;
       const preview = item.preview || t('session.questions.attachments', { count: item.attachmentsOnly ?? 0 });
+      const answerLabel = item.isAnswer ? t('session.questions.answeredQuestion') : undefined;
       const AttachmentIcon = item.attachmentKind === 'image' ? FileImage : File;
       const source = item.source;
       const sender = source?.agentSender;
+      const authorName = item.responderName ?? source?.sharedAuthorName;
       const headings = sender ? [{
         label: agentSenderName(sender, t),
         Icon: sender.kind === 'lead' ? Crown : sender.kind === 'task' ? Forward : Bot,
       }] : source?.orcaCard ? [{ label: source.orcaCard.title, Icon: Bot }] : [
-        ...(source?.sharedAuthorName ? [{ label: source.sharedAuthorName, Icon: undefined }] : []),
+        ...(authorName ? [{ label: authorName, Icon: undefined }] : []),
         ...(source?.sourcePlugin ? [{ label: sourcePluginLabel(source.sourcePlugin), Icon: Ghost }]
           : source?.automationOrigin ? [{ label: automationOriginLabel(source.automationOrigin), Icon: Timer }]
           : source?.sessionOrigin ? [{ label: sessionOriginLabel(source.sessionOrigin),
@@ -94,25 +96,34 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
           Icon: source.hookSource.im === 'telegram' ? Send : MessageSquare,
         }] : []),
       ];
+      const previewRow = (
+        <View style={styles.previewRow}>
+          {item.attachmentKind ? <AttachmentIcon size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} /> : null}
+          <Text numberOfLines={item.isOwn ? 2 : 1} style={styles.preview}>{preview}</Text>
+        </View>
+      );
+      const ownBubble = item.isOwn ? (
+        <View testID="session.questions.ownBubble" style={[styles.bubble, answerLabel && styles.answerBubble, bubble && { backgroundColor: bubble.background, borderColor: bubble.border }]}>
+          {previewRow}
+        </View>
+      ) : null;
       return (
         <Pressable style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceElevated }]}
-          accessibilityRole="button" accessibilityLabel={[...headings.map(heading => heading.label), preview].join(" · ")}
+          accessibilityRole="button" accessibilityLabel={[...headings.map(heading => heading.label), answerLabel, preview].filter(Boolean).join(' · ')}
           accessibilityState={{ selected: current }}
           accessibilityHint={current ? t('session.questions.current') : undefined}
           testID={`session.myQuestions.row.${item.clientId}`} onPress={() => model.onJump(item.clientId)}>
           <View style={[styles.marker, current && { backgroundColor: colors.textPrimary }]} />
-          <View testID={item.isOwn ? "session.questions.ownBubble" : undefined} style={item.isOwn ? [styles.bubble, bubble && { backgroundColor: bubble.background, borderColor: bubble.border }] : styles.other}>
+          {item.isOwn && !answerLabel ? ownBubble : <View style={styles.other}>
             {!item.isOwn && headings.length ? <View style={styles.source}>
               {headings.map(({ label, Icon }, index) => <View key={index} style={styles.source}>
                 {Icon ? <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} accessible={false} /> : null}
                 <Text numberOfLines={1} style={styles.sourceText}>{label}</Text>
               </View>)}
             </View> : null}
-            <View style={styles.previewRow}>
-            {item.attachmentKind ? <AttachmentIcon size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} /> : null}
-            <Text numberOfLines={item.isOwn ? 2 : 1} style={styles.preview}>{preview}</Text>
-            </View>
-          </View>
+            {answerLabel ? <Text style={styles.sourceText}>{answerLabel}</Text> : null}
+            {ownBubble ?? previewRow}
+          </View>}
           {current ? <Text style={styles.status}>{t('session.questions.current')}</Text> : null}
         </Pressable>
       );
@@ -132,6 +143,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs },
   marker: { width: 2, alignSelf: 'stretch', borderRadius: radius.pill },
   bubble: { ...messageBubbleBase, ...userMessageBubble(colors), flexShrink: 1, alignSelf: 'center', maxWidth: undefined, minHeight: 44 - 2 * spacing.xs, flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },
+  answerBubble: { alignSelf: 'flex-start' },
   preview: { flexShrink: 1, minWidth: 0, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textSecondary },
   status: { marginLeft: 'auto', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary },
 });

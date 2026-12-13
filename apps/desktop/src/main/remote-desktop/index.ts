@@ -1285,6 +1285,8 @@ function requestHost(
               stopVideo();
             }
           } else stopVideo();
+        } else if (command.op === 'ice' && command.retire && !portalWayland()) {
+          stopVideo();
         }
         reject(new Error('DESKTOP_VIDEO_TIMEOUT'));
       }
@@ -1647,21 +1649,25 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (lockState === 'locked') return null;
     }
-    if (cursorOverlay === true && (await x11CursorCapture(displayId))) {
-      const frame = await nativeCapture.frame(displayId, true, nativeSettings);
-      if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
-    }
-    if (process.platform === 'linux' && (privacyExcluded.length || awayExcluded.length)) {
-      if (cursorOverlay !== true && (await x11CursorCapture(displayId))) {
-        const frame = await nativeCapture.frame(displayId, false, nativeSettings);
-        if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+    if (process.platform === 'linux') {
+      const generation = offerGeneration;
+      const current = () => generation === offerGeneration && (!lease || remoteDesktop.hasLease(lease));
+      const overlay = cursorOverlay === true;
+      if (overlay || privacyExcluded.length || awayExcluded.length) {
+        const supported = await x11CursorCapture(displayId);
+        if (!current()) return null;
+        if (supported) {
+          const frame = await nativeCapture.frame(displayId, overlay, nativeSettings);
+          if (!current()) return null;
+          if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+        }
+        if (!overlay || privacyExcluded.length || awayExcluded.length) return null;
       }
-      return null;
-    }
-    if (process.platform === 'linux' && overlayExcluded.length) {
-      x11LocalCapture = false;
-      syncControlledOverlay();
-      return null;
+      if (overlayExcluded.length) {
+        x11LocalCapture = false;
+        syncControlledOverlay();
+        return null;
+      }
     }
     const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
     const checkWindowsLockedFrame = async (): Promise<boolean> => {

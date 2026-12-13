@@ -45,6 +45,9 @@ export interface WorktreeModeCardProps {
   existingWorktreeBranch?: string | null;
   existingWorktreePath?: string;
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  recommendOnDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   disabled?: boolean;
   returnToMainDisabled?: boolean;
   cantUseReason?: string;
@@ -68,6 +71,9 @@ export function WorktreeModeCard({
   existingWorktreeBranch,
   existingWorktreePath,
   perProjectScope = false,
+  onDemand = false,
+  recommendOnDemand,
+  onIsolationChange,
   disabled,
   returnToMainDisabled,
   cantUseReason,
@@ -148,6 +154,37 @@ export function WorktreeModeCard({
           <div className="shrink-0 pt-0.5">{switchEl}</div>
         )}
       </div>
+
+      {effectiveChecked && !isOneOff && onIsolationChange && (
+        <div className="mt-2">
+          <SegmentedControl
+            density="sm"
+            fullWidth
+            disabled={disabled}
+            aria-label={t('newChat.workspaceCapsule.worktreeTitle')}
+            value={onDemand ? 'on-demand' : 'immediate'}
+            onValueChange={(next) => onIsolationChange(next === 'on-demand')}
+            options={[
+              {
+                value: 'on-demand',
+                label: t('newChat.workspaceCapsule.isolateOnDemand'),
+                'data-testid': 'worktree-on-demand',
+              },
+              {
+                value: 'immediate',
+                label: t('newChat.workspaceCapsule.isolateNow'),
+                'data-testid': 'worktree-immediate',
+              },
+            ]}
+          />
+          <p className="mt-1.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
+            {onDemand
+              ? t('newChat.workspaceCapsule.onDemandHint')
+              : t('newChat.workspaceCapsule.immediateHint')}
+            {recommendOnDemand && <span className="block">{t('newChat.workspaceCapsule.slowProjectHint')}</span>}
+          </p>
+        </div>
+      )}
 
       {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
         <div

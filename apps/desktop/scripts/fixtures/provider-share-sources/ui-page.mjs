@@ -130,19 +130,25 @@ export default {
       return;
     }
     if (ui.case.startsWith('legacy-upgrade')) {
-      await page.getByRole('button', { name: /^OpenAI/ }).first().click();
+      const shared = ui.case === 'legacy-upgrade-shared';
+      const owned = page.getByTestId('provider-share-owned');
+      const pool = '[data-listed-source="local:openai"]';
+      const firstAlias = '[data-listed-source="local:legacy-openai-one"]';
+      await owned.locator(shared ? firstAlias : pool).waitFor();
+      await page.locator(pool).getByText('OpenAI', { exact: true }).click();
       const accounts = page.getByTestId('subscription-accounts');
       await accounts.getByText('alex@example.com', { exact: true }).first().waitFor();
       await expandAccounts(page);
       await accounts.getByText('work@example.com', { exact: true }).waitFor();
-      const shared = ui.case === 'legacy-upgrade-shared';
-      assert.equal(await page.getByText('Old login one', { exact: true }).count(), shared ? 1 : 0);
-      assert.equal(await page.getByText('Old login two', { exact: true }).count(), 0);
+      assert.equal(await page.locator(firstAlias).count(), shared ? 1 : 0);
+      assert.equal(await page.locator('[data-listed-source="local:legacy-openai-two"]').count(), 0);
       await ui.capture('upgraded-accounts');
       if (shared) {
-        const owned = page.getByTestId('provider-share-owned');
-        await owned.getByText('Old login one', { exact: true }).click();
-        await page.getByTestId('provider-share-entry').waitFor();
+        const title = `Old login one · ${await ui.t('newChat.modelSelector.accountPoolAlias')}`;
+        await owned.locator(firstAlias).getByText(title, { exact: true }).click();
+        const row = page.getByTestId('provider-remote-access');
+        await row.getByText(await ui.t('settings.providers.detail.remoteAccess.followsPool', { pool: 'OpenAI' }), { exact: true }).waitFor();
+        await row.getByTestId('provider-share-entry').waitFor();
         await ui.capture('legacy-share-controls');
       }
       return;

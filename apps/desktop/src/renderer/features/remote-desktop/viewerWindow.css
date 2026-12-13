@@ -153,6 +153,7 @@
 .remote-viewer-latency {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .remote-viewer-network-overlay {
   position: absolute;
