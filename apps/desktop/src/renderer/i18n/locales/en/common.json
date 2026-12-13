@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
+    "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
+    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+  },
   "antigravityVerification": {
     "title": "Verify your Google account",
     "note": "Scan the code or open the Google page. This session continues when Antigravity confirms access.",
@@ -2536,6 +2543,19 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "limitedAppearance": {
+        "label": "Interface effects",
+        "mascot": "Holiday cat",
+        "options": {
+          "off": "None",
+          "christmas": "White Christmas"
+        },
+        "menu": {
+          "hideMascot": "Hide cat",
+          "closeAll": "Turn everything off",
+          "openSettings": "Open appearance settings"
+        }
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -11054,10 +11074,12 @@
         "stars_one": "{{count}} star",
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
+        "howWasIt": "How did it go?",
+        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
-        "action": "Review",
+        "action": "Write a review",
         "distribution": "Rating distribution",
         "open": "Review plugin",
         "collapse": "Hide review",
@@ -14006,6 +14028,7 @@
       "mask": {
         "toolAccess": "Tool access",
         "catchup": {
+          "mentionedYou": "Mentioned you",
           "title": "Mentions of me",
           "me": "Me",
           "markAll": "Mark all as read",
@@ -16573,8 +16596,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Fresh start — I've cleared our previous conversation. Let's begin again!",
-          "help": "🤖 Here's what I can do:\n\n/new         Start fresh (clears the current conversation context)\n/project     Work in a project folder (runs here in the bot, doesn't take over desktop)\n/model       Switch to a different model\n/permission  Adjust the permission mode (auto / bypass / ask, etc.)\n/ctr         Remotely control a project in the desktop app (send it again while controlling to switch sessions)\n/exctr       End remote control and return to our DM\n/help        See what I can do\n\nNeed to stop something that's running? Just send `!stop` — I'll halt the current run right away and drop any queued messages. The session is kept, so you can pick it up again.\n\nOtherwise, just send me a message — I'm listening~",
+          "new": "🌱 New session created. Earlier messages stay in the previous session.",
+          "help": "🤖 Here's what I can do:\n\n/new         Create a new session (previous messages are kept)\n/project     Work in a project folder (runs here in the bot, doesn't take over desktop)\n/model       Switch to a different model\n/permission  Adjust the permission mode (auto / bypass / ask, etc.)\n/ctr         Remotely control a project in the desktop app (send it again while controlling to switch sessions)\n/exctr       End remote control and return to our DM\n/help        See what I can do\n\nNeed to stop something that's running? Just send `!stop` — I'll halt the current run right away and drop any queued messages. The session is kept, so you can pick it up again.\n\nOtherwise, just send me a message — I'm listening~",
           "unknownCommand": "I don't recognize the `{{cmd}}` command 🤔\nCommands I understand: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Remote control ended — we're back in our DM. Send /ctr whenever you want to control the desktop app again",
           "detachedByRevoke": "⚠️ You ended remote control from the desktop app. New messages will go to our DM again.",
@@ -18684,6 +18707,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
@@ -20766,6 +20790,7 @@
         "delete": "Delete",
         "pin": "Pin",
         "unpin": "Unpin",
+        "markAsUnread": "Mark as unread",
         "muteNotifications": "Mute notifications",
         "unmuteNotifications": "Allow notifications",
         "archived": "Archive",
@@ -24232,7 +24257,8 @@
       "companionModel": "Buddy’s own model",
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
-      "retryFailed": "Retry failed members"
+      "retryFailed": "Retry failed members",
+      "taskComputer": "Computer running this session"
     },
     "teamView": {
       "localComputerDescription": "Local · This computer",
@@ -27966,6 +27992,7 @@
       "footerOpenProject": "Show sessions",
       "footerBack": "Back",
       "footerClose": "Close",
+      "footerSwitchStatus": "Switch",
       "sections": {
         "projects": "Projects",
         "tasks": "Sessions",

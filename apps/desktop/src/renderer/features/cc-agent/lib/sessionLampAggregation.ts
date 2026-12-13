@@ -6,7 +6,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { type AttentionKind } from '@/lib/sessionAttentionStore';
 
 const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 1 };
 
