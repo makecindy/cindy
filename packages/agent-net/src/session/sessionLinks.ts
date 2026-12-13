@@ -295,6 +295,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const initialGraceMs = this.sessionCapablePeers.has(deviceId) || this.options.path?.(deviceId) !== 'direct'
       ? RELAY_SESSION_GRACE_MAX_MS
       : SESSION_GRACE_MAX_MS;
+    const deadline = performance.now() + initialGraceMs;
     const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
@@ -306,7 +307,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         return;
       }
       if (this.options.connectedAt?.(deviceId) == null) return;
-      const pending = this.sessionPendingMs(deviceId);
+      const pending = Math.min(this.sessionPendingMs(deviceId), Math.max(0, deadline - performance.now()));
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
     return wait;

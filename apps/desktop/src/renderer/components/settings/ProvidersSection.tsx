@@ -2824,14 +2824,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const observedProviderIds = observedProviderIdsRef.current.ids;
     const visibleIds = listProviders.map((provider) => provider.id);
     const persistedIds = new Set(providerOrder);
-    const unrecordedIds = visibleIds.filter(
-      (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
-    );
-    visibleIds.forEach((id) => observedProviderIds.add(id));
+    const unrecordedIds = listProviders
+      .filter((provider) => !isOrganizationManagedProvider(provider))
+      .map((provider) => provider.id)
+      .filter((providerId) => !observedProviderIds.has(providerId) && !persistedIds.has(providerId));
+    visibleIds.forEach((providerId) => observedProviderIds.add(providerId));
     if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
-      unrecordedIds.map((id) =>
-        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
+      unrecordedIds.map((providerId) =>
+        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [providerId]),
       ),
     ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
   }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
@@ -2940,6 +2941,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
   const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
   const effectiveRouting = smartRouting && (routing || autoOpenRouting);
+  const [hideAccounts, setHideAccounts] = useState(false);
+  const privateRouting = effectiveRouting && hideAccounts;
   const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
   const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
   if (effectiveRouting && !routingVisited) setRoutingVisited(true);
@@ -3748,8 +3751,17 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
-          description={t('settings.providers.subtitle')}
-          action={can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
+          description={privateRouting ? t('modelGroups.hiddenAccountsHint') : t('settings.providers.subtitle')}
+          action={effectiveRouting ? (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <label className="flex min-h-8 cursor-pointer items-center gap-2 text-13 text-[var(--text-primary)]">
+                {t('modelGroups.hideAccounts')}
+                <Switch data-testid="routing-privacy" data-settings-search-action="Hide account information in smart routing"
+                  checked={hideAccounts} onCheckedChange={setHideAccounts} />
+              </label>
+              {!privateRouting && can('shareJoin') && <ProviderSharePasteButton />}
+            </div>
+          ) : can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
         />
       </div>
 
@@ -3758,6 +3770,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         <div
           className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] [@container(max-width:520px)]:flex-col"
         >
+          {!privateRouting && <>
           <button
             type="button"
             data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
@@ -3899,12 +3912,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             </div>
           </div>
 
+          </>}
           <OpenSmartRoutingContext.Provider value={onRoutingChange && smartRouting ? openSmartRouting : null}>
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                  <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
                     focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
                 </Suspense>
               </div>

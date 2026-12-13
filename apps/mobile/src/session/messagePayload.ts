@@ -1,5 +1,5 @@
-import type {
-  NormalizedAttachment,
+import type { FilePeerVideoCompat } from '@cindy/device-link';
+import type { NormalizedAttachment,
   NormalizedRemoteMessage,
   NormalizedToolDiff,
   NormalizedToolMedia,
@@ -63,6 +63,7 @@ export async function resolveAttachmentPreviewSource(
   resolve: ResolveRemoteMediaFn | undefined,
   signal: AbortSignal,
   forceRefresh = false,
+  videoCompat?: FilePeerVideoCompat,
 ) {
   const audio = payload.kind === 'media' && payload.media.kind === 'audio';
   if (payload.kind === 'media' && (audio
@@ -74,11 +75,14 @@ export async function resolveAttachmentPreviewSource(
   const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
   const url = toRemoteAttachmentUrl(source);
   const kind = audio ? 'audio' : 'file';
-  return resolve({ kind, url, previewable: false }, {
-    front: true,
-    signal,
-    ...(forceRefresh ? { forceRefresh: true } : {}),
-  });
+  return resolve(
+    { kind, url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+    {
+      front: true,
+      signal,
+      ...(forceRefresh ? { forceRefresh: true } : {}),
+    },
+  );
 }
 
 export {
