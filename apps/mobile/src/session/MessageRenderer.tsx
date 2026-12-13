@@ -465,6 +465,7 @@ import {
   mobileMessageListKeysSignature,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
+  MOBILE_FOLLOW_REPIN_END_TOLERANCE,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
@@ -1063,6 +1064,7 @@ export function MessageRenderer({
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
+    pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
@@ -2638,6 +2640,8 @@ export function MessageRenderer({
     const previous = scrollMetricsRef.current;
     const previousOffsetY = previous.offsetY;
     const previousViewportHeight = previous.viewportHeight;
+    const pendingViewportHeight = pendingViewportExpandPreviousHeightRef.current;
+    if (!isDragSample) pendingViewportExpandPreviousHeightRef.current = 0;
     if (isDragSample && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight,
@@ -2700,6 +2704,10 @@ export function MessageRenderer({
     }
     const wasNearBottom = nearBottomRef.current;
     const scrollDelta = metrics.offsetY - previousOffsetY;
+    const listContentLength = listRef.current?.getState()?.contentLength;
+    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
+      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      ? listContentLength : metrics.contentHeight;
     const userDraggedUp = shouldUnpinMobileFollowOnDrag({
       dragging: isDragSample,
       dragStartOffsetY: dragStartOffsetYRef.current,
@@ -2714,7 +2722,10 @@ export function MessageRenderer({
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
     } else {
-      const repinnedByViewportExpand = !nearBottomRef.current
+      const confirmsLayout = pendingViewportHeight > 0
+        && Math.abs(metrics.viewportHeight - previousViewportHeight) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      const viewportBeforeExpansion = confirmsLayout ? pendingViewportHeight : previousViewportHeight;
+      const atExpandedEnd = !nearBottomRef.current
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
@@ -2722,11 +2733,17 @@ export function MessageRenderer({
         && !processViewport.inspecting.current
         && inlineEditorCountRef.current === 0
         && shouldRepinMobileFollowOnViewportExpand({
-          previousViewportHeight,
+          previousViewportHeight: viewportBeforeExpansion,
           nextViewportHeight: metrics.viewportHeight,
           contentHeight: metrics.contentHeight,
           offsetY: metrics.offsetY,
         });
+      const repinnedByViewportExpand = atExpandedEnd
+        && (!userScrollForOlderRef.current
+          || effectiveContentHeight - metrics.viewportHeight - metrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE);
+      if (atExpandedEnd && !repinnedByViewportExpand) {
+        pendingViewportExpandPreviousHeightRef.current = viewportBeforeExpansion;
+      }
       const preserveHistoryBrowseIntent = !repinnedByViewportExpand && shouldPreserveMobileHistoryBrowseIntent({
         historyBrowseIntent: (userScrollForOlderRef.current || processViewport.inspecting.current) && !nearBottomRef.current,
         userControllingScroll: isDragSample
@@ -2762,10 +2779,6 @@ export function MessageRenderer({
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
     }
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? listContentLength : metrics.contentHeight;
     if (nearBottomRef.current && !isDragSample && !isUserControllingScroll()
       && effectiveContentHeight > 0 && metrics.viewportHeight > 0
       && effectiveContentHeight - metrics.viewportHeight - metrics.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
@@ -3017,20 +3030,24 @@ export function MessageRenderer({
       && !programmaticScrollInFlightRef.current
       && !processViewport.inspecting.current
       && inlineEditorCountRef.current === 0
-      && shouldRepinMobileFollowOnViewportExpand({
+    ) {
+      const mayReachEnd = shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
         nextViewportHeight: viewportHeight,
         contentHeight: previous.contentHeight,
         offsetY: previous.offsetY,
-      })
-    ) {
-      nearBottomRef.current = true;
-      userScrollForOlderRef.current = false;
-      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-        anchoredTurnTopKeyRef.current = null;
+      });
+      if (userScrollForOlderRef.current) {
+        if (mayReachEnd) pendingViewportExpandPreviousHeightRef.current = previous.viewportHeight;
+        else if (viewportHeight < previous.viewportHeight) pendingViewportExpandPreviousHeightRef.current = 0;
+      } else if (mayReachEnd) {
+        nearBottomRef.current = true;
+        if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+          anchoredTurnTopKeyRef.current = null;
+        }
+        setIsAwayFromBottom(false);
+        setHasNewMessages(false);
       }
-      setIsAwayFromBottom(false);
-      setHasNewMessages(false);
     }
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
@@ -3098,6 +3115,10 @@ export function MessageRenderer({
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
+    if (pendingViewportExpandPreviousHeightRef.current && !isDraggingRef.current
+      && height - previous.viewportHeight - previous.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      pendingViewportExpandPreviousHeightRef.current = 0;
+    }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
