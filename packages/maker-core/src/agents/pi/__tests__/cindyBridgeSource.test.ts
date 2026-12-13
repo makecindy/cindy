@@ -2204,6 +2204,25 @@ describe('cindy-bridge extension source', () => {
     expect(filter(noIdsInput, rejected)).toBe(noIdsInput);
   });
 
+  it('does not retry after a Google user cancels inside the rejected result turn (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const google = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [{ functionCall: { id: 'call_bad', name: 'codemode', args: {} } }] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' } } },
+          { text: 'Cancel this; do not retry.' },
+        ] },
+      ],
+    };
+    const out = filter(google, new Set(['call_bad']));
+    const wire = JSON.stringify(out);
+    expect(wire).toContain('Cancel this; do not retry.');
+    expect(wire).not.toContain('The previous');
+    expect(wire).not.toContain('call_bad');
+  });
+
   it('restores a Gemini thought signature when the signed first parallel call is rejected (codex P1)', () => {
     const filter = loadRejectedToolCallFilter();
     const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';

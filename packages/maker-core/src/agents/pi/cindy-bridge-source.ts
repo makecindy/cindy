@@ -5597,7 +5597,24 @@ export default async function cindyBridge(piApi: any) {
       const kept = keptEntries(message.parts);
       return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
     };
+    const hasResolvingUserContentInEntry = (index: number): boolean => {
+      if (topLevel?.has(index)) return false;
+      const message = payload[key][index];
+      if (!message || typeof message !== 'object') return false;
+      if (key === 'contents') {
+        if (message.role !== 'user' || !Array.isArray(message.parts)) return false;
+        return keptEntries(message.parts).some((part: any) => !part?.functionResponse);
+      }
+      if (key === 'messages') {
+        if (message.role !== 'user') return false;
+        if (typeof message.content === 'string') return message.content.trim().length > 0;
+        if (!Array.isArray(message.content)) return false;
+        return keptEntries(message.content).some((block: any) => block?.type !== 'tool_result');
+      }
+      return false;
+    };
     const hasResolvingContentAfter = (index: number): boolean => {
+      if (hasResolvingUserContentInEntry(index)) return true;
       for (let j = index + 1; j < payload[key].length; j++) {
         if (topLevel?.has(j)) continue;
         const message = payload[key][j];
