@@ -141,7 +141,7 @@ describe('a disabled source remains available to its existing local tasks until 
     });
     const { deps } = setup(route, {
       facts: candidate => candidate.providerId === LOCAL_A.providerId
-        ? { windows: [{ ...EXHAUSTED_WINDOW, usedPercent: 95 }], credits }
+        ? { windows: [{ ...EXHAUSTED_WINDOW, usedPercent: 95 }], ...(credits ? { credits: true as const } : {}) }
         : {},
     });
     expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
