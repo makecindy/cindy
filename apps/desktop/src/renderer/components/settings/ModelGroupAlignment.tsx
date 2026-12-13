@@ -141,9 +141,12 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
 
   return <>
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
-      <SegmentedControl value={activityWindow} onValueChange={selectActivityWindow} density="sm" className="shrink-0" disabled={busy}
-        aria-label={t(`${key}.activityWindow`)} data-settings-search-action="Updates the activity range used to preview task moves"
-        options={activityWindows.map(value => ({ value, label: t(`${key}.activityDays`, { count: Number(value) }) }))} />
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-12 text-[var(--text-secondary)]">{t(`${key}.activityWindow`)}</span>
+        <SegmentedControl value={activityWindow} onValueChange={selectActivityWindow} density="sm" className="shrink-0" disabled={busy}
+          aria-label={t(`${key}.activityWindow`)} data-settings-search-action="Updates the activity range used to preview task moves"
+          options={activityWindows.map(value => ({ value, label: t(`${key}.activityDays`, { count: Number(value) }) }))} />
+      </div>
       {showEntry && <Button ref={returnFocus} type="button" variant="secondary" size="sm" title={entry}
         aria-haspopup="dialog" data-model-group-alignment-entry={moveCount ? 'proposed' : 'pending'}
         data-settings-search-action="Opens a preview of task distribution; changes no setting"

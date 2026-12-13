@@ -50,19 +50,42 @@ export default {
       if (ui.case === 'alignment-activity-window') {
         const option = async days => page.getByRole('radio', { name: await ui.t('modelGroups.alignment.activityDays', { count: days }) });
         const dialog = page.getByRole('dialog');
+        const rangeLabel = await ui.t('modelGroups.alignment.activityWindow');
+        const label = page.getByText(rangeLabel, { exact: true });
+        const weightHint = await ui.t('modelGroups.settings.weightHint');
+        const checkHeader = async () => {
+          await label.waitFor({ state: 'visible' });
+          if (!/1\u2060?–\u2060?1000/.test(weightHint)) return;
+          const section = label.locator('xpath=ancestor::section[1]');
+          const hint = section.locator('p').filter({ hasText: /1\u2060?–\u2060?1000/ });
+          const singleLine = await hint.evaluate(node => {
+            const iterator = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            for (let text = iterator.nextNode(); text; text = iterator.nextNode()) {
+              const found = /1\u2060?–\u2060?1000/.exec(text.textContent ?? '');
+              if (!found) continue;
+              const range = document.createRange();
+              range.setStart(text, found.index);
+              range.setEnd(text, found.index + found[0].length);
+              return new Set(Array.from(range.getClientRects(), rect => rect.y)).size === 1;
+            }
+            return false;
+          });
+          assert.equal(singleLine, true);
+        };
         await page.waitForFunction(() => window.alignmentFixtureReady);
         assert.equal(await (await option(1)).getAttribute('aria-checked'), 'true');
         assert.equal(await entry.count(), 0);
+        await checkHeader();
         await ui.capture('balanced');
         for (const [days, moves] of [[3, 4], [7, 5]]) {
           await (await option(days)).click();
           await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: moves })).waitFor();
+          await checkHeader();
           await entry.click();
           await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: moves }) }).waitFor();
           assert.equal(await dialog.getByRole('radio').count(), 0);
           assert.equal(await dialog.locator('[data-provider-task-planned-target]').count(), moves);
           const dayLabel = await ui.t('modelGroups.alignment.activityDays', { count: days });
-          const rangeLabel = await ui.t('modelGroups.alignment.activityWindow');
           await dialog.getByText(rangeLabel + ' · ' + dayLabel, { exact: true }).waitFor();
           await dialog.getByText(await ui.t('modelGroups.alignment.taskCount', { count: moves + 3 }), { exact: true }).waitFor();
           await ui.capture(`range-${days}`);

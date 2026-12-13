@@ -50,6 +50,7 @@ import {
   modelGroupCandidateRowKey,
   modelGroupRouteEffort,
   modelGroupUniformEffort,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
@@ -812,6 +813,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
+              wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
                 sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
               description={route.strategy === 'weighted'
