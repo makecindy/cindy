@@ -9,6 +9,7 @@ import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { AgentNetSocket } from '../socket.js';
 import { ChannelEvents, type PeerChannel, type TransportOptions } from '../types.js';
 import type { ControlFrame } from '../singleHopControl.js';
+import { CONTROL_BYTES, ControlExchange } from '../singleHopProbe.js';
 import * as transport from '../transport.js';
 
 const ids = ['source', 'target', 'via'] as const;
@@ -215,6 +216,60 @@ it('respects an existing user override and a new override on the live route', as
   expect((await n.measure())?.preferred).toBe('single-hop');
   n.source.setPeerPathPreference('target', 'direct');
   expect((await n.read())?.path).toBe('original');
+});
+
+it('preserves record boundaries when a path change cancels a fragmented reply on a live connection', async () => {
+  const n = await network();
+  await n.measure();
+  await n.measure();
+  expect((await n.measure())?.preferred).toBe('single-hop');
+  const receive = ControlExchange.prototype.receive;
+  vi.spyOn(ControlExchange.prototype, 'receive').mockImplementationOnce(receive)
+    .mockImplementationOnce(function (this: ControlExchange, bytes) {
+      expect(bytes).toHaveLength(CONTROL_BYTES);
+      receive.call(this, bytes.subarray(0, 10));
+      n.source.setPeerPathPreference('target', 'direct');
+      n.source.setPeerPathPreference('target', 'auto');
+      receive.call(this, bytes.subarray(10));
+    });
+  expect(await n.read()).toEqual({ path: 'original', busy: true });
+  await vi.advanceTimersByTimeAsync(30_000);
+  for (const preferred of ['original', 'original', 'single-hop']) expect((await n.measure())?.preferred).toBe(preferred);
+  expect(await n.read()).toEqual({ path: 'single-hop', busy: true });
+});
+
+it.each(['path change', 'ineligible chunk', 'new stream'] as const)(
+  'only answers the next complete authorized record after a %s', async mode => {
+    const requests = vi.fn((_packet: Buffer) => true);
+    const source = new ControlExchange(true, requests, () => null);
+    const replies = vi.fn((packet: Buffer) => { source.receive(packet); return true; });
+    const target = new ControlExchange(false, replies, () => true);
+    const first = source.request('status');
+    const packet = requests.mock.calls[0][0];
+    target.receive(packet.subarray(0, 10), mode !== 'ineligible chunk');
+    if (mode === 'path change') target.cancelPending();
+    if (mode === 'new stream') target.clear();
+    source.cancelPending();
+    expect(await first).toBeNull();
+    const next = source.request('status');
+    const bytes = requests.mock.calls[1][0];
+    target.receive(mode === 'new stream' ? bytes : Buffer.concat([packet.subarray(10), bytes]));
+    expect(replies).toHaveBeenCalledTimes(1);
+    expect(replies.mock.calls[0][0].subarray(1)).toEqual(bytes.subarray(1));
+    expect(await next).toBe(true);
+  },
+);
+
+it('discards a completed candidate sample if the path changes while waiting on the original', async () => {
+  const n = await network();
+  await n.measure();
+  const pending = n.source.measureSingleHopControl();
+  await vi.advanceTimersByTimeAsync(110);
+  n.source.setPeerPathPreference('target', 'direct');
+  n.source.setPeerPathPreference('target', 'auto');
+  await vi.advanceTimersByTimeAsync(2600);
+  expect(await pending).toBeNull();
+  for (const preferred of ['original', 'original', 'single-hop']) expect((await n.measure())?.preferred).toBe(preferred);
 });
 
 it('keeps a faster direct connection, rejects an asymmetric detour and does not flap', async () => {

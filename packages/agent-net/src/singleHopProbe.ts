@@ -20,6 +20,7 @@ export class ControlExchange {
   private reverse?: { id: Buffer; start: number };
   private readonly pending = new Map<Request, Pending>();
   private tail = Buffer.alloc(0);
+  private discardPartial = false;
   private nextStatus = 0;
   private nextProbe = 0;
 
@@ -54,11 +55,15 @@ export class ControlExchange {
     });
   }
 
-  receive(bytes: Uint8Array): void {
+  receive(bytes: Uint8Array, admitted = true): void {
     const data = this.tail.length ? Buffer.concat([this.tail, bytes]) : Buffer.from(bytes);
     let at = 0;
-    for (; at + CONTROL_BYTES <= data.length; at += CONTROL_BYTES) this.consume(data.subarray(at, at + CONTROL_BYTES));
+    for (; at + CONTROL_BYTES <= data.length; at += CONTROL_BYTES) {
+      if (admitted && !this.discardPartial) this.consume(data.subarray(at, at + CONTROL_BYTES));
+      this.discardPartial = false;
+    }
     this.tail = Buffer.from(data.subarray(at));
+    if (!admitted && this.tail.length) this.discardPartial = true;
   }
 
   private consume(packet: Buffer): void {
@@ -97,10 +102,15 @@ export class ControlExchange {
     }
   }
 
-  clear(): void {
+  cancelPending(): void {
     for (const request of this.pending.values()) request.finish(null);
     this.reverse = undefined;
+    this.discardPartial = this.tail.length > 0;
+  }
+
+  clear(): void {
     this.tail = Buffer.alloc(0);
+    this.cancelPending();
   }
 }
 

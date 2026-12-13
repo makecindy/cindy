@@ -126,11 +126,12 @@ export class SingleHopControl {
   private attach(connection: Connection): void {
     this.connection = connection;
     connection.on('data', (data: Uint8Array) => {
-      if (this.connection === connection && this.eligible()) this.candidate.receive(data);
+      if (this.connection === connection) this.candidate.receive(data, this.eligible());
     });
     connection.on('close', () => {
       if (this.connection !== connection) return;
       this.connection = undefined;
+      this.generation++;
       this.candidate.clear();
       this.selection.reset();
     });
@@ -174,7 +175,7 @@ export class SingleHopControl {
     if (id && !this.pinned.has(id)) return;
     this.generation++;
     this.selection.reset();
-    this.candidate.clear();
+    this.candidate.cancelPending();
   }
 
   private eligible(): boolean {
@@ -233,8 +234,9 @@ export class SingleHopControl {
         const key = Buffer.from(this.ports.member(this.other)!.certificate.transportKey, 'base64url');
         this.attach(this.endpoint!.connect(key, this.link!.address));
       }
+      const generation = this.generation;
       const [original, candidate] = await Promise.all([this.original.request('probe'), this.candidate.request('probe')]);
-      if (!original || !candidate || !this.eligible()) {
+      if (!original || !candidate || generation !== this.generation || !this.eligible()) {
         this.selection.reset();
         return null;
       }
@@ -253,8 +255,9 @@ export class SingleHopControl {
     try {
       if (!this.eligible()) this.selection.reset();
       if (this.selection.preferred === 'single-hop') {
+        const generation = this.generation;
         const busy = await this.candidate.request('status');
-        if (typeof busy === 'boolean' && this.eligible()) {
+        if (typeof busy === 'boolean' && generation === this.generation && this.eligible()) {
           void this.measure();
           return { path: 'single-hop', busy };
         }
