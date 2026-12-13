@@ -419,15 +419,23 @@ function parseModelsFetchInput(input: unknown): ProviderModelsFetchSpec | null {
 
 const MAIN_PROCESS_SENDER = Symbol('main-process-provider-mutation');
 let mainProcessProviderCreate:
-  | ((input: unknown, keys: unknown) => Promise<CustomProviderUpdateResult>)
+  | ((input: unknown, keys: unknown, assertCurrent?: () => void) => Promise<CustomProviderUpdateResult>)
   | null = null;
 
 export function createCustomProviderFromMain(
   input: unknown,
   keys: Record<string, string>,
+  assertCurrent?: () => void,
 ): Promise<CustomProviderUpdateResult> {
   if (!mainProcessProviderCreate) throw new Error('provider handlers are not registered');
-  return mainProcessProviderCreate(input, keys);
+  return mainProcessProviderCreate(input, keys, assertCurrent);
+}
+
+let updateMagpie: ((saved: CustomProviderConfig, merge: (latest: CustomProviderConfig) => CustomProviderConfig, assertCurrent: () => void) => Promise<CustomProviderUpdateResult>) | undefined;
+
+export async function extendMagpieProviderFromMain(saved: CustomProviderConfig, merge: (latest: CustomProviderConfig) => CustomProviderConfig, assertCurrent: () => void) {
+  if (!updateMagpie) throw new Error('provider handlers are not registered');
+  return updateMagpie(saved, merge, assertCurrent);
 }
 
 export function registerProviderHandlers(
@@ -1561,7 +1569,8 @@ export function registerProviderHandlers(
   }
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, (event, input, keys, options) =>
     createProviderFromInput(event, input, keys, options));
-  mainProcessProviderCreate = (input, keys) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys);
+  mainProcessProviderCreate = (input, keys, assertCurrent) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys, assertCurrent ? { source: 'manual-settings' } : undefined, assertCurrent && (async () => assertCurrent()));
+  updateMagpie = (saved, merge, assertCurrent) => updateProviderFromInput(MAIN_PROCESS_SENDER, saved, {}, { source: 'manual-settings' }, merge, async () => assertCurrent());
 
   async function updateProviderFromInput(
     event: unknown,

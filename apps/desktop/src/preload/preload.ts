@@ -1541,6 +1541,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   modelGroups: {
+    scanMagpie: (draftId: string): Promise<{ token: string; groups: { id: string; name: string }[] }> => ipcRenderer.invoke('model-groups:magpie-scan', draftId),
+    importMagpie: (token: string, ids: string[], draftId: string): Promise<'busy' | 'imported'> => ipcRenderer.invoke('model-groups:magpie-import', token, ids, draftId),
     commit: (decisionId: string): Promise<boolean> => ipcRenderer.invoke('model-groups:commit', decisionId),
     get: (options?: import('../shared/modelGroups').ModelGroupGetOptions): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
       options ? ipcRenderer.invoke('model-groups:get', options) : ipcRenderer.invoke('model-groups:get'),
