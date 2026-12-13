@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
-import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerHost';
+import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -80,6 +80,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   getCachedCapabilities: vi.fn(() => null),
   evictDeviceCapabilities: vi.fn(),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
+  useCachedLocalWorkerHostCapabilities: vi.fn(() => null),
   useAgentCapabilities: (agent: string) => ({
     capabilities: workerCapabilities.byAgent[agent] ?? { hasFastMode: true, effortLevels: [], availableModels: [] },
     loading: false,
@@ -5094,6 +5095,26 @@ it('teammate model exposes supported Harness choices', async () => {
   expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ harness: 'claude', providerId: 'openai', model: 'chatgpt/gpt-5.6' })]);
 });
 
+it('uses an accessible engine icon in the Worker model field and keeps the full engine names in the picker', async () => {
+  const { container } = render(<ModelSelector purpose="task-config" remoteAgent={undefined}
+    modelId="gpt-5.5" effort="high" vendorKey="codex" currentProviderId="xd"
+    triggerVariant="field" engineIconOnly showEffortField
+    unifiedAgents={['claude-code', 'codex']} onUnifiedSelect={vi.fn()}
+    onModelChange={vi.fn()} onEffortChange={vi.fn()} />);
+  const trigger = container.querySelector<HTMLButtonElement>('button[data-model-field]')!;
+  const icon = within(trigger).getByRole('img', { name: 'Codex' });
+  expect(icon.getAttribute('title')).toBe('Codex');
+  expect(trigger.textContent).toContain('GPT-5.5');
+  expect(trigger.textContent).not.toContain('Codex');
+
+  await act(async () => { fireEvent.click(trigger); });
+  const all = document.querySelector<HTMLButtonElement>('[data-rail-item="all"]');
+  if (all && all.getAttribute('aria-pressed') !== 'true') fireEvent.click(all);
+  const flyout = await openRowFlyout('GPT-5.6');
+  expect(within(flyout).getByRole('button', { name: /^Claude Code/ })).toBeTruthy();
+  expect(within(flyout).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+});
+
 describe('harness configuration keeps the model menu open', () => {
   it.each(['success', 'cancel', 'error'] as const)('%s keeps both menus available', async (outcome) => {
     let finish!: (value: boolean) => void;
@@ -6104,6 +6125,42 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(dismiss).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
     await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('行尾强度标:支持按住左右拖动调节,关闭旧配置浮层、实时预览、松手提交并关闭小菜单且不选中行', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const row = rowFor('Opus 5');
+    await openRowFlyout('Opus 5');
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).not.toBeNull();
+
+    const trigger = row.querySelector('[data-row-quick-config]') as HTMLElement;
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 120, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      Object.defineProperty(event, 'isPrimary', { value: true });
+      return event;
+    };
+
+    fireEvent(trigger, pointer('pointerdown', 200));
+    fireEvent(document, pointer('pointermove', 200 + 8 + 48));
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).toBeNull();
+    expect(trigger.getAttribute('data-scrubbing')).toBe('true');
+    const menu = document.querySelector('[data-row-quick-menu]') as HTMLElement | null;
+    expect(menu).not.toBeNull();
+    expect(menu!.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('high');
+    expect(trigger.textContent).toContain('高');
+
+    await act(async () => {
+      fireEvent(document, pointer('pointerup', 200 + 8 + 48));
+      fireEvent.click(row, { detail: 1 });
+    });
+
+    await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
+    expect(select).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
   });
 

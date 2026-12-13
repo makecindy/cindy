@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, fstatSync, lstatSync, openSync, renameSync, unlinkSync, promises as fs, type BigIntStats } from 'node:fs';
 import { once } from 'node:events';
 import path from 'node:path';
 import {
@@ -7,6 +7,7 @@ import {
   replaceInlineBase64DataUrls,
   type InlineBase64DataUrlOptions,
 } from '@cindy/maker-shared';
+import { assertProjectRootSync, captureProjectRoot } from '../shared/project-root-identity.js';
 import { CodexHistoryRecoveryRequiredError } from './history-recovery.js';
 
 export const CODEX_HISTORY_OVERSIZED_REASON = 'codex_history_oversized';
@@ -302,7 +303,11 @@ async function* iterateRolloutLines(
       yield decodeRolloutLine(pending);
     }
   } finally {
-    input.destroy();
+    if (!input.closed) {
+      const closed = new Promise<void>(resolve => input.once('close', resolve));
+      input.destroy();
+      await closed;
+    }
   }
 }
 
@@ -352,13 +357,14 @@ export async function sanitizeCodexForkRolloutFile(
 async function sanitizeCodexForkRolloutLines(
   lines: AsyncIterable<string>,
   copyPath: string,
+  fd?: number,
 ): Promise<RolloutSanitizeStats> {
-  const output = createWriteStream(copyPath, { encoding: 'utf8' });
+  const output = createWriteStream(copyPath, { encoding: 'utf8', fd });
   const outputFailed = once(output, 'error').then((args) => {
     const err = Array.isArray(args) ? args[0] : args;
     throw err instanceof Error ? err : new Error(String(err));
   });
-  const outputClosed = once(output, 'close').then(() => undefined);
+  const outputClosed = new Promise<void>(resolve => output.once('close', resolve));
   void outputFailed.catch(() => undefined);
   const stats: RolloutSanitizeStats = {
     bytesBefore: 0,
@@ -410,7 +416,46 @@ async function sanitizeCodexForkRolloutLines(
   return stats;
 }
 
+function identicalFile(file: string, expected: BigIntStats) {
+  const actual = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return actual?.isFile() && actual.nlink === 1n && actual.ino !== 0n &&
+    actual.dev === expected.dev && actual.ino === expected.ino && actual.birthtimeNs === expected.birthtimeNs;
+}
+
+export async function bindCodexForkRollout(file: string, thread: string, home: string) {
+  const relative = path.relative(home, file).split(path.sep);
+  if (!['sessions', 'archived_sessions'].includes(relative[0]) || !path.basename(file).endsWith(thread + '.jsonl'))
+    throw new Error('Unexpected child rollout location');
+  let identity = lstatSync(file, { bigint: true });
+  const directory = await captureProjectRoot(path.dirname(file));
+  const check = () => {
+    assertProjectRootSync(directory);
+    if (!identicalFile(file, identity)) throw new Error('Child rollout changed');
+  };
+  check();
+  await readCodexRolloutModelProvider(file, thread);
+  check();
+  return {
+    file, check,
+    discard() {
+      assertProjectRootSync(directory);
+      if (identicalFile(file, identity)) unlinkSync(file);
+    },
+    publish(staging: string, staged: BigIntStats) {
+      check();
+      if (!identicalFile(staging, staged)) throw new Error('Staged rollout changed');
+      renameSync(staging, file);
+      identity = staged;
+    },
+    discardStaged(staging: string, staged: BigIntStats) {
+      assertProjectRootSync(directory);
+      if (identicalFile(staging, staged)) unlinkSync(staging);
+    },
+  };
+}
+
 export interface SanitizeCodexForkRolloutInPlaceOptions {
+  localWrite?: { assertCurrent(): void; child: Awaited<ReturnType<typeof bindCodexForkRollout>> };
   replaceMaxAttempts?: number;
   replaceRetryMs?: number;
 }
@@ -504,6 +549,7 @@ async function replaceRolloutWithRetry(
   stagingPath: string,
   filePath: string,
   opts: SanitizeCodexForkRolloutInPlaceOptions,
+  staged?: BigIntStats,
 ): Promise<void> {
   const requestedAttempts = opts.replaceMaxAttempts;
   const maxAttempts = typeof requestedAttempts === 'number' &&
@@ -517,7 +563,10 @@ async function replaceRolloutWithRetry(
     : CODEX_ROLLOUT_REPLACE_RETRY_MS;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      await fs.rename(stagingPath, filePath);
+      if (opts.localWrite && staged) {
+        opts.localWrite.assertCurrent();
+        opts.localWrite.child.publish(stagingPath, staged);
+      } else await fs.rename(stagingPath, filePath);
       return;
     } catch (error) {
       if (!isTransientRolloutReplaceError(error) || attempt === maxAttempts) throw error;
@@ -534,12 +583,25 @@ export async function sanitizeCodexForkRolloutFileInPlace(
 ): Promise<RolloutSanitizeStats> {
   await assertCodexRolloutRewriteSupported(filePath);
   const stagingPath = `${filePath}.cindy-sanitize-${process.pid}-${randomUUID()}.tmp`;
+  let staged: BigIntStats | undefined;
+  let fd: number | undefined;
   try {
-    const stats = await sanitizeCodexForkRolloutLines(iterateForkRolloutLines(filePath), stagingPath);
-    await replaceRolloutWithRetry(stagingPath, filePath, opts);
+    if (opts.localWrite) {
+      opts.localWrite.assertCurrent();
+      opts.localWrite.child.check();
+      fd = openSync(stagingPath, 'wx', 0o600);
+      staged = fstatSync(fd, { bigint: true });
+    }
+    const writing = sanitizeCodexForkRolloutLines(iterateForkRolloutLines(filePath), stagingPath, fd);
+    fd = undefined;
+    const stats = await writing;
+    await replaceRolloutWithRetry(stagingPath, filePath, opts, staged);
     return stats;
   } catch (error) {
-    await fs.rm(stagingPath, { force: true }).catch(() => undefined);
+    if (fd !== undefined) closeSync(fd);
+    if (opts.localWrite) {
+      if (staged) opts.localWrite.child.discardStaged(stagingPath, staged);
+    } else await fs.rm(stagingPath, { force: true }).catch(() => undefined);
     throw error;
   }
 }

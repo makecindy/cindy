@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { windowsHookFile } from './windowsHookFile.js';
 
 type Mode = 'read' | 'replace' | 'create';
@@ -118,17 +118,24 @@ export function pinHookDirectory(directory: string) {
     return {
       directoryIdentity: depth === parts.length ? anchor : null,
       close: () => fs.closeSync(fd),
-      access(name: string, mode: Mode, content?: string): string | null {
+      async access(name: string, mode: Mode, content?: string): Promise<string | null> {
         if (name !== path.basename(name) || !name.endsWith('.mjs') || /[\\/:\0]/.test(name)) throw Error('Invalid hook script name');
         const segments = [...parts, name];
         if (process.platform === 'linux') return linuxFile(segments, anchor, depth, mode, content);
         if (process.platform === 'win32') return windowsHookFile(volume, segments, depth, anchor, mode, content);
         if (process.platform !== 'darwin') throw Error('Unsupported hook script filesystem');
-        const result = spawnSync('/usr/bin/perl', ['-e', darwinScript, '--', mode, anchor, String(depth), ...segments],
-          { input: content ?? '', encoding: 'utf8', timeout: 10000, env: { PATH: '/usr/bin:/bin' } });
-        if (result.status === 20 || result.status === 21) return null;
-        if (result.status !== 0) throw result.error ?? Error('Unsafe or unavailable hook script: ' + result.stderr.trim());
-        return result.stdout;
+        return new Promise<string | null>((resolve, reject) => {
+          const child = execFile('/usr/bin/perl', ['-e', darwinScript, '--', mode, anchor, String(depth), ...segments],
+            { encoding: 'utf8', timeout: 10000, env: { PATH: '/usr/bin:/bin' } }, (error, stdout, stderr) => {
+              if (error?.code === 20 || error?.code === 21) resolve(null);
+              else if (error) reject(Error('Unsafe or unavailable hook script: ' + stderr.trim()));
+              else resolve(stdout);
+            });
+          child.stdin?.on('error', error => {
+            if ((error as NodeJS.ErrnoException).code !== 'EPIPE') reject(error);
+          });
+          child.stdin?.end(content ?? '');
+        });
       },
     };
   } catch (e) { fs.closeSync(fd); throw e; }

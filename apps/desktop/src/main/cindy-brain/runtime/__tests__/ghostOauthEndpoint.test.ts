@@ -340,6 +340,7 @@ describe('POST /oauth/<key>/connect', () => {
     expect(denied.connectAccount).not.toHaveBeenCalled();
 
     const allowed = fakeManager();
+    const checkBroker = vi.fn(() => true);
     const ok = await handleGhostOauthRequest({
       method: 'POST',
       pathname: '/oauth/acct/connect',
@@ -347,9 +348,10 @@ describe('POST /oauth/<key>/connect', () => {
       oauthSecrets: secrets,
       manager: allowed,
       ghostId: 'xd-feishu',
-      isTokenBrokerAuthorized: () => true,
+      isTokenBrokerAuthorized: checkBroker,
     });
     expect(ok.status).toBe(200);
+    expect(checkBroker).toHaveBeenCalledWith('xd-feishu', 'feishu');
     expect(allowed.connectAccount).toHaveBeenCalled();
   });
 

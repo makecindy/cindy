@@ -4,6 +4,7 @@ import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/compo
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { sessionsStore } from '../../../src/renderer/lib/sessionsStore';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
 import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
@@ -95,6 +96,34 @@ const fixtureSessions = [
     parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
   } } : {}),
 }) as Session);
+
+const modelFilterSessions: Session[] = [
+  ...fixtureSessions,
+  { ...fixtureSessions[0]!, id: 'same-model-session', title: '核对发布清单' },
+  {
+    ...fixtureSessions[0]!, id: 'next-model-session', title: '检查新模型表现',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-astra', providerId: 'byok-1', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
+  {
+    ...fixtureSessions[0]!, id: 'manual-next-session', title: '复核接口性能',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-sol', providerId: 'openai', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
+  { ...fixtureSessions[1]!, id: 'shared-same-model-session', title: '复核发布记录' },
+];
+
+const longModel = 'GPT-6.2-Enterprise-Long-Context-Model-For-Large-Document-Review-And-Audit';
+const longModelSession: Session = { ...fixtureSessions[0]!, id: 'long-model-session', title: '复核跨季度账目', model: longModel };
+
+Object.assign(window, {
+  settleTaskModelFilterSwitch: () => sessionsStore.patchLocal('next-model-session', { runtimePending: null }),
+  addLongModelFilterTask: () => sessionsStore.prependCreated(longModelSession),
+});
 
 const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
 
@@ -205,13 +234,13 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
   useEffect(() => {
     if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
   }, [creditsDemo]);
-  const persistedSources = persisted?.autoSources?.[route.id];
+  const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const visibleRoute = persistedSources ? { ...route, sources: persistedSources } : route;
   if (creditsDemo) {
     creditsRoute = {
       ...config.routes[0],
       candidates: config.routes[0].candidates.map((candidate, index) => ({
-        ...candidate, allowCredits: (persistedSources ?? config.autoSources?.[route.id] ?? route.sources)[index]?.allowCredits,
+        ...candidate, allowCredits: (persistedSources ?? route.sources)[index]?.allowCredits,
       })),
     };
   }
@@ -308,7 +337,9 @@ void mountPage({
       ],
     });
     return {
-      ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
+      ...(ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'
+        ? { localDb: { sessions: { list: async () => ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : fixtureSessions } } }
+        : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
@@ -329,5 +360,5 @@ void mountPage({
     };
   },
   render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
-    showTasks={ctx.data.mode === 'source-tasks'} creditsDemo={ctx.data.mode === 'credits'} />,
+    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} />,
 });

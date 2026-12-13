@@ -11,16 +11,24 @@ const h = vi.hoisted(() => ({
   retryRoster: vi.fn(),
   retryDirectory: vi.fn(),
   pin: vi.fn(),
+  markCompanion: vi.fn(),
+  canRebind: vi.fn(() => false),
+  rebind: vi.fn(() => false),
   readHome: vi.fn(),
   origin: undefined as string | undefined,
   readCurrent: true,
   merge: vi.fn(),
   view: vi.fn(),
   navigate: vi.fn(),
+  search: '?keep=1',
   requestedSessionId: undefined as string | undefined,
   online: true,
   connectionKnown: undefined as boolean | undefined,
   listed: true,
+  rosterSessionId: 'old-canonical',
+  extraBots: [] as Array<Record<string, unknown>>,
+  existingOrigin: undefined as string | undefined,
+  localOrigin: false,
   cached: false,
   lastReplyAt: 0,
   devices: null as Array<{ deviceId: string; online: boolean; remoteControlEnabled: boolean; controlEnabled?: boolean }> | null,
@@ -46,33 +54,41 @@ vi.mock('../CloudCompanionOfflineView', () => ({
   CloudCompanionOfflineView: (props: unknown) => { h.cloudView(props); return <div>cloud-offline-view</div>; },
 }));
 vi.mock('react-router-dom', () => ({
-  useLocation: () => ({ search: '?keep=1', state: { searchJump: { messageClientId: 'reply' } } }),
+  useLocation: () => ({ search: h.search, state: { searchJump: { messageClientId: 'reply' } } }),
   Navigate: (props: unknown) => { h.navigate(props); return <div>original-task</div>; },
   useParams: () => ({ deviceId: 'home', botId: 'writer', sessionId: h.requestedSessionId }),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: h.markRead,
+  readRemoteBots: () => h.extraBots,
   retryRemoteBotRoster: h.retryRoster,
-  useRemoteBots: () => !h.listed ? [] : [
-    {
-      id: 'writer',
-      deviceId: 'home',
-      deviceName: 'Home',
-      name: 'Writer',
-      avatar: '',
-      avatarColor: '',
-      sessionId: 'old-canonical',
-      online: h.online,
-      connectionKnown: h.connectionKnown,
-      lastReplyAt: h.lastReplyAt,
-    },
+  useRemoteBots: () => [
+    ...(!h.listed ? [] : [
+      {
+        id: 'writer',
+        deviceId: 'home',
+        deviceName: 'Home',
+        name: 'Writer',
+        avatar: '',
+        avatarColor: '',
+        sessionId: h.rosterSessionId,
+        online: h.online,
+        connectionKnown: h.connectionKnown,
+        lastReplyAt: h.lastReplyAt,
+      },
+    ]),
+    ...h.extraBots,
   ],
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     pinSessionOrigin: h.pin,
-    getSessionDeviceId: (id: string) => id === 'new-canonical' ? h.origin : h.cached && id === 'old-canonical' ? 'home' : undefined,
+    markCompanionSessionOrigin: h.markCompanion,
+    hasLocalCompanionSessionOrigin: () => h.localOrigin,
+    canRebindCompanionSessionOrigin: h.canRebind,
+    rebindCompanionSessionOrigin: h.rebind,
+    getSessionDeviceId: (id: string) => h.existingOrigin ?? (id === 'new-canonical' ? h.origin : undefined) ?? (h.cached && id === 'old-canonical' ? 'home' : undefined),
     mergeDeviceSessions: h.merge,
     getDeviceSessions: () => h.cached ? [{ id: 'old-canonical', source: 'bot', status: 'active' }] : [],
     captureSessionRead: () => Object.assign(() => h.readCurrent, { mergeActivity: <T,>(detail: T) => detail }),
@@ -92,10 +108,15 @@ beforeEach(() => {
   h.retryRoster.mockClear();
   h.retryDirectory.mockClear();
   h.navigate.mockReset();
+  h.search = '?keep=1';
   h.requestedSessionId = undefined;
   h.online = true;
   h.connectionKnown = undefined;
   h.listed = true;
+  h.rosterSessionId = 'old-canonical';
+  h.extraBots = [];
+  h.existingOrigin = undefined;
+  h.localOrigin = false;
   h.cached = false;
   h.origin = undefined;
   h.readCurrent = true;
@@ -108,6 +129,9 @@ beforeEach(() => {
   h.profileLoadState = 'ready';
   h.cloudView.mockReset();
   h.pin.mockReset();
+  h.markCompanion.mockReset();
+  h.canRebind.mockReset().mockReturnValue(true);
+  h.rebind.mockReset().mockReturnValue(true);
   h.merge.mockReset();
   h.view.mockReset();
   h.invoke.mockReset().mockImplementation(async (_device, channel, args) => {
@@ -140,8 +164,13 @@ function migratedCompanion() {
     { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
 }
 
-it('opens a migrated canonical chat only after verifying its live home and active bot session', async () => {
+it.each(['partner-list', 'session-link'])('opens a migrated canonical chat from %s after verifying both the live home and the session', async entry => {
   migratedCompanion();
+  if (entry === 'session-link') {
+    h.requestedSessionId = 'new-canonical';
+    h.rosterSessionId = 'new-canonical';
+    h.search = '?companionChat=1';
+  }
   h.readHome.mockImplementation(async () => {
     expect(h.pin).not.toHaveBeenCalled();
     expect(h.merge).not.toHaveBeenCalled();
@@ -151,8 +180,7 @@ it('opens a migrated canonical chat only after verifying its live home and activ
   await screen.findByText('remote-conversation');
   expect(h.readHome).toHaveBeenCalledTimes(2);
   expect(h.invoke).toHaveBeenCalledWith('home', 'local-db:sessions:get', ['new-canonical']);
-  expect(h.pin).toHaveBeenCalledExactlyOnceWith('home', 'new-canonical');
-  expect(h.merge).toHaveBeenCalledWith('home', 'Home', [{ id: 'new-canonical', source: 'bot', status: 'active' }]);
+  expect(h.rebind).toHaveBeenCalledExactlyOnceWith('home', 'Home', { id: 'new-canonical', source: 'bot', status: 'active' }, { merge: true });
   expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ sessionIdProp: 'new-canonical', readOnly: false }));
 });
 
@@ -708,4 +736,94 @@ it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only 
     else fail(Object.assign(new Error('revoked'), { code: rejection }));
   });
   expect(screen.queryByText('remote-conversation')).toBeNull();
+});
+
+it.each(['remote', 'local'])('rebinds a migrated companion from a %s origin after verifying the new home', async origin => {
+  h.localOrigin = origin === 'local';
+  h.existingOrigin = h.localOrigin ? undefined : 'old-mac';
+  h.cloud = {
+    enabled: true, selfDeviceId: 'this-mac', humanActorId: 'human', demotedBotIds: [],
+    actors: [{ id: 'actor', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }],
+  };
+  h.canRebind.mockReturnValue(true);
+  h.rebind.mockReturnValue(true);
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'maker:remote-resources:get') {
+      return {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        display: { title: 'Writer' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old-canonical' } }],
+      };
+    }
+    expect(h.pin).not.toHaveBeenCalled();
+    return { id: 'old-canonical', source: 'bot', status: 'active' };
+  });
+  render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  expect(h.canRebind).toHaveBeenCalledWith('old-canonical', 'home');
+  expect(h.rebind).toHaveBeenCalledWith(
+    'home',
+    'Home',
+    expect.objectContaining({ id: 'old-canonical', source: 'bot', status: 'active' }),
+    { merge: true },
+  );
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({
+    sessionIdProp: 'old-canonical',
+    readOnly: false,
+  }));
+});
+
+it('rejects a conflicting non-bot session owner without reading or rebinding', async () => {
+  h.existingOrigin = 'old-mac';
+  h.canRebind.mockReturnValue(false);
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'maker:remote-resources:get') {
+      return {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        display: { title: 'Writer' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old-canonical' } }],
+      };
+    }
+    throw new Error('must not read session detail for rejected conflict');
+  });
+  render(<RemoteBotSessionView />);
+  await screen.findByText('bots.sessionLoadFailedDescription');
+  expect(h.canRebind).toHaveBeenCalledWith('old-canonical', 'home');
+  expect(h.rebind).not.toHaveBeenCalled();
+  expect(h.pin).not.toHaveBeenCalled();
+  expect(h.view).not.toHaveBeenCalled();
+});
+
+it('redirects an offline former companion route to the unique online migrated copy when cloud is disabled', () => {
+  h.online = false;
+  h.extraBots = [{
+    id: 'writer',
+    deviceId: 'new-mini',
+    deviceName: 'New Mini',
+    name: 'Writer',
+    avatar: '',
+    avatarColor: '',
+    sessionId: 'old-canonical',
+    online: true,
+    connectionKnown: true,
+  }];
+  render(<RemoteBotSessionView />);
+  expect(h.navigate).toHaveBeenLastCalledWith({
+    to: '/bots/remote/new-mini/writer?keep=1',
+    state: { searchJump: { messageClientId: 'reply' } },
+    replace: true,
+  });
+});
+
+it('redirects a stale remote route to the local companion when cloud confirms it already runs here', () => {
+  h.online = false;
+  h.cloud = {
+    enabled: true,
+    selfDeviceId: 'desk',
+    humanActorId: 'human',
+    demotedBotIds: [],
+    actors: [{ id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' }],
+  };
+  render(<RemoteBotSessionView />);
+  expect(h.navigate).toHaveBeenLastCalledWith({ to: '/bots/writer', replace: true });
 });

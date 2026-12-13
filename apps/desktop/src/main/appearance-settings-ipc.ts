@@ -347,9 +347,10 @@ function appearanceForWindow(
   };
 }
 
-function broadcast(settings: AppearanceSettings): void {
+function broadcast(settings: AppearanceSettings, check?: () => void): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!isTrustedAppearanceSettingsReadWindow(win)) continue;
+    check?.();
     try {
       win.webContents.send(APPEARANCE_SETTINGS_CHANGED_CHANNEL, appearanceForWindow(settings, win));
     } catch {
@@ -598,18 +599,19 @@ function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatc
 
 export const __testing = { parsePatch, parseCompanionWallpaperPatch };
 
-export function publishAppearanceFromOwner(settings: AppearanceSettings): void {
+export function publishAppearanceFromOwner(settings: AppearanceSettings, check?: () => void): void {
+  check?.();
   applyAppearanceToWindows(settings);
   applyDockIcon(settings);
-  broadcast(settings);
+  broadcast(settings, check);
 }
 
-export function refreshAppearanceTheme(): Promise<AppearanceSettings> | undefined {
+export function refreshAppearanceTheme(check?: () => void): Promise<AppearanceSettings> | undefined {
   const preparation = appearanceService.refresh();
   if (!preparation) return undefined;
   const previous = pluginAppearanceRevision(readAppearanceSettings());
   return preparation.then(settings => {
-    if (pluginAppearanceRevision(settings) !== previous) publishAppearanceFromOwner(settings);
+    if (pluginAppearanceRevision(settings) !== previous) publishAppearanceFromOwner(settings, check);
     return settings;
   });
 }

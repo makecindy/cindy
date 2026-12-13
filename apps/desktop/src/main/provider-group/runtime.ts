@@ -168,8 +168,11 @@ export function getProviderGroupRemoteGroups(): ProviderGroupRemoteGroups {
     },
     readSnapshotGroup: async (ownerDeviceId, providerId) => continuityClient!.readConfig(ownerDeviceId, providerId),
     pick: (ownerDeviceId, input) => continuityClient!.pick(ownerDeviceId, input),
+    boundReserve: (device, providerId, sessionId, model, reservePercent) =>
+      client.boundReserve(device, providerId, sessionId, model, reservePercent),
     cool: (ownerDeviceId, input) => client.cool(ownerDeviceId, input),
-    view: (ownerDeviceId, providerId, model, agentKind) => client.view(ownerDeviceId, providerId, agentKind ? { model, agentKind } : model),
+    view: (ownerDeviceId, providerId, model, agentKind, reservePercent) =>
+      client.view(ownerDeviceId, providerId, agentKind || reservePercent ? { model, agentKind, reservePercent } : model),
     invalidate: (ownerDeviceId) => directoryFacade.invalidate(ownerDeviceId),
   };
 }

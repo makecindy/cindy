@@ -29,10 +29,11 @@ describe('handleGhostHarnessesRequest', () => {
     expect(await call('GET')).toEqual({ status: 200, body: { harnesses: [available] } });
     await call('PUT', JSON.stringify({ harnesses: [available] }));
     expect(store.write).toHaveBeenCalledTimes(1);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith([], [available]);
     const missing = { id: 'dsh', available: false, reason: 'not-installed', message: 'Run npm i -g @deepseek-ai/dsh' };
     expect((await call('PUT', JSON.stringify({ harnesses: [missing] }))).status).toBe(200);
     expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenLastCalledWith([available], [missing]);
     expect((await call('PUT', JSON.stringify({ harnesses: [] }))).body).toEqual({ harnesses: [] });
     expect(onChanged).toHaveBeenCalledTimes(3);
   });

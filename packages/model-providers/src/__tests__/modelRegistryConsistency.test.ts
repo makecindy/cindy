@@ -137,6 +137,7 @@ describe("model registry data consistency", () => {
 
   it("tier boundaries fit declared windows except documented API reference bands", () => {
     const subscriptionApiReferences = new Set([
+      "openai/gpt-6.3-astra",
       "openai/gpt-6.2-sol",
       "openai/gpt-6.2-astra",
       "openai/gpt-6.1-sol",

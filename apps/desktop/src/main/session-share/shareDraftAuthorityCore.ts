@@ -10,7 +10,12 @@ export interface ShareDraftAuthorityPorts<Options, Preview, Receipt> {
   prepareUnlock(id: string, password: string, check: () => void): Promise<() => Preview>;
   cancel(id: string): void;
   commit(id: string, options: Options, beforeEffect: () => void): Promise<ShareImportOutcome<Receipt>>;
-  observeCommitted(id: string, options: Options, check: () => void): Promise<Receipt | null>;
+  observeCommitted(
+    id: string,
+    options: Options,
+    check: () => void,
+    checkWrite?: () => void,
+  ): Promise<Receipt | null>;
 }
 
 type Settlement<Options, Receipt> =
@@ -98,7 +103,11 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
         const check = () => {
           if (lookup(id, scope) !== entry) throwIpcError('NOT_FOUND', 'Draft retired');
         };
-        const receipt = await ports.observeCommitted(id, prior.options, check);
+        const checkWrite = () => {
+          check();
+          scope.write();
+        };
+        const receipt = await ports.observeCommitted(id, prior.options, check, checkWrite);
         check();
         if (entry.settlement?.phase === 'committed') return structuredClone(entry.settlement.receipt);
         if (receipt === null) throwIpcError('PRECONDITION_FAILED', 'Import outcome unknown');

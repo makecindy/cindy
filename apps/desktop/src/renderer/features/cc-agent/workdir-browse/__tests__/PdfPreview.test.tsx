@@ -24,8 +24,9 @@ vi.mock('@/components/chat/PreviewChrome', () => ({
   ),
 }));
 
+const warn = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn() }),
+  createLogger: () => ({ warn }),
 }));
 
 vi.mock('../UnrenderablePlaceholder', () => ({
@@ -156,7 +157,102 @@ describe('getPdfRenderPixelRatio', () => {
   });
 });
 
+describe('PdfPreview scroll position', () => {
+  async function renderPages(pageCount: number, scrollHeight: number, clientHeight: number) {
+    const page = { getViewport: () => ({ width: 608, height: 800 }) };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve({ numPages: pageCount, getPage: async () => page }),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+    const input = await view.findByLabelText('attachmentPreview.pageNumber');
+    const pages = [...view.container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
+    const host = pages[0].parentElement!;
+    const root = host.parentElement!;
+    Object.defineProperties(root, {
+      scrollHeight: { value: scrollHeight },
+      clientHeight: { value: clientHeight },
+    });
+    const scrollTo = (scrollTop: number) => {
+      root.scrollTop = scrollTop;
+      fireEvent.scroll(root);
+      return Number((input as HTMLInputElement).value);
+    };
+    return { view, pages, host, root, scrollTo };
+  }
+
+  it('tracks the first bottom past the 24px inset across gaps, zoom and the scroll limit', async () => {
+    const { view, pages, root, scrollTo } = await renderPages(3, 1480, 720);
+    const top = 73.5;
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 640, 720));
+    pages.forEach((node, index) => {
+      vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+        const scale = Number.parseFloat(node.style.height) / 800;
+        const y = top + 24 + [0, 328, 1136][index] * scale - root.scrollTop;
+        return new DOMRect(0, y, 608, [320, 800, 320][index] * scale);
+      });
+    });
+    expect(scrollTo(319.75)).toBe(1);
+    expect(scrollTo(320)).toBe(2);
+    expect(scrollTo(327)).toBe(2);
+    expect(scrollTo(758.75)).toBe(2);
+    expect(scrollTo(759)).toBe(3);
+    expect(scrollTo(760)).toBe(3);
+    expect(scrollTo(0)).toBe(1);
+    fireEvent.click(view.getByLabelText('attachmentPreview.zoomIn'));
+    expect(scrollTo(320)).toBe(1);
+    expect(scrollTo(400)).toBe(2);
+  });
+
+  it('bounds page measurements on long scrolls and ignores a trailing loading indicator', async () => {
+    const { pages, host, root, scrollTo } = await renderPages(63, 6400, 40);
+    const loading = document.createElement('div');
+    host.append(loading);
+    const measureLoading = vi.spyOn(loading, 'getBoundingClientRect');
+    let reads = 0;
+    pages.forEach((node, index) => {
+      vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+        reads++;
+        return new DOMRect(0, 24 + index * 100 - root.scrollTop, 60, 92);
+      });
+    });
+    const query = vi.spyOn(host, 'querySelectorAll');
+    expect(scrollTo(6110)).toBe(62);
+    expect(reads).toBeLessThanOrEqual(6);
+    expect(query).not.toHaveBeenCalled();
+    expect(scrollTo(6300)).toBe(62);
+    expect(measureLoading).not.toHaveBeenCalled();
+  });
+});
+
 describe('PdfPreview lazy page rendering', () => {
+  it('reports only the current search failure when an older page read rejects later', async () => {
+    const pending = makeDeferred<{ items: never[] }>();
+    const page = {
+      getViewport: () => ({ width: 600, height: 800, scale: 1 }),
+      getTextContent: vi.fn(() => pending.promise),
+    };
+    const pdf = { numPages: 1, getPage: vi.fn(async () => page) };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve(pdf),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+    fireEvent.click(await view.findByRole('button', { name: 'attachmentPreview.find' }));
+    const input = view.getByRole('textbox', { name: 'attachmentPreview.find' });
+    fireEvent.change(input, { target: { value: 'first' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(page.getTextContent).toHaveBeenCalledTimes(1));
+    pdf.getPage.mockRejectedValueOnce(new Error('page unavailable'));
+    fireEvent.change(input, { target: { value: 'second' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('pdf search page read failed', {
+      page: 1, error: 'Error: page unavailable',
+    }));
+    await act(async () => pending.reject(new Error('destroyed')));
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('fits lazy placeholders on resize while keeping a manually chosen zoom unchanged', async () => {
     let width = 632;
     let height = 848;
@@ -654,15 +750,17 @@ describe('PdfPreview lazy page rendering', () => {
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => renderTask),
     };
+    const loadingTask = {
+      promise: Promise.resolve({}),
+      destroy: vi.fn(async () => undefined),
+    };
     const pdf = {
       numPages: 1,
       getPage: vi.fn(async () => page),
-      destroy: vi.fn(async () => undefined),
+      loadingTask,
     };
-    vi.mocked(pdfjs.getDocument).mockReturnValue({
-      promise: Promise.resolve(pdf),
-      destroy: vi.fn(async () => undefined),
-    } as never);
+    loadingTask.promise = Promise.resolve(pdf);
+    vi.mocked(pdfjs.getDocument).mockReturnValue(loadingTask as never);
 
     const { container, getByTestId } = render(
       <PdfPreview workdir="C:/work" relPath="broken.pdf" size={100} mtimeMs={1} />,
@@ -685,7 +783,7 @@ describe('PdfPreview lazy page rendering', () => {
       renderDeferred.reject(new Error('page render failed'));
     });
     await waitFor(() => expect(getByTestId('unrenderable')).toBeTruthy());
-    await waitFor(() => expect(pdf.destroy).toHaveBeenCalled());
+    await waitFor(() => expect(loadingTask.destroy).toHaveBeenCalled());
     expect(observer!.disconnected).toBe(true);
     expect(renderTask.cancel).toHaveBeenCalled();
   });

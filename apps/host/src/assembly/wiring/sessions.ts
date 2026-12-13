@@ -10,6 +10,7 @@ import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph' | 'inputQueue'> {
+  readonly applySessionModelPreference: HostAssemblySources['applySessionModelPreference'];
   readonly generatedImages: ReturnType<typeof createHostGeneratedImages>;
   readonly hostAutoTitle: HostAssemblySources['titlePrompt'];
   readonly hostSessionStop: ReturnType<typeof createHostSessionStop>;
@@ -24,6 +25,7 @@ export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph
 export function wireSessions(ports: SessionsServices) {
   return {
     titlePrompt: ports.hostAutoTitle,
+    applySessionModelPreference: ports.applySessionModelPreference,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),
     waitForSessionError: (sid, cid) => ports.inputQueue.whenTurnErrorPersisted(sid, cid),
@@ -40,6 +42,7 @@ export function wireSessions(ports: SessionsServices) {
       startupResumeSummary: () => ports.startupResume.summary(),
       resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
     },
+    mergeQueuedInputs: (id, ids, opts, check) => ports.inputQueue.mergeLocal(id, ids, opts, check),
     moveQueuedInput: (id, clientId, index, opts, check) => ports.inputQueue.moveLocal(id, clientId, index, opts, check),
     sessionTaskSummary: { setPinnedSectionCardMode: enabled => ports.hostTaskSummary.setPinnedSectionCardMode(enabled) },
     sessionStop: ports.hostSessionStop.ipc,

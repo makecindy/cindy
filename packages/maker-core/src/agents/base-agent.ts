@@ -99,6 +99,7 @@ export interface CodexMcpThreadContextArgs {
   memoryEnabled?: boolean;
   remoteHostId?: string;
   vendorOptions: Record<string, unknown>;
+  refreshDisabledPolicy?: boolean;
 }
 
 export interface McpToolApprovalContext {
@@ -161,7 +162,7 @@ export type PiNativeApi =
   | 'mistral-conversations'
   | 'openai-codex-responses';
 
-export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra'>;
+export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra' | 'persistent'>;
 
 export interface PiNativeModelCost {
   input: number;
@@ -210,6 +211,15 @@ export interface RemoteAgentFileOps {
 export interface PiRemoteFileOps extends RemoteAgentFileOps {
   mkdirp(dir: string): Promise<void>;
   writeFile(file: string, content: string, mode?: number): Promise<void>;
+  writeFileAtomic?(
+    file: string,
+    content: string,
+    opts?: { mode?: number; expectedWriter?: string },
+  ): Promise<boolean>;
+  rmFileIfWriterMatches?(
+    file: string,
+    expectedWriter: string,
+  ): Promise<boolean>;
   rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void>;
 }
 
@@ -271,6 +281,7 @@ export interface PiExtraSpawnConfigContext {
   mcpCallerAttested?: boolean;
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
+  previewOnly?: boolean;
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';
@@ -835,6 +846,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
   ) => () => void;
@@ -1255,6 +1267,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
@@ -1287,6 +1300,10 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  imProjectQuery?: {
+    requested: boolean;
+    invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
+  };
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;
   planMode?: boolean;
@@ -1487,6 +1504,17 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export interface ExtraDirsUpdateOptions {
+  rollback?: true;
+  assertCurrent?(): void;
+}
+
+export type AgentMcpSyncResult =
+  | { status: 'unchanged' }
+  | { status: 'synced'; added: readonly string[]; removed: readonly string[]; updated?: readonly string[] }
+  | { status: 'requires-recycle' }
+  | { status: 'unsupported' };
+
 export interface AgentSessionHandle {
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1498,6 +1526,7 @@ export interface AgentSessionHandle {
   getCodexContextWindowInfo?(): Promise<CodexContextWindowInfo | null>;
   readMcpServerTools?(serverName: string): Promise<AgentMcpServerToolsReport | null>;
   callNativeToolCatalog?(method: string, args: unknown[]): Promise<unknown>;
+  syncMcpServers?(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult>;
   readonly id: string;
   readonly requestSessionId?: string;
   readonly agentKind: EngineKind;
@@ -1633,7 +1662,7 @@ export interface AgentSessionHandle {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    options?: { rollback: true },
+    options?: ExtraDirsUpdateOptions,
   ): Promise<void>;
 
   requiresRuntimeRecycleForExtraDirs?(): boolean;
@@ -1644,6 +1673,7 @@ export interface AgentSessionHandle {
 
   getFastMode?(): boolean | 'ultrafast';
   getEffort?(): Effort | null;
+  getEffectiveEffort?(): Effort | null;
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 

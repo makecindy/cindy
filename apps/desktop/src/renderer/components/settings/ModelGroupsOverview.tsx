@@ -9,6 +9,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
+import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { creditsBackupText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
 import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
 import {
@@ -602,6 +603,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
   onOpenSourceRoute?(id: string): void;
 }) {
   const pageApi = useProvidersPageApi();
+  const remoteTarget = useModelGroupsTarget();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
@@ -627,6 +629,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
   }, [providers, engines]);
 
   useEffect(() => {
+    if (remoteTarget) return undefined;
     let cancelled = false;
     pageApi.modelGroups.decisions()
       .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
@@ -635,7 +638,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
         if (!cancelled) setDecisions([]);
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [remoteTarget]);
 
   if (userRoutes.length === 0 && providerRoutes.length === 0 && !standaloneShown) return null;
   return (
@@ -643,7 +646,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
       <SettingsCard>
         <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
-          decisions={decisions ?? []} liveQuota={live.quota} liveNames={live.names}
+          decisions={decisions ?? NO_DECISIONS} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />
         {decisions && (
           <>

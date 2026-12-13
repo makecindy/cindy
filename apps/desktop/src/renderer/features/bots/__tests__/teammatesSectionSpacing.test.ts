@@ -35,7 +35,7 @@ describe('伙伴行的间距基线', () => {
 
   it('头像与正文之间 10px', () => {
     expect(ROW_BUTTON_CLASS).toContain('gap-2.5');
-    expect(source).toContain('<span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>');
+    expect(code.match(/<span className="relative flex shrink-0">\s*<BotAvatar\b/g)).toHaveLength(2);
     expect(code).not.toContain('<span className="relative shrink-0"><BotAvatar');
   });
 
@@ -47,7 +47,7 @@ describe('伙伴行的间距基线', () => {
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
     expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
-    expect(source).toContain('<BotAvatar bot={bot} size="row" />');
+    expect(code.match(/<BotAvatar\s+bot=\{bot\}\s+size="row"\s/g)).toHaveLength(2);
   });
 
   it.each([

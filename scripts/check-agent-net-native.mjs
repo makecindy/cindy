@@ -3,6 +3,7 @@ import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const native = path.join(root, 'packages/agent-net-native');
 function run(command, args, options = {}) {
@@ -27,9 +28,18 @@ const nodeBinding = path.join(mkdtempSync(path.join(tmpdir(), 'agent-net-node-')
 copyFileSync(nodeBuilt, nodeBinding);
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 run(python, ['--version']);
-const pnpm = (args, extraEnv = env, options = {}) => process.env.npm_execpath
-  ? run(process.execPath, [process.env.npm_execpath, ...args], { env: extraEnv, ...options })
-  : run(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', args, { env: extraEnv, shell: process.platform === 'win32', ...options });
+const resolvePnpm = (args) => resolvePnpmInvocation(args, {
+  npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+});
+const pnpm = (args, extraEnv = env, options = {}) => {
+  const invocation = resolvePnpm(args);
+  return run(invocation.command, invocation.args, {
+    env: { ...extraEnv, ...invocation.env },
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    ...options,
+  });
+};
 pnpm(['--filter', '@cindy/agent-net', 'prepare-core']);
 
 async function runBounded(command, args, options, limitMs) {
@@ -66,6 +76,14 @@ function killTree(pid) {
 
 const vitest = ['--filter', '@cindy/agent-net', 'exec', 'vitest', 'run', '--pool=forks', '--maxWorkers=1', '--reporter=verbose'];
 const testEnv = { ...env, CINDY_AGENT_NET_NATIVE_LIBRARY: library, CINDY_AGENT_NET_NODE_BINDING: nodeBinding, PYTHON: python };
-await (process.env.npm_execpath
-  ? runBounded(process.execPath, [process.env.npm_execpath, ...vitest], { env: testEnv }, 10 * 60_000)
-  : runBounded(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', vitest, { env: testEnv, shell: process.platform === 'win32' }, 10 * 60_000));
+const vitestInvocation = resolvePnpm(vitest);
+await runBounded(
+  vitestInvocation.command,
+  vitestInvocation.args,
+  {
+    env: { ...testEnv, ...vitestInvocation.env },
+    shell: vitestInvocation.shell,
+    ...(vitestInvocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  },
+  10 * 60_000,
+);

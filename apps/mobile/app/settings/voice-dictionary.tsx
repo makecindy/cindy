@@ -20,7 +20,7 @@ import {
   type MobileVoiceDictionarySnapshotResult,
 } from '@cindy/maker-shared/device-link-contract';
 import { Text, TextInput } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import {
   applyMobileVoiceDictionarySnapshot,
@@ -71,7 +71,7 @@ export default function VoiceDictionaryScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const { desktopDevices } = useSettingsDeviceDirectory();
   const [refreshing, setRefreshing] = useState(false);
   const [dictionaryRevision, setDictionaryRevision] = useState(0);

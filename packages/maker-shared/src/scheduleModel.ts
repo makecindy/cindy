@@ -634,9 +634,48 @@ export interface FailedScheduleRunSnapshot {
   scheduleStatus?: RemoteScheduleStatus;
   failureKind?: ScheduleFailureKind;
   preRunBlocked?: true;
+  scheduleName?: string;
+  precheckContext?: PrecheckContext;
   errorMsg?: string;
   missingPlugin?: ScheduleMissingPlugin;
   prCheckDiagnosis?: PrCheckDiagnosis;
+}
+
+export interface PrecheckContext {
+  script?: string;
+  failures?: number;
+  code?: string;
+}
+
+export function readPrecheckContext(value: unknown): PrecheckContext | undefined {
+  if (!isRecord(value)) return;
+  const { script, failures, code } = value;
+  const result: PrecheckContext = {};
+  if (typeof script === 'string' && /^[\p{L}\p{N}_. -]{1,128}$/u.test(script)) result.script = script;
+  if (typeof failures === 'number' && Number.isSafeInteger(failures) && failures > 0) result.failures = failures;
+  if (typeof code === 'string' && /^(?:HTTP [45]\d{2}|exit -?\d{1,10}|[a-zA-Z_]{2,32})$/.test(code)) result.code = code;
+  return Object.keys(result).length ? result : undefined;
+}
+
+export function precheckDescription(run: FailedScheduleRunSnapshot, streak: (failures: number) => string) {
+  if (!run.preRunBlocked) return;
+  const context = run.precheckContext;
+  const failures = context?.failures;
+  const source = [run.scheduleName, context?.script].filter(Boolean).join(' · ');
+  const reason = [
+    !run.missingPlugin && !run.prCheckDiagnosis && context?.code,
+    !run.prCheckDiagnosis && failures && failures > 1 && streak(failures),
+  ].filter(Boolean).join(' · ');
+  return [source, reason].filter(Boolean).join('\n') || undefined;
+}
+
+export function precheckDetails(context: PrecheckContext | undefined): string[] {
+  if (!context) return [];
+  return [
+    ...(context.script ? [`checkScript: ${context.script}`] : []),
+    ...(context.failures ? [`consecutiveCheckFailures: ${context.failures}`] : []),
+    ...(context.code ? [`checkError: ${context.code}`] : []),
+  ];
 }
 
 export interface PrCheckDiagnosis {
@@ -818,6 +857,8 @@ export const isAutoResumeFailureSupersededBySession = isScheduleFailureSupersede
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
   const date = new Date(run.firedAt);
   return [
+    run.preRunBlocked && run.scheduleName && `scheduleName: ${run.scheduleName}`,
+    ...(run.preRunBlocked ? precheckDetails(run.precheckContext) : []),
     run.scheduleId && `scheduleId: ${run.scheduleId}`,
     `runId: ${run.runId}`,
     Number.isFinite(date.getTime()) && `firedAt: ${date.toISOString()}`,
@@ -1004,6 +1045,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   }
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
+    if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) return false;
     const success = successes.get(run.scheduleId);
     const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered

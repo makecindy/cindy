@@ -2140,7 +2140,37 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
+  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
+    const imageFetch = await import('../../../im/publicImageFetch');
+    const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
+    try {
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const restored = await restoreCloudAvatar(actor.avatar);
+      expect(restored).toEqual({ portable: '🤖', fallback: true });
+      if (!('portable' in restored)) throw new Error('Expected a portable fallback');
+      const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
+      const cat = 'cindy://avatar/live/blackcat';
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
+      expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
+
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      const { api, calls } = fakeApi(() => ({}));
+      const saved = await readCompanionActorProfile(bot.id);
+      await publishCompanionActorProfile({
+        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      });
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
+      });
+      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally { download.mockRestore(); }
+  });
+
+  it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
     const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
     const readProvenance = (botId = created.id) => {
       const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
@@ -5071,6 +5101,43 @@ describe('Bots list conversation projection', () => {
     });
     const single = await invoke('local-db:bots:get', 'bot-1');
     expect(single.lastMessagePreview).toBe('Two checks are still red.');
+  });
+
+  it.each([
+    { skipped: 0, pages: [4] },
+    { skipped: 4, pages: [4, 96] },
+    { skipped: 100, pages: [4, 96, 100] },
+  ])('bounds preview pages with $skipped newer unpreviewable rows', async ({ skipped, pages }) => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 1; i <= 200; i++) {
+      insertMessage(sessionId, { id: `reply-${i}`, role: 'assistant', createdAt: i,
+        content: i > 200 - skipped ? '' : `Reply ${i}` });
+    }
+    const reads: number[] = [];
+    observeBotReadConcurrency((sql, rows) => {
+      if (sql.includes('from "messages"')) reads.push(rows.length);
+    });
+    const [projection] = await invoke('local-db:bots:list', undefined);
+    expect(projection).toMatchObject({ lastMessagePreview: `Reply ${200 - skipped}`, lastMessageAt: 200 - skipped });
+    expect(reads).toEqual(pages);
+  });
+
+  it('finds a tied reply when a newer input arrives between preview pages', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
+    for (let i = 0; i < 4; i++) {
+      insertMessage(sessionId, { id: `child-${i}`, role: 'assistant', content: 'Internal', createdAt: 1000,
+        agentMeta: { parentUuid: 'call_abc123' } });
+    }
+    let reads = 0;
+    observeBotReadConcurrency((sql) => {
+      if (sql.includes('from "messages"') && ++reads === 1) {
+        insertMessage(sessionId, { id: 'next', role: 'user', content: 'Next', createdAt: 2000 });
+      }
+    });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
+    expect(reads).toBe(2);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
   });
 
   it('keeps public commentary out of local and remote preview reads while generating', async () => {

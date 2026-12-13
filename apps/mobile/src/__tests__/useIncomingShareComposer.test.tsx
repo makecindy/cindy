@@ -3,7 +3,17 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
+import {
+  __resetIncomingShareForTest,
+  currentIncomingShareBatch,
+  discardIncomingShareBatch,
+  receiveIncomingShare,
+  retargetIncomingShareDestination,
+  stageIncomingShareBatch,
+  selectIncomingShareDestination,
+  incomingShareBatchId,
+  incomingShareDestination,
+} from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import {
   loadSendOriginalImagesPreference,
@@ -257,6 +267,17 @@ it('keeps the native share recoverable when clearing fails and the composer beco
   expect(slot).toEqual([]);
 });
 
+it('retains the same pending destination when another route alias is added or removed', () => {
+  const ack = share();
+  act(() => root.render(<Composer ready={false} />));
+  act(() => root.render(<Composer destination={['chosen', 'alias']} ready={false} />));
+  act(() => root.render(<Composer ready={false} />));
+  expect(ack).not.toHaveBeenCalled();
+  act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('abandons an unclaimed share when switching tasks in place or unmounting', () => {
   const discardSecond = vi.fn();
   const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'locked-switch', {
@@ -340,4 +361,24 @@ it('still consumes an image share with default compression when original-image s
     [expect.not.objectContaining({ skipPreprocess: true })],
     expect.anything(),
   );
+});
+
+it('preserves a pending share retargeted to a migrated companion home across keyed remount', () => {
+  const resource = { collectionId: 'teammates', kind: 'bot', id: 'alice' };
+  const oldDest = incomingShareDestination('old-mac', 'old-main', resource);
+  const newDest = incomingShareDestination('new-mini', 'new-main', resource);
+  const ack = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, 'retargeted-home')!;
+  selectIncomingShareDestination(batch.id, oldDest);
+  act(() => root.render(<Composer key="old-mac:old-main" destination={oldDest} ready={false} />));
+  act(() => {
+    expect(retargetIncomingShareDestination([oldDest], newDest)).toBe(true);
+    root.render(<Composer key="new-mini:new-main" destination={newDest} ready={false} />);
+  });
+  expect(ack).not.toHaveBeenCalled();
+  expect(currentIncomingShareBatch()?.destination).toBe(newDest);
+  act(() => root.render(<Composer key="new-mini:new-main" destination={newDest} />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
 });

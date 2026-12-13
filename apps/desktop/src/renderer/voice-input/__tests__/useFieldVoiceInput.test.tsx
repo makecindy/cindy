@@ -82,6 +82,7 @@ vi.mock('@/voice-input/captureSession', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ ...mocks.owner }),
   isDataOwnerGenerationCurrent: (owner: typeof mocks.owner) => owner.generation === mocks.owner.generation,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 

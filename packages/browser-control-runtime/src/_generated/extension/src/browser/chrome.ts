@@ -711,6 +711,7 @@ async function ensureManagedChromePortAvailable(
   resolved: ResolvedBrowserConfig,
   profile: ResolvedBrowserProfile,
   userDataDir: string,
+  launchOptions?: ManagedBrowserHeadlessOptions,
 ): Promise<void> {
   const configuredHost = new URL(profile.cdpUrl).hostname.replace(/^\[|\]$/g, "");
   const probeHosts =
@@ -727,7 +728,7 @@ async function ensureManagedChromePortAvailable(
     await ensureProbeHostsAvailable();
     return;
   } catch (err) {
-    const exe = resolveBrowserExecutable(resolved, profile);
+    const exe = resolveBrowserExecutable(resolved, profile, launchOptions);
     if (!isPortInUseError(err) || !exe) {
       throw err;
     }
@@ -787,10 +788,13 @@ export type RunningChrome = {
 function resolveBrowserExecutable(
   resolved: ResolvedBrowserConfig,
   profile: ResolvedBrowserProfile,
+  launchOptions?: ManagedBrowserHeadlessOptions,
 ): BrowserExecutable | null {
+  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
   return resolveBrowserExecutableForPlatform(
     { ...resolved, executablePath: profile.executablePath ?? resolved.executablePath },
     process.platform,
+    { headless: headlessMode.headless },
   );
 }
 
@@ -1014,9 +1018,9 @@ export async function launchOpenClawChrome(
   }
 
   const userDataDir = resolveOpenClawUserDataDir(profile.name);
-  await ensureManagedChromePortAvailable(resolved, profile, userDataDir);
+  await ensureManagedChromePortAvailable(resolved, profile, userDataDir, launchOptions);
 
-  const detectedExecutable = resolveBrowserExecutable(resolved, profile);
+  const detectedExecutable = resolveBrowserExecutable(resolved, profile, launchOptions);
   if (!detectedExecutable) {
     throw new Error(
       "No supported browser found (Chrome/Brave/Edge/Chromium on macOS, Linux, or Windows).",
@@ -1079,14 +1083,14 @@ export async function launchOpenClawChrome(
     }
     if (!missing) return false;
     rediscoveredAfterEnoent = true;
-    const replacement = resolveBrowserExecutable(resolved, profile);
+    const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);
     if (!replacement || replacement.path === exe.path) return false;
     exe = replacement;
     return true;
   };
   const spawnOnce = async (phase: "bootstrap" | "launch" = "launch") => {
     if (!exists(exe.path)) {
-      const replacement = resolveBrowserExecutable(resolved, profile);
+      const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);
       if (!replacement) {
         throw new Error(`Browser executable no longer exists: ${exe.path}`);
       }

@@ -71,6 +71,7 @@ interface PendingReply {
 
 const DEFAULT_REPLY_TIMEOUT_MS = 18_000;
 const READY_TIMEOUT_MS = 8_000;
+const SIGKILL_ESCALATION_MS = 3_000;
 
 export function resolveDefaultNativeMediaBinary(): string {
   const envPath = process.env.CINDY_REMOTE_MEDIA_BIN?.trim();
@@ -98,8 +99,10 @@ export class NativeMediaClient {
   private child: ChildProcessWithoutNullStreams | null = null;
   private rl: readline.Interface | null = null;
   private readyInfo: NativeMediaReadyInfo | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private starting: Promise<NativeMediaReadyInfo> | null = null;
   private readonly pending = new Map<string, PendingReply>();
+  private readonly drainListeners = new Set<() => void>();
   private videoDrainPingId: string | null = null;
   private disposed = false;
 
@@ -110,6 +113,27 @@ export class NativeMediaClient {
 
   get isRunning(): boolean {
     return this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  canAcceptVideoUpdate(): boolean {
+    return !this.disposed && this.isRunning && this.child?.stdin.writable === true && this.videoDrainPingId === null;
+  }
+
+  onVideoDrain(listener: () => void): () => void {
+    this.drainListeners.add(listener);
+    return () => {
+      this.drainListeners.delete(listener);
+    };
+  }
+
+  private notifyVideoDrain(): void {
+    if (this.drainListeners.size === 0) return;
+    for (const listener of [...this.drainListeners]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
   }
 
   async ensureStarted(): Promise<NativeMediaReadyInfo> {
@@ -134,16 +158,19 @@ export class NativeMediaClient {
 
       let settled = false;
       const readyTimer = setTimeout(() => {
+        if (this.readyTimer === readyTimer) this.readyTimer = null;
         if (!settled) {
           settled = true;
-          this.killChild();
+          this.killChild(child);
           reject(new Error('NATIVE_MEDIA_READY_TIMEOUT'));
         }
       }, READY_TIMEOUT_MS);
       readyTimer.unref?.();
+      this.readyTimer = readyTimer;
 
       const failStart = (err: Error) => {
         clearTimeout(readyTimer);
+        if (this.readyTimer === readyTimer) this.readyTimer = null;
         if (!settled) {
           settled = true;
           reject(err);
@@ -153,6 +180,7 @@ export class NativeMediaClient {
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
       this.rl = rl;
       rl.on('line', (line) => {
+        if (this.child !== child) return;
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg: Record<string, unknown>;
@@ -164,6 +192,7 @@ export class NativeMediaClient {
         const type = msg.type;
         if (type === 'ready') {
           clearTimeout(readyTimer);
+          if (this.readyTimer === readyTimer) this.readyTimer = null;
           const info: NativeMediaReadyInfo = {
             version: typeof msg.version === 'string' ? msg.version : 'unknown',
             codecs: Array.isArray(msg.codecs) ? (msg.codecs as string[]) : [],
@@ -179,6 +208,7 @@ export class NativeMediaClient {
         if (type === 'reply' && typeof msg.id === 'string') {
           if (msg.id === this.videoDrainPingId) {
             this.videoDrainPingId = null;
+            this.notifyVideoDrain();
             return;
           }
           const waiter = this.pending.get(msg.id);
@@ -228,11 +258,11 @@ export class NativeMediaClient {
 
       child.on('error', (err) => {
         failStart(err);
-        this.handleChildExit(null, null);
+        this.handleChildExit(child, null, null);
       });
       child.on('exit', (code, signal) => {
         failStart(new Error(`NATIVE_MEDIA_EXITED_EARLY: code=${code} signal=${signal}`));
-        this.handleChildExit(code, signal);
+        this.handleChildExit(child, code, signal);
       });
     }).finally(() => {
       this.starting = null;
@@ -241,7 +271,16 @@ export class NativeMediaClient {
     return this.starting;
   }
 
-  private handleChildExit(code: number | null, signal: NodeJS.Signals | null): void {
+  private handleChildExit(
+    child: ChildProcessWithoutNullStreams,
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): void {
+    if (this.child !== child) return;
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
     this.rl?.close();
     this.rl = null;
     this.child = null;
@@ -328,10 +367,13 @@ export class NativeMediaClient {
 
   pushH264Frame(lease: string, data: Buffer | Uint8Array, durationMs = 33, cursor?: unknown): void {
     if (!this.isRunning) return;
+    const dataBase64 = Buffer.isBuffer(data)
+      ? data.toString('base64')
+      : Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
     this.sendLine({
       op: 'frame-h264',
       lease,
-      dataBase64: Buffer.from(data).toString('base64'),
+      dataBase64,
       durationMs,
       ...(cursor !== undefined ? { cursor } : {}),
     });
@@ -381,20 +423,50 @@ export class NativeMediaClient {
     await this.request<boolean>({ op: 'stop', ...(lease ? { lease } : {}) }, 5_000).catch(() => {});
   }
 
-  private killChild(): void {
-    const child = this.child;
-    if (!child) return;
+  private killChild(target: ChildProcessWithoutNullStreams | null = this.child): void {
+    if (!target) return;
+    if (this.child === target) {
+      this.rl?.close();
+      this.rl = null;
+      this.child = null;
+      this.readyInfo = null;
+      this.videoDrainPingId = null;
+    }
     try {
-      child.stdin.end();
+      target.stdin.end();
     } catch {
     }
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM');
+    if (target.exitCode === null && target.signalCode === null) {
+      try {
+        target.kill('SIGTERM');
+      } catch {
+      }
+      const killTimer = setTimeout(() => {
+        if (target.exitCode === null && target.signalCode === null) {
+          try {
+            target.kill('SIGKILL');
+          } catch {
+          }
+        }
+      }, SIGKILL_ESCALATION_MS);
+      killTimer.unref?.();
+      const clearKillTimer = () => {
+        clearTimeout(killTimer);
+        target.off('exit', clearKillTimer);
+        target.off('error', clearKillTimer);
+      };
+      target.once('exit', clearKillTimer);
+      target.once('error', clearKillTimer);
     }
   }
 
   dispose(): void {
     this.disposed = true;
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+    this.drainListeners.clear();
     this.killChild();
     this.rl?.close();
     this.rl = null;

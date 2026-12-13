@@ -14,7 +14,7 @@ The IM bots page lists one chat app per row: the ones you've connected first, th
 - **WeCom** — your own intelligent bot (Bot ID + Secret). Also hosts **WeCom group notifications** (a group-bot webhook for automation completion alerts).
 - **DingTalk** — your own bot (Client ID + Client Secret, Stream mode), for DMs and group chats.
 - **Telegram** — the Cindy official bot (**Link Telegram**, no token needed), or your own BotFather token + your Telegram user ID.
-- **Slack** — the Cindy official bot: bind one or more Slack workspaces. Each workspace can also turn on **Slack Communications on This Device** where supported (see the Connections topic).
+- **Slack** — the Cindy official bot for receiving Slack chats and dispatching sessions to one device per workspace. For multi-device Slack reading, searching, and posting without taking over the Bot, install the standalone **Slack** plugin under **Plugins** (see the Connections topic).
 - **Discord** — the Cindy official bot, or your own bot token + your Discord user ID.
 - **X** — link your X (Twitter) account and send sessions by mentioning the Cindy bot on X (shown when the server offers it).
 - The Cindy official bots need a Cindy account and aren't available in local mode. Each official bot is bound to you and this computer, so only your own messages reach it.
@@ -26,6 +26,7 @@ The IM bots page lists one chat app per row: the ones you've connected first, th
 **Accounts and tools (Plugins):**
 
 - **Google** — four separate built-in plugins: **Gmail**, **Google Drive**, **Google Calendar**, and **Google Sheets**, each authorized separately. Some organization accounts get a single combined **Filo Google** plugin instead.
+- **Slack** — the standalone **Slack** plugin for searching, reading, downloading attachments, uploading files, and posting across multiple devices independently of the Slack IM bot.
 - **GitHub / GitLab** — the built-in **GitHub** and **GitLab** plugins.
 - **Jira / Confluence** — the **XD Atlassian** enterprise plugin, only for organizations that provide it.
 - Other built-in plugins include **Art**, **Web Search**, **Mermaid**, and **Notion** (see the Plugins topic).

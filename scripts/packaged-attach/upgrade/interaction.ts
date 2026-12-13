@@ -118,7 +118,7 @@ export async function* upgradeEvents(scope: Subscription, token: string, deadlin
 }
 
 export type Interaction = { sessionId: string; requestId: string; kind: string };
-type Invocation = { result: Promise<unknown>; effects(): number };
+type Invocation = { result: Promise<unknown>; effects(): number | Promise<number> };
 export interface InteractionProbe {
   start(): Invocation;
   pending(window: 'old' | 'new'): Promise<Interaction>;
@@ -182,7 +182,7 @@ export async function verifyOriginalInteraction(scope: Subscription, token: stri
       assert.deepEqual(await probe.pending('new'), interaction);
       beforeAnswer = await barrier();
       assert.deepEqual([requests, dismissed], [1, 0], 'original request replaced or dismissed before first answer');
-      assert.ok(!settled && original.effects() === 0);
+      assert.ok(!settled && await original.effects() === 0);
       assert.equal(await probe.respond(decision), true);
       await through(() => dismissed > 0);
       assert.equal(lastDismissal?.reason, 'resolved');
@@ -196,7 +196,7 @@ export async function verifyOriginalInteraction(scope: Subscription, token: stri
       assert.equal(await probe.respond(decision), false, 'duplicate answer accepted');
     });
     const end = await barrier();
-    assert.deepEqual([requests, dismissed, original.effects()], [1, 1, 1]);
+    assert.deepEqual([requests, dismissed, await original.effects()], [1, 1, 1]);
     return { handoff, runtime: ready.runtime, readySeq: ready.seq, firstSeq, beforeAnswer, resolvedSeq, end, requests, dismissed, effects: 1 };
   } finally { await stream.return(); }
 }

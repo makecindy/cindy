@@ -871,6 +871,40 @@ describe('createChannelModelGroupOverloadFallback', () => {
     }
   });
 
+  it('switches to a different model immediately on provider safety refusal when Smart Routing auto-switch is enabled', () => {
+    const refusal = {
+      reason: 'provider-safety-refusal',
+      message: 'This content was flagged for possible cybersecurity risk.',
+    };
+    expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: false,
+      excludeCurrentModel: true,
+      fallbackReason: 'provider_safety_refusal',
+      forceContinuation: false,
+    });
+  });
+
   it.each([false, true])('rebuilds Antigravity after a stale model catalog once without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
     const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const staleCatalog = {

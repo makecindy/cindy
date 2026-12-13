@@ -243,7 +243,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     return parseBlueBubblesConfig(JSON.parse(raw));
   }
 
-  async updateCredentials(input: BlueBubblesConfig & { password?: string }): Promise<void> {
+  async updateCredentials(input: BlueBubblesConfig & { password?: string }, assertWritable?: () => void): Promise<void> {
     const config = parseBlueBubblesConfig(input);
     const previous = BLUEBUBBLES_SECRET_KEYS.map(key => {
       const result = this.host.secrets.readResult?.(this.key(key)) ?? { kind: 'error' as const };
@@ -262,12 +262,15 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       const api = this.api, url = this.webhookUrl;
       const disposedGeneration = this.generation + 1;
       await this.dispose();
-      if (api && url) await api.unregisterWebhook(url).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
+      assertWritable?.();
+      if (api && url) await api.unregisterWebhook(url, assertWritable).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
       this.webhookUrl = null;
       return disposedGeneration;
     };
+    assertWritable?.();
     expectedGeneration = await cleanup();
     if (!current()) throw new Error('BLUEBUBBLES_CONNECTION_CHANGED');
+    assertWritable?.();
     const edit = {};
     this.pendingEdit = edit;
     try {
@@ -281,6 +284,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       if (!current()) throw new Error('BLUEBUBBLES_CONNECTION_CHANGED');
       this.pendingEdit = null;
       expectedGeneration = await cleanup();
+      assertWritable?.();
       if (current()) {
         for (const [key, value] of previous) {
           if (value === null) this.host.secrets.remove(this.key(key));
@@ -298,13 +302,19 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
   }
 
-  async clearCredentials(): Promise<void> {
+  async clearCredentials(assertWritable?: () => void): Promise<void> {
+    assertWritable?.();
     const api = this.api, url = this.webhookUrl, account = this.account;
     await this.dispose();
-    if (api && url) await api.unregisterWebhook(url).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
+    assertWritable?.();
+    if (api && url) await api.unregisterWebhook(url, assertWritable).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
     if (this.host.accountScope && (account === null || !this.host.accountScope.isCurrent(account))) return;
+    assertWritable?.();
     this.webhookUrl = null;
-    for (const key of BLUEBUBBLES_SECRET_KEYS) this.host.secrets.remove(this.key(key));
+    for (const key of BLUEBUBBLES_SECRET_KEYS) {
+      assertWritable?.();
+      this.host.secrets.remove(this.key(key));
+    }
   }
 
   async init(): Promise<void> {

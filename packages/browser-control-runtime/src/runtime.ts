@@ -12,6 +12,7 @@ import type {
 } from './types.js';
 import { parseBrowserProxyServer, redactBrowserProxyText } from './proxy.js';
 import { RecipeBrowserSessions } from './recipe-sessions.js';
+import { buildScrollFnSource, resolveScrollDelta } from './scroll.js';
 import { openRecipeSocket } from './recipe-socket.js';
 import {
   consumeManagedLaunchRefusal,
@@ -172,6 +173,21 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
         },
       };
     case 'act':
+      if (req.request?.kind === 'scroll') {
+        const { deltaX, deltaY } = resolveScrollDelta(req.request);
+        return {
+          method: 'POST',
+          path: '/act',
+          query: withProfile(),
+          body: {
+            kind: 'evaluate',
+            fn: buildScrollFnSource({ selector: req.request.ref ? undefined : req.request.selector, deltaX, deltaY }),
+            ...(req.request.ref ? { ref: req.request.ref } : {}),
+            targetId: req.request.targetId ?? req.targetId,
+            timeoutMs: req.request.timeoutMs ?? req.timeoutMs,
+          },
+        };
+      }
       return {
         method: 'POST',
         path: '/act',
@@ -274,12 +290,18 @@ export function createBrowserControlRuntime(
         });
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
+        let body = res.body;
+        if (ok && request.action === 'act' && request.request?.kind === 'scroll'
+          && body && typeof body === 'object' && 'result' in body) {
+          const { result, ...routeData } = body;
+          if (result && typeof result === 'object' && !Array.isArray(result)) body = { ...result, ...routeData };
+        }
         return {
           ok,
           action: request.action,
           status: res.status,
           data:
-            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? res.body : sanitizeNaming(res.body),
+            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? body : sanitizeNaming(body),
           ...(ok
             ? {}
             : {

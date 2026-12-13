@@ -1,3 +1,4 @@
+import { acquireLocalWorkBudget, isWorkBudgetCI } from '../../../scripts/shared/local-work-budget.mjs';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
@@ -157,7 +158,15 @@ function createNodePlugins(dependencies) { return [
 ]; }
 const nodePlugins = createNodePlugins(packages);
 
+let budget;
 try {
+  budget = await acquireLocalWorkBudget({
+    label: 'host-build', requested: 4,
+    onWait: () => console.error('[host-build] 正在等待本机其他测试或编译释放并发额度…'),
+  });
+  if (!process.env.GOMAXPROCS && !isWorkBudgetCI()) {
+    process.env.GOMAXPROCS = String(budget.workers);
+  }
   const web = values['web-dir'] ? path.resolve(values['web-dir']) : path.join(desktop, '.vite/renderer/main_window');
   await fs.access(path.join(web, 'index.html'));
   assertWebRegion(web, devEndpoints ? 'dev' : region);
@@ -174,6 +183,12 @@ try {
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  await fs.mkdir(path.join(resources, 'ssh-managers'));
+  for (const [name, file] of [['maker-cc-manager', 'cc-mgr.mjs'], ['maker-pi-manager', 'pi-manager.mjs']]) {
+    const cwd = path.join(repo, 'packages', name);
+    execFileSync(process.execPath, ['build.mjs'], { cwd, stdio: 'inherit' });
+    await fs.copyFile(path.join(cwd, 'dist', file), path.join(resources, 'ssh-managers', file));
+  }
   if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
@@ -207,6 +222,8 @@ try {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
+    const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
+    buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
     await fs.mkdir(helperRoot, { recursive: true });
     execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
@@ -311,4 +328,6 @@ try {
 } catch (error) {
   await fs.rm(staging, { recursive: true, force: true });
   throw error;
+} finally {
+  await budget?.release();
 }

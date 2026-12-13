@@ -7,6 +7,7 @@ import type {
   IdentityKey,
 } from '@cindy/im';
 
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { getDbClient } from '../localDb/client/current';
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight';
 import { imBindings } from '../localDb/schema';
@@ -225,6 +226,7 @@ export class SqliteBindingStore implements BindingStore<string> {
   detachIfTarget(
     identity: IdentityKey,
     expectedTargetSessionId?: string,
+    assertCurrent?: () => void,
   ): Promise<boolean> {
     return this.enqueueMutation(async () => {
       const k = keyOf(identity);
@@ -242,12 +244,16 @@ export class SqliteBindingStore implements BindingStore<string> {
         );
         return false;
       }
-      const db = getDbClient().drizzle;
+      const db = drizzleForWrite(getDbClient(), assertCurrent);
       invalidateSessionGetFlight(oldSessionId);
       try {
-        await db
-          .delete(imBindings)
-          .where(eq(imBindings.targetSessionId, oldSessionId));
+        const deletion = db.delete(imBindings).where(eq(imBindings.targetSessionId, oldSessionId));
+        if (assertCurrent) {
+          assertCurrent();
+          await deletion.run();
+        } else {
+          await deletion;
+        }
       } finally {
         invalidateSessionGetFlight(oldSessionId);
       }
@@ -316,6 +322,7 @@ export const bindingStore = new SqliteBindingStore();
 export async function executeDetach(
   identity: IdentityKey,
   source: `${string}-slash` | 'desktop-revoke',
+  assertCurrent?: () => void,
 ): Promise<{ wasAttached: boolean; targetSessionId: string | null }> {
   const targetSessionId = bindingStore.get(identity);
   if (!targetSessionId) {
@@ -323,7 +330,7 @@ export async function executeDetach(
   }
 
   try {
-    const detached = await bindingStore.detachIfTarget(identity, targetSessionId);
+    const detached = await bindingStore.detachIfTarget(identity, targetSessionId, assertCurrent);
     if (!detached) {
       return { wasAttached: false, targetSessionId: null };
     }

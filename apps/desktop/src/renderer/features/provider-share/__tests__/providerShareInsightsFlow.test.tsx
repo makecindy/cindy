@@ -61,6 +61,7 @@ vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
 }));
 vi.mock('../../../../main/authManager.js', () => ({
   getDeviceId: () => 'isolated-host',
+  getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ user: { name: 'Shared Owner', avatar: null } }),
 }));
 vi.mock('../../../../main/logger.js', () => ({

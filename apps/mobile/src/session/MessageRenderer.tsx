@@ -440,6 +440,8 @@ import {
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
+  collectDeferredRunningMobileToolLines,
+  projectRunningMobileToolActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -566,7 +568,9 @@ const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupin
   maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
-const MOBILE_MESSAGE_DRAW_DISTANCE = 800;
+const MOBILE_MESSAGE_DRAW_DISTANCE = Platform.OS === 'android' ? 400 : 800;
+const ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH = 16_000;
+const ANDROID_TABLE_DOCUMENT_MAX_HEIGHT = 2_800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
@@ -870,6 +874,9 @@ export function MessageRenderer({
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
+  useEffect(() => {
+    if (!historyActive) richContent?.clearPending();
+  }, [historyActive, richContent]);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
@@ -3774,8 +3781,9 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
-  const heavyContentVisible = focused || isViewable;
+  const heavyContentVisible = historyActive && (focused || isViewable);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -5765,12 +5773,14 @@ function WorkGroupCard({
     ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
     ? { ...actions, companionAvatar: undefined } : actions, [actions]);
+  const hasRunningTools = item.hasRunningTools === true;
+  const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
     () =>
       expanded
-      ? projectMobileWorkActivities(item.children, isStreaming)
+      ? projectMobileWorkActivities(item.children, showRunningInDetails)
       : null,
-    [expanded, isStreaming, item.children],
+    [expanded, showRunningInDetails, item.children],
   );
   const toolActions = useMemo((): ListedToolDetailActions & Pick<MessageActions, 'isSessionStreaming'> => ({
     onLoadToolInput: actions.onLoadToolInput,
@@ -5811,9 +5821,19 @@ function WorkGroupCard({
   }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
-  const previewSteps = lines ?? liveActivities;
+  const foldedChildren = useMemo(
+    () => (tailCount > 0 ? item.children.slice(0, item.children.length - tailCount) : item.children),
+    [item.children, tailCount],
+  );
+  const runningToolSteps = useMemo(() => {
+    if (expanded || liveHeadless || !hasRunningTools || lines?.length || liveActivities.length) return [];
+    const projected = projectRunningMobileToolActivities(foldedChildren);
+    if (projected.length > 0) return projected;
+    return collectDeferredRunningMobileToolLines(foldedChildren, summary ? undefined : item.deferred);
+  }, [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren, summary, item.deferred]);
+  const previewSteps = lines?.length ? lines : (liveActivities.length ? liveActivities : runningToolSteps);
   const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
   const lineRows = (!expanded || holdLines) && previewSteps.length ? (
     <View style={styles.workActivityStack}>
       {previewSteps.map(step => {
@@ -5842,6 +5862,12 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
+  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+    <>
+      {lineRows}
+      {tailRows}
+    </>
+  ) : (tailRows ?? lineRows);
   return (
     <>
       {pluginHeader}
@@ -5849,7 +5875,7 @@ function WorkGroupCard({
         chevronPosition={header.chevronPosition}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
-        collapsedBody={tailRows ?? lineRows}
+        collapsedBody={collapsedBody}
         onControlledToggle={onToggle}
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
@@ -6409,6 +6435,9 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
   const coverageKey = handoffCoverageKey(data);
   const resumed = data?.resumed === true;
+  const [details, setDetails] = useRecyclingState(false);
+  const total = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
   const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
@@ -6416,7 +6445,10 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
     : '';
-  const accessibilityLabel = [label, modelLabel, historyLabel].filter(Boolean).join(' · ');
+  const detailTitle = coverageKey ? t('message.renderer.handoffContentTitle') : isEnglishSourceHandoff(handoff)
+    ? t('message.renderer.handoffContentDescEnglishSource')
+    : t('message.renderer.handoffContentDesc');
+  const accessibilityLabel = [label, modelLabel, historyLabel, coverageKey ? t(coverageKey) : ''].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.agentSwitchWrap} testID="message.systemCard.agent-switch">
@@ -6460,14 +6492,25 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
       {coverageKey ? <Text style={styles.agentSwitchCoverage}>{t(coverageKey)}</Text> : null}
       {expanded && handoff ? (
         <View style={styles.agentSwitchHandoffPanel}>
-          <Text style={styles.agentSwitchHandoffTitle}>
-            {t(
-              coverageKey ? 'message.renderer.handoffContentTitle' : isEnglishSourceHandoff(handoff)
-                ? 'message.renderer.handoffContentDescEnglishSource'
-                : 'message.renderer.handoffContentDesc',
-            )}
-          </Text>
-          <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text>
+          {showWorkLog ? (
+            <Text style={styles.agentSwitchCoverage}>{t('message.renderer.workLogSize', { total })}</Text>
+          ) : null}
+          {showWorkLog ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={detailTitle}
+              accessibilityState={{ expanded: details }}
+              onPress={() => setDetails(value => !value)}
+              hitSlop={spacing.xs}
+              style={styles.agentSwitchDetailsButton}
+            >
+              {details
+                ? <ChevronDown color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                : <ChevronRight color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
+              <Text style={styles.agentSwitchDetailsLabel}>{detailTitle}</Text>
+            </Pressable>
+          ) : <Text style={styles.agentSwitchHandoffTitle}>{detailTitle}</Text>}
+          {!showWorkLog || details ? <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text> : null}
         </View>
       ) : null}
     </View>
@@ -6840,9 +6883,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6890,17 +6930,25 @@ function MarkdownBodyBase({
   );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
+    && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
-  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0 && nativeBodySize.height > 0;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
+  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
+    && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
       width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
     };
-  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  const selectable = selectionAllowed;
   useLayoutEffect(() => {
     if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
   }, [mountTableDocument, tableReadyRevision]);
@@ -7068,6 +7116,41 @@ function MarkdownBodyBase({
       </MarkdownSelectableText>
     );
   };
+  const renderCodeBlock = useCallback((block: { key?: string; language?: string; text: string }): ReactNode => {
+    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
+    const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
+    return (
+      <View key={block.key} style={styles.markdownCodeFrame}>
+        <View
+          style={[
+            styles.markdownCodeContent,
+            {
+              paddingHorizontal: layout.codePaddingHorizontal,
+              paddingBottom: layout.codePaddingVertical,
+              paddingTop: layout.codePaddingVertical,
+            },
+            showCodeCopyButton && styles.markdownCodeContentWithCopy,
+          ]}
+        >
+          <HighlightedCodeText
+            SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
+            language={block.language}
+            selectable={selectable === true}
+            styles={styles}
+            text={block.text}
+          />
+        </View>
+        {showCodeCopyButton ? (
+            <MarkdownBlockCopyButton text={block.text} />
+          ) : null}
+      </View>
+    );
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  const renderSvgSource = useCallback(
+    (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
+    [renderCodeBlock],
+  );
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
     const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
     const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
@@ -7094,7 +7177,7 @@ function MarkdownBodyBase({
         <SvgFenceBlock
           key={block.key}
           text={block.text}
-          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+          renderSource={renderSvgSource}
         />
       );
     }
@@ -7108,34 +7191,7 @@ function MarkdownBodyBase({
       );
     }
     if (block.type === 'code') {
-      const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
-      return (
-        <View key={block.key} style={styles.markdownCodeFrame}>
-          <View
-            style={[
-              styles.markdownCodeContent,
-              {
-                paddingHorizontal: layout.codePaddingHorizontal,
-                paddingBottom: layout.codePaddingVertical,
-                paddingTop: layout.codePaddingVertical,
-              },
-              showCodeCopyButton && styles.markdownCodeContentWithCopy,
-            ]}
-          >
-            <HighlightedCodeText
-              SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
-              allowIosUITextView={singleBlockAllowsIosUITextView}
-              language={block.language}
-              selectable={selectable === true}
-              styles={styles}
-              text={block.text}
-            />
-          </View>
-          {showCodeCopyButton ? (
-              <MarkdownBlockCopyButton text={block.text} />
-            ) : null}
-        </View>
-      );
+      return renderCodeBlock(block);
     }
     if (block.type === 'carousel') {
       return (
@@ -7279,7 +7335,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -10217,6 +10273,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.sm,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsLabel: {
+    flexShrink: 1,
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   agentSwitchHandoffTitle: {
     color: colors.textTertiary,
