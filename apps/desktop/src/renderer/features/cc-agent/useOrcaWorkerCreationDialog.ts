@@ -75,22 +75,17 @@ export function useOrcaWorkerCreationDialog({
     const isCurrent = () => request === revision.current && route.current.viewVisible && isActive()
       && isDataOwnerGenerationCurrent(owner) && route.current.leadSessionId === leadSessionId
       && route.current.deviceId === deviceId;
-    const findBlockingBatch = () => appendAllowed ? orcaTeamEnableRuns.getSnapshot().runs.find(item =>
-      isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item)) : undefined;
     const showRunningBatch = () => {
-      const blocking = findBlockingBatch();
+      if (!appendAllowed) return false;
+      const blocking = orcaTeamEnableRuns.getSnapshot().runs.find(item =>
+        isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item));
       if (!blocking) return false;
       setOpen(false);
       setEntry(null);
       orcaTeamEnableRuns.view(blocking, viewId);
       return true;
     };
-    if (!isCurrent() || (mode === 'team' && !appendAllowed)) return;
-    const blocking = findBlockingBatch();
-    if (blocking?.appendTeam && blocking.queue.getSnapshot().status === 'finished') {
-      await orcaTeamEnableRuns.releaseRetiredAppend(blocking, deviceId ?? null);
-    }
-    if (!isCurrent() || showRunningBatch()) return;
+    if (!isCurrent() || (mode === 'team' && !appendAllowed) || showRunningBatch()) return;
     const result = await refreshCreationState();
     if (!isCurrent() || showRunningBatch()) return;
     if (result.status !== 'applied') {

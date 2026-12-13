@@ -3,7 +3,6 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { makerChatStore } from '@/lib/makerChatStore';
 import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember } from './orcaMemberCreationQueue';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
-import { readOrcaCreationRoster } from './orcaMemberCreationState';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -327,24 +326,6 @@ export const orcaTeamEnableRuns = {
   },
   background: backgroundView,
   dismiss: dismissRun,
-  async releaseRetiredAppend(run: TeamEnableRun, deviceId: string | null) {
-    const state = runState.get(run);
-    const originalTeamId = run.appendTeam?.id;
-    const progress = run.queue.getSnapshot();
-    if (!state || !originalTeamId || (state.deviceId ?? null) !== deviceId
-      || progress.status !== 'finished' || !isTeamEnableRunBlocking(run)) return;
-
-    const roster = await readOrcaCreationRoster(run.sourceSessionId, deviceId, { confirmEmptyTeam: true });
-    if (!roster || roster.teamId === originalTeamId || runState.get(run) !== state
-      || run.queue.getSnapshot() !== progress || !isTeamEnableRunBlocking(run)
-      || (getStickySessionDeviceId(run.sourceSessionId) ?? null) !== deviceId) return;
-
-    state.teamEnded = true;
-    state.released = true;
-    state.backgrounded = true;
-    run.queue.stop('team-changed');
-    publish({ ...snapshot, viewing: snapshot.viewing?.run === run ? null : snapshot.viewing });
-  },
   async complete(run: TeamEnableRun, viewId: string) {
     const state = runState.get(run);
     if (!state || !isViewing(run, viewId)) return;
