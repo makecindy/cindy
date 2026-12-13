@@ -104,7 +104,11 @@ function attentionSidebar() {
     runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set() },
     remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
+    releaseManualUnreadHold: vi.fn(),
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
+    viewedSessionDeviceId: undefined,
+    viewedSessionDeviceIdRef: { current: undefined },
+    remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };

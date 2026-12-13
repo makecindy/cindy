@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請徹底退出舊版 Cindy。若仍不能交接，請重啟電腦後再試。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重開此配置。",
+    "HOST_PROFILE_ADOPTED": "此配置已轉由 Cindy 背景服務承載。請關閉舊版桌面，開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "另有 Cindy 行程正佔用此配置。請徹底退出後再試。",
+    "HANDOVER_UNVERIFIED": "無法核實交接。請關閉舊版 Cindy，核對配置所在目錄後再試。"
+  },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
     "note": "請掃碼，或啟 Google 頁以驗之。Antigravity 確認可用，則續前事。",
@@ -10991,10 +10998,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "評語（可略）",
+        "howWasIt": "用之如何？",
+        "experiencePrompt": "用以何事？何處順手，何處有礙？（可略）",
         "submit": "呈評",
         "update": "更評",
         "cancel": "取消",
-        "action": "評",
+        "action": "寫評語",
         "distribution": "評分分布",
         "open": "評法器",
         "collapse": "收評",
@@ -13959,6 +13968,7 @@
       "mask": {
         "toolAccess": "工具權柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之訊",
           "me": "我",
           "markAll": "盡標已讀",
@@ -16509,8 +16519,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 另開新局，前番言談已拭，重頭說來~",
-          "help": "🤖 吾能為君效勞者如下：\n\n/new         另開新局（清今言談之上下文）\n/project     移至某案之目錄行事（於 bot 此端運行，不接掌桌面端）\n/model       易模型出陣\n/permission  調權柄之式（auto / bypass / ask 等）\n/ctr         遠端接掌桌面端之某案（接掌中再發，可徑換差事）\n/exctr       罷接掌，歸於私聊\n/help        覽吾所能\n\n有事方行而欲止之？徑發 `!stop`，吾即止今之所行，並撤待列之訊；差事仍存，可續。\n\n平日徑發訊即可，吾在此恭聽~",
+          "new": "🌱 新差事已立，前言仍存於舊差事中。",
+          "help": "🤖 吾能為君效勞者如下：\n\n/new         立新差事，舊事之言仍存\n/project     移至某案之目錄行事（於 bot 此端運行，不接掌桌面端）\n/model       易模型出陣\n/permission  調權柄之式（auto / bypass / ask 等）\n/ctr         遠端接掌桌面端之某案（接掌中再發，可徑換差事）\n/exctr       罷接掌，歸於私聊\n/help        覽吾所能\n\n有事方行而欲止之？徑發 `!stop`，吾即止今之所行，並撤待列之訊；差事仍存，可續。\n\n平日徑發訊即可，吾在此恭聽~",
           "unknownCommand": "`{{cmd}}` 之令，吾未識也 🤔\n吾所識者：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接掌已罷，歸於私聊。他日欲遠端操持桌面端，再發 /ctr 可也",
           "detachedByRevoke": "⚠️ 君已於桌面端收回接掌，此後之訊歸於私聊。",
@@ -17663,7 +17673,7 @@
       "permissionSwitched": "權柄模式已易為「{{mode}}」",
       "retryPluginWriteAccess": "重確認法器寫入權柄",
       "fullAccessConfirmation": {
-        "title": "開 Full access？",
+        "title": "開完全存取乎？",
         "description": "Full access 將闔工作區沙箱並略過常規審批，Cindy 不必詢問即可：",
         "items": {
           "files": {
@@ -18596,6 +18606,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
+      "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
       "chooseAnotherModel": "另擇模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
@@ -20678,6 +20689,7 @@
         "delete": "刪之",
         "pin": "置頂",
         "unpin": "解置頂",
+        "markAsUnread": "標為未閱",
         "muteNotifications": "訊免擾",
         "unmuteNotifications": "許訊告",
         "archived": "封存",
@@ -24116,7 +24128,8 @@
       "companionModel": "同伴自備模型",
       "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
       "viewProgress": "觀進度",
-      "retryFailed": "再試未置之員"
+      "retryFailed": "再試未置之員",
+      "taskComputer": "任務所在之機"
     },
     "teamView": {
       "localComputerDescription": "本機 · 此機",

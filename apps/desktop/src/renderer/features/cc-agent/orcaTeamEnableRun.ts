@@ -26,6 +26,7 @@ type TeamEndEvent = {
 interface TeamEnableRun {
   readonly id: string;
   readonly sourceSessionId: string;
+  readonly leadDeviceId?: string;
   readonly members: readonly TeamEnableMember[];
   readonly queue: ReturnType<typeof createOrcaMemberCreationQueue>;
   readonly draft: WorkerTeamDraft;
@@ -158,7 +159,7 @@ export const orcaTeamEnableRuns = {
     const owner = getDataOwnerGeneration();
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const queue = createOrcaMemberCreationQueue(input);
-    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, members: input.members, queue, draft, canvas, leadTitle };
+    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, leadDeviceId: deviceId, members: input.members, queue, draft, canvas, leadTitle };
     let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
     const earlyCompanionTeamEnds = new Set<string>();
