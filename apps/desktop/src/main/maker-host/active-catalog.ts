@@ -1005,6 +1005,19 @@ function projectXdGatewayMediaModels(
   };
 }
 
+function withoutCodexOnlyCapabilities(model: CatalogModel): CatalogModel {
+  if (!model.supportsUltrafastMode && !model.efforts.includes('persistent') &&
+      !model.displayEfforts?.includes('persistent') && model.defaultEffort !== 'persistent') return model;
+  const efforts = model.efforts.filter(effort => effort !== 'persistent');
+  return {
+    ...model,
+    efforts,
+    ...(model.displayEfforts ? { displayEfforts: model.displayEfforts.filter(effort => effort !== 'persistent') } : {}),
+    defaultEffort: model.defaultEffort === 'persistent' ? defaultEffortForCapabilities(efforts) : model.defaultEffort,
+    ...(model.supportsUltrafastMode ? { supportsUltrafastMode: false } : {}),
+  };
+}
+
 function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, claudeModels?: readonly CatalogModel[]): Catalog {
   const source = base ?? BUNDLED_CATALOG;
   const b =
@@ -1682,8 +1695,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   }));
   providers = providers.map(provider => ({ ...provider, models: Object.fromEntries(
     Object.entries(provider.models).map(([agent, models]) => [agent,
-      agent === 'codex' ? models : models?.map(model => model.supportsUltrafastMode
-        ? { ...model, supportsUltrafastMode: false } : model),
+      agent === 'codex' ? models : models?.map(withoutCodexOnlyCapabilities),
     ]),
   ) }));
   providers = providers.map(provider => {
