@@ -127,7 +127,7 @@ import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
-import { startIdleImWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
@@ -171,7 +171,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -227,8 +227,7 @@ import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, re
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
-import { listenForCutoverClient } from './agent/production-cutover.js';
-import { admitHostProfile } from './agent/handover-admission.js';
+import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
@@ -690,14 +689,18 @@ configureWindowsAtomicRename({
   sourceFile: hostRuntimeLayout().atomicRenameSource ?? undefined,
   cacheDir: path.join(profileDir, 'windows-atomic-rename'),
 });
+const cutoverStartup = await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
 let queueHeldForDesktop: (() => boolean) | undefined;
+let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
-  queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
-const profileOccupancy = await admitHostProfile(profileDir, process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, undefined, isHostProfileHeldSync);
+  cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
+const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release);
+cutoverSignal = profileOccupancy.signal;
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
 const instanceId = randomUUID();
@@ -1809,7 +1812,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     available: peer => deviceLink?.canAuthorize(peer) ?? false,
   });
 
-  platformClient = createPlatformClientBridge({ assertCurrent: plugins.assertCurrent, ownerId, profileDir: dataDir,
+  platformClient = createPlatformClientBridge({ assertCurrent: plugins.assertCurrent, ownerId, profileDir: profileOccupancy.clientRegistry(dataDir),
     uploadRoots: async id => {
       const meta = await agentGraph?.maker.getSessionMeta(id);
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
@@ -2177,7 +2180,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
     const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
-    stopIdleImMaintenance = startIdleImWorktreeMaintenance(() => {
+    stopIdleImMaintenance = startIdleWorktreeMaintenance(() => {
       const snapshot = getCurrentDbClientSnapshot();
       if (!snapshot || !toolOwnerCurrent()) return null;
       return {
@@ -2188,6 +2191,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           assertHostIpcWritable();
         },
         hasBinding: (id, location) => hasActiveHookBinding(id, location),
+        projectProtected: id => inputQueue.hasPendingQueuedWork(id) || interactionBroker.hasPending(id)
+          || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+        hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
       };
     });
@@ -2734,6 +2740,8 @@ const hostScheduler = createHostScheduler({
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   }),
   modelGroupStart: hostModelGroups.sessionStart,
+  resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
+  commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -5207,7 +5215,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -5243,6 +5251,8 @@ function startDeviceLink(): void {
           workingDir,
           {
             ...(sourceRef ? { sourceRef } : {}),
+            ...(onDemand ? { onDemand: true, agentKind } : {}),
+            ...(sparseProfile ? { sparseProfile } : {}),
             signal,
             onStageChange,
             onProgress,
@@ -5758,7 +5768,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     if (profileOccupancy.admission) {
-      closeCutoverSocket = await listenForCutoverClient(profileOccupancy.admission, { instanceId, baseUrl, pid: process.pid }, apiToken);
+      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId);
@@ -5868,7 +5878,7 @@ const stop = () => {
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       await disposeOwnerRuntime();
     },
-    stopProxy: stopHostSystemProxySettings,
+    stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
       releaseOwnerBoundary();
@@ -5876,12 +5886,14 @@ const stop = () => {
       workdirProbeHostClient.dispose();
       runtimeLease?.release();
     },
-    releaseService,
-  }).catch((error) => {
+    releaseService: cutoverSignal ? () => {} : releaseService,
+  }).then(() => profileOccupancy.finishCleanShutdown(removeEndpoint)).catch((error) => {
     console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  });
+  }).finally(() => profileOccupancy.closeAfterShutdown(releaseService));
 };
+cutoverSignal?.addEventListener('abort', stop, { once: true });
+if (cutoverSignal?.aborted) stop();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 }

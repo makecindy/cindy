@@ -13,6 +13,7 @@
     "all": "Todas",
     "mine": "Minhas",
     "showAll": "Mostrar todas as perguntas",
+    "answeredQuestion": "Pergunta respondida",
     "onlyMine": "Mostrar apenas minhas perguntas"
   },
   "githubPrs": {
@@ -188,6 +189,7 @@
     "modelHiddenReselect": "{{model}} está desativado. Escolha um modelo ativado antes de enviar.",
     "modelUnavailableReselect": "{{model}} não está mais disponível neste computador. Escolha outro modelo antes de enviar.",
     "cancel": "Cancelar",
+    "stopRun": "Parar",
     "dismissRecommendation": "Dispensar recomendação",
     "delete": "Excluir",
     "openContextPanel": "Abrir painel de contexto",
@@ -585,6 +587,11 @@
     "previewNotReadyTitle": "Ainda não está pronto para criar",
     "previewReadySubtitle": "Ao confirmar, a tarefa será criada no dispositivo remoto e a primeira mensagem será colocada na fila.",
     "useWorktree": "Usar worktree",
+    "isolateOnDemand": "Sob demanda",
+    "isolateNow": "Imediatamente",
+    "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+    "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
+    "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
     "worktreeShortLabel": "worktree",
     "worktreeSourceBranch": "Branch de origem",
     "selectWorktreeBranchA11y": "Selecione a branch de origem do worktree. Atual: {{branch}}",

@@ -1262,6 +1262,8 @@ interface GoalStatusPayload {
   /** 目标创建时刻(unix ms),供 chip 显示实时运行时长。 */
   startedAt: number;
   lastReason: string | null;
+  /** waiting(active 子态,等会话外事件)进入等待的时刻(unix ms);非等待 null。 */
+  waitingSince?: number | null;
 }
 
 type ElectronLocalDbSessionListOptions = {
@@ -3056,6 +3058,7 @@ interface ElectronAPI {
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }) => void;
 
   /** Read or restore the active owner's default Worker permission. */
@@ -3110,7 +3113,7 @@ interface ElectronAPI {
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的「新建会话默认启用 worktree」(patchDraft 写真实草稿)。 */
-  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean }) => void) => () => void;
+  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean; worktreeMode?: 'on-demand' }) => void) => () => void;
 
   /** 工作端 canonical baseRepo scoped 的新建 worktree 源分支；未选过返回 null。 */
   getNewMakerWorktreeBranchPreference: (
@@ -4702,7 +4705,7 @@ interface ElectronAPI {
   /** 用户主动重启,让 beta 通道切换在下次冷启动前生效。 */
   relaunchForChannelChange: () => Promise<void>;
   /** 下载并校验指定版本；完成前不重启、不切换当前引擎。 */
-  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true }>;
+  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true; applied?: boolean }>;
   /** 已准备的目标只消费缓存；省略版本保留旧入口的指定引擎修复（Pi 单独管理）。 */
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string) => Promise<{ accepted: true }>;
   /** 打开 beta 前预检:探测 beta manifest 是否可达(HTTP 200)。 */
@@ -6121,7 +6124,16 @@ interface ElectronAPI {
       cachedAutoIcon?: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }) => Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null>;
       cachedIconImage?: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }) => Promise<string | null>;
       snapshot: (input?: { previewName: string }) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
-      updateInfo: (input: {projectKey: string; create?: boolean; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      updateInfo: (input: {projectKey: string; create?: boolean; asyncImport?: boolean; shallow?: boolean; replaceImportId?: string; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      listImports?: () => Promise<import('@cindy/maker-shared/project-alias-sync').ProjectImportJob[]>;
+      cancelImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      dismissImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      onImportsChanged?: (
+        cb: (
+          payload: import('@cindy/maker-shared/project-alias-sync').ProjectImportsChangedPayload,
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => () => void;
       list: () => Promise<import('../shared/projectAliases').ProjectAlias[]>;
       set: (input: {
         projectKey: string;

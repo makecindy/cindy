@@ -9,7 +9,7 @@ import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
-import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, isBotGroupQuoteSource, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, readBotGroupListMessagePage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import type { ChatRowPreviewDescriptor, HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
@@ -69,6 +69,7 @@ export interface ChatRoom {
   avatar?: string | null;
   created_at: string; updated_at: string; revision: number; head?: string;
   response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential'; organizer_id?: string | null;
+  bot_reply_in_thread?: boolean;
   chat_mode?: BotGroupChatMode; topic_post_permission?: BotGroupTopicPostPermission;
 }
 export interface ChatMember {
@@ -135,7 +136,7 @@ export interface ChatHistoryPage { messages: ChatMessage[]; before: string | nul
 export type ChatGroupSettingsAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; assistant?: boolean; avatar?: string | null }
+  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; assistant?: boolean; avatar?: string | null }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'role'; role?: 'admin' | 'member' }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: string | null }
@@ -187,6 +188,7 @@ export interface ChatSendInput {
   attachments?: readonly RemoteSerializedAttachment[];
 }
 export interface ChatSendBody {
+  replyToId?: string;
   independentReplies?: boolean;
   operationId: string; title?: string; content: ChatMessage['content']; namedMentions?: string[]; mentions: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone'; threadRootId?: string;
 }
@@ -828,6 +830,7 @@ export function chatGroupView(
     topic: room.topic, description: room.description,
     supportsSettingsManagement: room.kind === 'group', supportsMemberRemoval: room.kind === 'group',
     revision: room.revision, members: memberViews, allowMentionAllBots: room.allow_mention_all_bots === true, allowMemberMentionAll: room.allow_member_mention_all === true, allowMemberInvites: room.allow_member_invites === true,
+    botReplyInThread: room.bot_reply_in_thread === true,
     chatMode: room.chat_mode === 'topic' ? 'topic' : 'standard',
     topicPostPermission: room.topic_post_permission === 'managers' ? 'managers' : 'all',
     replyMode: room.response_mode, speakingMode: room.speaking_mode,
@@ -859,7 +862,7 @@ export function chatGroupView(
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupBotReplyInThread?: number; groupTopicMode?: number; groupMessageDelete?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
 
 export interface ChatThreadListOptions {
   chatMode?: BotGroupChatMode;
@@ -1025,6 +1028,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsMemberInvites = false;
   let supportsGroupAssistant = false;
   let supportsGroupThreadIndex = false;
+  let supportsBotReplyInThread = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
   function adopt(capabilities: ChatMe['capabilities']) {
@@ -1044,6 +1048,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsMemberInvites = capabilities?.groupMemberInvites === 1;
     supportsGroupAssistant = capabilities?.groupAssistant === 1;
     supportsGroupThreadIndex = capabilities?.groupThreadIndex === 1;
+    supportsBotReplyInThread = capabilities?.groupBotReplyInThread === 1;
     supportsTopicMode = capabilities?.groupTopicMode === 1;
     supportsMessageDelete = capabilities?.groupMessageDelete === 1;
   }
@@ -1187,7 +1192,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const known = account.known;
       return known?.capabilities?.groupAssistant === 1 ? account.groupAssistant?.get(`${known.id}\n${roomId}`)?.revision : undefined;
     },
-    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsGroupAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsTopicMode, supportsMessageDelete, supportsScopedStop: singleSpeaker }),
+    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsGroupAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsScopedStop: singleSpeaker }),
     async groupSettings(roomId: string) {
       const [snapshot, self] = await Promise.all([
         request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`), identity(),
@@ -1215,6 +1220,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const result = await request(`/conversations/${chatId(roomId)}/messages/${chatId(action.messageId)}`, 'DELETE', { operationId }, managerId ? chatId(managerId) : undefined);
         (await cache())?.invalidate(roomId, true);
         return result;
+      }
+      if (action.type === 'update' && action.botReplyInThread !== undefined) {
+        await identity();
+        if (!supportsBotReplyInThread) throw new Error('CHAT_UNAVAILABLE');
       }
       if (action.type === 'update' && (action.chatMode !== undefined || action.topicPostPermission !== undefined)) {
         await identity();
@@ -2307,9 +2316,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           durable?.members ? Promise.resolve(durable.members)
             : request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`, 'GET', undefined, undefined, durable?.signal),
         ]);
-        if (original.deleted || (original.threadRootId && original.threadRootId !== input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
+        if (original.id !== input.quote.messageId || original.deleted || !isBotGroupQuoteSource(original, input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         const shareCard = readBotGroupThreadShareCard(original);
         let source = original;
+        if (shareCard && input.threadRootId) throw new Error('QUOTE_UNAVAILABLE');
         if (shareCard) {
           source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`, 'GET', undefined, undefined, durable?.signal);
           if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
@@ -2334,6 +2344,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           ...(supportsPersonalMentionHistory && input.mentions.all && input.mentions.botIds.length ? { namedMentions: input.mentions.botIds.map(chatId) } : {}),
           ...(independentReplies && input.conversationKind !== 'direct' ? { independentReplies: true } : {}),
           ...(supportsMentionAudiences && input.conversationKind !== 'direct' && botGroupMentionAudience(input.mentions) ? { mentionAudience: botGroupMentionAudience(input.mentions) } : {}),
+          ...(input.threadRootId && input.quote ? { replyToId: chatId(input.quote.messageId) } : {}),
           content, mentions: [...mentions], ...(input.threadRootId ? { threadRootId: chatId(input.threadRootId) } : {}) };
         await durable?.save(body);
         durable?.beforePost?.();

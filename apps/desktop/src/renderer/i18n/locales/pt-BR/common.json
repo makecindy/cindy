@@ -1131,11 +1131,6 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
-    "title": "Estas automações precisam do Node.js",
-    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1307,19 +1302,6 @@
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Não foi possível abrir o terminal",
-    "ended": "Conexão SSH encerrada",
-    "disconnected": "Desconectado (código de saída {{code}})",
-    "reconnect": "Reconectar",
-    "retry": "Tentar novamente",
-    "errors": {
-      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
-      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
-      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Controle da tela de bloqueio",
     "windowsready": "Ativado para este processo do Cindy. Reiniciar Cindy exige autorização de administrador novamente.",
@@ -1387,6 +1369,10 @@
     "zoomOut": "Diminuir zoom",
     "fit": "Ajustar à janela",
     "display": "Tela",
+    "followWindow": "Seguir a janela ativa",
+    "moveWindowHere": "Mover a janela ativa para cá",
+    "windowOnDisplay": "Janela em {{display}} · Alternar",
+    "moveWindowFailed": "Não foi possível mover esta janela. Tente mudar de tela.",
     "gestureHint": "Faça o gesto de pinça para ampliar. Use dois dedos para rolar; Mover visualização desloca a tela. Mantenha pressionado e mova para arrastar.",
     "textPlaceholder": "Digitar no computador",
     "sendText": "Enviar texto",
@@ -1407,6 +1393,7 @@
     "directConnection": "Direto ao computador",
     "videoRelay": "Retransmissão de vídeo pelo servidor",
     "screenshotRelay": "Retransmissão de capturas de tela pelo servidor",
+    "networkRoundTrip": "Ida e volta {{value}} ms",
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir área de trabalho remota",
@@ -12910,6 +12897,14 @@
       "styleTweaksSubmitting": "Enviando comentário…",
       "styleReset": "Redefinir",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Meus favoritos",
+        "add": "Adicionar aos favoritos",
+        "edit": "Editar favorito",
+        "remove": "Remover dos favoritos",
+        "empty": "Abra uma página e clique em ☆ na barra de endereço para adicioná-la aos favoritos.",
+        "failed": "Não foi possível acessar os favoritos. Tente novamente."
+      },
       "moreTools": "Mais",
       "openInSystemBrowser": "Abrir no navegador do sistema",
       "copyLink": "Copiar link",
@@ -15001,6 +14996,8 @@
               "resume": "Retomar"
             }
           },
+          "botReplyInThread": "Respostas de bots em conversas",
+          "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem na conversa da mensagem original. As conversas existentes não mudam.",
           "topicModeSection": "Modo de tópicos",
           "topicMode": "Modo de tópicos",
           "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar quando quiserem.",
@@ -16755,8 +16752,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Novo começo — apaguei a conversa anterior. Vamos recomeçar!",
-          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Começar do zero (limpa o contexto da conversa atual)\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
+          "new": "🌱 Nova tarefa criada. As mensagens continuam na tarefa anterior.",
+          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Criar uma tarefa e manter as mensagens da tarefa anterior\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
           "unknownCommand": "Não reconheci o comando `{{cmd}}` 🤔\nComandos que eu entendo: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Controle remoto encerrado — voltamos para a nossa conversa privada. Quando quiser controlar o app desktop de novo, é só mandar /ctr",
           "detachedByRevoke": "⚠️ Você encerrou o controle remoto no app desktop. As próximas mensagens voltam para a nossa conversa privada.",
@@ -18328,6 +18325,11 @@
       "oneOffBadge": "Só desta vez",
       "oneOffDefaultUnchanged": "Padrão mantido",
       "setAsDefault": "Definir padrão",
+      "isolateOnDemand": "Sob demanda",
+      "isolateNow": "Imediatamente",
+      "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+      "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
+      "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
       "perProjectScopeHint": "Salvo por projeto",
       "compareExistingTitle": "Worktree existente",
       "compareExistingNote": "Continua na cópia existente mantendo alterações não commitadas",
@@ -18754,6 +18756,7 @@
       "label_many": "{{count}} novas mensagens"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pergunta respondida",
       "onlyMine": "Mostrar apenas minhas perguntas",
       "showAll": "Mostrar todas as perguntas",
       "you": "Você",
@@ -18859,6 +18862,7 @@
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
+      "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
       "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
@@ -24535,19 +24539,26 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
       "anotherComputerHint": "Escolha um computador para adicionar um membro",
       "onlyThisComputer": "Somente este computador está disponível. Todos os membros são executados aqui.",
+      "alreadyOnTeam": "Já faz parte da equipe",
+      "appendTitle": "Adicionar membros à equipe",
+      "appendMembers_one": "Adicionar {{count}} membro",
+      "appendMembers_many": "Adicionar {{count}} membros",
+      "appendMembers_other": "Adicionar {{count}} membros",
       "emptyTeam": "Ainda não há membros",
       "taskDirectory": "Diretório da tarefa",
       "followLeadProject": "Seguir Lead",
       "companionModel": "Modelo do amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
+      "fillInitialTask": "Inserir uma tarefa inicial frequente: {{task}}",
       "waitForLead": "Os membros sem instruções iniciais aguardam as orientações de Lead.",
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolha uma função para adicionar um membro e ajuste as configurações à direita.",
@@ -24580,12 +24591,18 @@
         },
         "blank": "Configuração em branco",
         "modified": "Não salvo",
-        "saveChanges": "Salvar alterações na equipe",
         "restore": "Restaurar equipe salva",
-        "removeModifiedWarning": "Esta equipe tem alterações não salvas. Removê-la das equipes salvas também descartará essas alterações.",
-        "keepFavorite": "Manter"
+        "removeConfirmTitle": "Remover a equipe salva?",
+        "removeConfirmBody": "A equipe “{{name}}” será removida das equipes salvas. As equipes e os membros já criados não serão afetados.",
+        "removeConfirm": "Remover",
+        "update": "Atualizar equipe salva",
+        "updateNamed": "Atualizar equipe salva “{{name}}”",
+        "updateMenu": "Atualizar “{{name}}”",
+        "saveOptions": "Opções de salvamento",
+        "saveAsNew": "Salvar como nova equipe"
       },
       "templates": "Modelos de equipe",
+      "modifiedTemplate": "Alterado",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",
       "delivery": "Entrega completa",
@@ -24605,6 +24622,7 @@
       "planner": "Configuração da equipe",
       "engineAndModel": "Motor e modelo",
       "permission": "Permissões",
+      "memberPermissionLabel": "Permissão: {{mode}}",
       "removeSelectedMember": "Remover este membro",
       "selectMember": "Selecione um membro para editar",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique em uma área vazia para cancelar a seleção.",
@@ -24857,6 +24875,7 @@
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
       "capacityLimited": "Serviço do modelo ocupado",
+      "waiting": "Aguardando",
       "networkWaiting": "Aguardando rede"
     },
     "turns": "{{used}} turnos",
@@ -24884,7 +24903,6 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de uso redefinido — retomando a meta",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — tentando o objetivo novamente",
-    "networkResumeNotice": "Rede restabelecida — retomando o objetivo",
     "complete": {
       "record": "Meta atingida · {{turns}} turnos · {{duration}}"
     },
@@ -24911,7 +24929,9 @@
       "failed": "Falha ao definir meta",
       "set": "Meta definida — trabalhando para alcançá-la",
       "cleared": "Meta removida"
-    }
+    },
+    "wake": "Acordar meta",
+    "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {
     "sessionTitle": "Revisão · {{title}}",
@@ -28225,7 +28245,44 @@
     "mutedToast": "Notificações silenciadas para este projeto",
     "unmutedToast": "Notificações permitidas para este projeto",
     "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
-    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto."
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto.",
+    "startingClone": "Iniciando clonagem…",
+    "shallowClone": "Clonagem rasa",
+    "shallowCloneHint": "Baixa apenas o commit mais recente (--depth 1). Mais rápido para repositórios grandes.",
+    "importCompletedToast": "O projeto {{name}} está pronto",
+    "importStatus": {
+      "failed": "Falhou"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonagem",
+      "cancelFailed": "Não foi possível cancelar a clonagem",
+      "retry": "Tentar novamente",
+      "dismiss": "Dispensar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimindo",
+        "receiving": "Recebendo",
+        "resolving": "Resolvendo",
+        "checkout": "Extraindo arquivos",
+        "filtering": "Baixando arquivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "A clonagem parou sem progresso por 5 minutos.",
+      "timeout": "Tempo limite da clonagem excedido.",
+      "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",
+      "notFound": "Repositório não encontrado ou acesso negado.",
+      "networkError": "Erro de rede ao clonar o repositório.",
+      "diskFull": "Espaço em disco insuficiente para clonar este repositório.",
+      "directoryNotEmpty": "A pasta de destino já existe e não está vazia.",
+      "tooManyImports": "Muitas clonagens estão em andamento. Aguarde uma terminar ou cancele.",
+      "unknown": "Não foi possível clonar o repositório. Verifique a URL e o acesso ao Git."
+    }
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",
@@ -28322,6 +28379,7 @@
       "footerOpenProject": "Ver tarefas",
       "footerBack": "Voltar",
       "footerClose": "Fechar",
+      "footerSwitchStatus": "Alternar",
       "sections": {
         "projects": "Projetos",
         "tasks": "Tarefas",
@@ -28343,6 +28401,24 @@
       "noAttentionTasks": "Nenhuma tarefa aguardando sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
+    "title": "Estas automações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Conexão SSH encerrada",
+    "disconnected": "Desconectado (código de saída {{code}})",
+    "reconnect": "Reconectar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
     }
   },
   "cloudComputer": {

@@ -965,8 +965,16 @@ describe('direct Chat Server client', () => {
       expect.objectContaining({ type: 'card', data: expect.objectContaining({ messageId: id(20) }) }), { type: 'text', text },
     ] })]);
   });
-  it('retries a lost quoted-send response with the identical posted content', async () => {
-    const original = message(20);
+  it.each([null, id(2), id(3)])('rejects a thread quote outside the requested root (%s)', async threadRootId => {
+    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/members') ? snapshot().members : { ...message(20), threadRootId });
+    const client = createChatServerClient(request);
+    await expect(client.send(id(1), { clientId: 'invalid-thread-quote', text: 'Continue', threadRootId: id(10),
+      mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } })).rejects.toThrow('QUOTE_UNAVAILABLE');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, id(10)])('retries a lost quoted-send response with the identical posted content (thread %s)', async threadRootId => {
+    const original = { ...message(20), threadRootId: threadRootId ?? null };
     let lost = true;
     const request = vi.fn().mockImplementation(async (path: string, method?: string) => {
       if (method === 'POST') {
@@ -976,7 +984,7 @@ describe('direct Chat Server client', () => {
       return path.endsWith('/members') ? snapshot().members : original;
     });
     const client = createChatServerClient(request);
-    const input = { clientId: 'lost-quote-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
+    const input = { threadRootId, clientId: 'lost-quote-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
     await expect(client.send(id(1), input)).rejects.toThrow('NETWORK_ERROR');
     const posted = request.mock.calls.at(-1);
     original.deleted = true;
@@ -2258,6 +2266,7 @@ describe('topic mode projection, optional title send, and delete capability', ()
     await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic' }, 'op-1')).rejects.toThrow('CHAT_UNAVAILABLE');
     await expect(client.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-2')).rejects.toThrow('CHAT_UNAVAILABLE');
 
+    await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, botReplyInThread: true }, 'op-thread')).rejects.toThrow('CHAT_UNAVAILABLE');
     caps = { groupTopicMode: 1, groupMessageDelete: 1 };
     const client2 = createChatServerClient(request as never);
     await client2.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic', topicPostPermission: 'managers' }, 'op-3');

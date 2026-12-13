@@ -117,6 +117,7 @@ import {
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
+  ArrowUp,
   AudioLines,
   BellOff,
   Camera,
@@ -696,7 +697,9 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
-import { SessionPrStrip } from '@/session/SessionPrStrip';
+import { SessionPrStrip, useSessionPrStrip } from '@/session/SessionPrStrip';
+import { ComposerPrButton } from '@/session/ComposerPrButton';
+import { prCapsuleKind, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
@@ -3978,21 +3981,58 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const seq = ++agentSwitchIntentLoadSeqRef.current;
+    const owner = getMobileAuthOwner();
+    const intentFields = ['agentSwitchIntent', 'pluginEngineSwitchIntent'];
+    const intentFence = sessionMetaWriteGuard.captureSnapshot(sessionId, intentFields);
+    const projectionFields = ['model', 'modelGroupBinding'];
     let cancelled = false;
-    void withTransientRemoteRetry(async () => {
-      await openLink(deviceId);
-      return maker.getSessionAgentSwitchIntent(sessionId);
-    })
-      .then((result) => {
-        if (cancelled || agentSwitchIntentLoadSeqRef.current !== seq) return;
+    let retryImmediately = true;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
+    const isCurrent = () => !cancelled && agentSwitchIntentLoadSeqRef.current === seq
+      && isMobileAuthOwnerCurrent(owner) && !intentFence.staleFields().length;
+    const projectionPending = () =>
+      sessionPendingWrites.pendingFields(sessionId).some(key => projectionFields.includes(key));
+    const waitForQuiet = () => {
+      const quietSince = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
+      recheck = setTimeout(() => {
+        if (!isCurrent()) return;
+        if (quietSince.staleFields().length || projectionPending()) waitForQuiet();
+        else startRecovery();
+      }, 250);
+    };
+    const recoverIntent = async () => {
+      while (isCurrent()) {
+        const projection = sessionMetaWriteGuard.captureSnapshot(sessionId, projectionFields);
+        const result = await withTransientRemoteRetry(async () => {
+          await openLink(deviceId);
+          if (!isCurrent()) return;
+          return maker.getSessionAgentSwitchIntent(sessionId);
+        });
+        if (!isCurrent()) return;
+        if (sessionPendingWrites.pendingFields(sessionId).some(key => intentFields.includes(key))) return;
+        const writing = projectionPending();
+        if (projection.staleFields().length || writing) {
+          if (retryImmediately && !writing) {
+            retryImmediately = false;
+            continue;
+          }
+          waitForQuiet();
+          return;
+        }
         remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result));
-      })
-      .catch((err) => {
+        return;
+      }
+    };
+    const startRecovery = () => {
+      void recoverIntent().catch((err) => {
         console.debug('[agent-switch] getSessionAgentSwitchIntent 读回失败,保留现有镜像', err);
         mobileDebugLog('debug', 'recovery', 'agent switch intent read failed; retaining snapshot', err);
       });
+    };
+    startRecovery();
     return () => {
       cancelled = true;
+      if (recheck !== undefined) clearTimeout(recheck);
     };
   }, [connectionEpoch, creationBlocksReads, deviceId, maker, openLink, sessionAgentSwitchSupported, sessionId]);
 
@@ -7858,6 +7898,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   };
 
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
+  const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
+    && sessionOperationLayout.composerSlot === 'editable';
   const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
     composerSendTargetEnabledRef.current = composerShowSendButton && !composerLayout.send.disabled;
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
@@ -7889,13 +7931,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         pressInFallback
         style={[
           styles.composerInlineToolButton,
+          splitComposer && styles.composerPlainTool,
           permissionSheetOpen && styles.composerToolButtonActive,
         ]}
         testID="session.permissionIndicator"
       >
         <presentation.Icon
           color={accent ?? colors.textSecondary}
-          size={iconSize.sm}
+          size={splitComposer ? iconSize.lg : iconSize.sm}
           strokeWidth={iconStroke.regular}
         />
       </RouteActionButton>
@@ -8094,6 +8137,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }}
         style={[
           styles.composerInlineToolButton,
+          splitComposer && styles.composerPlainTool,
           buttonStyle,
           voiceRecordingTimer.label !== null && styles.composerToolButtonPrimary,
           styles.voicePillFill,
@@ -8105,6 +8149,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : voiceRecordingTimer.label !== null ? (
           <VoiceRecordingPillContent label={voiceRecordingTimer.label} testID="session.voiceRecordingPill" />
         ) : (
+          splitComposer ? <Mic color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} /> :
           <Mic color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
         )}
       </RouteActionButton>
@@ -8126,13 +8171,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pressInFallback
       style={[
         styles.composerInlineToolButton,
+        splitComposer && styles.composerPlainTool,
         composerLayout.attachment.active && styles.composerToolButtonActive,
       ]}
       testID="session.attachmentToggleButton"
     >
       <Plus
         color={composerLayout.attachment.active ? colors.textPrimary : colors.textSecondary}
-        size={iconSize.sm}
+        size={splitComposer ? iconSize.lg : iconSize.sm}
         strokeWidth={iconStroke.regular}
       />
     </RouteActionButton>
@@ -8167,39 +8213,46 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     />
   ) : null;
 
-  const renderComposerCompactLeading = () => (
-    <View style={styles.composerCompactLeading}>
-      <RouteActionButton
-        accessibilityHint={composerLayout.attachment.disabledReason ?? composerSendUnavailableReason ?? undefined}
-        accessibilityLabel={composerLayout.attachment.active ? composerLayout.attachment.label : t('session.common.openContextPanel')}
-        active={composerLayout.attachment.active}
-        disabled={composerLayout.attachment.disabled || (!canUseComposer && !composerLayout.attachment.active)}
-        onPress={() => {
-          setModelSheetOpen(false);
-          setContextSheetView('main');
-          setContextSheetOpen(true);
-        }}
-        style={styles.composerCompactAttachmentHit}
-        testID="session.attachmentToggleButton"
+  const renderCompactAttachmentButton = () => (
+    <RouteActionButton
+      accessibilityHint={composerLayout.attachment.disabledReason ?? composerSendUnavailableReason ?? undefined}
+      accessibilityLabel={composerLayout.attachment.active ? composerLayout.attachment.label : t('session.common.openContextPanel')}
+      active={composerLayout.attachment.active}
+      disabled={composerLayout.attachment.disabled || (!canUseComposer && !composerLayout.attachment.active)}
+      onPress={() => {
+        setModelSheetOpen(false);
+        setContextSheetView('main');
+        setContextSheetOpen(true);
+      }}
+      style={splitComposer ? styles.composerDetachedAttachmentHit : styles.composerCompactAttachmentHit}
+      testID="session.attachmentToggleButton"
+    >
+      <View
+        pointerEvents="none"
+        style={[
+          styles.composerInlineToolButton,
+          splitComposer && styles.composerPlainTool,
+          composerLayout.attachment.active && styles.composerToolButtonActive,
+        ]}
       >
-        <View
-          pointerEvents="none"
-          style={[
-            styles.composerInlineToolButton,
-            composerLayout.attachment.active && styles.composerToolButtonActive,
-          ]}
-        >
-          <Plus
-            color={composerLayout.attachment.active ? colors.textPrimary : colors.textSecondary}
-            size={iconSize.sm}
-            strokeWidth={iconStroke.regular}
-          />
-        </View>
-      </RouteActionButton>
+        <Plus
+          color={splitComposer || composerLayout.attachment.active ? colors.textPrimary : colors.textSecondary}
+          size={splitComposer ? iconSize.xl : iconSize.sm}
+          strokeWidth={iconStroke.regular}
+        />
+      </View>
+    </RouteActionButton>
+  );
+
+  const renderComposerCompactLeading = () => splitComposer ? renderComposerCollapsedAttachmentBadge() : (
+    <View style={styles.composerCompactLeading}>
+      {renderCompactAttachmentButton()}
       {renderComposerCollapsedAttachmentBadge()}
     </View>
   );
 
+  const secondaryStop = splitComposer && composerShowInlineStop;
+  const stopTint = composerStopDisabled ? colors.textSecondary : secondaryStop ? colors.textPrimary : colors.ctaText;
   const renderComposerStopButton = () => (
     <RouteActionButton
       accessibilityLabel={t('session.screen.stopSession')}
@@ -8212,23 +8265,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       style={[
         styles.sendButton,
         composerStopDisabled && styles.sendButtonInactive,
+        secondaryStop && styles.composerPlainTool,
       ]}
       testID="session.stopButton"
     >
       {stopPending ? (
-        <ActivityIndicator color={composerStopDisabled ? colors.textSecondary : colors.ctaText} size="small" />
+        <ActivityIndicator color={stopTint} size="small" />
       ) : (
         <Square
-          color={composerStopDisabled ? colors.textSecondary : colors.ctaText}
-          size={10}
+          color={stopTint}
+          size={splitComposer ? iconSize.xs : iconSize.xxs}
           strokeWidth={0}
-          fill={composerStopDisabled ? colors.textSecondary : colors.ctaText}
+          fill={stopTint}
         />
       )}
     </RouteActionButton>
   );
 
   const renderComposerInlineStop = () => composerShowInlineStop ? renderComposerStopButton() : null;
+
+  const submitComposer = () => {
+    playHaptic('commit');
+    void send();
+  };
 
   const renderComposerSendSlot = () => (
     <>
@@ -8243,7 +8302,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           disabled={composerSendDisabled}
           hitSlop={COMPOSER_CONTROL_HIT_SLOP}
           onLayout={measureSendButtonTarget}
-          onPress={() => { playHaptic('commit'); void send(); }}
+          onPress={submitComposer}
           pressInFallback
           pressedStyle={styles.sendButtonPressed}
           style={[
@@ -8256,6 +8315,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {sending || messageEditSubmitting ? (
             <ActivityIndicator color={colors.textSecondary} size="small" />
           ) : (
+            splitComposer ? <ArrowUp size={iconSize.action} strokeWidth={iconStroke.regular}
+              color={composerSendDisabled ? colors.textSecondary : colors.ctaText} /> :
             <PaperPlaneIcon
               color={composerSendDisabled ? colors.textSecondary : colors.ctaText}
               size={iconSize.lg}
@@ -8304,7 +8365,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
 
     return {
+      onHardwareSubmit: composerShowSendButton && !composerSendSlotIsStop && !composerSendDisabled && !voiceIsBusy && !voiceStartPending
+        ? submitComposer : undefined,
+      headerStop: (
+        <RouteActionButton
+          accessibilityLabel={t('session.screen.stopSession')}
+          accessibilityHint={composerStopDisabledReason ?? undefined}
+          disabled={composerStopDisabled}
+          onPress={stopSession}
+          pressInFallback
+          style={styles.composerHeaderStop}
+          testID="session.stopButton"
+        >
+          {stopPending ? <ActivityIndicator color={colors.textSecondary} size="small" /> : (
+            <Square size={iconSize.xs} strokeWidth={0} fill={composerStopDisabled ? colors.textSecondary : colors.textPrimary} />
+          )}
+          <Text numberOfLines={1} style={styles.composerHeaderLabel}>{t('session.common.stopRun')}</Text>
+        </RouteActionButton>
+      ),
       toolbar: renderComposerToolbar(),
+      detachedAttachment: splitComposer ? renderCompactAttachmentButton() : null,
       leading: renderComposerCompactLeading(),
       trailing: renderComposerTrailingActions(),
       voiceButton: renderComposerVoiceButton,
@@ -8723,6 +8803,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const previous = queueEditingRef.current;
     if (previous?.clientId === item.clientId) return;
     if (previous) {
+      voiceDictationMarks.clear(voiceDictationScope());
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
@@ -8742,6 +8823,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           textState,
         };
     queueEditingRef.current = next;
+    voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
     setQueueSelectedClientId(null);
     applyComposerDocument(textState.document, { persist: false });
@@ -8756,7 +8838,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, setQueueEditLock, t]);
+    queueAvailabilityReason, queueBusy, setQueueEditLock, t, voiceDictationMarks, voiceDictationScope]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -8785,6 +8867,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const exitQueueEdit = useCallback((saved: boolean) => {
     const editing = queueEditingRef.current;
     if (!editing) return;
+    voiceDictationMarks.clear(voiceDictationScope());
     const currentDocument = composerDocumentRef.current;
     const restoredDocument = !saved || !composerDocumentHasContent(currentDocument)
       ? editing.stashedDocument
@@ -8829,7 +8912,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDocument(restoredDocument);
     attachmentsRef.current = [...editing.stashedAttachments];
     setAttachments([...editing.stashedAttachments]);
-  }, [applyComposerDocument, discardQueueEditTransientAttachments]);
+  }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
   const finishQueueEditSave = useCallback(() => exitQueueEdit(true), [exitQueueEdit]);
@@ -10110,18 +10193,42 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen, connectionEpoch);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
-  const refreshSessionGroupBinding = useCallback((deviceAtStart: string) => {
-    if (deviceIdRef.current !== deviceAtStart || typeof maker.getModelGroupSessionBinding !== 'function') return;
+  const refreshSessionGroupBinding = useCallback(async (
+    deviceAtStart: string,
+    matches?: (binding: RemoteSession['modelGroupBinding']) => boolean,
+  ): Promise<boolean> => {
+    if (deviceIdRef.current !== deviceAtStart) return false;
+    sessionMetaWriteGuard.advanceSnapshotFences(sessionId, ['modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation(deviceAtStart);
+    if (typeof maker.getModelGroupSessionBinding !== 'function') return false;
     const owner = getMobileAuthOwner();
+    const readCurrent = () => remoteSessionStore.getSessionDeviceId(sessionId) === deviceAtStart
+      ? remoteSessionStore.getSessions().find(row => row.id === sessionId) : undefined;
+    const before = matches ? readCurrent() : undefined;
+    const writes = sessionMetaWriteGuard.begin(sessionId, [], SESSION_MODEL_SELECTION_FIELDS);
     const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
-    void maker.getModelGroupSessionBinding(sessionId)
-      .then((raw) => {
-        if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner)) return;
-        if (fence.staleFields().length || sessionPendingWrites.pendingFields(sessionId).includes('modelGroupBinding')) return;
-        const binding = parseHostModelGroupSessionBinding(raw);
-        if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-      })
-      .catch(() => undefined);
+    try {
+      const raw = await maker.getModelGroupSessionBinding(sessionId);
+      if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner) || !writes.isLatest()) return false;
+      const pending = sessionPendingWrites.pendingFields(sessionId);
+      if (SESSION_MODEL_SELECTION_FIELDS.some(key => pending.includes(key))) return false;
+      const binding = parseHostModelGroupSessionBinding(raw);
+      if (!binding) return false;
+      const stale = fence.staleFields();
+      if (stale.length) {
+        if (!matches || !matches(binding)) return false;
+        const current = readCurrent();
+        if (!current) return false;
+        const runtimeChanged = SESSION_MODEL_SELECTION_FIELDS.some(key =>
+          key !== 'modelGroupBinding' && stale.includes(key) && (!before || before[key] !== current[key]));
+        if (runtimeChanged) return false;
+        if (stale.includes('modelGroupBinding')) return matches(current.modelGroupBinding);
+      }
+      remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+      return matches ? matches(binding) : true;
+    } catch {
+      return false;
+    }
   }, [maker, sessionId]);
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10131,6 +10238,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     safetySwitchInFlightCountRef.current += 1;
     try {
       const deviceAtStart = deviceId;
+      const owner = getMobileAuthOwner();
+      const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -10156,12 +10265,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           { throwOnError: true },
         );
       } catch (err) {
-        if (deviceIdRef.current === deviceAtStart) {
+        if (isCurrent()) {
           showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
         }
         return false;
       }
-      if (deviceIdRef.current !== deviceAtStart) return false;
+      if (!isCurrent()) return false;
       if (!result || result.outcome !== 'routed') {
         showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
         return false;
@@ -10178,6 +10287,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           fastMode: overrides?.fast,
           location,
         });
+        if (!isCurrent()) return false;
         if (!stage.staged) {
           showTransientNotice(stage.error !== undefined
             ? t('models.modelGroups.picker.switchFailedWhy', {
@@ -10192,7 +10302,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             source: 'staged-model-group',
             selectionKey: `route:${id}`,
           });
-          refreshSessionGroupBinding(deviceAtStart);
+          void refreshSessionGroupBinding(deviceAtStart);
           showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
         return stage.staged;
@@ -10215,11 +10325,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
           );
-      if (!applied) return false;
+      if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
         ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
         : { taskEffort: false as const };
-      await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
+      try {
+        await applyHostModelGroupResult(maker, sessionId, id, result, null, { ...bindOptions, requireBinding: true });
+      } catch {
+        return false;
+      }
+      if (!isCurrent()) return false;
+      const confirmed = await refreshSessionGroupBinding(deviceAtStart, binding =>
+        binding?.selection.id === id && !binding.selection.deviceId
+        && !!binding.taskEffort === bindOptions.taskEffort
+        && (!bindOptions.taskEffort || binding.taskEffortLevel === bindOptions.taskEffortLevel));
+      if (!confirmed || !isCurrent()) return false;
       showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
@@ -10272,7 +10392,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
       { recover: 'refetch', protectModelSelection: true },
     ).then((ok) => {
-      if (ok) refreshSessionGroupBinding(deviceAtStart);
+      if (ok) void refreshSessionGroupBinding(deviceAtStart);
       return ok;
     });
   }, [activeSessionModelGroupBinding, deviceId, maker, refreshSessionGroupBinding, runControlAction, sessionId]);
@@ -10733,7 +10853,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { recover: 'refetch', protectModelSelection: true },
           ).then((ok) => {
-            if (ok) refreshSessionGroupBinding(deviceAtStart);
+            if (ok) void refreshSessionGroupBinding(deviceAtStart);
             return ok;
           });
         }
@@ -12516,6 +12636,38 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       )}
     </>
   );
+  const renderActivity = !companionChat
+    && (showComposerActivity || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
+    && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages))
+    ? (compact: boolean) => (
+      <ComposerActivityStatus
+        inline={splitComposer}
+        compact={compact}
+        availableRegion={composerRegion}
+        key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+        sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+        reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
+        pendingRecovery={pendingRecoveryStatus}
+        preparationLabel={preparationLabel}
+        sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
+        startedAt={composerActivityStartedAtMs}
+        rateStartedAt={remoteSessionRunStatus.startedAt}
+        streaming={isSessionStreaming}
+        tokenUsage={composerActivityTokenUsage}
+        outputTokens={remoteSessionRunStatus.outputTokens}
+        generationDurationMs={remoteSessionRunStatus.generationDurationMs}
+        generationReliable={remoteSessionRunStatus.generationReliable}
+        tokenSpeed={remoteSessionRunStatus.tokenSpeed}
+        generationActive={remoteSessionRunStatus.generationActive}
+        replyStreaming={makerTurnRunning && currentTurnStreaming
+          && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
+        visible={showComposerActivity}
+        slowSendPhase={creationSlowPhase}
+      />
+    ) : undefined;
+  const prDeviceId = deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker'
+    ? deviceId : undefined;
+  const prEnabled = creationScreenFocused && currentSession?.id === sessionId;
   return (
     <GestureDetector gesture={sessionListDrawerPullGesture}>
     <View style={styles.safeArea} testID="session.screen">
@@ -14042,39 +14194,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ) : null}
                 </>} />
               )}
-              {!companionChat
-                && (showComposerActivity
-                  || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
-                && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
-                <View
-                  pointerEvents="box-none"
-                  style={[
-                    styles.composerActivityFrame,
-                    { paddingHorizontal: composerTouchLayout.composerPaddingHorizontal },
-                  ]}
-                >
-                  <ComposerActivityStatus
-                    availableRegion={composerRegion}
-                    key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                    sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                    reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
-                    pendingRecovery={pendingRecoveryStatus}
-                    preparationLabel={preparationLabel}
-                    sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
-                    startedAt={composerActivityStartedAtMs}
-                    rateStartedAt={remoteSessionRunStatus.startedAt}
-                    streaming={isSessionStreaming}
-                    tokenUsage={composerActivityTokenUsage}
-                    outputTokens={remoteSessionRunStatus.outputTokens}
-                    generationDurationMs={remoteSessionRunStatus.generationDurationMs}
-                    generationReliable={remoteSessionRunStatus.generationReliable}
-                    tokenSpeed={remoteSessionRunStatus.tokenSpeed}
-                    generationActive={remoteSessionRunStatus.generationActive}
-                    replyStreaming={makerTurnRunning && currentTurnStreaming
-                      && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
-                    visible={showComposerActivity}
-                    slowSendPhase={creationSlowPhase}
-                  />
+              {!splitComposer && renderActivity ? (
+                <View pointerEvents="box-none" style={[
+                  styles.composerActivityFrame,
+                  { paddingHorizontal: composerTouchLayout.composerPaddingHorizontal },
+                ]}>
+                  {renderActivity(false)}
                 </View>
               ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
@@ -14197,10 +14322,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
               ) : null}
-              {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+              {!splitComposer && prDeviceId ? (
                 <SessionPrStrip
-                  deviceId={deviceId}
-                  enabled={creationScreenFocused && currentSession?.id === sessionId}
+                  deviceId={prDeviceId}
+                  enabled={prEnabled}
                   hidden={keyboardState.visible
                     || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
                   horizontalInset={composerTouchLayout.composerPaddingHorizontal}
@@ -14329,6 +14454,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     </View>
                   ) : null}
                   <SessionComposerInput
+                    split={splitComposer}
+                    renderActivity={splitComposer ? renderActivity : undefined}
+                    prDeviceId={splitComposer ? prDeviceId : undefined}
+                    prEnabled={prEnabled}
+                    prRefreshKey={currentSession?.updatedAt}
                     canShowVoiceCallButton={canShowVoiceCallButton}
                     dictationBlockedByVoiceCall={isVoiceCallForThisSession || isVoiceCallActiveElsewhere}
                 promptRecommendation={promptRecommendation}
@@ -14639,7 +14769,7 @@ function SessionHeaderBar({
   const headerInsets = headerWindow.insets;
   const listOnly = !!onOpenSessionList && headerWindow.height > headerWindow.width;
   const nativeTitleMaxWidth = sessionNavigationTitleMaxWidth({
-    barWidth: headerWindow.width - headerInsets.left - headerInsets.right,
+    barWidth: headerWindow.width - Math.max(headerInsets.left, headerWindow.windowControls?.width ?? 0) - headerInsets.right,
     additionalListButton: !!onOpenSessionList && !listOnly, detailsOnly: workerHeader, statusRowReserve,
   });
   const sessionListButton = onOpenSessionList ? (
@@ -15233,6 +15363,9 @@ interface SessionComposerControlState {
   composerVoicePlacement: ReturnType<typeof resolveMobileComposerVoiceButtonPlacement> | undefined;
 }
 interface SessionComposerControls {
+  onHardwareSubmit?: () => void;
+  headerStop: ReactNode;
+  detachedAttachment: ReactNode;
   toolbar: ReactNode;
   leading: ReactNode;
   trailing: ReactNode;
@@ -15240,6 +15373,11 @@ interface SessionComposerControls {
   voiceButton: (style?: StyleProp<ViewStyle>) => ReactNode;
 }
 interface SessionComposerInputProps {
+  split: boolean;
+  renderActivity?: (compact: boolean) => ReactNode;
+  prDeviceId?: string;
+  prEnabled: boolean;
+  prRefreshKey?: string;
   canShowVoiceCallButton?: boolean;
   dictationBlockedByVoiceCall?: boolean;
   promptRecommendation?: string | null;
@@ -15289,6 +15427,7 @@ interface SessionComposerInputProps {
 }
 
 function SessionComposerInput({
+  split, renderActivity, prDeviceId, prEnabled, prRefreshKey,
   canShowVoiceCallButton = false,
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
@@ -15305,9 +15444,10 @@ function SessionComposerInput({
   const windowDimensions = useAdaptiveWindow();
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
-  const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, () => composerInputRef.current?.focus());
+  const focusComposer = () => composerInputRef.current?.focus();
+  const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
-    useComposerDragOpen(composerFocused, () => composerInputRef.current?.focus());
+    useComposerDragOpen(composerFocused, focusComposer);
   const [composerInputContentHeight, setComposerInputContentHeight] = useState(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT);
   const [composerAttachmentTrayHeight, setComposerAttachmentTrayHeight] = useState(0);
   const [voiceDraftCaretFrame, setVoiceDraftCaretFrame] = useState({ left: 0, top: 0 });
@@ -15416,19 +15556,28 @@ function SessionComposerInput({
     || voiceStartPending
     || voiceIsBusy
     || composerVoiceHoldActive;
-  const recommendationPresentation = usePromptRecommendationVisibility(sessionId, draft, composerCardActive);
+  const recommendationPresentation = usePromptRecommendationVisibility(sessionId, draft, composerCardActive, keyboardState.visible);
   const visibleRecommendation = promptRecommendation && recommendationPresentation.visible
     && !composerQuoteCount && !attachmentCount && !pendingUploadCount
     && canUseComposer && !canStopComposer && !sending && !queueBusy
     && !voiceIsBusy && !voiceStartPending && !modelSheetOpen && !permissionSheetOpen
     ? promptRecommendation : null;
   const acceptRecommendation = useCallback(() => {
-    if (!promptRecommendation) return;
+    if (!visibleRecommendation || source.getSnapshot().document !== composerDocument) return;
     recommendationPresentation.hide();
-    setComposerDraft((current) => current ? `${current}\n${promptRecommendation}` : promptRecommendation);
+    setComposerDraft(visibleRecommendation);
     composerInputRef.current?.focus();
-  }, [promptRecommendation, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
-  useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
+  }, [visibleRecommendation, source, composerDocument, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
+  const prRows = useSessionPrStrip(prDeviceId, sessionId, prEnabled && !!prDeviceId, prRefreshKey);
+  const prSummary = useMemo(() => prCapsuleSummary(prRows), [prRows]);
+  const headlineKind = prSummary?.beads[0] ? prCapsuleKind(prSummary.beads[0]) : null;
+  const urgentPr = headlineKind === 'failed' || headlineKind === 'conflict';
+  const showPr = !!prSummary && (urgentPr || (!composerCardActive && !keyboardState.visible));
+  const showHeader = split && !!(renderActivity || visibleRecommendation || showPr);
+  const stopInHeader = !!renderActivity && composerCardActive && !showPr && !voiceIsBusy && !voiceStartPending
+    && (composerSendSlotIsStop || composerShowInlineStop);
+  const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
+  useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen, showHeader);
   const composerChromeHeight = useMemo(() => {
     const statusReserve = voiceStatusVisible
       ? COMPOSER_STATUS_ROW_RESERVED_HEIGHT + COMPOSER_STACK_GAP_HEIGHT
@@ -15437,9 +15586,9 @@ function SessionComposerInput({
       ? COMPOSER_CARD_ROW_CHROME_HEIGHT
       : COMPOSER_INPUT_ROW_CHROME_HEIGHT;
     return (
-      COMPOSER_VERTICAL_PADDING_HEIGHT + statusReserve + rowChrome + composerAttachmentTrayHeight
+      COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + rowChrome + composerAttachmentTrayHeight
     );
-  }, [composerAttachmentTrayHeight, composerCardActive, voiceStatusVisible]);
+  }, [composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
   const composerInputMaxContentHeight = useMemo(() => {
     const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;
     return Math.min(
@@ -15491,6 +15640,9 @@ function SessionComposerInput({
     || composerResize.mode === 'manual'
     || (draft.length > 0
       && (draft.includes('\n') || composerEffectiveContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
+  const collapsedDraftPreview = split && nativeComposerAvailable && !composerCardActive && composerInputIsMultiline
+    && canUseComposer && !composerLayout.input.disabled && composerDocument.nodes.every(node => node.type === 'text')
+    ? draft.trimStart().replace(/[\r\n]+/g, ' ') : undefined;
   const composerInputVisibleHeight = composerResize.visibleContentHeight;
   const composerInputScrollEnabled = composerResize.scrollEnabled;
   const composerScrollEnabled = composerShellScrolls && !composerResize.dragging;
@@ -15596,18 +15748,28 @@ function SessionComposerInput({
   }, [draft.length, voiceIsListening]);
 
 
-  const controls = renderControls({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement });
+  const controls = renderControls({
+    composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled,
+    composerShowInlineStop: composerShowInlineStop && !stopInHeader,
+    composerSendSlotIsStop: composerSendSlotIsStop && !stopInHeader,
+    composerShowSendButton: composerShowSendButton || stopInHeader,
+    composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing,
+    voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement,
+  });
+  const suggestion = visibleRecommendation ? (
+    <PromptRecommendation
+      key={`${sessionId}:${visibleRecommendation}`}
+      inline={split}
+      relatedNumber={showPr && prSummary && 'number' in prSummary.headline ? prSummary.headline.number : undefined}
+      prompt={visibleRecommendation}
+      onAccept={acceptRecommendation}
+      onDismiss={onDismissPromptRecommendation}
+    />
+  ) : null;
   return (
     <>
-      {visibleRecommendation ? (
-        <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>
-          <PromptRecommendation
-            key={`${sessionId}:${visibleRecommendation}`}
-            prompt={visibleRecommendation}
-            onAccept={acceptRecommendation}
-            onDismiss={onDismissPromptRecommendation}
-          />
-        </View>
+      {!split && suggestion ? (
+        <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
       ) : null}
       <View onLayout={onInputTopLayout} pointerEvents="none" testID="session.composerInputTop" />
               <Reanimated.View
@@ -15656,111 +15818,136 @@ function SessionComposerInput({
                     {attachmentError}
                   </Text>
                 ) : null}
-                <ComposerFrame
-                  onTouchStart={recommendationPresentation.hide}
-                  expanded={composerCardActive}
-                  expandToken={composerPillOpen.expandToken}
-                  unframed={!nativeComposerFrameAvailable}
-                  style={styles.composerScrollFrame}
-                >
-
-                <View style={[
-                  styles.composerSurface,
-                  compactComposer && !composerCardActive && styles.composerSurfaceCompact,
-                ]}>
-                  <ResizableComposerInputRow resize={composerResize}
-                    key={sessionId}
-                    frameOutside={nativeComposerFrameAvailable}
-                    bodyScrollGesture={composerResize.scrollGesture}
-                    bodyScrollRef={composerScrollViewRef}
-                    bodyScrollTestID="session.composerScroll"
-                    bodyScrollEnabled={composerScrollEnabled}
-                    collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
-                    onCollapsedPress={composerPillOpen.onCollapsedPress}
-                    accessibilityLabel={t('session.screen.composerPlaceholder')}
-                    accessibilityHint={composerLayout.input.disabledReason ?? undefined}
-                    accessoryAbove={controls.attachmentTray}
-                    onAccessoryAboveHeightChange={setComposerAttachmentTrayHeight}
-                    autoFocus={visualFocusComposer}
-                    cardActive={composerCardActive}
-                    caretHidden={voiceIsListening}
-                    compact={compactComposer && !composerCardActive}
-                    editable={!composerLayout.input.disabled}
-                    floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}
-                    cursorColor={colors.inputCaret}
-                    inputFrameAnimatedStyle={composerResize.frameStyle}
-                    inputFrameRef={composerResize.textFrameRef}
-                    collapseProgress={composerResize.collapseProgress}
-                    inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
-                    inputElement={
-                <ComposerRichInput
-                        ref={composerInputRef}
-                        accessibilityHint={composerLayout.input.disabledReason ?? undefined}
+                {showHeader ? (
+                  <View pointerEvents="box-none" style={styles.composerHeader} testID="session.composerHeader">
+                    {renderActivity ? (
+                      <View style={styles.composerProgress}>
+                        {renderActivity(showPr && windowDimensions.width < 370)}
+                      </View>
+                    ) : suggestion}
+                    {stopInHeader ? controls.headerStop : null}
+                    {showPr && prSummary && prDeviceId ? (
+                      <ComposerPrButton deviceId={prDeviceId} summary={prSummary} rows={prRows} />
+                    ) : null}
+                  </View>
+                ) : null}
+                <View style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
+                  {!composerCardActive && controls.detachedAttachment ? (
+                    <ComposerFrame
+                      expanded={false}
+                      style={{ width: composerDock.pillHeight, height: composerDock.pillHeight }}
+                      testID="session.detachedAttachment"
+                    >
+                      {controls.detachedAttachment}
+                    </ComposerFrame>
+                  ) : null}
+                  <ComposerFrame
+                    expanded={composerCardActive}
+                    expandToken={composerPillOpen.expandToken}
+                    unframed={!nativeComposerFrameAvailable}
+                    style={split ? styles.composerSplitInput : styles.composerScrollFrame}
+                  >
+                    <View onTouchStart={recommendationPresentation.hide} style={[
+                      styles.composerSurface,
+                      compactComposer && !composerCardActive && styles.composerSurfaceCompact,
+                    ]}>
+                      <ResizableComposerInputRow resize={composerResize}
+                        key={sessionId}
+                        frameOutside={nativeComposerFrameAvailable}
+                        bodyScrollGesture={composerResize.scrollGesture}
+                        bodyScrollRef={composerScrollViewRef}
+                        bodyScrollTestID="session.composerScroll"
+                        bodyScrollEnabled={composerScrollEnabled}
+                        collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
+                        collapsedOverflowText={collapsedDraftPreview}
+                        onCollapsedPress={composerPillOpen.onCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
-                        document={composerDocument}
+                        accessibilityHint={composerLayout.input.disabledReason ?? undefined}
+                        accessoryAbove={controls.attachmentTray}
+                        onAccessoryAboveHeightChange={setComposerAttachmentTrayHeight}
+                        autoFocus={visualFocusComposer}
+                        cardActive={composerCardActive}
+                        caretHidden={voiceIsListening}
+                        compact={compactComposer && !composerCardActive}
                         editable={!composerLayout.input.disabled}
-                        height={composerInputVisibleHeight}
-                        animatedHeight={composerResize.contentHeight}
-                        hidden={voiceIsListening && !nativeComposerAvailable}
-                        caretHidden={voiceIsListening || voiceCaretPlacementPending}
+                        floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}
+                        cursorColor={colors.inputCaret}
+                        inputFrameAnimatedStyle={composerResize.frameStyle}
+                        inputFrameRef={composerResize.textFrameRef}
+                        collapseProgress={composerResize.collapseProgress}
+                        inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
+                        onHardwareSubmit={controls.onHardwareSubmit}
+                        inputElement={
+                          <ComposerRichInput
+                            ref={composerInputRef}
+                            accessibilityHint={composerLayout.input.disabledReason ?? undefined}
+                            accessibilityLabel={t('session.screen.composerPlaceholder')}
+                            document={composerDocument}
+                            editable={!composerLayout.input.disabled}
+                            height={composerInputVisibleHeight}
+                            animatedHeight={composerResize.contentHeight}
+                            hidden={!!collapsedDraftPreview || (voiceIsListening && !nativeComposerAvailable)}
+                            caretHidden={voiceIsListening || voiceCaretPlacementPending}
+                            maxHeight={composerResize.inputMaxHeight}
+                            opticalPadding={composerCardActive}
+                            onBlur={() => {
+                              setComposerFocused(false);
+                              setComposerVoiceHoldArmed(false);
+                            }}
+                            onChangeDocument={applyRichComposerChange}
+                            onFocus={() => setComposerFocused(true)}
+                            onHeightChange={handleComposerRichInputHeight}
+                            onScrollEdgeChange={composerResize.setTextScrollEdge}
+                            {...composerImagePasteHandlers}
+                            placeholder={voiceIsListening ? '' : composerPlaceholder}
+                            resolveSessionLinkLabel={resolvePastedSessionLinkLabel}
+                            testID="session.composerRichInput"
+                            theme={{
+                              background: colors.chatCodeSurface,
+                              border: colors.border,
+                              chip: colors.surfaceChip,
+                              focus: colors.inputCaret,
+                              placeholder: colors.textPlaceholder,
+                              text: colors.textPrimary,
+                              textSecondary: colors.textSecondary,
+                            }}
+                          />
+                        }
+                        inputOverlay={renderComposerInputOverlay()}
+                        holdToTalk={holdToTalk.element}
+                        inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
+                        inputTestID="session.composerInput"
+                        leading={controls.leading}
+                        rowStyle={split && !composerCardActive && styles.composerSplitPill}
                         maxHeight={composerResize.inputMaxHeight}
-                        opticalPadding={composerCardActive}
+                        multilineShape={!composerCardActive && composerInputIsMultiline}
                         onBlur={() => {
                           setComposerFocused(false);
                           setComposerVoiceHoldArmed(false);
                         }}
-                        onChangeDocument={applyRichComposerChange}
-                        onFocus={() => setComposerFocused(true)}
-                        onHeightChange={handleComposerRichInputHeight}
-                        onScrollEdgeChange={composerResize.setTextScrollEdge}
-                        {...composerImagePasteHandlers}
-                        placeholder={voiceIsListening ? '' : composerPlaceholder}
-                        resolveSessionLinkLabel={resolvePastedSessionLinkLabel}
-                        testID="session.composerRichInput"
-                        theme={{
-                          background: colors.chatCodeSurface,
-                          border: colors.border,
-                          chip: colors.surfaceChip,
-                          focus: colors.inputCaret,
-                          placeholder: colors.textPlaceholder,
-                          text: colors.textPrimary,
-                          textSecondary: colors.textSecondary,
+                        onChangeText={setComposerDraft}
+                        onContentSizeChange={handleComposerInputContentSizeChange}
+                        onFocus={() => {
+                          setComposerFocused(true);
+                          handleComposerInputPressIn();
                         }}
+                        {...composerImagePasteHandlers}
+                        onPressIn={handleComposerInputPressIn}
+                        placeholder={voiceIsListening ? '' : composerPlaceholder}
+                        placeholderTextColor={colors.textPlaceholder}
+                        pullThrough={composerPullThrough}
+                        grabberTestID="session.composerResizeGrabber"
+                        scrollEnabled={composerInputScrollEnabled}
+                        selectionColor={colors.inputCaret}
+                        testID="session.composerInputRow"
+                        toolbar={controls.toolbar}
+                        trailing={composerCardActive ? null : controls.trailing}
+                        value={draft}
+                        voicePlacement={composerVoicePlacement}
                       />
-              }
-                    inputOverlay={renderComposerInputOverlay()}
-                    holdToTalk={holdToTalk.element}
-                    inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
-                    inputTestID="session.composerInput"
-                    leading={controls.leading}
-                    maxHeight={composerResize.inputMaxHeight}
-                    multilineShape={!composerCardActive && composerInputIsMultiline}
-                    onBlur={() => {
-                      setComposerFocused(false);
-                      setComposerVoiceHoldArmed(false);
-                    }}
-                    onChangeText={setComposerDraft}
-                    onContentSizeChange={handleComposerInputContentSizeChange}
-                    onFocus={() => {
-                      setComposerFocused(true);
-                      handleComposerInputPressIn();
-                    }}
-                    {...composerImagePasteHandlers}
-                    onPressIn={handleComposerInputPressIn}
-                    placeholder={voiceIsListening ? '' : composerPlaceholder}
-                    placeholderTextColor={colors.textPlaceholder}
-                    pullThrough={composerPullThrough}
-                    grabberTestID="session.composerResizeGrabber"
-                    scrollEnabled={composerInputScrollEnabled}
-                    selectionColor={colors.inputCaret}
-                    testID="session.composerInputRow"
-                    toolbar={controls.toolbar}
-                    trailing={composerCardActive ? null : controls.trailing}
-                    value={draft}
-                    voicePlacement={composerVoicePlacement}
-                  />
+                    </View>
+                  </ComposerFrame>
                 </View>
-                </ComposerFrame>
               </Reanimated.View>
     </>
 
@@ -16177,6 +16364,8 @@ function ComposerRuntimePill({
 }
 
 function ComposerActivityStatus({
+  inline,
+  compact,
   availableRegion,
   sessionKey,
   reconnectAttempt,
@@ -16196,6 +16385,8 @@ function ComposerActivityStatus({
   visible,
   slowSendPhase = null,
 }: {
+  inline: boolean;
+  compact: boolean;
   availableRegion?: LayoutRect;
   sessionKey: string;
   reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt'];
@@ -16249,6 +16440,15 @@ function ComposerActivityStatus({
   });
 
   if (pendingRecovery && (pendingRecovery.recoveryAction || !reconnectAttempt)) {
+    if (inline) return (
+      <View style={styles.composerProgressLine} testID="session.composerActivityStatus">
+        <Sparkles size={iconSize.md} color={colors.statusAccent} strokeWidth={iconStroke.regular} />
+        <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.composerHeaderLabel}>{pendingRecovery.label}</Text>
+        {pendingRecovery.attempt !== undefined && pendingRecovery.maxAttempts !== undefined ? (
+          <Text style={styles.composerHeaderMetric}>{pendingRecovery.attempt}/{pendingRecovery.maxAttempts}</Text>
+        ) : null}
+      </View>
+    );
     return (
       <View
         pointerEvents="box-none"
@@ -16323,6 +16523,37 @@ function ComposerActivityStatus({
     : replyStreaming && !sideTaskRunning ? t('session.screen.replyStreaming')
     : t('session.screen.thinking');
 
+  if (inline) {
+    const label = activityText.replace(/(?:…|\.{3})$/, '');
+    const attempt = reconnectAttempt?.attempt !== undefined
+      ? `${reconnectAttempt.attempt}/${reconnectAttempt.maxAttempts}` : null;
+    const usage = rateText ?? (showUsageMeta && !canShowRateDetails ? tokenText : null);
+    const metric = attempt ?? (usage && !compact ? `${elapsedText} · ${usage}` : elapsedText);
+    return (
+      <RunningTokenRatePopover
+        inline
+        key={sessionKey}
+        enabled={canShowRateDetails}
+        availableRegion={availableRegion}
+        sessionKey={sessionKey}
+        startedAt={samplerStartedAt}
+        history={rateHistory}
+        outputTokens={outputTokens}
+        totalOutputTokens={tokenSpeed?.totalOutputTokens}
+        measuredAverage={tokenSpeed?.measurement?.average}
+        generationDurationMs={generationDurationMs}
+        generationReliable={(tokenSpeed ? true : generationReliable) && !showElapsedOnly}
+        label={[label, attempt ?? elapsedText, rateText, showUsageMeta && tokenUsage > 0 && tokenA11yText].filter(Boolean).join(' · ')}
+      >
+        <View style={styles.composerProgressLine} testID="session.composerActivityStatus">
+          <Sparkles size={iconSize.lg} color={colors.statusAccent} strokeWidth={iconStroke.regular} />
+          <Text numberOfLines={1} style={styles.composerHeaderLabel}
+            accessibilityLiveRegion={reconnectAttempt || slowSendPhase ? 'polite' : 'none'}>{label}</Text>
+          <Text numberOfLines={1} style={styles.composerHeaderMetric}>{metric}</Text>
+        </View>
+      </RunningTokenRatePopover>
+    );
+  }
   return (
     <View
       pointerEvents="box-none"
@@ -16830,12 +17061,39 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexShrink: 1,
     overflow: 'visible',
   },
+  composerSplitRow: {
+    flexDirection: 'row',
+    flexShrink: 1,
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  composerSplitInput: { flex: 1, minWidth: 0, overflow: 'visible' },
+  composerSplitPill: { paddingLeft: spacing.lg },
+  composerDetachedAttachmentHit: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   composerSurface: {
     flexShrink: 1,
     gap: 6,
   },
   composerSurfaceCompact: {
     gap: 0,
+  },
+  composerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.md,
+    height: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
+  },
+  composerProgress: { flex: 1, minWidth: 0 },
+  composerProgressLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  composerHeaderStop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.xs, minHeight: 44, minWidth: 44, maxWidth: '36%' },
+  composerHeaderLabel: {
+    color: colors.textPrimary, flexShrink: 1, fontWeight: fontWeight.medium,
+    fontSize: typeScale.footnote, lineHeight: lineHeight.caption,
+  },
+  composerHeaderMetric: {
+    color: colors.textSecondary, flexShrink: 1, fontVariant: ['tabular-nums'],
+    fontSize: typeScale.footnote, lineHeight: lineHeight.caption,
   },
   composerActivityFrame: {
     alignSelf: 'stretch',
@@ -16930,6 +17188,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
   },
   voicePillFill: { overflow: 'hidden', width: '100%' },
+  composerPlainTool: { backgroundColor: 'transparent', borderWidth: 0 },
   composerInlineToolButton: {
     alignItems: 'center',
     backgroundColor: colors.sheetActionSurface,
