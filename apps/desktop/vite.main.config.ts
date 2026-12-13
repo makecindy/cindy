@@ -217,6 +217,7 @@ export default defineConfig(({ mode }) => {
           'discord.js',
           'zlib-sync',
           'node-pty',
+          'exceljs',
         ],
         onwarn(warning, defaultHandler) {
           if (

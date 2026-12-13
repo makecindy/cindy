@@ -733,5 +733,88 @@
       "disabled": "請先啟自遣崩潰與異常之診。",
       "failed": "遣而未成，請稍後再試。"
     }
+  },
+  "mcp": {
+    "title": "MCP 司署",
+    "description": "遙理線上桌面電腦所設自定 HTTP / SSE MCP 司署。",
+    "refresh": "重新整理",
+    "retry": "重試",
+    "loading": "方載 MCP 司署…",
+    "deviceOffline": "此電腦今離線。",
+    "emptyDevices": "暫無可理之電腦。",
+    "emptyServers": "尚未設自定 MCP 司署。",
+    "badges": {
+      "token": "已置符節",
+      "headers": "{{count}} 項首部"
+    },
+    "actions": {
+      "addServer": "增設自定 MCP 司署",
+      "add": "增設",
+      "save": "保存",
+      "edit": "修繕司署",
+      "setToken": "置 Bearer 符節",
+      "replaceToken": "易 Bearer 符節",
+      "removeToken": "撤 Bearer 符節",
+      "addHeader": "增易首部",
+      "removeHeader": "撤首部",
+      "removeNamedHeader": "撤首部：{{header}}",
+      "delete": "刪司署"
+    },
+    "editor": {
+      "addTitle": "增設 MCP 司署",
+      "editTitle": "修繕 MCP 司署",
+      "tokenTitle": "Bearer 符節",
+      "headerTitle": "自定首部"
+    },
+    "fields": {
+      "url": "司署址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名號",
+      "namePlaceholder": "吾之 MCP 司署",
+      "transport": "傳輸之制",
+      "token": "Bearer 符節",
+      "tokenPlaceholder": "貼入 Bearer 符節",
+      "headerName": "首部名",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "首部值",
+      "headerValuePlaceholder": "錄首部值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "易司署址乎？",
+      "endpointChangeBody": "易址之後，此司署將改連新址。",
+      "removeTokenTitle": "撤 Bearer 符節乎？",
+      "removeTokenBody": "確欲撤「{{name}}」所存 Bearer 符節乎？",
+      "removeHeaderTitle": "撤首部乎？",
+      "removeHeaderBody": "確欲自「{{name}}」撤首部「{{header}}」乎？",
+      "deleteTitle": "刪 MCP 司署乎？",
+      "deleteBody": "確欲自此電腦刪「{{name}}」乎？"
+    },
+    "feedback": {
+      "added": "已增設 MCP 司署。",
+      "saved": "已更新 MCP 司署。",
+      "tokenSaved": "已更新 Bearer 符節。",
+      "tokenRemoved": "已撤 Bearer 符節。",
+      "headerSaved": "已存首部。",
+      "headerRemoved": "已撤首部。",
+      "deleted": "已刪 MCP 司署。"
+    },
+    "errors": {
+      "loadDevicesFailed": "未能載電腦之目。",
+      "hostUnsupported": "無頭 Host 暫不支援遙理自定 MCP。",
+      "updateRequired": "請先新此電腦之 Cindy，乃可遙理 MCP 司署。",
+      "revoked": "此電腦未啟遙控，或已撤其授。",
+      "unavailable": "暫未能讀此電腦之 MCP 司署。",
+      "changed": "此電腦 MCP 配置已變，已重新整理列表，請核而重試。",
+      "expired": "此覽已逾時，已重新整理列表，請重試。",
+      "clearCredentialsFirst": "易址之前，請先撤 Bearer 符節與自定首部。",
+      "invalidInput": "所錄不合制，請查而重試。",
+      "invalidUrl": "請錄合式之 http:// 或 https:// 址（勿含名密與 #）。",
+      "nameRequired": "請錄司署名號。",
+      "tokenRequired": "請錄 Bearer 符節。",
+      "invalidHeaderName": "請錄合式之 HTTP 首部名。",
+      "headerValueRequired": "請錄首部值。",
+      "unknownOutcome": "未及驗復而連斷，已重新整理列表以核實情。",
+      "actionFailed": "未能更新 MCP 司署，請重試。"
+    }
   }
 }

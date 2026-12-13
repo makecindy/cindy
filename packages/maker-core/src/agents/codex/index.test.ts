@@ -27595,6 +27595,38 @@ describe('CodexAgent.forkSdkSession', () => {
 });
 
 describe('CodexAgent rewind', () => {
+  it.each([Method.ThreadRollback, Method.ThreadStart, Method.ThreadFork])(
+    'checks the final rewind dispatch after app-server startup for %s', async method => {
+      const { AppServerHost } = await import('./app-server/host.js');
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, undefined, {
+        userAgent: method === Method.ThreadRollback ? 'mock-codex/0.153.4' : 'mock-codex/0.156.0',
+      });
+      const handle = await agent.startSession({ sessionId: 'guarded', model: 'gpt-5.4', workingDir: '/repo' });
+      const server = new AppServerHost({ logger: createNoopLogger(), clientInfo: { name: 'test', version: '1' },
+        createTransport() { throw Error('unexpected process launch'); } });
+      let ready = false;
+      const send = vi.fn(async (_method: string) => ({ thread: { id: 'next' } }));
+      Object.assign(server, { client: { request: send }, async ensureStarted() { await Promise.resolve(); ready = true; } });
+      const original = host.request.getMockImplementation()!;
+      host.request.mockImplementation((name, params, options) => name === method
+        ? server.request(name, params, options) : original(name, params, options));
+      const options = { tailTurnsToDrop: 1, ...(method === Method.ThreadStart ? { rewindsToNativeThreadStart: true }
+        : { lastTurnId: 'boundary' }) };
+      try {
+        await expect(handle.commitRewindFiles!('', '', options, () => {
+          expect(ready).toBe(true);
+          throw Error('writer changed');
+        })).rejects.toThrow('writer changed');
+        expect(send).not.toHaveBeenCalled();
+        const guard = vi.fn();
+        await handle.commitRewindFiles!('', '', options, guard);
+        expect(guard).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[0]).toBe(method);
+      } finally { await handle.close(); }
+    });
+
   it('previews as conversation-only and commits via thread/rollback', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);

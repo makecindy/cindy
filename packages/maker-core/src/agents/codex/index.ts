@@ -1776,6 +1776,7 @@ export class CodexAgent extends BaseAgent {
   private readonly deliveredTeammateInstructions = new Map<string, string>();
 
   private hosts = new Map<string, AppServerHost>();
+  private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
   private inFlightMemoryPreps = new Set<Promise<unknown>>();
@@ -2533,6 +2534,10 @@ export class CodexAgent extends BaseAgent {
       await this.assertSupersetRequestedCredentialAvailable(current, requested);
       return true;
     };
+    const hasCompatibleControlPlaneBinary = (host: AppServerHost): boolean =>
+      Boolean(remoteHostId)
+      || opts.hostPurpose !== 'control-plane'
+      || this.hostBinaryPaths.get(host) === this.deps.binaryPath;
     while (true) {
       if (!remoteHostId) await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(key), opts.routeSignal);
       assertRouteCurrent();
@@ -2547,6 +2552,7 @@ export class CodexAgent extends BaseAgent {
         if (opts.reuseExistingUtilityHost) return existing;
         const currentMode = this.hostCredentialModes.get(key);
         const currentEffective = this.hostEffectiveCredentialModes.get(key);
+        const binaryPathCompatible = hasCompatibleControlPlaneBinary(existing);
         const subagentRoutingProfileCompatible = remoteHostId
           || await hasCompatibleSubagentRoutingProfile(
             existing,
@@ -2554,7 +2560,8 @@ export class CodexAgent extends BaseAgent {
           );
         if (
           remoteHostId
-          || (subagentRoutingProfileCompatible
+          || (binaryPathCompatible
+            && subagentRoutingProfileCompatible
             && await canReuseRegistered(existing, currentMode, currentEffective))
         ) {
           if (this.hosts.get(key) !== existing || this.retiringHosts.has(key)
@@ -2569,7 +2576,7 @@ assertRouteCurrent();
           await resolveRequestedEffective(),
           {
             ...opts,
-            forceRestart: !subagentRoutingProfileCompatible,
+            forceRestart: !subagentRoutingProfileCompatible || !binaryPathCompatible,
           },
         );
         continue;
@@ -2608,7 +2615,8 @@ assertRouteCurrent();
           const registeredRaw = this.hostCredentialModes.get(key) ?? inflight.credentialMode;
           const registeredEffective = this.hostEffectiveCredentialModes.get(key);
           if (
-            await hasCompatibleSubagentRoutingProfile(
+            hasCompatibleControlPlaneBinary(inflightHost)
+            && await hasCompatibleSubagentRoutingProfile(
               inflightHost,
               registeredEffective ?? registeredRaw,
             )
@@ -2629,6 +2637,7 @@ assertRouteCurrent();
         inflight.promise.then(
           async (inflightHost) => {
             if (this.hosts.get(key) === inflightHost) {
+              const binaryPathCompatible = hasCompatibleControlPlaneBinary(inflightHost);
               const subagentRoutingProfileCompatible =
                 await hasCompatibleSubagentRoutingProfile(
                   inflightHost,
@@ -2641,7 +2650,7 @@ assertRouteCurrent();
                 requestedEffective,
                 {
                   ...opts,
-                  forceRestart: !subagentRoutingProfileCompatible,
+                  forceRestart: !subagentRoutingProfileCompatible || !binaryPathCompatible,
                 },
               );
               return;
@@ -3217,6 +3226,7 @@ assertRouteCurrent();
     }
 
     let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
+    let localBinaryPath: string | undefined;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3227,6 +3237,7 @@ assertRouteCurrent();
       createTransport = () => provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
+      localBinaryPath = binaryPath;
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
@@ -3303,6 +3314,9 @@ assertRouteCurrent();
           .catch(() => undefined);
       },
     });
+    if (localBinaryPath !== undefined) {
+      this.hostBinaryPaths.set(host, localBinaryPath);
+    }
     try {
       assertCurrentGeneration('registration');
     } catch (error) {
@@ -7500,7 +7514,12 @@ assertRouteCurrent();
     const replaceThreadWithCurrentProfile = async (
       signal?: AbortSignal,
       retainHistory = false,
+      beforeDispatch?: () => void,
     ): Promise<void> => {
+      const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
+        if (beforeDispatch) Object.assign(options, { beforeDispatch });
+        return withMcpDiscoveryContext(run);
+      };
       const previousThreadId = threadId;
       const replacementProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
       const replacementServiceTierGeneration = serviceTierMutationGeneration;
@@ -7517,7 +7536,7 @@ assertRouteCurrent();
         const resp = await requestProfileLifecycle<ThreadStartResponse>({
           action: 'replacement',
           signal,
-          request: (options) => withMcpDiscoveryContext(() => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
+          request: (options) => withStartContext(options, () => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
             ...(retainHistory ? { threadId: previousThreadId, excludeTurns: true } : {}),
             cwd: opts.workingDir,
             ...currentThreadWorkspaceConfig(retainHistory ? appliedContextLimit : undefined),
@@ -14215,7 +14234,8 @@ assertRouteCurrent();
         };
       },
 
-      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
+      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts, beforeDispatch) {
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) {
           log.warn('commitRewindFiles called without tailTurnsToDrop; skipping thread/rollback', {
@@ -14234,14 +14254,20 @@ assertRouteCurrent();
             tailTurnsToDrop,
           });
           assertCurrentHost('thread/rollback');
+          let admitted = !beforeDispatch;
+          const guard = () => {
+            beforeDispatch?.();
+            admitted = true;
+          };
           try {
             const rollbackResp = await host.request<ThreadRollbackResponse>(
               Method.ThreadRollback,
               { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
+              ...(beforeDispatch ? [{ beforeDispatch: guard }] as const : []),
             );
             replacementThread = rollbackResp.thread;
           } catch (error) {
-            if (!isCodexRollbackUnavailableError(error)) throw error;
+            if (!admitted || !isCodexRollbackUnavailableError(error)) throw error;
             rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
               ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
               : 'paginated thread rejects thread/rollback';
@@ -14261,7 +14287,7 @@ assertRouteCurrent();
               tailTurnsToDrop,
               reason: unavailableReason,
             });
-            await replaceThreadWithCurrentProfile();
+            await replaceThreadWithCurrentProfile(undefined, false, beforeDispatch);
             currentTurnId = null;
             isTurnInFlight = false;
             log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
@@ -14308,7 +14334,7 @@ assertRouteCurrent();
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };
           const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
+            Method.ThreadFork, forkParams, { ...criticalThreadRpcOptions(), ...(beforeDispatch && { beforeDispatch }) },
           ));
           replacementThread = forkResp.thread;
         }
