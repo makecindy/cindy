@@ -95,6 +95,7 @@ async function fixture(context: TestContext) {
   let holdGeneration = 0;
   let holdReads = 0;
   let onHoldRead: ((read: number) => void) | undefined;
+  let beforeTransport: (() => Promise<void>) | undefined;
   const occupancy = await acquireHostAdmission(profile, {
     assertWritable() { if (hold) throw new AdmissionError('WRITER_STILL_RUNNING'); },
     verifyRetirement: async () => {}, fenceDatabases: async () => {},
@@ -106,11 +107,12 @@ async function fixture(context: TestContext) {
     sessionControl: { profile: lease.profile, current: () => lease },
     holdGeneration: () => { onHoldRead?.(++holdReads); return holdGeneration; },
     readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
-    outbound: (url, init) => {
+    outbound: async (url, init, beforeDispatch) => {
       const target = String(url);
       dispatched.push(target);
       assert.ok(target.startsWith(HF + '/'), `unexpected outbound ${target}`);
-      return hostOutbound.outboundFetch(origin + target.slice(HF.length), init);
+      await beforeTransport?.();
+      return hostOutbound.outboundFetch(origin + target.slice(HF.length), init, beforeDispatch);
     },
   }));
   const replies: Array<() => boolean> = [];
@@ -121,6 +123,12 @@ async function fixture(context: TestContext) {
     source, profile, files, replies, hits, dispatched,
     snapshot: () => tree(profile),
     stallServer() { const gate = Promise.withResolvers<void>(); stall = gate.promise; return () => { stall = undefined; gate.resolve(); }; },
+    delayTransport() {
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      beforeTransport = () => { beforeTransport = undefined; entered.resolve(); return gate.promise; };
+      return { entered: entered.promise, release: () => gate.resolve() };
+    },
     observeHoldReads(hook: (read: number) => void) { holdReads = 0; onHoldRead = hook; return () => { onHoldRead = undefined; return holdReads; }; },
     advanceHold() { holdGeneration++; },
     setHold(value: string | null) { hold = value; },
@@ -194,6 +202,25 @@ test('a profile hold advancing at any check refuses the listing, and before disp
     await assert.rejects(f.files('fixture/repo'), /Profile ownership changed/, `hold advance at check ${at}`);
     done();
     if (at <= 3) assert.equal(f.hits.length, hitsBefore, `no request after an early hold advance at check ${at}`);
+  }
+});
+
+test('authority lost while the outbound port is still resolving its route stops the request before it reaches the network', async t => {
+  const f = await fixture(t);
+  for (const [label, revoke] of [
+    ['hold advance', () => { f.advanceHold(); return () => {}; }],
+    ['lease loss', () => { f.setHold('Desktop is using this profile'); return () => f.setHold(null); }],
+    ['account switch', () => f.switchAccount()],
+  ] as const) {
+    const hitsBefore = f.hits.length;
+    const transport = f.delayTransport();
+    const pending = f.files('fixture/repo');
+    await transport.entered;
+    const restore = revoke();
+    transport.release();
+    await assert.rejects(pending, label === 'account switch' ? { code: 'OWNER_CHANGED' } : /Profile ownership changed|admission changed/, label);
+    restore();
+    assert.equal(f.hits.length, hitsBefore, `${label}: nothing reaches the network`);
   }
 });
 

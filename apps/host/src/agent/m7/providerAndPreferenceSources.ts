@@ -6,7 +6,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import { captureM7Read, type M7ReadCaller, type M7ReadSources } from './marketReadSources.js';
 
 export interface ProviderAndPreferenceSources extends M7ReadSources {
-  readonly outbound: typeof fetch;
+  readonly outbound: (input: Parameters<typeof fetch>[0], init: RequestInit | undefined, beforeDispatch: () => void) => Promise<Response>;
 }
 
 const KNOWN_LLAMACPP_FAILURES = new Set([
@@ -32,7 +32,7 @@ export function bindProviderAndPreferenceSources(sources: () => ProviderAndPrefe
         const scope = captureM7Read(current, ctx);
         const fetch: typeof globalThis.fetch = (url, init) => {
           scope.check();
-          return current.outbound(url, init);
+          return current.outbound(url, init, scope.check);
         };
         const files = await listLlamaRepositoryFiles(repo, (name, signal) => resolveHfRepository(name, signal, { fetch, transfer }),
           scope.check, ctx.signal);
