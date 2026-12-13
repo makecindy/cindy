@@ -371,8 +371,15 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
       if (runtime !== shared || stopping) unavailable();
       scope.deliver();
     };
-    scope.check();
-    const result = await runtime[channel]({ kind: 'document', owner: scope.owner.dataOwnerId!, assertCurrent: deliver }, raw);
+    const check = () => {
+      deliver();
+      scope.check();
+    };
+    request.registerReplyCheck?.(() => current(deliver));
+    check();
+    const result = await runtime[channel]({
+      kind: 'document', owner: scope.owner.dataOwnerId!, assertCurrent: check, assertDeliveryCurrent: deliver,
+    }, raw);
     deliver();
     return result;
   }

@@ -69,7 +69,7 @@ function fixture() {
     interaction: () => undefined, queue: () => undefined, changed() {}, revoke() {}, refreshFailed(error) { throw error; },
   };
   let active: Awaited<ReturnType<typeof startHostSharedTasks>> | undefined;
-  return { resources, sql, state, doc, profile, async start() { return active = await startHostSharedTasks(resources); },
+  return { resources, settings, sql, state, doc, profile, async start() { return active = await startHostSharedTasks(resources); },
     async close() { try { await active?.stop(); } finally { sql.close(); fs.rmSync(profile, { recursive: true, force: true }); } } };
 }
 function otherProcessCanOwn(profile: string) {
@@ -258,6 +258,36 @@ for (const status of ['deleted', 'archived']) {
     });
   }
 }
+
+test('settings write enforces assertCurrent before publish and assertDeliveryCurrent after publish', async () => {
+  const f = fixture();
+  try {
+    const active = await f.start();
+    let writable = true;
+    let deliverable = true;
+    let flipAfterPublish: (() => void) | undefined;
+    f.settings.onDeviceLinkSettingChanged(() => { flipAfterPublish?.(); });
+    const caller: SharedTaskCaller = {
+      ...f.doc,
+      assertCurrent() { if (!writable) throw Error('write-blocked'); },
+      assertDeliveryCurrent() { if (!deliverable) throw Error('delivery-blocked'); },
+    };
+    flipAfterPublish = () => { writable = false; };
+    assert.deepEqual(await active['shared-task:account'](caller, { action: 'settings', guestDelegation: true }), { guestDelegation: true });
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+    writable = true;
+    flipAfterPublish = () => { deliverable = false; };
+    await assert.rejects(active['shared-task:account'](caller, { action: 'settings', guestDelegation: false }), /delivery-blocked/);
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+    deliverable = true;
+    flipAfterPublish = () => { writable = false; };
+    await assert.rejects(active['shared-task:account']({
+      ...f.doc,
+      assertCurrent() { if (!writable) throw Error('fallback-blocked'); },
+    }, { action: 'settings', guestDelegation: true }), /fallback-blocked/);
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+  } finally { await f.close(); }
+});
 
 test('stop retries the actual close and holds the exclusive lock until success', async () => {
   const f = fixture();

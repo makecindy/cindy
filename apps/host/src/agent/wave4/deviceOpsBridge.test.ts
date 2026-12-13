@@ -85,6 +85,7 @@ async function setup(t: TestContext, policy: Policy = 'split') {
   };
   const catalog = createOrcaCatalogAuthority({ readClient: () => link as never, targetAllowed: () => state.paired });
   const hold = () => { state.held = true; input.holdForDesktop('hold'); };
+  const resume = async () => { state.held = false; assert.equal(await input.releaseDesktopHold(), true); };
   const ports: DeviceOpsPorts = {
     profileDir, readOwnerStamp: getActiveDataOwnerPushStamp, heldReason: () => state.held ? 'paused' : null,
     profileHoldGeneration: input.profileHoldGeneration, assertWritable: input.assertOrcaDispatchAllowed,
@@ -127,7 +128,7 @@ async function setup(t: TestContext, policy: Policy = 'split') {
   const phone = (channel: string = apply) => runDeviceLinkInvokeContext({
     controllerDeviceId: 'phone', channel, assertWorkerPreferenceAccess() { assert.ok(state.paired); },
   }, () => bridge.deviceRoles(channel === apply ? [choice] : [], reply));
-  return { state, hold, phone, file, request, owner, ports, bridge, sql, db, profileDir, controller, lease, ownerDir };
+  return { state, hold, resume, phone, file, request, owner, ports, bridge, sql, db, profileDir, controller, lease, ownerDir };
 }
 
 for (const policy of ['split', 'old', 'minimal'] as const) {
@@ -389,9 +390,24 @@ test('shared task cutover refuses commands during client drain and while the ori
   });
   const settings = createDeviceLinkSettingsStore({ getUserDataDir: () => profile, preserveUnreadable: true,
     withAvailabilityPolicyMutation: async (_scope, run) => run() });
+  let onUpdateEntered: (() => void) | undefined;
+  const wrappedSettings = {
+    readDeviceLinkSettings: settings.readDeviceLinkSettings,
+    updateDeviceLinkSetting: ((...args: Parameters<typeof settings.updateDeviceLinkSetting>) => {
+      onUpdateEntered?.();
+      return settings.updateDeviceLinkSetting(...args);
+    }) as typeof settings.updateDeviceLinkSetting,
+  };
+  let holdAfterPublish = false;
+  settings.onDeviceLinkSettingChanged(() => {
+    if (holdAfterPublish) {
+      holdAfterPublish = false;
+      f.hold();
+    }
+  });
   const unexpected = (): never => assert.fail('unexpected external service');
   f.ports.sharedTasks = () => ({
-    client, profile, owner: 'A', deviceId: 'host', db: f.db, settings,
+    client, profile, owner: 'A', deviceId: 'host', db: f.db, settings: wrappedSettings,
     credentials: { encrypt: unexpected, decrypt: unexpected }, invitations: () => [],
     ownerGeneration: () => f.owner.ownerGeneration, dbEpoch: () => 1, holdGeneration: f.ports.profileHoldGeneration,
     assertOwner() { assert.equal(getActiveDataOwnerPushStamp().dataOwnerId, 'A'); },
@@ -424,6 +440,33 @@ test('shared task cutover refuses commands during client drain and while the ori
     await ready;
     await toggle(true);
     assert.equal(settings.readDeviceLinkSettings().sharedTaskGuestDelegation, true);
+    const writeLock = path.join(profile, 'device-link-settings.json.lock');
+    const entered = Promise.withResolvers<void>();
+    onUpdateEntered = () => { onUpdateEntered = undefined; entered.resolve(); };
+    fs.writeFileSync(writeLock, String(process.pid));
+    const keepalive = setInterval(() => {}, 1000);
+    try {
+      const stale = toggle(false);
+      await entered.promise;
+      f.hold();
+      await f.resume();
+      fs.unlinkSync(writeLock);
+      await assert.rejects(stale);
+    } finally {
+      clearInterval(keepalive);
+      onUpdateEntered = undefined;
+      fs.rmSync(writeLock, { force: true });
+    }
+    assert.equal(settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+    holdAfterPublish = true;
+    assert.deepEqual(await toggle(false), { guestDelegation: false });
+    assert.equal(settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+    assert.equal(f.state.reply(), true);
+    await assert.rejects(toggle(true));
+    assert.equal(settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+    await f.resume();
+    assert.deepEqual(await toggle(true), { guestDelegation: true });
+    assert.equal(settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
     const stop = f.bridge.close();
     await Promise.race([stop, closing.promise]);
     await assert.rejects(toggle(false));
