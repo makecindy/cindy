@@ -11,7 +11,7 @@ import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
 import { remoteInvoke } from './index';
-import { DL_MEDIA_FETCH_CHANNEL } from '@cindy/device-link';
+import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
@@ -39,6 +39,7 @@ async function serveLocalCindyMediaBlob(
   origUrl: string,
   rangeHeader: string | null,
   saveSignal?: AbortSignal,
+  guard?: () => void,
 ): Promise<Response | null> {
   const assertCurrent = captureRemoteMediaOwner();
   let resolved: { absPath: string; mimeType: string; hash: string };
@@ -55,6 +56,7 @@ async function serveLocalCindyMediaBlob(
       const opened = await blobStore.openBlobFile(origUrl);
       try {
         assertCurrent();
+        guard?.();
       } catch (error) {
         await opened.file.close();
         throw error;
@@ -70,6 +72,7 @@ async function serveLocalCindyMediaBlob(
   } catch {
     return null;
   }
+  guard?.();
   void ledger.touchBlob(resolved.hash);
   return buildRangedMediaResponse({
     buffer,
@@ -81,28 +84,37 @@ async function serveLocalCindyMediaBlob(
 
 const inflight = new Map<string, Promise<RemoteMediaEntry | PeerStreamFileResult>>();
 
-function inflightKeyOf(deviceId: string, origUrl: string): string {
+const guardIds = new WeakMap<() => void, number>();
+let nextGuardId = 0;
+function inflightKeyOf(deviceId: string, origUrl: string, guard?: () => void): string {
+  if (guard) {
+    if (!guardIds.has(guard)) guardIds.set(guard, ++nextGuardId);
+    return JSON.stringify([activeOwnerScopeKey(), deviceId, origUrl, guardIds.get(guard)]);
+  }
   return `${activeOwnerScopeKey()} ${deviceId} ${origUrl}`;
 }
 
-async function ensureEntry(deviceId: string, origUrl: string): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+async function ensureEntry(deviceId: string, origUrl: string, guard?: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+  guard?.();
   const hit = cache.lookup(deviceId, origUrl);
   if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) return hit;
-  const k = inflightKeyOf(deviceId, origUrl);
+  const k = inflightKeyOf(deviceId, origUrl, guard);
   const pending = inflight.get(k);
   if (pending) return pending;
   const assertCurrent = captureRemoteMediaOwner();
-  const assertCacheCurrent = captureRemoteMediaCacheValidity();
+  const cacheValid = captureRemoteMediaCacheValidity();
+  const assertCacheCurrent = () => { guard?.(); cacheValid(); };
   const p = (async () => {
     let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
-    try { disk = remoteMediaPersistentCache(deviceId, origUrl); } catch { }
+    try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
     const saved = await disk?.get(LOCAL_BUFFER_MAX).catch(() => null);
     assertCurrent();
     if (saved) {
       assertCacheCurrent();
       return cache.recordLocal(deviceId, origUrl, saved.bytes, saved.mimeType);
     }
-    const entry = await fetchAndCache(deviceId, origUrl, assertCacheCurrent);
+    guard?.();
+    const entry = await fetchAndCache(deviceId, origUrl, assertCacheCurrent, guard);
     assertCurrent();
     if (entry.kind === 'local') {
       assertCacheCurrent();
@@ -173,9 +185,12 @@ function toEntry(
   return downloadLocalEntry(deviceId, origUrl, fetched, assertCurrent);
 }
 
-async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurrent: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurrent: () => void, guard?: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
   const assertCurrent = captureRemoteMediaOwner();
-  const fetched = await readRemoteDeviceFile(deviceId, origUrl, remoteInvoke, {
+  const fetched = await readRemoteDeviceFile(deviceId, origUrl, (target, channel, args) => {
+    if (!(channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown })?.action === 'close')) guard?.();
+    return remoteInvoke(target, channel, args);
+  }, {
     maxPeerBytes: LOCAL_BUFFER_MAX,
     stream: true,
     playback: true,
@@ -198,12 +213,14 @@ async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurre
   }
   assertCurrent();
   try {
+    guard?.();
     return await toEntry(deviceId, origUrl, fetched, assertCacheCurrent);
   } catch (err) {
     assertCacheCurrent();
     log.warn(`remote media download failed, retrying with skipCache: ${String(err)}`);
     const refetched = await invokeMediaFetch(deviceId, origUrl, true);
     assertCurrent();
+    guard?.();
     return toEntry(deviceId, origUrl, refetched, assertCacheCurrent);
   }
 }
@@ -215,32 +232,16 @@ function serveLocal(
   const buffer = entry.bytes;
   const totalSize = buffer.byteLength;
   const range = parseRangeHeader(rangeHeader, totalSize);
-  if (range) {
-    const slice = buffer.subarray(range.start, range.end + 1);
-    const body = slice.buffer.slice(
-      slice.byteOffset,
-      slice.byteOffset + slice.byteLength,
-    ) as ArrayBuffer;
-    return new Response(body, {
-      status: 206,
-      headers: {
-        'Content-Type': entry.mimeType,
-        'Content-Length': String(slice.byteLength),
-        'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}`,
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
-      },
-    });
-  }
-  const body = buffer.buffer.slice(
-    buffer.byteOffset,
-    buffer.byteOffset + buffer.byteLength,
-  ) as ArrayBuffer;
+  const view = range ? buffer.subarray(range.start, range.end + 1) : buffer;
+  const body = view.buffer instanceof ArrayBuffer
+    ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+    : new Uint8Array(view);
   return new Response(body, {
-    status: 200,
+    status: range ? 206 : 200,
     headers: {
       'Content-Type': entry.mimeType,
-      'Content-Length': String(totalSize),
+      'Content-Length': String(view.byteLength),
+      ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}` } : {}),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-cache',
     },
@@ -330,6 +331,7 @@ async function handleRemoteMedia(
   rangeHeader: string | null,
   signal?: AbortSignal,
   forSave = false,
+  guard?: () => void,
 ): Promise<Response> {
   const parsed = parseRemoteMediaUrl(url);
   if (!parsed) return new Response(null, { status: 400 });
@@ -341,11 +343,12 @@ async function handleRemoteMedia(
   const assertCurrent = captureRemoteMediaOwner();
   try {
     if (parsed.origUrl.startsWith('cindy-media://')) {
-      const local = await serveLocalCindyMediaBlob(parsed.origUrl, rangeHeader, forSave ? signal : undefined);
+      const local = await serveLocalCindyMediaBlob(parsed.origUrl, rangeHeader, forSave ? signal : undefined, guard);
       assertCurrent();
       if (local) return local;
     }
-    const entry = await ensureEntry(deviceId, parsed.origUrl);
+    const entry = await ensureEntry(deviceId, parsed.origUrl, guard);
+    guard?.();
     assertCurrent();
     if (entry.kind === 'peer-stream') return entry.serve(rangeHeader, signal);
     if (entry.kind === 'local') return serveLocal(entry, rangeHeader);
@@ -359,10 +362,12 @@ async function handleRemoteMedia(
       ) {
         throw err;
       }
-      const k = inflightKeyOf(deviceId, parsed.origUrl);
+      guard?.();
+      const k = inflightKeyOf(deviceId, parsed.origUrl, guard);
       const joined = inflight.get(k);
       if (joined) {
         const fresh = await joined;
+        guard?.();
         return fresh.kind === 'peer-stream' ? await fresh.serve(rangeHeader, signal) : fresh.kind === 'local'
           ? serveLocal(fresh, rangeHeader)
           : await serveStream(fresh, rangeHeader, signal);
@@ -379,13 +384,16 @@ async function handleRemoteMedia(
         `stream open failed for oversized non-AV media, retrying with skipCache: ${String(err)}`,
       );
       const p = (async () => {
-        const assertCacheCurrent = captureRemoteMediaCacheValidity();
+        const cacheValid = captureRemoteMediaCacheValidity();
+        const assertCacheCurrent = () => { guard?.(); cacheValid(); };
         const refetched = await invokeMediaFetch(deviceId, parsed.origUrl, true);
         assertCurrent();
+        guard?.();
         return toEntry(deviceId, parsed.origUrl, refetched, assertCacheCurrent);
       })().finally(() => inflight.delete(k));
       inflight.set(k, p);
       const fresh = await p;
+      guard?.();
       return fresh.kind === 'peer-stream' ? await fresh.serve(rangeHeader, signal) : fresh.kind === 'local'
         ? serveLocal(fresh, rangeHeader)
         : await serveStream(fresh, rangeHeader, signal);
@@ -402,8 +410,10 @@ export function openRemoteMediaForSave(url: string, signal: AbortSignal): Promis
 
 export async function fetchRemoteMediaImageBytes(
   url: string,
+  guard?: () => void,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
-  const res = await handleRemoteMedia(url, null);
+  guard?.();
+  const res = await handleRemoteMedia(url, null, undefined, false, guard);
   if (!res.ok) {
     throw new Error(`remote media fetch failed: HTTP ${res.status}`);
   }
@@ -418,6 +428,7 @@ export async function fetchRemoteMediaImageBytes(
     await reader.cancel().catch(() => {});
     throw err;
   }
+  guard?.();
   const mimeType = res.headers.get('Content-Type') ?? 'application/octet-stream';
   return { buffer, mimeType };
 }
@@ -441,7 +452,10 @@ export function registerRemoteMediaProtocolHandler(): void {
     handleRemoteMedia(request.url, request.headers.get('range'), request.signal),
   );
   if (!sweepTimer) {
-    sweepTimer = setInterval(() => void cache.sweepIdleStreams(), cache.__testing.STREAM_TTL_MS);
+    sweepTimer = setInterval(() => {
+      cache.sweepIdleLocalEntries();
+      void cache.sweepIdleStreams();
+    }, cache.__testing.STREAM_TTL_MS);
     sweepTimer.unref?.();
   }
 }

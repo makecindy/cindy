@@ -14,9 +14,12 @@ import type { sourceCreditsStatus } from '@/features/model-groups/sourceAvailabi
 
 import {
   MODEL_GROUP_LIMITS,
+  MODEL_GROUP_RESERVE_PERCENTS,
   MODEL_GROUP_TIERS,
+  RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT,
   modelGroupWeight,
   sanitizeModelGroupNote,
+  sanitizeModelGroupReservePercent,
   type ModelGroupTier,
 } from '../../../shared/modelGroups';
 import { SettingsTextInput } from './SettingsTextInput';
@@ -435,6 +438,51 @@ export function TierSelect({ value, label, onChange }: {
       options={options}
       width="xs"
       onValueChange={(next) => onChange(next as ModelGroupTier)}
+    />
+  );
+}
+
+const NO_RESERVE_VALUE = '0';
+
+export function ReservePercentRow({ value, onChange }: {
+  value: number | undefined;
+  onChange(next: number | undefined): void;
+}) {
+  const { t } = useTranslation();
+  const normalized = sanitizeModelGroupReservePercent(value);
+  const options = useMemo(() => {
+    const presets: number[] = [...MODEL_GROUP_RESERVE_PERCENTS];
+    if (normalized !== undefined && !presets.includes(normalized)) {
+      presets.push(normalized);
+      presets.sort((a, b) => a - b);
+    }
+    return [
+      { value: NO_RESERVE_VALUE, label: t('modelGroups.settings.reservePercent.off') },
+      ...presets.map((percent) => ({
+        value: String(percent),
+        label: percent === RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT
+          ? t('modelGroups.settings.reservePercent.optionRecommended', { percent })
+          : t('modelGroups.settings.reservePercent.option', { percent }),
+      })),
+    ];
+  }, [normalized, t]);
+  return (
+    <SettingsRow
+      title={t('modelGroups.settings.reservePercent.title')}
+      hint={t('modelGroups.settings.reservePercent.hint')}
+      wrap
+      trailing={
+        <Select
+          data-setting-id={modelGroupsSettings.routes.id}
+          data-model-group-reserve-percent
+          data-settings-search-action="Sets the minimum remaining quota percentage that stops this route from using a source"
+          label={t('modelGroups.settings.reservePercent.title')}
+          value={normalized !== undefined ? String(normalized) : NO_RESERVE_VALUE}
+          options={options}
+          width="sm"
+          onValueChange={(next) => onChange(sanitizeModelGroupReservePercent(Number(next)))}
+        />
+      }
     />
   );
 }

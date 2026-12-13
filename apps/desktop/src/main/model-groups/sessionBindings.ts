@@ -3,6 +3,7 @@ import {
   findModelGroupRoute,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupAutoSwitchFor,
   modelGroupAgentDeviceId,
   isAutoModelGroupId,
   modelGroupCandidateAccountId,
@@ -15,6 +16,8 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import { readModelGroupsConfigForSelected } from './store.js';
 import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
@@ -227,6 +230,34 @@ export async function readModelGroupRoutedAccount(sessionId: string, providerId:
   if (!entry || !accountId) return undefined;
   const [, keyProviderId, , agentDeviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
   return keyProviderId === providerId && !agentDeviceId ? accountId : undefined;
+}
+
+export async function readModelGroupReservePolicyForDispatch(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
+  const entry = await readModelGroupBindingForDispatch(sessionId);
+  if (!entry) return undefined;
+  const [, boundProviderId, boundModel, deviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
+  if ((deviceId || undefined) !== agentDeviceId || boundProviderId !== providerId || boundModel !== model) return undefined;
+  const config = readModelGroupsConfigForSelected();
+  const target = modelGroupRouteFor(config, entry.selection, Date.now());
+  if (target.outcome !== 'found') return undefined;
+  const candidate = target.route.candidates.find(row => modelGroupCandidateKey(row) === entry.pickedKey);
+  if (!candidate) return undefined;
+  const percent = Math.max(target.route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+  return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
+}
+
+export async function readModelGroupReserveForDispatch(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<number | undefined> {
+  return (await readModelGroupReservePolicyForDispatch(sessionId, providerId, model, agentDeviceId))?.percent;
 }
 
 export async function isModelGroupSessionDetachedForDispatch(sessionId: string): Promise<boolean> {

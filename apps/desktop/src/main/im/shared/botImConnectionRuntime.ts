@@ -56,6 +56,7 @@ import {
   type BotImTransportInstance,
   type ConnectionRemovalDeps,
 } from './botImConnectionCore';
+import { createBotImConnectionRuntimeCore, type LiveInstance } from './botImConnectionRuntimeCore';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 import type { ImOrchestrator } from './orchestrator';
 import { readPersonalChannelChoice } from './personalChannelStore';
@@ -78,12 +79,6 @@ export interface BotImConnectionRuntimeDeps {
   settingsIdentity(): BotImSettingsIdentity;
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
   personalFeishuIm?: () => FeishuIM | null;
-}
-
-interface LiveInstance {
-  record: BotImConnectionRecord;
-  transport: BotImTransportInstance;
-  offStatus: () => void;
 }
 
 const TELEGRAM_SECRET_KEYS = [
@@ -141,7 +136,7 @@ const IDENTITY_IN_USE_CODE: Record<BotImChannel, string> = {
 const ASYNC_CONNECT_SETTLE_MS = 15_000;
 
 let deps: BotImConnectionRuntimeDeps | null = null;
-const instances = new Map<string, LiveInstance>();
+const { instances, releaseInstance, stopBotImConnections } = createBotImConnectionRuntimeCore(message => log.warn(message));
 let ipcRegistered = false;
 
 export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
@@ -198,17 +193,6 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
   return live;
 }
 
-async function releaseInstance(live: LiveInstance): Promise<void> {
-  live.offStatus();
-  try {
-    await live.transport.im.dispose();
-  } catch (err) {
-    log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(err)}`);
-  }
-  live.transport.orchestrator.unregister();
-  instances.delete(live.record.id);
-}
-
 export async function startBotImConnections(): Promise<void> {
   if (!deps) return;
   await Promise.all(listBotImConnections().map(async (record) => {
@@ -222,9 +206,7 @@ export async function startBotImConnections(): Promise<void> {
   }));
 }
 
-export async function stopBotImConnections(): Promise<void> {
-  for (const live of [...instances.values()]) await releaseInstance(live);
-}
+export { stopBotImConnections };
 
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
   const target = resolveBotIMessageTarget(botId, routeKey);

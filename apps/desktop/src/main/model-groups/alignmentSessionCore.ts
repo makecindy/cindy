@@ -38,7 +38,7 @@ function routeScope(config: ModelGroupsConfig, routeId: string) {
   const parent = config.sourceRoutes?.find(route => route.id === routeId);
   const direct = config.routes.find(route => route.id === routeId);
   const strategy = parent?.strategy ?? direct?.strategy;
-  if (!strategy) throwIpcError('PRECONDITION_FAILED', 'Model group no longer exists');
+  if (!strategy) return null;
   const sourceKey = parent ? modelGroupSourceKey : modelGroupCandidateRowKey;
   const rawSources = parent
     ? parent.sources.filter(source => !source.agentDeviceId && !source.off).map(source => ({
@@ -81,7 +81,7 @@ function roundedRatio(values: number[]) {
 function alignmentDetails(
   rows: Awaited<ReturnType<typeof readRows>>, tasks: readonly AlignmentTask[],
   plan: ReturnType<typeof planModelGroupAlignment>, selected: Awaited<ReturnType<typeof readModelGroupAlignmentBindings>>,
-  config: ModelGroupsConfig, route: ReturnType<typeof routeScope>, since: number, now: number, otherComputers: number,
+  config: ModelGroupsConfig, route: NonNullable<ReturnType<typeof routeScope>>, since: number, now: number, otherComputers: number,
 ): ModelGroupAlignmentDetails {
   const taskById = new Map(tasks.map(task => [task.id, task]));
   const rowById = new Map(rows.map(row => [row.id, row]));
@@ -170,6 +170,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const now = ports.now();
     const config = readModelGroupsConfigForSelected();
     const route = routeScope(config, routeId);
+    if (!route) return null;
     const sourceKeys = new Set(route.sources.map(source => source.key));
     const bindings = await readModelGroupAlignmentBindings();
     assertScope(scope);
@@ -247,7 +248,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
         const key = route.sourceKey(candidate);
         if (key === nextKey || !sourceKeys.has(key)) continue;
         if (!canMoveBetween(row, candidate)) blocked.push({ source: key, reason: 'engine' });
-        else if (!modelGroupCandidateHasQuota(candidate, facts[index], now)) blocked.push({ source: key, reason: 'unavailable' });
+        else if (!modelGroupCandidateHasQuota(candidate, facts[index], now, effective)) blocked.push({ source: key, reason: 'unavailable' });
         else if (!modelGroupAlignmentFitsContext(contextTokens, currentWindow, facts[index]?.contextWindow, candidate.agentKind === 'acp')) blocked.push({ source: key, reason: 'context' });
         else targets.push({
           source: key, key: modelGroupCandidateKey(candidate),
@@ -285,13 +286,19 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     };
   }
 
+  async function requirePlan(routeId: string, scope: string) {
+    const computed = await compute(routeId, scope);
+    if (!computed) throwIpcError('PRECONDITION_FAILED', 'Model group no longer exists');
+    return computed;
+  }
+
   return {
     async plan(routeId: string) {
-      return (await compute(routeId, ports.scope())).plan;
+      return (await requirePlan(routeId, ports.scope())).plan;
     },
     async apply(routeId: string, planId: string) {
       const scope = ports.scope();
-      const { plan, selected } = await compute(routeId, scope);
+      const { plan, selected } = await requirePlan(routeId, scope);
       assertScope(scope);
       if (planId !== plan.planId) throwIpcError('PRECONDITION_FAILED', 'Alignment plan changed; read it again');
       const running = ports.running();
@@ -309,7 +316,9 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       return { undone: clearModelGroupAlignments(routeId, planId) };
     },
     async pending(routeId: string) {
-      const { plan, selected } = await compute(routeId, ports.scope());
+      const computed = await compute(routeId, ports.scope());
+      if (!computed) return [];
+      const { plan, selected } = computed;
       return plan.details.pending.map(({ sessionId, planId }) => ({
         sessionId, planId, targetKey: selected.get(sessionId)!.alignment!.targetKey,
       }));

@@ -1,4 +1,4 @@
-import type { StreamingTextHandle } from '../types.js';
+import type { StreamingReplaceOptions, StreamingTextHandle } from '../types.js';
 import {
   createTelegramMessageLifecycle,
   type TelegramFinalIntent,
@@ -68,7 +68,7 @@ export function startTelegramStreaming(
 
 export interface TelegramProgressCarrier {
   readonly messageId: string;
-  replace(fullText: string): void;
+  replace(fullText: string, options?: StreamingReplaceOptions): void;
   flush(): Promise<void>;
   close(): void;
 }
@@ -79,7 +79,7 @@ export function startTelegramProgressCarrier(deps: TelegramProgressDeps): Telegr
     get messageId() {
       return handle.messageId;
     },
-    replace: (fullText) => handle.replace(fullText),
+    replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
     close: () => handle.close(),
   };
@@ -95,7 +95,7 @@ export function startTelegramTurnCarrier(deps: TelegramStreamingDeps): TelegramT
     get messageId() {
       return handle.messageId;
     },
-    replace: (fullText) => handle.replace(fullText),
+    replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
     close: () => handle.close(),
     finalize: (finalText) => handle.finalize(finalText),
@@ -109,6 +109,8 @@ function finalUnsupported(): never {
 class TelegramStreamingTextHandle implements StreamingTextHandle {
   private buffer = '';
   private flushed = '';
+  private plan: StreamingReplaceOptions['plan'];
+  private flushedPlan = false;
   private pending: ReturnType<typeof setTimeout> | null = null;
   private inFlight: Promise<void> | null = null;
   private done = false;
@@ -167,9 +169,10 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     this.scheduleFlush();
   }
 
-  replace(fullText: string): void {
+  replace(fullText: string, options?: StreamingReplaceOptions): void {
     if (this.done || !this.lifecycle.acceptProgress()) return;
     this.buffer = fullText;
+    this.plan = options?.plan;
     this.scheduleFlush();
   }
 
@@ -367,9 +370,12 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     }
     if (this.done || !this.lifecycle.progressOpen || this.buffer === this.flushed) return;
     if (this.buffer.length > TELEGRAM_PROGRESS_FRAME_MAX_CHARS) return;
-    if (isTelegramProgressFrameSilent(this.buffer)) return;
+    const clearsPlan = this.buffer === '' && this.plan === null && this.flushedPlan;
+    if (isTelegramProgressFrameSilent(this.buffer) && !clearsPlan) return;
 
-    const next = this.buffer;
+    const snapshot = this.buffer;
+    const hasPlan = Boolean(this.plan);
+    const next = clearsPlan ? '…' : snapshot;
     this.inFlight = (async () => {
       try {
         if (!this.lifecycle.progressOpen || this.done) return;
@@ -378,7 +384,8 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
         } else {
           await this.deps.edit(this.messageIdValue, next);
         }
-        this.flushed = next;
+        this.flushed = snapshot;
+        this.flushedPlan = hasPlan;
       } catch {
       } finally {
         this.inFlight = null;

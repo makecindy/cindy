@@ -2151,6 +2151,34 @@ export class GhostManager {
     return effectiveInstallOrigin(approval.receipt);
   }
 
+  pendingLegacyForgeUpdateTarget(ghostId: string): { ghost: InstalledGhost; packageSha256: string } | null {
+    this.ensureCurrentOwnerContextSync();
+    if (!isValidGhostId(ghostId) || this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.syncInstanceRegistry();
+    const matches = Object.values(registry.instances).filter((entry) => entry.active && entry.ghostId === ghostId);
+    const record = matches.length === 1 ? matches[0] : undefined;
+    if (!record || record.namespaceState !== 'pending' || record.contentRelId !== ghostId ||
+        record.instanceKey !== ghostId || record.source !== 'agent-forge') return null;
+    const receipt = this.readApprovedInstallReceipt(ghostId, record.receiptRevision ?? undefined);
+    if (!receipt || receipt.id !== ghostId || hasDeliveryNamespace(receipt) ||
+        receipt.installOrigin !== 'agent-forge' || !receipt.packageSha256 ||
+        record.packageSha256 !== receipt.packageSha256 || record.receiptRevision !== receipt.revision) return null;
+    const ghost = this.findInstalledInstance(record.instanceKey);
+    if (!ghost || ghost.builtin || ghost.namespaceState !== 'pending' || hasDeliveryNamespace(ghost)) return null;
+    try {
+      const file = resolveGhostContentPathSync(ghost.dir, GHOST_MANIFEST_FILE, { expect: 'file', label: 'legacy Forge manifest' });
+      const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES, {
+        containWithin: fs.realpathSync(ghost.dir),
+      });
+      if (!bytes) return null;
+      const parsed = parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+      if (!parsed.ok || !isDeepStrictEqual(parsed.manifest, receipt.manifest)) return null;
+    } catch {
+      return null;
+    }
+    return { ghost, packageSha256: receipt.packageSha256 };
+  }
+
   readApprovedInstallReceipt(id: string, expectedRevision?: string): GhostInstallReceipt | null {
     this.ensureCurrentOwnerContextSync();
     const relId = this.approvalRelIdFor(id);
@@ -4725,6 +4753,7 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
       marketRouteChange?: MarketRouteChange;
       withCredentialMutation?: <T>(operation: () => Promise<T>) => Promise<T>;
       simulatorPreviousRelId?: string;
@@ -4767,6 +4796,7 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
       marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -4832,6 +4862,15 @@ export class GhostManager {
     }
     const fromPart = selectedInstance?.instanceKey ?? this.storageKeyForContent(relId);
     const archiveId = opts.sourceStateArchiveId;
+    if (opts.expectedLegacyForgePackageSha256 !== undefined) {
+      const target = this.pendingLegacyForgeUpdateTarget(manifest.id);
+      if (!target || target.packageSha256 !== opts.expectedLegacyForgePackageSha256 ||
+          ghostInstallApprovalToken(target.ghost.approval) !== opts.expectedInstalledApproval ||
+          hasDeliveryNamespace(opts) || opts.installOrigin !== 'agent-forge' || archiveId !== undefined ||
+          this.contentPath(relId) !== target.ghost.dir) {
+        return { rejection: { code: 'state-changed', reason: '旧 Forge 插件实例或来源已变化，请重新检查' } };
+      }
+    }
     if (archiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(archiveId) || archiveId === fromPart ||
           !this.archiveHandlers && !this.options.onArchiveSourceState)) {

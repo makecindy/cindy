@@ -36,7 +36,7 @@ import Reanimated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import Svg, { Circle, G } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronUp, CircleX, Clock } from 'lucide-react-native';
+import { Check, ChevronUp, CircleX, Clock, X } from 'lucide-react-native';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
   prChecksInFlight,
@@ -48,7 +48,8 @@ import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
 import { useOutsideTouchStart } from '@/platform/OutsideTap';
@@ -78,6 +79,7 @@ import {
   detectPrCapsulePeek,
   loadSessionPrStrip,
   okStatus,
+  prCapsuleKind,
   prCapsuleRingModel,
   prCapsuleSummary,
   prChecksSegments,
@@ -86,6 +88,7 @@ import {
   subscribeSessionPrStripEdits,
   type PrCapsuleHeadline,
   type PrCapsulePeek,
+  type PrCapsuleSummary,
   type PrChecksSegmentKind,
 } from './sessionPrStripModel';
 
@@ -128,7 +131,8 @@ export function useSessionPrStrip(
   enabled: boolean,
   refreshKey?: string,
 ): HomeSessionPrInfo[] {
-  const link = useDeviceLink();
+  const link = useDeviceLinkActions();
+  const { connectionEpoch, online } = useDeviceLinkPeerConnection(deviceId);
   const { accountGeneration } = useAuth();
   const scope = String(accountGeneration);
   const key = enabled && deviceId && sessionId ? sessionPrStripCacheKey(scope, deviceId, sessionId) : null;
@@ -137,11 +141,19 @@ export function useSessionPrStrip(
     [key],
   );
   const value = useSyncExternalStore(subscribe, () => (key ? readHomeSessionPr(key) : null));
-  const online = !!deviceId
-    && link.status === 'online'
-    && link.getPresenceAvailability(deviceId) !== false;
   const getRefreshKey = useEffectEvent(() => refreshKey);
-  const linkGeneration = useEffectEvent((target: string) => prReadLinkGeneration(link, scope, target));
+  const linkGeneration = useEffectEvent((target: string) =>
+    prReadLinkGeneration(
+      {
+        connectionEpoch,
+        getConnectionEpoch: link.getConnectionEpoch,
+        getDevicePresenceEpoch: link.getDevicePresenceEpoch,
+        getPeerLinkIdentity: link.getPeerLinkIdentity,
+      },
+      scope,
+      target,
+    ),
+  );
   const refreshCurrent = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!key || !deviceId || !online) return;
@@ -195,7 +207,7 @@ export function useSessionPrStrip(
       unsubscribe();
       appState.remove();
     };
-  }, [deviceId, key, link.connectionEpoch, link.invoke, online, sessionId]);
+  }, [connectionEpoch, deviceId, key, link.invoke, online, sessionId]);
   useEffect(() => { refreshCurrent.current?.(); }, [refreshKey]);
   return useMemo(() => prStripRows(value), [value]);
 }
@@ -724,24 +736,7 @@ export function SessionPrStripView({
                 onLayout={handleCapsuleLayout}
                 style={[styles.capsulePill, !settledCollapsed && styles.capsulePillGhost]}
               >
-                <View style={styles.beads} testID="session.prStrip.beads">
-                  {summary.beads.map((row) => {
-                    const rowKey = prStatusKey(row.ref);
-                    return (
-                      <PrCapsuleBead
-                        key={rowKey}
-                        animateLoop={!expanded}
-                        pulseTick={pulse?.key === rowKey ? pulse.tick : 0}
-                        row={row}
-                      />
-                    );
-                  })}
-                  {summary.overflowCount > 0 ? (
-                    <Text style={styles.overflowText} testID="session.prStrip.overflow">
-                      {`+${summary.overflowCount}`}
-                    </Text>
-                  ) : null}
-                </View>
+                <PrCapsuleBeads summary={summary} animateLoop={!expanded} pulse={pulse} />
 
                 <View style={[styles.tickerViewport, { height: tickerHeight }]}>
                   <Reanimated.View style={[styles.tickerRoll, tickerRollStyle]}>
@@ -883,7 +878,7 @@ function CapsuleMorphShell({
   );
 }
 
-function formatHeadlineParts(
+export function formatHeadlineParts(
   headline: PrCapsuleHeadline,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): { number: string; text: string } {
@@ -945,14 +940,46 @@ function AnimatedCardSlot({
   );
 }
 
-function PrCapsuleBead({
+export function PrCapsuleBeads({ summary, animateLoop, pulse, markFailures }: {
+  summary: PrCapsuleSummary;
+  animateLoop: boolean;
+  pulse?: { key: string; tick: number } | null;
+  markFailures?: boolean;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.beads} testID="session.prStrip.beads">
+      {summary.beads.map((row) => {
+        const rowKey = prStatusKey(row.ref);
+        return (
+          <PrCapsuleBead
+            key={rowKey}
+            animateLoop={animateLoop}
+            pulseTick={pulse?.key === rowKey ? pulse.tick : 0}
+            row={row}
+            markFailure={markFailures}
+          />
+        );
+      })}
+      {summary.overflowCount > 0 ? (
+        <Text style={styles.overflowText} testID="session.prStrip.overflow">
+          {`+${summary.overflowCount}`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function PrCapsuleBead({
   row,
-  pulseTick,
+  pulseTick = 0,
   animateLoop,
+  markFailure,
 }: {
   row: HomeSessionPrInfo;
-  pulseTick: number;
+  pulseTick?: number;
   animateLoop: boolean;
+  markFailure?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -1053,7 +1080,11 @@ function PrCapsuleBead({
           enabled={animateLoop}
         />
       ) : null}
-      <Icon color={color} size={iconSize.xs} strokeWidth={iconStroke.medium} />
+      {markFailure && prCapsuleKind(row) === 'failed' ? (
+        <X color={colors.statusError} size={iconSize.md} strokeWidth={iconStroke.bold} />
+      ) : (
+        <Icon color={color} size={iconSize.xs} strokeWidth={iconStroke.medium} />
+      )}
     </Reanimated.View>
   );
 }
@@ -1120,7 +1151,7 @@ function BreathingRingArc({
   );
 }
 
-function openPrLink(url: string, failedMessage: string): void {
+export function openPrLink(url: string, failedMessage: string): void {
   if (!url) {
     Alert.alert(failedMessage);
     return;
