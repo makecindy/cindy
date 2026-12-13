@@ -109,6 +109,8 @@ export interface ListAllFilesWalkArgs {
   cap?: number;
 }
 
+const WALK_OPENDIR_BUFFER_SIZE = 128;
+
 export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<ListAllFilesResult> {
   const cap = args.cap ?? LIST_ALL_FILES_CAP;
   const start = Date.now();
@@ -118,29 +120,43 @@ export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<List
 
   const walk = async (rel: string): Promise<void> => {
     if (truncated) return;
-    let entries;
+    const dirPath = rel ? path.join(args.workdir, rel) : args.workdir;
+    let dir: Awaited<ReturnType<typeof fs.opendir>>;
     try {
-      entries = await fs.readdir(rel ? path.join(args.workdir, rel) : args.workdir, {
-        withFileTypes: true,
+      dir = await fs.opendir(dirPath, {
+        bufferSize: Math.min(Math.max(1, cap - files.length + 1), WALK_OPENDIR_BUFFER_SIZE),
       });
     } catch {
       return;
     }
-    for (const ent of entries) {
-      if (truncated) return;
-      const childRel = rel ? `${rel}/${ent.name}` : ent.name;
-      if (ent.isSymbolicLink()) continue;
-      const isDir = ent.isDirectory();
-      if (matcher.ignores(childRel, isDir)) continue;
-      if (isDir) {
-        await walk(childRel);
-      } else if (ent.isFile()) {
-        if (files.length >= cap) {
-          truncated = true;
-          return;
+    const subdirs: string[] = [];
+    try {
+      for (;;) {
+        if (truncated) return;
+        const ent = await dir.read();
+        if (ent === null) break;
+        const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+        if (ent.isSymbolicLink()) continue;
+        const isDir = ent.isDirectory();
+        if (matcher.ignores(childRel, isDir)) continue;
+        if (isDir) {
+          subdirs.push(childRel);
+        } else if (ent.isFile()) {
+          if (files.length >= cap) {
+            truncated = true;
+            return;
+          }
+          files.push(childRel);
         }
-        files.push(childRel);
       }
+    } catch {
+      return;
+    } finally {
+      await dir.close().catch(() => undefined);
+    }
+    for (const childRel of subdirs) {
+      if (truncated) return;
+      await walk(childRel);
     }
   };
 
