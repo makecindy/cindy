@@ -11,6 +11,8 @@ export interface SendOriginalImagesPreference {
 
 const initial: SendOriginalImagesPreference = { ready: false, enabled: DEFAULT_ENABLED };
 let state: SendOriginalImagesPreference = initial;
+let persistedEnabled = DEFAULT_ENABLED;
+let hasPersistedWrite = false;
 let loaded: Promise<boolean> | undefined;
 let revision = 0;
 let writes = Promise.resolve();
@@ -44,8 +46,10 @@ export function loadSendOriginalImagesPreference(): Promise<boolean> {
     const startedAt = revision;
     loaded = AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
+        const diskEnabled = raw === '1';
+        if (!hasPersistedWrite) persistedEnabled = diskEnabled;
         if (startedAt !== revision) return state.enabled;
-        state = { ready: true, enabled: raw === '1' };
+        state = { ready: true, enabled: diskEnabled };
         notify();
         return state.enabled;
       })
@@ -65,13 +69,26 @@ export function loadSendOriginalImagesPreference(): Promise<boolean> {
 
 export function saveSendOriginalImagesPreference(enabled: boolean): Promise<void> {
   revision += 1;
+  const writeRevision = revision;
   state = { ready: true, enabled };
   loaded = Promise.resolve(enabled);
   notify();
   const write = writes
     .catch(() => undefined)
-    .then(() => AsyncStorage.setItem(STORAGE_KEY, enabled ? '1' : '0'));
-  writes = write;
+    .then(async () => {
+      await AsyncStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
+      persistedEnabled = enabled;
+      hasPersistedWrite = true;
+    })
+    .catch((error) => {
+      if (writeRevision === revision) {
+        state = { ready: true, enabled: persistedEnabled };
+        loaded = Promise.resolve(persistedEnabled);
+        notify();
+      }
+      throw error;
+    });
+  writes = write.catch(() => undefined);
   return write;
 }
 
@@ -89,13 +106,15 @@ export function useSendOriginalImagesPreference(): {
     getSendOriginalImagesPreferenceSnapshot,
   );
   const setEnabled = useCallback((next: boolean) => {
-    void saveSendOriginalImagesPreference(next);
+    void saveSendOriginalImagesPreference(next).catch(() => undefined);
   }, []);
   return { ready, enabled, setEnabled };
 }
 
 export function resetSendOriginalImagesPreferenceForTests(): void {
   state = initial;
+  persistedEnabled = DEFAULT_ENABLED;
+  hasPersistedWrite = false;
   loaded = undefined;
   revision = 0;
   writes = Promise.resolve();

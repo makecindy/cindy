@@ -195,6 +195,26 @@ describe('originalImagePreference store', () => {
 
     expect(getSendOriginalImagesPreference()).toBe(true);
   });
+
+  it('reverts to last persisted value on failed write without reverting a newer write', async () => {
+    await saveSendOriginalImagesPreference(true);
+    expect(getSendOriginalImagesPreference()).toBe(true);
+
+    storage.setItem.mockRejectedValueOnce(new Error('disk full'));
+    await expect(saveSendOriginalImagesPreference(false)).rejects.toThrow('disk full');
+    expect(getSendOriginalImagesPreference()).toBe(true);
+    await expect(loadSendOriginalImagesPreference()).resolves.toBe(true);
+
+    let rejectFirst!: (err: Error) => void;
+    storage.setItem.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectFirst = reject; }));
+    const first = saveSendOriginalImagesPreference(false);
+    const second = saveSendOriginalImagesPreference(false);
+    rejectFirst(new Error('transient io error'));
+    await expect(first).rejects.toThrow('transient io error');
+    await expect(second).resolves.toBeUndefined();
+    expect(getSendOriginalImagesPreference()).toBe(false);
+    expect(storage.map.get('cindy.mobile.send-original-images.v1')).toBe('0');
+  });
 });
 
 describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => {
@@ -258,5 +278,40 @@ describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => 
       btn.click();
     });
     expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('handles rejected AsyncStorage writes from toggle UI without unhandledRejection and reverts switch state', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      cleanups.push(() => act(() => root.unmount()));
+
+      await act(async () => {
+        root.render(
+          <themeCtx.Provider value="light">
+            <OriginalImageToggleRow testID="sheet.originalImage" />
+          </themeCtx.Provider>,
+        );
+      });
+
+      const row = host.querySelector('[data-testid="sheet.originalImage"]') as HTMLButtonElement;
+      expect(row.getAttribute('aria-checked')).toBe('false');
+
+      storage.setItem.mockRejectedValueOnce(new Error('storage full'));
+      await act(async () => {
+        row.click();
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(getSendOriginalImagesPreference()).toBe(false);
+      expect(row.getAttribute('aria-checked')).toBe('false');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
