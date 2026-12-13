@@ -2277,6 +2277,7 @@ function installHostClientMode(): boolean {
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
         refreshWindowBindings();
+        if (sidebarHostAttachment && !sidebarHostAttachment.aborted) broadcastSidebarSettingsFromFile('host-attached');
         const owner = readImOwner();
         if (owner?.dataOwnerId) {
           startImConnection();

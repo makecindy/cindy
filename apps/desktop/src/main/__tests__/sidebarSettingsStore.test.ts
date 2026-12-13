@@ -653,6 +653,58 @@ describe('sidebarSettingsStore', () => {
     }
   });
 
+  it('restores hidden and pinned settings in windows that read during a Host disconnect', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const initialAttachment = new AbortController();
+    let attachment = initialAttachment.signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const projectKey = 'local:/workspace/alpha';
+    const pinnedOrder = ['project:local:/workspace/beta'];
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    await pinnedHandler({ ...windowOwner, mutation: { kind: 'promote', entryId: pinnedOrder[0] } });
+    const persisted = fs.readFileSync(ownerFile(), 'utf-8');
+    expect(JSON.parse(persisted)).toMatchObject({ pinnedOrder, hiddenProjectKeys: [projectKey] });
+    harness.send.mockClear();
+    harness.sendSecond.mockClear();
+
+    initialAttachment.abort();
+    expect(loadSnapshot()).toBeNull();
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    attachment = new AbortController().signal;
+    broadcastSidebarSettingsFromFile('host-attached');
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', pinnedOrder, windowOwner],
+        ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+      ]);
+    }
+    expect(fs.readFileSync(ownerFile(), 'utf-8')).toBe(persisted);
+  });
+
+  it('leaves legacy pin migration available when a Host attachment has no saved pin order', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const projectKey = 'local:/workspace/alpha';
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    harness.send.mockClear();
+    harness.sendSecond.mockClear();
+
+    broadcastSidebarSettingsFromFile('host-attached');
+
+    expect(loadSnapshot().pinnedOrderIsAuthoritative).toBe(false);
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+      ]);
+    }
+  });
+
   it('rejects a stale delegated window stamp and a request from the previous account', async () => {
     const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
     let windowOwner = request({ ownerGeneration: harness.session.generation + 1 });

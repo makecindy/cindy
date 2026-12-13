@@ -486,11 +486,16 @@ function broadcastHiddenMainViewGhostIdsChanged(
   );
 }
 
-export function broadcastSidebarSettingsFromFile(): void {
+export function broadcastSidebarSettingsFromFile(reason: 'settings-changed' | 'host-attached' = 'settings-changed'): void {
   if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
   const snapshot = loadSidebarSettingsSnapshot();
   if (currentStore().isUnreadable()) return;
   const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
+  if (reason === 'host-attached') {
+    if (snapshot.pinnedOrderIsAuthoritative) broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
+    platform.broadcast('sidebar-settings:hidden-project-keys-changed', snapshot.hiddenProjectKeys, owner, 'trusted');
+    return;
+  }
   broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
   const previous = pushedHiddenProjectKeys?.scopeKey === activeOwnerScopeKey() ? pushedHiddenProjectKeys.projectKeys : null;
   const hiddenChanged = !previous || !sameStringArray(previous, snapshot.hiddenProjectKeys);
