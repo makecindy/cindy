@@ -526,6 +526,15 @@ test('Host model-group alignment plans and persists local changes via the four l
   for (const move of plan.moves) {
     assert.deepEqual(h.groups.projectBinding(move.sessionId, candidates[0])?.alignmentTarget, candidates[1]);
   }
+  for (const id of ['fixture-alignment-extra-1', 'fixture-alignment-extra-2']) {
+    await getDbClient().drizzle.insert(sessions).values({
+      id, createdAt: now, updatedAt: now, lastActivityAt: now, ...candidates[0],
+    }).run();
+    assert.equal(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidates[0])), true);
+  }
+  const additionalPlan = (await service('/api/model-groups/alignment-plan', request)).body as typeof plan;
+  assert.equal(additionalPlan.moves.length, 1);
+  assert.deepEqual(additionalPlan.details?.sources.map(source => [source.actual, source.projected]), [[6, 3], [0, 3]]);
   assert.deepEqual((await service('/api/model-groups/alignment-undo', change)).body, { undone: 2 });
   assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, []);
   h.hold();
@@ -799,6 +808,8 @@ test('Host alignment uses a task account override even when the stored pick was 
   assert.deepEqual(plan.sources.map(source => source.actual), [0, 4]);
   assert.deepEqual(plan.moves.map(move => move.targetKey), [modelGroupCandidateKey(a), modelGroupCandidateKey(a)]);
   assert.deepEqual(await runtime.apply(ROUTE_ID, plan.planId), { planId: plan.planId, pending: 2 });
+  const pendingPlan = await runtime.plan(ROUTE_ID);
+  assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[0, 2], [4, 2]]);
 });
 
 test('Host alignment falls back to a generic provider source and stops when the route or its owner disappears', { timeout: TEST_TIMEOUT_MS }, async t => {

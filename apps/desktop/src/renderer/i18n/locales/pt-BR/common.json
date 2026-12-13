@@ -27859,14 +27859,14 @@
         "not-needed": "Não precisa mover"
       },
       "unchangedCount": {
-        "context": "{count}: Janela de destino pequena demais",
-        "unavailable": "{count}: Destino indisponível",
-        "engine": "{count}: Mecanismo diferente",
-        "running": "{count}: Em execução",
-        "at-target": "{count}: Já na origem de destino",
-        "pending": "{count}: Troca já programada",
-        "unassigned": "{count}: Sem atribuição",
-        "not-needed": "{count}: Não precisa mover"
+        "context": "{{count}}: Janela de destino pequena demais",
+        "unavailable": "{{count}}: Destino indisponível",
+        "engine": "{{count}}: Mecanismo diferente",
+        "running": "{{count}}: Em execução",
+        "at-target": "{{count}}: Já na origem de destino",
+        "pending": "{{count}}: Troca já programada",
+        "unassigned": "{{count}}: Sem atribuição",
+        "not-needed": "{{count}}: Não precisa mover"
       }
     },
     "hideAccounts": "Ocultar dados da conta",

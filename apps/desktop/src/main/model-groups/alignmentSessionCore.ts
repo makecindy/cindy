@@ -23,6 +23,10 @@ import {
 import { isModelGroupRecoverySource } from './switchOffer.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 
+interface SessionAlignmentTask extends AlignmentTask {
+  currentSource?: string;
+}
+
 interface AlignmentRuntimePorts {
   scope(): string;
   profileHeld(): boolean;
@@ -79,7 +83,7 @@ function roundedRatio(values: number[]) {
 }
 
 function alignmentDetails(
-  rows: Awaited<ReturnType<typeof readRows>>, tasks: readonly AlignmentTask[],
+  rows: Awaited<ReturnType<typeof readRows>>, tasks: readonly SessionAlignmentTask[],
   plan: ReturnType<typeof planModelGroupAlignment>, selected: Awaited<ReturnType<typeof readModelGroupAlignmentBindings>>,
   config: ModelGroupsConfig, route: NonNullable<ReturnType<typeof routeScope>>, since: number, now: number, otherComputers: number,
 ): ModelGroupAlignmentDetails {
@@ -111,10 +115,7 @@ function alignmentDetails(
       const target = destination(row.id, binding.alignment.targetKey);
       pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
       if (task?.source === target.source && before.has(target.source)) {
-        const resolved = modelGroupRouteFor(config, binding.selection, now);
-        const current = resolved.outcome === 'found'
-          ? resolved.route.candidates.find(candidate => modelGroupCandidateKey(candidate) === binding.pickedKey) : undefined;
-        const from = current ? route.sourceKey(current) : undefined;
+        const from = task.currentSource;
         if (from !== target.source) {
           before.set(target.source, before.get(target.source)! - 1);
           if (from && before.has(from)) before.set(from, before.get(from)! + 1);
@@ -153,7 +154,7 @@ function alignmentDetails(
     targetRatio: roundedRatio(route.sources.map(source => route.strategy === 'rotate' ? 1 : source.weight)),
     pending, proposed, unchanged, unchangedCounts: [...unchangedCounts].map(([reason, count]) => ({ reason, count })),
     sources: plan.sources.map(source => ({ key: source.key, actual: pending.length ? before.get(source.key)! : source.actual,
-      projected: pending.length ? source.actual : source.projected, target: source.target })),
+      projected: source.projected, target: source.target })),
   };
 }
 
@@ -208,7 +209,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const live = ports.running();
     const effectiveRoutes = new Map<string, ModelGroupRoute>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
-    const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
+    const tasks = await Promise.all(rows.map(async (row): Promise<SessionAlignmentTask | null> => {
       const { binding, pendingTarget, choice } = row;
       const activeAt = lastUsedAt(row);
       if (activeAt <= since) return null;
@@ -263,7 +264,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
         }
       }
       return {
-        id: row.id, source: nextKey, activeAt, pending,
+        id: row.id, source: nextKey, currentSource: currentCandidate && route.sourceKey(currentCandidate), activeAt, pending,
         running,
         alignedAt: binding.alignedAt, contextTokens,
         cacheExpired: now - (row.lastTurnEndedAt ?? activeAt) >= promptCacheTtlMsForProvider({

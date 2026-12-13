@@ -27361,14 +27361,14 @@
         "not-needed": "移動不要"
       },
       "unchangedCount": {
-        "context": "{count} 件：移動先のウィンドウが小さい",
-        "unavailable": "{count} 件：移動先を利用できない",
-        "engine": "{count} 件：エンジンが異なる",
-        "running": "{count} 件：実行中",
-        "at-target": "{count} 件：すでに目標のソースを使用中",
-        "pending": "{count} 件：別の切り替えを予定済み",
-        "unassigned": "{count} 件：未割り当て",
-        "not-needed": "{count} 件：移動不要"
+        "context": "{{count}} 件：移動先のウィンドウが小さい",
+        "unavailable": "{{count}} 件：移動先を利用できない",
+        "engine": "{{count}} 件：エンジンが異なる",
+        "running": "{{count}} 件：実行中",
+        "at-target": "{{count}} 件：すでに目標のソースを使用中",
+        "pending": "{{count}} 件：別の切り替えを予定済み",
+        "unassigned": "{{count}} 件：未割り当て",
+        "not-needed": "{{count}} 件：移動不要"
       }
     },
     "hideAccounts": "アカウント情報を隠す",
