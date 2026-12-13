@@ -514,7 +514,7 @@ describe('collectMenubarInputs', () => {
     expect(pluginEnginePoolSources({ ...base, name: chosen, declaredName: pluginName }, { ...workPool, providerId: base.providerId }, NOW).map(source => source.brand)).toEqual([pluginName]);
     expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
     expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
-    expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
+    expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a session with w•••k@example.test');
     if (login.includes('@')) expect(shown).not.toContain(login);
     expect(shown).not.toContain(chosen);
     if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
