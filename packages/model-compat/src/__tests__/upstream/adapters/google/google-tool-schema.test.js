@@ -488,9 +488,6 @@ describe("sanitizeGeminiToolParameters", () => {
         expect(out.properties.effort).toEqual({ type: "string", enum: ["low", "high"] });
     });
     test("keeps a required property whose only enum value is empty, with the enum constraint removed (issue #8784)", () => {
-        // Gemini rejects "" unconditionally, so there is no valid enum to keep;
-        // the property stays required and type-constrained, and an invalid value
-        // is then rejected by the tool's own validation instead of a 400.
         const out = sanitizeGeminiToolParameters({
             type: "object",
             properties: { mode: { type: "string", enum: [""] } },

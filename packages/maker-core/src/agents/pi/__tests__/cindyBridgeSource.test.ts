@@ -522,10 +522,6 @@ function loadBashTimeoutHelpers(): {
   return factory();
 }
 
-// Extracts the bridge's before_provider_request handler (with the payload
-// shapers it closes over) and runs it against a fake pi. The Gemini
-// sanitizer slice is included only when present, so this loader also runs on
-// the pre-fix bridge — where the hook returns Gemini payloads untouched.
 function loadProviderRequestHook(): (event: any, ctx: any) => Promise<any> {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const payloadStart = source.indexOf('function astraResponsesPayload');
@@ -536,9 +532,6 @@ function loadProviderRequestHook(): (event: any, ctx: any) => Promise<any> {
     ? source.slice(geminiStart, source.indexOf('\n}\n', geminiStart) + 3)
     : '';
   const hookEnd = source.indexOf('\n  const mcpGateway');
-  // The cache-recovery source interpolated into the template registers its
-  // own before_provider_request handler first; the bridge hook is the
-  // nearest registration before the mcpGateway setup that follows it.
   const hookStart = source.lastIndexOf("  pi.on('before_provider_request'", hookEnd);
   if (payloadStart < 0 || fastStart <= payloadStart || fastEnd <= fastStart || hookStart < 0 || hookEnd <= hookStart) {
     throw new Error('provider request hook was not found in the generated bridge');
@@ -551,10 +544,6 @@ function loadProviderRequestHook(): (event: any, ctx: any) => Promise<any> {
       + source.slice(hookStart, hookEnd),
     { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
-  // The merged hook closes over upstream runtime-model routing
-  // (installRuntimeModelControl): the slice stubs it inactive, so the hook
-  // resolves the model from ctx. Routing itself is covered by upstream's
-  // 'registers model routing only after the first selected RPC input'.
   runInNewContext(compiled, {
     pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
     process: { env: {} },
@@ -2581,8 +2570,8 @@ it('re-surfaces the disclosure set once after compaction instead of editing ever
   const sendWorker = { name: 'send_to_worker', description: 'd', inputSchema: { type: 'object' } };
   gateway.add('cindy_memory', client, [callTool]);
   gateway.add('cindy_orca', client, [sendWorker]);
-  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', gateway.schemaFingerprint(callTool));
-  gateway.disclosedSchemas.set('cindy_orca\u0000send_to_worker', gateway.schemaFingerprint(sendWorker));
+  gateway.disclosedSchemas.set('cindy_memory^@call_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_orca^@send_to_worker', gateway.schemaFingerprint(sendWorker));
   handlers.get('session_compact')!({ reason: 'threshold' });
   const note = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
   expect(note?.message?.customType).toBe('cindy-mcp-disclosure-state');
@@ -2594,8 +2583,8 @@ it('re-surfaces the disclosure set once after compaction instead of editing ever
   expect(text).toContain('re-inspect just the tools you need via cindy_mcp_list_tools instead of guessing');
   expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
 
-  gateway.disclosedSchemas.set('cindy_ghosts\u0000gone_tool', gateway.schemaFingerprint(callTool));
-  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', 'stale-fingerprint');
+  gateway.disclosedSchemas.set('cindy_ghosts^@gone_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_memory^@call_tool', 'stale-fingerprint');
   handlers.get('session_compact')!({ reason: 'manual' });
   const filtered = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
   const filteredText = filtered?.message?.content?.[0]?.text ?? '';
@@ -2747,16 +2736,6 @@ it('routes Bot shortcuts through the scoped helper entry without exposing them t
 });
 
 it('strips empty-string enum values from Gemini-bound tool payloads at the provider request hook, and leaves other providers untouched', async () => {
-  // Test value (engineering-conventions §3.2):
-  // - Production entry: the bridge's before_provider_request handler; the
-  //   observable result is the Gemini wire payload (pi-ai params shape:
-  //   config.tools[].functionDeclarations[].parametersJsonSchema).
-  // - Bug/rule: #8784 (Gemini 400 on '' enums) — Gemini-bound schemas must
-  //   drop '' while non-Gemini payloads pass through untouched.
-  // - Coverage gap: no test invoked the hook.
-  // - Minimal failing input: a Gemini payload whose probe declaration carries
-  //   an enum of [''] and a const of ''; a non-Gemini payload with the same schema.
-  // - Tier: unit; the hook runs in-process against a fake pi.
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
     source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
@@ -2789,8 +2768,6 @@ it('strips empty-string enum values from Gemini-bound tool payloads at the provi
           description: tool.description,
           parametersJsonSchema: tool.parameters,
         })),
-        // Required property whose only enum value is '': the enum must go,
-        // the property stays required and type-constrained.
         { name: 'probe_required_empty', description: 'probe', parametersJsonSchema: {
           type: 'object',
           properties: { mode: { type: 'string', enum: [''] }, flag: { const: '' } },
@@ -2824,13 +2801,10 @@ it('strips empty-string enum values from Gemini-bound tool payloads at the provi
   expect(probe.parametersJsonSchema.properties.mode.type).toBe('string');
   expect(probe.parametersJsonSchema.properties.flag.const).toBeUndefined();
   expect(probe.parametersJsonSchema.required).toEqual(['mode']);
-  // The input payload is not mutated: the probe still carries ''.
   const inputProbe = payload.config.tools[0].functionDeclarations.find((d: any) => d.name === 'probe_required_empty')!;
   expect(inputProbe.parametersJsonSchema.properties.mode.enum).toEqual(['']);
   expect(inputProbe.parametersJsonSchema.properties.flag.const).toBe('');
-  // A non-Gemini model passes through untouched, '' intact.
   expect(await hook({ payload }, { model: { api: 'anthropic-messages', id: 'claude', provider: 'cindy' } })).toBe(payload);
-  // A Gemini payload with no '' is returned unchanged.
   const cleanPayload = { model: 'gemini-2.5-pro', contents: [], config: { tools: [{ functionDeclarations: [{
     name: 'read', description: 'read', parametersJsonSchema: { type: 'object', properties: { path: { type: 'string' } } },
   }] }] } };
