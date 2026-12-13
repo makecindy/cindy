@@ -45,6 +45,7 @@ import {
   isHostDraftDefaultsReady,
   pickNewSessionDefaultDevice,
   resolveNewSessionAutoDefault,
+  resolveNewSessionDeviceOptions,
   resolveRecentModelAndProvider,
   resolveSubmitGuardCatalog,
   resolveStartedDowngradeOrCommit,
@@ -1269,6 +1270,35 @@ describe('pickNewSessionDefaultDevice', () => {
       routeDevice: null,
       routeDeviceExplicit: false,
     })).toEqual(devices[0]);
+  });
+});
+
+describe('resolveNewSessionDeviceOptions', () => {
+  const mac = { deviceId: 'devA', name: 'Mac A' };
+  const studio = { deviceId: 'devB', name: 'Studio' };
+
+  it('keeps route options first and de-duplicates the directory copy', () => {
+    expect(resolveNewSessionDeviceOptions({
+      routeOptions: [studio],
+      discoveredOptions: [mac, studio],
+    })).toEqual([studio, mac]);
+  });
+
+  it('uses the directory when the entry carried no options', () => {
+    expect(resolveNewSessionDeviceOptions({ discoveredOptions: [mac, studio] })).toEqual([mac, studio]);
+  });
+
+  it('falls back to the remembered device only when nothing else is known', () => {
+    expect(resolveNewSessionDeviceOptions({ rememberedDevice: mac })).toEqual([mac]);
+    expect(resolveNewSessionDeviceOptions({ discoveredOptions: [studio], rememberedDevice: mac })).toEqual([studio]);
+  });
+
+  it('falls back to the single route device before the directory', () => {
+    expect(resolveNewSessionDeviceOptions({ routeDevice: mac, discoveredOptions: [studio] })).toEqual([mac, studio]);
+  });
+
+  it('stays empty when nothing is known, so the user has to pick a computer', () => {
+    expect(resolveNewSessionDeviceOptions({})).toEqual([]);
   });
 });
 

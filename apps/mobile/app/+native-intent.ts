@@ -9,6 +9,7 @@ import { WECHAT_APP_ID, WECHAT_UNIVERSAL_LINK } from '@/config/env';
 import { isWechatSdkCallback } from '@/auth/wechatCallback';
 import { isQrLoginLinkPath, receiveQrLoginIntent } from '@/auth/qrLoginIntent';
 import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIntent';
+import { isDesktopEntryLink, receiveDesktopEntryLink } from '@/device-link/desktopEntryIntent';
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
 import { isShortcutDeepLinkPath, receiveShortcutDeepLink } from '@/shortcuts/shortcutIntent';
 import { parseSharedTaskPeer } from '@cindy/device-link';
@@ -23,6 +24,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       universalLink: WECHAT_UNIVERSAL_LINK,
     })) return '/';
     if (receiveQrLoginIntent(path)) return initial ? '/' : null;
+    if (receiveDesktopEntryLink(path)) return initial ? '/' : null;
     if (receiveChatInviteLink(path)) return initial ? '/' : null;
     if (receiveGiftCardLink(path)) return initial ? '/' : null;
     if (receiveShortcutDeepLink(path)) return initial ? '/' : null;
@@ -107,6 +109,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     if (isGiftCardLinkPath(path)) return initial ? '/' : null;
     if (isShortcutDeepLinkPath(path)) return initial ? '/' : null;
     if (isProviderShareLinkPath(path)) return PROVIDER_SHARE_LINK_ROUTE;
+    if (isDesktopEntryLink(path)) return initial ? '/' : null;
     return isRelayJoinPath(path) ? RELAY_JOIN_ROUTE : path;
   }
 }

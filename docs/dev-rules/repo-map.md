@@ -29,3 +29,4 @@
 - **Inbox / 首页会话分组真源**：`packages/maker-shared/src/liveTaskPriority.ts` 与 `packages/maker-shared/src/mobileHome.ts`，Desktop 侧栏与 Mobile `apps/mobile/src/session/HomeSurface.tsx` 共用。
 - **Orca Worker 注意力状态**：`apps/desktop/src/renderer/features/cc-agent/lib/workerAttentionStore.ts`。
 - **机械门禁与规则检索**：`scripts/check-engineering-guards.mjs`、`scripts/check-test-hygiene.mjs`、`scripts/rule-index.mjs`（`pnpm rules:for <路径…>`）。
+- **安卓桌面入口组件**：原生模块 `apps/mobile/modules/cindy-entry-widget/`（`EntryWidgetProvider` 画卡片、`EntryConfigActivity` 选目标），JS 侧 `apps/mobile/src/device-link/{desktopEntryModel,desktopEntryScheme,useEntryWidgetSync,entryWidgetWriter,DesktopEntryHost}`（快照写入、合并补写与退登清空在 `entryWidgetWriter.ts`；回归 `desktopEntryModel.test.ts`、`entryWidgetWriter.test.ts`、`mobileNativeBoundaryContracts.test.ts`），深链拦截在 `apps/mobile/app/+native-intent.ts`；组件只读这份快照，不联网、不读登录态；不做系统固定快捷方式的原因见 [Mobile 开发 §安卓桌面不做固定快捷方式](mobile-development.md#安卓桌面不做固定快捷方式)。

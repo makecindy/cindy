@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
+import { COMPANION_AVATAR_PRESETS } from '@/components/companionAvatarPresets';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -15,12 +16,6 @@ import { DEVICE_LINK_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/
 import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { useTheme } from '@/theme';
 import { lineHeight, radius, typeScale } from '@/theme/tokens';
-
-const presets: Record<string, number> = {
-  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.webp'),
-  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.webp'),
-  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.webp'),
-};
 
 const MAX_MEMORY_AVATARS = 256;
 interface AvatarRead {
@@ -206,7 +201,7 @@ export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online
   const { uri, onImageError } = useCachedRemoteAvatarUri({ avatar, imageUrl, deviceId, online });
   const [failedPreset, setFailedPreset] = useState<string | null>(null);
   useEffect(() => { setFailedPreset(null); }, [value, online]);
-  const preset = !imageUrl && presets[value];
+  const preset = !imageUrl && COMPANION_AVATAR_PRESETS[value];
   const source = preset ? (failedPreset !== value ? preset : null) : uri ? { uri } : null;
   if (source) {
     return (
