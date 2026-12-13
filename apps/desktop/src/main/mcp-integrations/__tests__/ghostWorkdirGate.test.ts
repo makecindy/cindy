@@ -291,7 +291,7 @@ vi.mock('../../plugin-publisher/host.js', () => ({
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
 }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ mimeForExt: (ext: string) => (['.csv', ''].includes(ext) ? null : 'image/png') }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ supportedMime: (mime: string) => mime.startsWith('image/'), mimeForExt: (ext: string) => (['.csv', '.txt', ''].includes(ext) ? null : 'image/png') }));
 vi.mock('../../cindy-media/ledger.js', () => ({
   hasRef: ledgerHasRefMock,
   hasGhostToolGrant: ledgerHasGhostToolGrantMock,
@@ -4909,6 +4909,9 @@ describe('「我的浏览器」取代插件自有页面工具', () => {
 });
 
 describe('对话文件交接(cindy_handoff_files)', async () => {
+  const { createImageCacheStore } = await import('../../imageCacheStore');
+  const { createGhostAttachmentResolver } = await import('../ghostAttachmentResolveCore');
+  const { createBlobStore } = await import('../../cindy-media/blobStore');
   const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
   const { classifyLocalAttachmentPath: realClassify } =
     await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
@@ -4930,6 +4933,162 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     useStore();
     classifyLocalAttachmentPathMock.mockImplementation(realClassify);
     listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [handoffTool] })]);
+  });
+
+  const managedFile = async (extension: string, sessionId = 's1') => {
+    const profile = fs.mkdtempSync(path.join(tmpUserData, 'managed-chat-'));
+    const images = createImageCacheStore(() => profile);
+    const blobs = createBlobStore({ getUserDataDir: () => profile });
+    resolveGhostAttachmentUrlMock.mockImplementation(createGhostAttachmentResolver(blobs, images));
+    const bytes = Buffer.from('anonymous attachment bytes');
+    const { url } = await images.writeBuffer({ sessionId, buffer: bytes,
+      mimeType: 'application/octet-stream', suggestedName: `anonymous.${extension}` });
+    return { url, file: images.resolveSafe(url).absPath, bytes };
+  };
+  const invokeHandoff = async (attachment: string) => {
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'anonymous-handoff', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const result = await client.callTool({ name: 'ghost_call', arguments: {
+        ghost_id: 'art', tool: 'run', args: { op: 'receive' }, attachments: [attachment],
+      } });
+      return JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  };
+
+  it.each(['txt', 'csv'])('hands managed %s bytes through the complete MCP call for paths and URIs', async (extension) => {
+    const source = await managedFile(extension);
+    for (const attachment of [source.file, source.url]) {
+      dispatchMock.mockImplementationOnce(async ({ args }) => {
+        const [file] = args.cindy_handoff_files as Array<{ ref: string }>;
+        const opened = await store.open('art', file.ref);
+        expect(opened).not.toBeNull();
+        try { expect(await opened!.file.readFile()).toEqual(source.bytes); }
+        finally { await opened!.file.close(); }
+        expect(args).not.toHaveProperty('attachments');
+        return { ok: true as const, result: { received: true } };
+      });
+      expect(await invokeHandoff(attachment)).toMatchObject({ ok: true });
+    }
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(grantAttachmentsMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toHaveLength(2);
+  });
+
+  it('rejects another task cache even under full access', async () => {
+    const source = await managedFile('txt', 'another-task');
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null });
+    for (const attachment of [source.file, source.url]) {
+      expect(await invokeHandoff(attachment)).toMatchObject({ ok: false, errorCode: 'ATTACHMENT_INVALID' });
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it.each(['before', 'classification'])('rejects a managed file replaced by a link at %s', async (stage) => {
+    const source = await managedFile('txt');
+    const targetDir = fs.mkdtempSync(path.join(outsideDir, 'managed-redirect-'));
+    const target = path.join(targetDir, path.basename(source.file));
+    fs.writeFileSync(target, 'private');
+    const redirect = () => {
+      fs.unlinkSync(source.file);
+      try { fs.symlinkSync(target, source.file); }
+      catch (error) {
+        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        const parent = path.dirname(source.file);
+        fs.renameSync(parent, `${parent}-saved`);
+        fs.symlinkSync(targetDir, parent, 'junction');
+      }
+    };
+    if (stage === 'before') redirect();
+    else classifyLocalAttachmentPathMock.mockImplementationOnce((...args: Parameters<typeof realClassify>) => {
+      const result = realClassify(...args);
+      redirect();
+      return result;
+    });
+    expect(await invokeHandoff(source.url)).toMatchObject({ ok: false, errorCode: 'ATTACHMENT_INVALID' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('cleans managed copies when the plugin rejects the call', async () => {
+    const source = await managedFile('txt');
+    dispatchMock.mockResolvedValueOnce({ ok: false, errorCode: 'GHOST_CRASHED', message: 'offline' } as never);
+    expect(await invokeHandoff(source.file)).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('rejects managed files at quota without dispatching', async () => {
+    const source = await managedFile('txt');
+    useStore({ files: 1, bytes: 1024 });
+    await store.import('art', [{ name: 'old.txt', bytes: new Uint8Array([1]) }], () => {});
+    expect(await invokeHandoff(source.url)).toMatchObject({ ok: false, errorCode: 'ATTACHMENT_INVALID' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toHaveLength(1);
+  });
+
+  it('keeps managed images on the existing media grant path', async () => {
+    const source = await managedFile('png');
+    expect(await invokeHandoff(source.url)).toMatchObject({ ok: true });
+    expect(grantAttachmentsMock).toHaveBeenCalledOnce();
+    expect(dispatchedArgs()).toHaveProperty('attachments');
+    expect(dispatchedArgs()).not.toHaveProperty('cindy_handoff_files');
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('does not grant managed text to an undeclared tool', async () => {
+    const source = await managedFile('txt');
+    listMock.mockReturnValue([chipGhost('art', ['tool'])]);
+    const { grantAttachmentsToGhost } = await vi.importActual<typeof import('../../cindy-brain/attachmentGrant')>('../../cindy-brain/attachmentGrant');
+    const blobs = createBlobStore({ getUserDataDir: () => tmpUserData });
+    grantAttachmentsMock.mockImplementation((deps, params) => grantAttachmentsToGhost({
+      ...deps, writeBlob: blobs.writeBlob, recordBlob: vi.fn(),
+    }, params));
+    expect(await invokeHandoff(source.file)).toMatchObject({ ok: false, errorCode: 'ATTACHMENT_INVALID' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('rejects a missing or out-of-bounds managed source', async () => {
+    const source = await managedFile('txt');
+    fs.unlinkSync(source.file);
+    for (const attachment of [source.url, 'xdt-image://s1/%2e%2e%2foutside.txt']) {
+      expect(await invokeHandoff(attachment)).toMatchObject({ ok: false });
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('removes managed copies when lifecycle authorization expires during import', async () => {
+    const source = await managedFile('txt');
+    const write = store.import.bind(store);
+    vi.spyOn(store, 'import').mockImplementation(async (...args) => {
+      const files = await write(...args);
+      activeSessionAvailableMock.mockReturnValue(false);
+      return files;
+    });
+    expect(await invokeHandoff(source.url)).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
+  it('does not let a managed handoff reference outlive its existing expiry', async () => {
+    const source = await managedFile('txt');
+    let now = Date.now();
+    const storeRoot = path.join(tmpUserData, `expiring-fixed-${++root}`);
+    store = new GhostHandoffStore({ root: () => storeRoot, now: () => now });
+    handoffHolder.store = store;
+    expect(await invokeHandoff(source.file)).toMatchObject({ ok: true });
+    const [file] = dispatchedArgs()!.cindy_handoff_files as Array<{ ref: string; expiresAt: number }>;
+    now = file.expiresAt;
+    expect(await store.open('art', file.ref)).toBeNull();
+    expect(await store.list('art')).toEqual([]);
   });
 
   it('does not copy or dispatch handoff files after lifecycle invalidation', async () => {
