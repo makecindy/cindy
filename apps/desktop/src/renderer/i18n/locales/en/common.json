@@ -27435,17 +27435,19 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_one": "Sessions that can move under the new settings: {{count}} · View",
+      "entry_other": "Sessions that can move under the new settings: {{count}} · View",
+      "title_one": "Adjust sessions to match the new settings ({{count}})",
+      "title_other": "Adjust sessions to match the new settings ({{count}})",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions stay put.",
+      "plannedTarget": "After applying → {{target}}",
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",
-      "actual": "Actual {{ratio}}",
-      "target": "Change to {{ratio}}",
       "otherComputers_other": "Excludes {{count}} sessions on other computers",
       "otherComputers_one": "Excludes {{count}} session on another computer",
       "pendingTitle": "Pending source changes",
       "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
       "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
-      "description_one": "Based on {{count}} session that was active in the last 24 hours · Move {{moves}} · Each switches on its next message",
-      "description_other": "Based on {{count}} sessions active in the last 24 hours · Move {{moves}} · Each switches on its next message",
       "error": "Couldn’t update alignment. Review the latest plan and try again.",
       "apply": "Apply alignment",
       "cancel": "Cancel",
@@ -27457,16 +27459,14 @@
       "taskCount_one": "{{count}} session",
       "taskCount_other": "{{count}} sessions",
       "unchanged": "Keep {{count}} in place ({{reasons}})",
-      "older_one": "The {{count}} older session stays in place. Expired caches and shorter conversations go first. Running sessions stay put.",
-      "older_other": "The {{count}} older sessions stay in place. Expired caches and shorter conversations go first. Running sessions stay put.",
-      "sourceTarget": "· Target {{count}}",
+      "older_one": "Older sessions staying in place: {{count}}.",
+      "older_other": "Older sessions staying in place: {{count}}.",
       "sourceUnknown": "Source unavailable",
-      "blockedTitle": "Some sessions can’t move yet",
       "reason": {
         "cache-expired": "Cache expired",
         "shorter": "Shorter conversation",
         "account-only": "Account change only",
-        "balance": "Balance the current distribution"
+        "balance": "Match the new settings"
       },
       "stay": {
         "context": "Target window too small",
@@ -27474,7 +27474,6 @@
         "engine": "Different engine",
         "running": "Running",
         "at-target": "Already at the target source",
-        "recently-aligned": "Recently moved",
         "pending": "Already scheduled to switch",
         "unassigned": "Unassigned",
         "not-needed": "No move needed"
@@ -27485,18 +27484,9 @@
         "engine": "{{count}} Different engine",
         "running": "{{count}} running",
         "at-target": "{{count}} at the target source",
-        "recently-aligned": "{{count}} recently moved",
         "pending": "{{count}} already scheduled to switch",
         "unassigned": "{{count}} unassigned",
         "not-needed": "{{count}} need no move"
-      },
-      "blocked": {
-        "context": "The target source can’t fit these conversations.",
-        "unavailable": "The target source is unavailable.",
-        "engine": "Sessions can only move within the same engine.",
-        "running": "Some sessions are running.",
-        "recently-aligned": "Some sessions moved in the last 24 hours.",
-        "pending": "Some sessions already have a pending source change."
       }
     },
     "title": "Smart routing",

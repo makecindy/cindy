@@ -371,6 +371,7 @@ void mountPage({
         { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5, target: 6 },
       ];
       const moves = proposed.map(task => ({ sessionId: task.sessionId, title: task.title, from: first, to: second, targetKey }));
+      requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
       return { planId, total: 8, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves,
         blocked: blocked ? ['running', 'context'] : [], details: {
           older: 4, actualRatio: applied ? [3, 5] : [3, 1], targetRatio: [1, 3],

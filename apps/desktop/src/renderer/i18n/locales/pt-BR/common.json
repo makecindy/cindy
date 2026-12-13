@@ -27759,11 +27759,17 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_many": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_one": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_other": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "title_many": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_one": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_other": "Ajustar tarefas às novas configurações ({{count}})",
+      "applyDescription": "Após aplicar, cada tarefa muda de fonte na próxima mensagem. Tarefas com cache expirado e conversas mais curtas têm prioridade. Tarefas em execução ficam como estão.",
+      "plannedTarget": "Após aplicar → {{target}}",
       "pendingEntry_many": "Trocas pendentes: {{count}} · Ver",
       "pendingEntry_one": "Trocas pendentes: {{count}} · Ver",
       "pendingEntry_other": "Trocas pendentes: {{count}} · Ver",
-      "actual": "Real {{ratio}}",
-      "target": "Mudar para {{ratio}}",
       "otherComputers_other": "Exclui {{count}} tarefas em outros computadores",
       "otherComputers_many": "Exclui {{count}} tarefas em outros computadores",
       "otherComputers_one": "Exclui {{count}} tarefa em outro computador",
@@ -27771,9 +27777,6 @@
       "pendingDescription_many": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
       "pendingDescription_one": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
       "pendingDescription_other": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
-      "description_many": "Tarefas ativas nas últimas 24 h: {{count}} · Mover: {{moves}} · Na próxima mensagem de cada tarefa",
-      "description_one": "Tarefas ativas nas últimas 24 h: {{count}} · Mover: {{moves}} · Na próxima mensagem de cada tarefa",
-      "description_other": "Tarefas ativas nas últimas 24 h: {{count}} · Mover: {{moves}} · Na próxima mensagem de cada tarefa",
       "error": "Não foi possível atualizar o alinhamento. Confira o plano atual e tente de novo.",
       "apply": "Aplicar alinhamento",
       "cancel": "Cancelar",
@@ -27786,17 +27789,15 @@
       "taskCount_one": "{{count}} tarefa",
       "taskCount_other": "{{count}} tarefas",
       "unchanged": "Sem mudanças: {{count}} ({{reasons}})",
-      "older_many": "Tarefas mais antigas que não serão movidas: {{count}}. Caches expirados e conversas curtas têm prioridade. Tarefas em execução ficam onde estão.",
-      "older_one": "Tarefas mais antigas que não serão movidas: {{count}}. Caches expirados e conversas curtas têm prioridade. Tarefas em execução ficam onde estão.",
-      "older_other": "Tarefas mais antigas que não serão movidas: {{count}}. Caches expirados e conversas curtas têm prioridade. Tarefas em execução ficam onde estão.",
-      "sourceTarget": "· Meta {{count}}",
+      "older_many": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_one": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_other": "Tarefas mais antigas que ficam como estão: {{count}}.",
       "sourceUnknown": "Origem indisponível",
-      "blockedTitle": "Ainda não dá para mover algumas tarefas",
       "reason": {
         "cache-expired": "Cache expirado",
         "shorter": "Conversa mais curta",
         "account-only": "Só troca de conta",
-        "balance": "Equilibrar a distribuição atual"
+        "balance": "Ajustar às novas configurações"
       },
       "stay": {
         "context": "Janela de destino pequena demais",
@@ -27804,7 +27805,6 @@
         "engine": "Mecanismo diferente",
         "running": "Em execução",
         "at-target": "Já na origem de destino",
-        "recently-aligned": "Movida recentemente",
         "pending": "Troca já programada",
         "unassigned": "Sem atribuição",
         "not-needed": "Não precisa mover"
@@ -27815,18 +27815,9 @@
         "engine": "{count}: Mecanismo diferente",
         "running": "{count}: Em execução",
         "at-target": "{count}: Já na origem de destino",
-        "recently-aligned": "{count}: Movida recentemente",
         "pending": "{count}: Troca já programada",
         "unassigned": "{count}: Sem atribuição",
         "not-needed": "{count}: Não precisa mover"
-      },
-      "blocked": {
-        "context": "A janela de destino não comporta estas conversas.",
-        "unavailable": "A origem de destino está indisponível.",
-        "engine": "Só é possível mover tarefas dentro do mesmo mecanismo.",
-        "running": "Algumas tarefas estão em execução.",
-        "recently-aligned": "Algumas tarefas foram movidas nas últimas 24 h.",
-        "pending": "Algumas tarefas já têm outra troca pendente."
       }
     },
     "title": "Roteamento inteligente",

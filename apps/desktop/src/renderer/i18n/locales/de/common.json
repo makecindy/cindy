@@ -27437,17 +27437,19 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "title_other": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben bleiben unverändert.",
+      "plannedTarget": "Nach dem Anwenden → {{target}}",
       "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
       "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
-      "actual": "Ist {{ratio}}",
-      "target": "Auf {{ratio}} ändern",
       "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
       "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
       "pendingTitle": "Ausstehende Quellenwechsel",
       "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
       "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
-      "description_one": "Aktiv in den letzten 24 Stunden: {{count}} · Verschieben: {{moves}} · Jeweils beim nächsten Senden",
-      "description_other": "Aktiv in den letzten 24 Stunden: {{count}} · Verschieben: {{moves}} · Jeweils beim nächsten Senden",
       "error": "Angleichung nicht aktualisiert. Prüfe den aktuellen Vorschlag und versuche es erneut.",
       "apply": "Angleichung anwenden",
       "cancel": "Abbrechen",
@@ -27459,16 +27461,14 @@
       "taskCount_one": "{{count}} Aufgabe",
       "taskCount_other": "{{count}} Aufgaben",
       "unchanged": "Unverändert: {{count}} ({{reasons}})",
-      "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}. Abgelaufene Caches und kürzere Gespräche zuerst; laufende Aufgaben bleiben unverändert.",
-      "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}. Abgelaufene Caches und kürzere Gespräche zuerst; laufende Aufgaben bleiben unverändert.",
-      "sourceTarget": "· Ziel {{count}}",
+      "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
       "sourceUnknown": "Quelle nicht verfügbar",
-      "blockedTitle": "Einige Aufgaben können noch nicht wechseln",
       "reason": {
         "cache-expired": "Cache abgelaufen",
         "shorter": "Kürzeres Gespräch",
         "account-only": "Nur Kontowechsel",
-        "balance": "Aktuelle Verteilung angleichen"
+        "balance": "An neue Einstellungen anpassen"
       },
       "stay": {
         "context": "Zielfenster zu klein",
@@ -27476,7 +27476,6 @@
         "engine": "Andere Engine",
         "running": "Läuft",
         "at-target": "Schon bei der Zielquelle",
-        "recently-aligned": "Kürzlich verschoben",
         "pending": "Wechsel bereits geplant",
         "unassigned": "Nicht zugewiesen",
         "not-needed": "Kein Wechsel nötig"
@@ -27487,18 +27486,9 @@
         "engine": "{count}: Andere Engine",
         "running": "{count}: Läuft",
         "at-target": "{count}: Schon bei der Zielquelle",
-        "recently-aligned": "{count}: Kürzlich verschoben",
         "pending": "{count}: Wechsel bereits geplant",
         "unassigned": "{count}: Nicht zugewiesen",
         "not-needed": "{count}: Kein Wechsel nötig"
-      },
-      "blocked": {
-        "context": "Das Zielfenster ist für diese Gespräche zu klein.",
-        "unavailable": "Die Zielquelle ist nicht verfügbar.",
-        "engine": "Aufgaben können nur innerhalb derselben Engine wechseln.",
-        "running": "Einige Aufgaben laufen gerade.",
-        "recently-aligned": "Einige Aufgaben wurden in den letzten 24 Stunden verschoben.",
-        "pending": "Für einige Aufgaben ist bereits ein Wechsel geplant."
       }
     },
     "title": "Smartes Routing",

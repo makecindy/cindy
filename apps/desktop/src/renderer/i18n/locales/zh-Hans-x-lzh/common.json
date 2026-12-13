@@ -27281,13 +27281,14 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_other": "{{count}} 事可依新设调度 · 阅",
+      "title_other": "依新设调度 {{count}} 事",
+      "applyDescription": "施行后，各事自下条消息起易源。缓存已逾期、对话短者先移，进行中的不动。",
+      "plannedTarget": "施行后 → {{target}}",
       "pendingEntry_other": "{{count}} 事待换 · 阅",
-      "actual": "实用 {{ratio}}",
-      "target": "调为 {{ratio}}",
       "otherComputers_other": "不计他机之 {{count}} 事",
       "pendingTitle": "待换诸事",
       "pendingDescription_other": "尚有 {{count}} 事待换 · 次讯乃换",
-      "description_other": "据一日内所用 {{count}} 事 · 移 {{moves}} 事 · 各于次讯乃换",
       "error": "未能调齐，请核新案而再试。",
       "apply": "施行",
       "cancel": "取消",
@@ -27298,15 +27299,13 @@
       "waiting": "候次讯",
       "taskCount_other": "{{count}} 事",
       "unchanged": "不移 {{count}} 事（{{reasons}}）",
-      "older_other": "较早 {{count}} 事暂不调。缓存过期、对话短者先，行中者不移。",
-      "sourceTarget": "· 目标 {{count}}",
+      "older_other": "较早的 {{count}} 事此次不调。",
       "sourceUnknown": "此源不可用",
-      "blockedTitle": "有事暂不可移",
       "reason": {
         "cache-expired": "缓存已过期",
         "shorter": "对话较短",
         "account-only": "仅换帐号",
-        "balance": "依今比例调整"
+        "balance": "依新设调整"
       },
       "stay": {
         "context": "目标不容",
@@ -27314,7 +27313,6 @@
         "engine": "引擎不同",
         "running": "行中",
         "at-target": "已在目标之源",
-        "recently-aligned": "近已移",
         "pending": "已有换源之约",
         "unassigned": "待分",
         "not-needed": "无需移"
@@ -27325,18 +27323,9 @@
         "engine": "{count} 事：引擎不同",
         "running": "{count} 事：行中",
         "at-target": "{count} 事：已在目标之源",
-        "recently-aligned": "{count} 事：近已移",
         "pending": "{count} 事：已有换源之约",
         "unassigned": "{count} 事：待分",
         "not-needed": "{count} 事：无需移"
-      },
-      "blocked": {
-        "context": "目标之源不容此对话。",
-        "unavailable": "目标之源今不可用。",
-        "engine": "惟同引擎可换源。",
-        "running": "有事尚行。",
-        "recently-aligned": "有事一日之内已移。",
-        "pending": "有事另有换源之约。"
       }
     },
     "title": "智能路由",

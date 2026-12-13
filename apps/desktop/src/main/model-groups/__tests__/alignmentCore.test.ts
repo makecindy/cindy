@@ -61,13 +61,13 @@ describe('model group distribution alignment', () => {
   ] satisfies [string, Partial<AlignmentTask>, Partial<AlignmentTask>][])('prioritizes %s when only that factor differs', (_reason, better, worse) => {
     const plan = planModelGroupAlignment(sources, [
       task('a-worse', worse), task('z-better', better),
-      task('running-1', { running: true }), task('running-2', { running: true }),
+      task('running', { running: true }),
     ], 'rotate', now);
     expect(plan.moves.map(move => move.sessionId)).toEqual(['z-better']);
   });
 
   it('breaks equal costs by task id even when input order changes', () => {
-    const rows = [task('b'), task('a'), task('running-1', { running: true }), task('running-2', { running: true })];
+    const rows = [task('b'), task('a'), task('running', { running: true })];
     const plan = planModelGroupAlignment(sources, rows, 'rotate', now);
     expect(plan.moves.map(move => move.sessionId)).toEqual(['a']);
     expect(planModelGroupAlignment(sources, rows.toReversed(), 'rotate', now)).toEqual(plan);
@@ -82,19 +82,19 @@ describe('model group distribution alignment', () => {
     expect(alignmentTargets([{ key: 'a', weight: 0 }], 4, 'weighted')).toEqual([0]);
   });
 
-  it('moves only the fewest tasks to reach a one-task tolerance', () => {
+  it('moves only the fewest tasks to reach the exact target', () => {
     const rows = Array.from({ length: 8 }, (_, i) => task(String(i)));
     const plan = planModelGroupAlignment(sources, rows, 'rotate', now);
     expect(plan.aligned).toBe(false);
-    expect(plan.sources.map(row => row.projected)).toEqual([5, 3]);
-    expect(plan.moves).toHaveLength(3);
+    expect(plan.sources.map(row => row.projected)).toEqual([4, 4]);
+    expect(plan.moves).toHaveLength(4);
     const next = rows.map(row => plan.moves.some(move => move.sessionId === row.id) ? { ...row, source: 'b' } : row);
     const aligned = planModelGroupAlignment(sources, next, 'rotate', now);
     expect(aligned.aligned).toBe(true);
     expect(aligned.moves).toEqual([]);
   });
 
-  it('excludes running, already pending and recently aligned tasks, and orders the remaining moves by cost', () => {
+  it('keeps running and pending tasks in place and ranks recently moved tasks last', () => {
     const plan = planModelGroupAlignment(sources, [
       task('run', { running: true, cacheExpired: true, contextTokens: 1 }),
       task('pending', { pending: true, cacheExpired: true, contextTokens: 1 }),
@@ -105,8 +105,27 @@ describe('model group distribution alignment', () => {
       task('expired-account', { cacheExpired: true, contextTokens: 100, targets: [{ source: 'b', key: 'account', accountOnly: true }] }),
       task('expired-short', { cacheExpired: true, contextTokens: 10, alignedAt: now - MODEL_GROUP_ALIGNMENT_WINDOW_MS }),
     ], 'rotate', now);
-    expect(plan.moves.map(move => move.sessionId)).toEqual(['expired-short', 'expired-account', 'expired-model']);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['expired-short', 'expired-account', 'expired-model', 'expired-long']);
     expect(plan.blocked).toEqual([]);
+  });
+
+  it('uses recently adjusted tasks when needed to reach 2:5 from seven tasks on one source', () => {
+    const plan = planModelGroupAlignment([{ key: 'a', weight: 1 }, { key: 'b', weight: 3 }], [
+      task('shorter', { contextTokens: 12 }),
+      task('expired', { cacheExpired: true, contextTokens: 40 }),
+      task('longer', { contextTokens: 1_000 }),
+      ...Array.from({ length: 4 }, (_, i) => task(`recent-${i}`, {
+        alignedAt: now - 1, cacheExpired: true, contextTokens: i + 1,
+      })),
+    ], 'weighted', now);
+    expect(plan.sources.map(row => row.projected)).toEqual([2, 5]);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['expired', 'shorter', 'longer', 'recent-0', 'recent-1']);
+  });
+
+  it('offers no moves when all tasks are running', () => {
+    const plan = planModelGroupAlignment(sources, Array.from({ length: 4 }, (_, i) => task(String(i), { running: true })), 'weighted', now);
+    expect(plan.moves).toEqual([]);
+    expect(plan.blocked).toEqual(['running']);
   });
 
   it('preserves the task that can only go to one source when another task has several choices', () => {
@@ -115,7 +134,7 @@ describe('model group distribution alignment', () => {
       task('only-b'),
       task('run-1', { running: true }), task('run-2', { running: true }),
       task('at-b', { source: 'b', targets: [] }), task('at-c', { source: 'c', targets: [] }),
-      task('at-a', { running: true }), task('at-a-2', { running: true }), task('at-a-3', { running: true }),
+      task('at-a', { running: true }), task('at-a-2', { running: true }), task('at-b-2', { source: 'b', targets: [] }),
     ];
     const plan = planModelGroupAlignment([...sources, { key: 'c', weight: 1 }], from, 'rotate', now);
     expect(plan.moves).toEqual([
@@ -135,8 +154,8 @@ describe('model group distribution alignment', () => {
       })),
     ];
     const plan = planModelGroupAlignment(pool, rows, 'rotate', now);
-    expect(plan.sources.map(item => item.projected)).toEqual([4, 3, 2]);
-    expect(plan.moves.map(({ from, to }) => from + to).sort()).toEqual(['ab', 'ab', 'bc', 'bc']);
+    expect(plan.sources.map(item => item.projected)).toEqual([3, 3, 3]);
+    expect(plan.moves.map(({ from, to }) => from + to).sort()).toEqual(['ab', 'ab', 'ab', 'bc', 'bc', 'bc']);
     expect(plan.blocked).toEqual([]);
   });
 
@@ -170,13 +189,13 @@ function exactAlignmentCost(
   function search(i: number, moves: number) {
     if (moves >= best) return;
     if (i === tasks.length) {
-      if (counts.every((count, index) => Math.abs(count - targets[index]) <= 1)) best = moves;
+      if (counts.every((count, index) => count === targets[index])) best = moves;
       return;
     }
     search(i + 1, moves);
     const item = tasks[i];
     const from = keys.indexOf(item.source ?? '');
-    if (from < 0 || item.running || item.pending || item.alignedAt !== undefined) return;
+    if (from < 0 || item.running || item.pending) return;
     for (const option of item.targets) {
       const to = keys.indexOf(option.source);
       if (to < 0 || to === from) continue;
@@ -232,7 +251,7 @@ it('matches an exhaustive minimum over 400 reproducible distributions', () => {
     for (const move of plan.moves) {
       const item = recent.find(item => item.id === move.sessionId)!;
       expect(item).toBeDefined();
-      expect(item.running || item.pending || item.alignedAt !== undefined).toBe(false);
+      expect(item.running || item.pending).toBe(false);
       expect(item.source).toBe(move.from);
       expect(item.targets).toContainEqual(expect.objectContaining({ source: move.to, key: move.targetKey }));
       counts[keys.indexOf(move.from)]--;
@@ -241,7 +260,7 @@ it('matches an exhaustive minimum over 400 reproducible distributions', () => {
     expect(counts).toEqual(plan.sources.map(item => item.projected));
     if (Number.isFinite(optimal)) {
       expect(plan.moves, `seed 0x18125 case ${sample}`).toHaveLength(optimal);
-      expect(counts.every((count, index) => Math.abs(count - target[index]) <= 1)).toBe(true);
+      expect(counts.every((count, index) => count === target[index])).toBe(true);
     } else {
       expect(plan.blocked, `seed 0x18125 case ${sample}`).not.toEqual([]);
     }

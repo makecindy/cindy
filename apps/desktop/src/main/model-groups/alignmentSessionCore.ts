@@ -125,13 +125,12 @@ function alignmentDetails(
     const source = task.source ? countBySource.get(task.source) : undefined;
     const unmet = (key: string) => {
       const target = countBySource.get(key);
-      return target?.target !== null && target?.target !== undefined && target.projected < target.target - 1;
+      return target?.target !== null && target?.target !== undefined && target.projected < target.target;
     };
     const constraint = source?.target !== null && source?.target !== undefined && source.actual > source.target
       && !task.targets.some(target => unmet(target.source))
       ? task.blocked.find(item => unmet(item.source))?.reason : undefined;
     const stayReason: ModelGroupAlignmentStayReason = task.running ? 'running' : task.pending ? 'pending'
-      : task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS ? 'recently-aligned'
       : !source ? 'unassigned' : source.target !== null && source.actual <= source.target ? 'at-target' : constraint || 'not-needed';
     unchangedCounts.set(stayReason, (unchangedCounts.get(stayReason) ?? 0) + 1);
     unchanged.push({ ...view(row, task), stayReason });

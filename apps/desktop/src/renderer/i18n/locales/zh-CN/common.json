@@ -27281,13 +27281,14 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
+      "title_other": "按新设置调整 {{count}} 个任务",
+      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",
+      "plannedTarget": "应用后 → {{target}}",
       "pendingEntry_other": "{{count}} 个任务待换 · 查看",
-      "actual": "实际 {{ratio}}",
-      "target": "调成 {{ratio}}",
       "otherComputers_other": "不含其他电脑上的 {{count}} 个任务",
       "pendingTitle": "待换任务",
       "pendingDescription_other": "还有 {{count}} 个任务待换 · 每个任务下一条消息时才换",
-      "description_other": "按最近 24 小时用过的 {{count}} 个任务算 · 挪 {{moves}} 个 · 每个任务下一条消息时才换",
       "error": "未能更新对齐。请核对最新方案后再试。",
       "apply": "应用",
       "cancel": "取消",
@@ -27298,15 +27299,13 @@
       "waiting": "等待下一条消息",
       "taskCount_other": "{{count}} 个",
       "unchanged": "不动的 {{count}} 个（{{reasons}}）",
-      "older_other": "更早的 {{count}} 个任务这次不调整。优先挪缓存已过期、对话短的；正在运行的不动。",
-      "sourceTarget": "· 目标 {{count}}",
+      "older_other": "更早的 {{count}} 个任务这次不调整。",
       "sourceUnknown": "来源已不可用",
-      "blockedTitle": "有些任务现在挪不了",
       "reason": {
         "cache-expired": "缓存已过期",
         "shorter": "对话较短",
         "account-only": "只换账号",
-        "balance": "按当前配比调整"
+        "balance": "按新设置调整"
       },
       "stay": {
         "context": "目标来源放不下",
@@ -27314,7 +27313,6 @@
         "engine": "不能跨引擎挪",
         "running": "正在运行",
         "at-target": "已在目标来源",
-        "recently-aligned": "最近已调整",
         "pending": "已有换源安排",
         "unassigned": "待分配",
         "not-needed": "这次不需要挪"
@@ -27325,18 +27323,9 @@
         "engine": "{{count}} 个不能跨引擎挪",
         "running": "{{count}} 个正在运行",
         "at-target": "{{count}} 个已在目标来源",
-        "recently-aligned": "{{count}} 个最近已调整",
         "pending": "{{count}} 个已有换源安排",
         "unassigned": "{{count}} 个待分配",
         "not-needed": "{{count}} 个不用挪"
-      },
-      "blocked": {
-        "context": "目标来源放不下这些对话。",
-        "unavailable": "目标来源现在不可用。",
-        "engine": "这次只能在同一引擎里换来源。",
-        "running": "有些任务正在运行。",
-        "recently-aligned": "有些任务在最近 24 小时内已经调整过。",
-        "pending": "有些任务已有别的换源安排。"
       }
     },
     "title": "智能路由",

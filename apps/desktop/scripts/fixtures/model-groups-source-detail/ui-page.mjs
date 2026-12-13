@@ -31,40 +31,39 @@ export default {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
+      if (ui.case === 'alignment-blocked') {
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await entry.count(), 0);
+        return;
+      }
       await entry.waitFor();
+      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count: 3 }));
       if (ui.case === 'alignment-preview') await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.target', { ratio: '1 : 3' }) }).waitFor();
-      if (ui.case === 'alignment-blocked') {
-        await dialog.locator('[data-alignment-blocked]').waitFor();
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).isDisabled(), true);
-        const unchanged = dialog.getByRole('button', { name: /不动的 8 个/ });
-        await unchanged.waitFor();
-        await unchanged.click();
-        assert.equal(await dialog.getByText('目标来源放不下', { exact: true }).count(), 3);
-        await unchanged.click();
-        await ui.capture('blocked');
-      } else if (ui.case === 'alignment-pending') {
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: 3 }) }).waitFor();
+      await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
+      const planned = dialog.locator('[data-provider-task-planned-target]');
+      assert.equal(await planned.count(), 3);
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
+      assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
         const pending = page.locator('[data-model-group-alignment-entry="pending"]');
         await pending.waitFor();
         await ui.capture('pending-entry');
         await pending.click();
         await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
+        assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
+        assert.equal(await planned.count(), 0);
         await ui.capture('pending');
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
-        await page.locator('[data-model-group-alignment-entry="deviation"]').waitFor();
+        await page.locator('[data-model-group-alignment-entry="proposed"]').waitFor();
       } else {
-        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').count(), 3);
-        assert.equal(await dialog.getByText('GPT-6.2-Sol', { exact: true }).count(), 3);
-        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
-        await dialog.getByText('· 目标 2', { exact: true }).waitFor();
-        const staying = dialog.locator('button[aria-expanded=false]');
         assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
-        await staying.click();
+        await dialog.locator('button[aria-expanded=false]').click();
         await dialog.getByText('检查跨端消息').waitFor();
-        await staying.count();
         await dialog.locator('button[aria-expanded=true]').click();
         await ui.capture('confirmation');
       }
