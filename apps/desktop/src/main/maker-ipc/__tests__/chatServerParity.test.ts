@@ -61,9 +61,10 @@ vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: 
   }) }),
   insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
 } }) }));
-vi.mock('node:http', async () => {
+vi.mock('node:http', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:http')>();
   const { EventEmitter } = await import('node:events');
-  return { request: (url: string, options: { method: string }, callback: (response: unknown) => void) => {
+  const request = (url: string, options: { method: string }, callback: (response: unknown) => void) => {
     fixture.urls.push(String(url));
     const req = Object.assign(new EventEmitter(), {
       end: (data?: string) => {
@@ -81,9 +82,14 @@ vi.mock('node:http', async () => {
       destroy: (error: Error) => req.emit('error', error),
     });
     return req;
-  } };
+  };
+  return { ...actual, default: { ...actual, request }, request };
 });
-vi.mock('node:https', async () => ({ request: (await import('node:http')).request }));
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:https')>();
+  const { request } = await import('node:http');
+  return { ...actual, default: { ...actual, request }, request };
+});
 vi.mock('ws', async () => {
   const { EventEmitter } = await import('node:events');
   return { default: class extends EventEmitter {

@@ -87,7 +87,7 @@ export async function consumePeerBlock(
 }
 
 type PeerSink = { size: number; offset: number; busy: boolean; file: Pick<FileHandle, 'write'> };
-export async function writePeerBlock(s: PeerSink | undefined, offset: unknown, base64: unknown, check: () => void) {
+export async function writePeerBlock(s: PeerSink | undefined, offset: unknown, base64: unknown, check: () => void, assertDeliveryCurrent = check) {
   if (typeof base64 !== 'string' || base64.length > Math.ceil(FILE_PEER_WRITE_BATCH_BYTES / 3) * 4)
     throw new Error('FILE_PEER_BLOCK');
   const bytes = Buffer.from(base64, 'base64');
@@ -98,7 +98,7 @@ export async function writePeerBlock(s: PeerSink | undefined, offset: unknown, b
   s.busy = true;
   try {
     const written = await s.file.write(bytes, 0, bytes.length, s.offset);
-    check();
+    assertDeliveryCurrent();
     if (written.bytesWritten !== bytes.length) throw new Error('FILE_PEER_CLOSED');
     s.offset += bytes.length;
   } finally {

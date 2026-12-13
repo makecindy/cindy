@@ -194,7 +194,11 @@ export interface HostRuntimeSelectionDeps {
   getMakerIfReady(): Maker | null;
   publish(event: Record<string, unknown>): void;
   cancelWorktreeProvisioning?(sessionId: string): void;
-  createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
+  createDbMessage(
+    sessionId: string,
+    body: Record<string, unknown>,
+    opts?: { assertCommit?: () => void; shouldBroadcast?: () => boolean },
+  ): Promise<unknown>;
   pendingHandoff: {
     set(
       sessionId: string,
@@ -346,7 +350,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     log: deps.log,
   }));
-  const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
+  const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({
+    broadcastSessionRuntimeProjection,
+    onBaselineCleared: undefined,
+  }));
   const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
     broadcastSessionRuntimeProjection,
     resolvePermissionMode: (target, savedMode) => {
@@ -356,6 +363,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     getLiveSession: (sid) => maker().getSession(sid),
     closeSession: (sid) => maker().closeSession(sid, 'runtime-refresh'),
+    onBaselineCleared: undefined,
   }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
@@ -498,13 +506,22 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId, targetProviderId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId, targetProviderId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
-      (sessionId, patch) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
-        { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }),
+      (sessionId, patch, commit, admission) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
+        { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, commit, admission),
       deps.resolveConfiguredContextWindow,
     ),
     setSessionProvider,
-    insertBoundaryMessage: createAgentSwitchBoundaryInsert((sessionId, body) => deps.createDbMessage(sessionId, body)),
-    applyResumeFallbackAtomically: (sessionId, boundaryClientId, content) =>
+    insertBoundaryMessage: createAgentSwitchBoundaryInsert((sessionId, body, _publication, admission) =>
+      admission?.assertCurrent
+        ? deps.createDbMessage(sessionId, body, {
+            assertCommit: admission.assertCurrent,
+            shouldBroadcast: () => {
+              try { (admission.assertDeliveryCurrent ?? admission.assertCurrent)?.(); return true; }
+              catch { return false; }
+            },
+          })
+        : deps.createDbMessage(sessionId, body)),
+    applyResumeFallbackAtomically: (sessionId, boundaryClientId, content, admission) =>
       applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
         captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
         rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
@@ -514,7 +531,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
           }), sessionId, boundaryClientId, ownerScope ?? null),
         log: deps.log,
-      }),
+      }, admission),
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),

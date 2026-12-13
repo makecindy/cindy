@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import {
   isPreconditionFailedRemoteError,
   type CreateSessionAndEnqueueRequest,
@@ -17,6 +18,7 @@ import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
@@ -166,6 +168,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
+        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+        );
+      }
       if (resolvedResult) {
         effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
       }
@@ -178,10 +187,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }
@@ -243,6 +272,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
+          if (wt.onDemand || wt.baseRepo) {
+            throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'));
+          }
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -315,6 +347,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             }
           }
           const createRequest = buildWorktreeCreateRequest({
+            ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,
@@ -623,6 +656,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         ? {
             worktree: {
               workingDir: wt.workingDir,
+              ...onDemandWorktreeRequest(wt.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
               ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
               ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
               recoveryKey: wt.recoveryKey,

@@ -8,6 +8,7 @@ import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKind
 import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
+  modelGroupCandidateAccountId,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupAgentKind,
@@ -131,6 +132,7 @@ export interface RunModelGroupBeforeSendPorts {
     accountChanges?: boolean;
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
+  usesLocalSubscriptionAccounts?(providerId: string): boolean;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
@@ -224,6 +226,7 @@ export async function runModelGroupBeforeSend(
   if (options.signal?.aborted) return { switched: false };
 
   let applyingDeferredChoice = false;
+  let hardBlocked = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
     const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
@@ -417,7 +420,17 @@ export async function runModelGroupBeforeSend(
           && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
           && Boolean(switchDecision.target.accountId || rowAccountId))
         : switchDecision.crossAccount === true;
-      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount;
+      const target = switchDecision.target;
+      const localSubscriptionTarget = target.agentKind !== 'acp' && !target.agentDeviceId && !row.remoteHostId
+        && (ports.usesLocalSubscriptionAccounts?.(target.providerId)
+          || (!current.agentDeviceId && ports.usesLocalSubscriptionAccounts?.(current.providerId)));
+      const previousBinding = localSubscriptionTarget && !effectiveCrossLocation && !effectiveCrossAccount && !target.accountId
+        ? await readModelGroupBindingForDispatch(sessionId) : null;
+      const leavesExplicitAccount = previousBinding && targetMatchesPickedKey(previousBinding.pickedKey, current)
+        && modelGroupCandidateAccountId(previousBinding.pickedKey) !== undefined;
+      const localSourceChanges = localSubscriptionTarget &&
+        (effectiveCrossLocation || effectiveCrossAccount || row.providerId !== target.providerId || !!leavesExplicitAccount);
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || localSourceChanges;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -445,7 +458,7 @@ export async function runModelGroupBeforeSend(
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
-        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
+        ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
         ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline
@@ -568,22 +581,48 @@ export async function runModelGroupBeforeSend(
       return applySwitchDecision(decision);
     }
 
+    const throwReserveBlocked = (groupName: string, reasons?: readonly string[]): never => {
+      hardBlocked = true;
+      throwIpcError(
+        'MODEL_SELECTION_UNAVAILABLE',
+        formatUnavailableModelGroup(groupName, reasons && reasons.length > 0 ? [...reasons] : ['belowReserve']),
+      );
+    };
+
+    let mustBlockOnSwitchFailure = false;
+    let blockGroupName = '';
     const excludedCandidateKeys = new Set<string>();
     const MAX_PRE_SEND_SWITCH_ATTEMPTS = 4;
     for (let attempt = 0; attempt < MAX_PRE_SEND_SWITCH_ATTEMPTS; attempt++) {
       if (options.signal?.aborted) return { switched: false };
-      const currentDecision = attempt === 0
-        ? decision
-        : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
-            hasImages: options.hasImages === true,
-            autoResume: options.autoResume === true,
-            scheduled: options.scheduled === true,
-            overrideSelection,
-            excludedCandidateKeys,
-            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
-          });
+      let currentDecision: ModelGroupTurnDecision;
+      try {
+        currentDecision = attempt === 0
+          ? decision
+          : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
+              hasImages: options.hasImages === true,
+              autoResume: options.autoResume === true,
+              scheduled: options.scheduled === true,
+              overrideSelection,
+              excludedCandidateKeys,
+              ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+            });
+      } catch (error) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        throw error;
+      }
+      if (currentDecision.action === 'block') {
+        throwReserveBlocked(currentDecision.groupName, currentDecision.reasons);
+      }
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
+        if (mustBlockOnSwitchFailure && !options.signal?.aborted) {
+          throwReserveBlocked(blockGroupName);
+        }
         return { switched: false };
+      }
+      if (currentDecision.currentBelowReserve) {
+        mustBlockOnSwitchFailure = true;
+        blockGroupName = currentDecision.groupName;
       }
       if (currentDecision.alignment) {
         const alignment = currentDecision.alignment;
@@ -608,10 +647,21 @@ export async function runModelGroupBeforeSend(
         || currentDecision.cause === 'image-input';
       try {
         const applied = await applySwitchDecision(currentDecision);
-        if (applied.stopRetry) return { switched: false };
-        if (applied.switched || !canRetryNextCandidate) return applied;
+        if (applied.stopRetry) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return { switched: false };
+        }
+        if (applied.switched) return applied;
+        if (!canRetryNextCandidate) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return applied;
+        }
       } catch (error) {
-        if (!canRetryNextCandidate) throw error;
+        if (hardBlocked) throw error;
+        if (!canRetryNextCandidate) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          throw error;
+        }
         log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
           cause: currentDecision.cause,
@@ -621,16 +671,20 @@ export async function runModelGroupBeforeSend(
         });
       }
       const failedKey = modelGroupCandidateKey(currentDecision.target);
-      if (excludedCandidateKeys.has(failedKey)) return { switched: false };
+      if (excludedCandidateKeys.has(failedKey)) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        return { switched: false };
+      }
       excludedCandidateKeys.add(failedKey);
     }
+    if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
     return { switched: false };
   };
 
   try {
     return ports.runAsOwner ? await ports.runAsOwner(execute) : await execute();
   } catch (error) {
-    if (applyingDeferredChoice) throw error;
+    if (applyingDeferredChoice || hardBlocked) throw error;
     log.warn('model group pre-send evaluation skipped after error', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),

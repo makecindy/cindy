@@ -52,6 +52,7 @@ import { MessageListVisibilityContext, type MessageListVisibility } from '@/sess
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
+  contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
@@ -178,8 +179,14 @@ vi.mock("@legendapp/list/react-native", () => ({
       getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
       scrollToEnd() {},
       scrollToOffset() {},
+      scrollToIndex() {},
       getState() {
-        return undefined;
+        const { contentLength, bottom } = viewportHarness;
+        return contentLength === undefined ? undefined : {
+          data, contentLength, scrollLength: bottom,
+          positionAtIndex: (index: number) => index * 300,
+          sizeAtIndex: () => 100,
+        };
       },
     }));
     return useMemo(() => data.map((item: any, index: number) =>
@@ -579,6 +586,108 @@ it('shows saved voice calls as independent disclosures in the companion timeline
     expect(h.host.textContent?.split('数到二十。')).toHaveLength(2);
     act(() => buttons[0].click());
     expect(h.host.textContent).not.toContain('数到二十。');
+  } finally { h.unmount(); }
+});
+
+function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
+  const h = mount([msg('question', 'line\n'.repeat(20), null),
+    { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
+  { isSessionStreaming: streaming });
+  const list = () => viewportHarness.list;
+  const jump = () => h.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"]');
+  const event = (height: number, y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 },
+  } });
+  const layout = (height: number, index = 0) => {
+    viewportHarness.contentLength = height;
+    act(() => list().onItemSizeChanged({ itemKey: list().data[index].key }));
+    act(() => list().onContentSizeChange(400, height));
+    act(() => list().onScroll(event(height, 0)));
+  };
+  const toggle = () => act(() => h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
+  act(() => list().onLayout({ nativeEvent: { layout: { height: 800 } } }));
+  return { host: h.host, list, jump, layout, toggle, event, unmount() {
+    viewportHarness.contentLength = undefined;
+    h.unmount();
+  } };
+}
+
+it.each([800, 801, 1100])('keeps the reply reachable after repeated question toggles at measured height %i', async expandedHeight => {
+  vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
+  const h = mountCollapsibleQuestion();
+  const { list, jump, layout, toggle } = h;
+  try {
+    layout(800);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      toggle();
+      expect(jump()).toBeNull();
+      expect(list().alignItemsAtEnd).toBe(true);
+      layout(expandedHeight);
+      expect(Boolean(jump())).toBe(expandedHeight > 801);
+      toggle();
+      layout(800);
+      expect(jump()).toBeNull();
+      expect(list().alignItemsAtEnd).toBe(true);
+    }
+    const copy = h.host.querySelectorAll('section')[1].querySelector<HTMLElement>('[data-testid="message.copyButton"]');
+    await act(async () => copy!.click());
+    expect(copyMessageText).toHaveBeenCalledWith('Received');
+  } finally {
+    vi.mocked(copyMessageText).mockReset();
+    h.unmount();
+  }
+});
+
+it.each([800, 1100])('reconciles collapse after scrolling to reach the toggle at height %i', collapsedHeight => {
+  const h = mountCollapsibleQuestion();
+  try {
+    h.layout(800);
+    h.toggle();
+    h.layout(1400);
+    act(() => h.list().onScrollBeginDrag(h.event(1400, 300)));
+    act(() => h.list().onScrollEndDrag(h.event(1400, 100)));
+    h.toggle();
+    h.layout(collapsedHeight);
+    if (collapsedHeight > 800) {
+      expect(h.jump()).not.toBeNull();
+      act(() => h.jump()!.click());
+    }
+    expect(h.jump()).toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(true);
+  } finally { h.unmount(); }
+});
+
+it('does not inherit bottom follow when the reader was already browsing older messages', () => {
+  const h = mountCollapsibleQuestion();
+  try {
+    h.layout(1400);
+    act(() => h.list().onScrollBeginDrag(h.event(1400, 600)));
+    act(() => h.list().onScrollEndDrag(h.event(1400, 100)));
+    expect(h.jump()).not.toBeNull();
+    h.toggle();
+    h.layout(1700);
+    h.toggle();
+    h.layout(1400);
+    expect(h.jump()).not.toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(false);
+  } finally { h.unmount(); }
+});
+
+it('releases a streaming long-reply anchor on disclosure without following subsequent reply growth', () => {
+  const h = mountCollapsibleQuestion('long reply\n'.repeat(60), true);
+  try {
+    h.layout(2300);
+    expect(h.jump()).not.toBeNull();
+    expect(h.list().alignItemsAtEnd).toBe(true);
+    h.toggle();
+    h.layout(2700);
+    h.layout(2900, 1);
+    expect(h.list().alignItemsAtEnd).toBe(false);
+    expect(h.jump()).not.toBeNull();
+    act(() => h.jump()!.click());
+    expect(h.jump()).toBeNull();
+    h.layout(3100, 1);
+    expect(h.jump()).toBeNull();
   } finally { h.unmount(); }
 });
 

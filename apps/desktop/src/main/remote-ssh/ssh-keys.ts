@@ -1,3 +1,7 @@
+import fsSync from 'node:fs';
+import { randomUUID, createHash } from 'node:crypto';
+import { captureKeyDirectory } from './sshLocalFileCore.js';
+import { captureSshKeySelection, type SshKeySelection } from './sshKeyOperationsCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -26,11 +30,15 @@ export interface GenerateNewKeyResult {
 
 const SSH_DIR_DEFAULT = path.join(os.homedir(), '.ssh');
 
-export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
-  const dir = SSH_DIR_DEFAULT;
+export async function listLocalSshKeys(options?: { directory?: string; check(): void; agentCurrent?(): void; selected(key: SshKeySelection): void }): Promise<LocalSshKey[]> {
+  const dir = options?.directory ?? SSH_DIR_DEFAULT;
   let names: string[];
+  let original: ReturnType<typeof captureKeyDirectory>;
   try {
-    names = await fs.readdir(dir);
+    original = captureKeyDirectory(dir);
+    options?.check();
+    names = await fs.readdir(original.physical);
+    original();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw err;
@@ -48,11 +56,21 @@ export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
     });
   }
 
-  const agentFingerprints = await listAgentFingerprints();
+  options?.check();
+  const agentFingerprints = await listAgentFingerprints(() => { options?.check(); options?.agentCurrent?.(); });
 
   const keys: LocalSshKey[] = [];
   for (const { priv, pub } of pairs) {
-    keys.push(await readKeyMetadata(priv, pub, agentFingerprints));
+    options?.check();
+    original();
+    let selection: SshKeySelection;
+    try { selection = captureSshKeySelection(dir, pub); } catch { continue; }
+    const key = await readKeyMetadata(priv, pub, agentFingerprints, selection, options?.check);
+    original();
+    selection.check();
+    options?.check();
+    options?.selected(selection);
+    keys.push(key);
   }
 
   keys.sort((a, b) => {
@@ -62,6 +80,8 @@ export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
     if (r !== 0) return r;
     return a.privateKeyPath.localeCompare(b.privateKeyPath);
   });
+  options?.check();
+  original();
   return keys;
 }
 
@@ -69,29 +89,33 @@ export async function generateNewKey(opts: {
   name?: string;
   comment?: string;
   passphrase?: string;
-}): Promise<GenerateNewKeyResult> {
+}, check?: () => void, dir = SSH_DIR_DEFAULT): Promise<GenerateNewKeyResult> {
   const baseName = sanitizeFilename(opts.name ?? 'cindy');
   const comment = opts.comment ?? `cindy@${os.hostname()}`;
   const passphrase = opts.passphrase ?? '';
-  const dir = SSH_DIR_DEFAULT;
+  check?.();
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
   const privPath = await pickNonCollidingPath(dir, baseName);
   const pubPath = `${privPath}.pub`;
 
+  check?.();
+  if ([privPath, pubPath].some(file => fsSync.lstatSync(file, { bigint: true, throwIfNoEntry: false }))) throw new Error('SSH key name was taken');
   await execFileP('ssh-keygen', [
     '-t', 'ed25519',
     '-f', privPath,
     '-N', passphrase,
     '-C', comment,
     '-q',
-  ]);
+  ]).catch(() => { throw new Error('SSH key generation failed'); });
 
   await fs.access(privPath);
   await fs.access(pubPath);
 
-  const pubkeyContent = (await fs.readFile(pubPath, 'utf-8')).trim();
-  const fingerprintSha256 = await readFingerprint(pubPath);
+  check?.();
+  const selection = captureSshKeySelection(dir, pubPath);
+  const pubkeyContent = await selection.read(check ?? (() => {}));
+  const fingerprintSha256 = publicFingerprint(pubkeyContent);
   return { privateKeyPath: privPath, pubkeyPath: pubPath, pubkeyContent, fingerprintSha256 };
 }
 
@@ -111,7 +135,7 @@ export interface AddKeyToAgentResult {
 export async function addKeyToAgent(opts: {
   privateKeyPath: string;
   passphrase?: string;
-}): Promise<AddKeyToAgentResult> {
+}, check?: () => void): Promise<AddKeyToAgentResult> {
   const { privateKeyPath, passphrase } = opts;
 
   try {
@@ -133,6 +157,7 @@ export async function addKeyToAgent(opts: {
   if (!passphrase) {
     try {
       const args = sshAddArgs(privateKeyPath);
+      check?.();
       const result = await execFileP('ssh-add', args);
       return { success: true, failureReason: null, errorHint: null, stderr: result.stderr };
     } catch (err) {
@@ -141,38 +166,45 @@ export async function addKeyToAgent(opts: {
   }
 
   const askpassExt = process.platform === 'win32' ? '.cmd' : '.sh';
-  const askpassPath = path.join(os.tmpdir(), `xdt-askpass-${process.pid}-${Date.now()}${askpassExt}`);
-  let scriptContent: string;
-  if (process.platform === 'win32') {
-    const winSafe = passphrase
-      .replace(/%/g, '%%')
-      .replace(/[&|<>()^]/g, '^$&');
-    scriptContent = `@echo off\r\nsetlocal disabledelayedexpansion\r\necho(${winSafe}\r\n`;
-  } else {
-    const safePass = passphrase.replace(/'/g, `'\\''`);
-    scriptContent = `#!/bin/sh\nprintf '%s\\n' '${safePass}'\n`;
-  }
+  const askpassPath = path.join(os.tmpdir(), `xdt-askpass-${process.pid}-${randomUUID()}${askpassExt}`);
+  const scriptContent = process.platform === 'win32'
+    ? '@echo off\r\nsetlocal EnableDelayedExpansion\r\necho(!CINDY_SSH_ASKPASS_VALUE!\r\n'
+    : '#!/bin/sh\nprintf "%s\\n" "$CINDY_SSH_ASKPASS_VALUE"\n';
 
-  await fs.writeFile(askpassPath, scriptContent, { mode: 0o700 });
-
+  check?.();
+  const handle = await fs.open(askpassPath, 'wx', 0o700);
+  let original: fsSync.BigIntStats | undefined;
+  let reader: fs.FileHandle | undefined;
+  const matches = (stat: fsSync.BigIntStats | undefined) => original && original.ino !== 0n &&
+    stat?.isFile() && stat.dev === original.dev && stat.ino === original.ino;
+  const ownsPath = () => matches(fsSync.lstatSync(askpassPath, { bigint: true, throwIfNoEntry: false }));
   try {
+    original = await handle.stat({ bigint: true });
+    check?.();
+    await handle.writeFile(scriptContent);
+    reader = await fs.open(askpassPath, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0) | (fsSync.constants.O_NONBLOCK ?? 0));
+    if (!matches(await reader.stat({ bigint: true }))) throw new Error('Temporary helper changed');
+    await handle.close();
     const args = sshAddArgs(privateKeyPath);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      CINDY_SSH_ASKPASS_VALUE: passphrase,
       SSH_ASKPASS: askpassPath,
       SSH_ASKPASS_REQUIRE: 'force',
     };
     if (process.platform === 'linux' && !env.DISPLAY) env.DISPLAY = ':0';
 
+    check?.();
+    if (!ownsPath()) throw new Error('Temporary helper changed');
     const result = await execFileP('ssh-add', args, { env });
     return { success: true, failureReason: null, errorHint: null, stderr: result.stderr };
   } catch (err) {
     return buildFailure(err);
   } finally {
     try {
-      await fs.writeFile(askpassPath, '0'.repeat(scriptContent.length));
-      await fs.unlink(askpassPath);
-    } catch {
+      if (ownsPath()) fsSync.unlinkSync(askpassPath);
+    } finally {
+      await Promise.all([handle.close(), reader?.close()]);
     }
   }
 }
@@ -201,7 +233,7 @@ function classifyAgentFailure(err: unknown): { reason: AgentFailureReason; hint:
   if (/no such file|enoent/i.test(msg)) {
     return { reason: 'no_such_file', hint: 'private key file not found at expected path' };
   }
-  return { reason: 'other', hint: `ssh-add failed: ${msg.slice(0, 200)}` };
+  return { reason: 'other', hint: 'ssh-add failed' };
 }
 
 function buildFailure(err: unknown): AddKeyToAgentResult {
@@ -215,8 +247,8 @@ function buildFailure(err: unknown): AddKeyToAgentResult {
 }
 
 export async function readPubkey(pubkeyPath: string): Promise<string> {
-  const stat = await fs.stat(pubkeyPath);
-  if (stat.size > 4096) {
+  const stat = await fs.stat(pubkeyPath, { bigint: true });
+  if (stat.size > 4096n) {
     throw new Error(`pubkey file unexpectedly large (${stat.size} bytes): ${pubkeyPath}`);
   }
   return (await fs.readFile(pubkeyPath, 'utf-8')).trim();
@@ -236,39 +268,29 @@ export function buildInstallCommand(
   platform: NodeJS.Platform = process.platform,
 ): string {
   const portArg = port && port !== 22 ? `-p ${port} ` : '';
-  if (platform === 'win32') {
-    const bashPubkey = toGitBashPath(pubkeyPath);
-    const bashPath = findGitBashExecutableOnWindows() ?? DEFAULT_WINDOWS_GIT_BASH_PATH;
-    return `& ${powerShellSingleQuote(bashPath)} -lc "ssh-copy-id ${portArg}-i ${bashPubkey} ${user}@${hostname}"`;
-  }
-  return `ssh-copy-id ${portArg}-i ${shellQuote(pubkeyPath)} ${user}@${hostname}`;
-}
-
-function toGitBashPath(p: string): string {
-  const home = os.homedir();
-  const sshDir = path.join(home, '.ssh');
-  if (p === sshDir || p.startsWith(sshDir + path.sep)) {
-    const rel = p.slice(sshDir.length + 1).replace(/\\/g, '/');
-    return `~/.ssh/${rel}`;
-  }
-  const m = /^([A-Za-z]):[\\/](.*)$/.exec(p);
-  if (m) {
-    return `/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`;
-  }
-  return p;
+  const file = platform === 'win32'
+    ? pubkeyPath.replace(/\\/g, '/').replace(/^([a-z]):\//i, (_, drive: string) => '/' + drive.toLowerCase() + '/')
+    : pubkeyPath;
+  const destination = user + '@' + hostname;
+  const simpleTarget = /^[a-z0-9_.-]+@[a-z0-9_.-]+$/i.test(destination);
+  const target = simpleTarget ? destination : shellQuote(destination);
+  const command = `ssh-copy-id ${portArg}-i ${shellQuote(file)} ${target}`;
+  if (platform !== 'win32') return command;
+  const bashPath = findGitBashExecutableOnWindows() ?? DEFAULT_WINDOWS_GIT_BASH_PATH;
+  const argument = simpleTarget && /^[a-z0-9_./-]+$/i.test(file)
+    ? `"ssh-copy-id ${portArg}-i ${file} ${target}"`
+    : powerShellSingleQuote(command);
+  return `& ${powerShellSingleQuote(bashPath)} -lc ${argument}`;
 }
 
 async function readKeyMetadata(
   priv: string,
   pub: string,
   agentFingerprints: ReadonlyArray<string>,
+  selection: SshKeySelection,
+  check = () => {},
 ): Promise<LocalSshKey> {
-  let pubContent = '';
-  try {
-    pubContent = (await fs.readFile(pub, 'utf-8')).trim();
-  } catch {
-  }
-
+  const pubContent = await selection.read(check);
   const parts = pubContent.split(/\s+/);
   const typeRaw = parts[0] ?? '';
   const type = typeRaw.startsWith('ssh-') ? typeRaw.slice('ssh-'.length)
@@ -278,12 +300,12 @@ async function readKeyMetadata(
     : typeRaw || 'unknown';
   const comment = parts.slice(2).join(' ');
 
-  const fingerprintSha256 = await readFingerprint(pub);
+  const fingerprintSha256 = publicFingerprint(pubContent);
   const inAgent = fingerprintSha256 != null && agentFingerprints.includes(fingerprintSha256);
 
   let mtimeIso: string | null = null;
   try {
-    const stat = await fs.stat(priv);
+    const stat = await fs.stat(priv, { bigint: true });
     mtimeIso = new Date(stat.mtime).toISOString();
   } catch {
   }
@@ -299,9 +321,11 @@ async function readKeyMetadata(
   };
 }
 
-async function listAgentFingerprints(): Promise<string[]> {
+async function listAgentFingerprints(check?: () => void): Promise<string[]> {
   try {
+    check?.();
     const { stdout } = await execFileP('ssh-add', ['-l']);
+    check?.();
     const out: string[] = [];
     for (const line of stdout.split(/\r?\n/)) {
       const m = /SHA256:[A-Za-z0-9+/=]+/.exec(line);
@@ -313,14 +337,10 @@ async function listAgentFingerprints(): Promise<string[]> {
   }
 }
 
-async function readFingerprint(pubkeyPath: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileP('ssh-keygen', ['-lf', pubkeyPath]);
-    const m = /SHA256:[A-Za-z0-9+/=]+/.exec(stdout);
-    return m ? m[0] : null;
-  } catch {
-    return null;
-  }
+function publicFingerprint(content: string): string | null {
+  const blob = content.split(/\s+/)[1];
+  if (!blob || !/^[A-Za-z0-9+/]+={0,2}$/.test(blob)) return null;
+  return 'SHA256:' + createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '');
 }
 
 async function pickNonCollidingPath(dir: string, base: string): Promise<string> {
@@ -335,10 +355,11 @@ async function pickNonCollidingPath(dir: string, base: string): Promise<string> 
 
 async function pathExists(p: string): Promise<boolean> {
   try {
-    await fs.access(p);
+    await fs.lstat(p, { bigint: true });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
   }
 }
 

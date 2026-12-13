@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   Archive,
   BellOff,
@@ -53,7 +61,13 @@ import {
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteProjectSessions,
+  requestRemoteSessionStatus,
+} from '@/features/device-link/remoteProjectsStore';
+import { useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
@@ -70,6 +84,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { SearchInput } from '@/components/ui/search-input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -92,6 +107,7 @@ interface PaletteEntry {
   icon: LucideIcon;
   shortcutId?: AppShortcutId;
   projectKey?: string;
+  archived?: boolean;
   run: () => void;
 }
 
@@ -101,6 +117,20 @@ interface PaletteProjectScope {
 }
 
 const MAX_LISTED_ENTRIES = 50;
+
+type PaletteStatusTab = 'active' | 'archived' | 'all';
+
+const PALETTE_STATUS_TABS: readonly PaletteStatusTab[] = ['active', 'archived', 'all'];
+
+const PALETTE_STATUS_LABEL_KEYS: Record<PaletteStatusTab, string> = {
+  active: 'ccAgent.sidebar.filterStatus.active',
+  archived: 'ccAgent.sidebar.filterStatus.archived',
+  all: 'ccAgent.sidebar.filterStatus.all',
+};
+
+function isPaletteArchived(session: Session, inboxMode: boolean): boolean {
+  return session.status === 'archived' || (inboxMode && isHandledImTask(session));
+}
 
 function directoryLeaf(workingDir?: string | null): string {
   if (!workingDir) return '';
@@ -154,7 +184,9 @@ function CommandPaletteContent({
   const location = useLocation();
   const { mode: taskListMode } = useTaskListMode();
   const { sessions: localSessions } = useCCSessions();
+  const { sessions: localArchivedSessions } = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useRemoteProjectSessions();
+  const switcherDevices = useSwitcherDevices();
 
   const platform = getAppShortcutPlatform();
   const linuxX11 = getAppShortcutLinuxX11();
@@ -172,6 +204,7 @@ function CommandPaletteContent({
   const [query, setQuery] = useState(mode === 'commands' ? '>' : '');
   const [activeIndex, setActiveIndex] = useState(0);
   const [projectScope, setProjectScope] = useState<PaletteProjectScope | null>(null);
+  const [statusTab, setStatusTab] = useState<PaletteStatusTab>('active');
   const scopeOriginRef = useRef<{ query: string; projectKey: string } | null>(null);
   const restoreProjectKeyRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -185,6 +218,7 @@ function CommandPaletteContent({
     if (previousModeRef.current === mode) return;
     previousModeRef.current = mode;
     setProjectScope(null);
+    setStatusTab('active');
     scopeOriginRef.current = null;
     setQuery(mode === 'commands' ? '>' : '');
     inputRef.current?.focus();
@@ -595,18 +629,34 @@ function CommandPaletteContent({
     return list;
   }, [activeSessionId, location.pathname, navigate, t, taskListMode]);
 
-  const paletteSessions = useMemo(() => {
+  const allSessions = useMemo(() => {
     const merged = new Map<string, Session>();
-    for (const session of localSessions) {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) continue;
-      merged.set(session.id, session);
+    const add = (session: Session) => {
+      if (session.status === 'deleted' || isOrcaWorkerSession(session)) return;
+      if (!merged.has(session.id)) merged.set(session.id, session);
+    };
+    for (const session of localSessions) add(session);
+    for (const session of localArchivedSessions) add(session);
+    for (const session of remoteSessions) add(session);
+    return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
+  }, [localSessions, localArchivedSessions, remoteSessions]);
+
+  const paletteSessions = useMemo(
+    () => allSessions.filter((session) => !isPaletteArchived(session, taskListMode === 'inbox')),
+    [allSessions, taskListMode],
+  );
+
+  useEffect(() => {
+    if (statusTab === 'active') return;
+    const deviceIds = new Set<string>();
+    for (const device of searchDevicesFromSwitcher(switcherDevices)) {
+      if (device.connected) deviceIds.add(device.deviceId);
     }
     for (const session of remoteSessions) {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) continue;
-      if (!merged.has(session.id)) merged.set(session.id, session);
+      if (session.deviceLinkDeviceId) deviceIds.add(session.deviceLinkDeviceId);
     }
-    return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [localSessions, remoteSessions]);
+    for (const deviceId of deviceIds) requestRemoteSessionStatus(deviceId, 'archived');
+  }, [remoteSessions, statusTab, switcherDevices]);
 
   const { aliases: projectAliases } = useProjectAliases();
   const { entries: recentWorkdirs } = useRecentWorkdirs();
@@ -633,6 +683,29 @@ function CommandPaletteContent({
     return map;
   }, [projectGroups.projects]);
 
+  const allProjectGroups = useProjectGroups(
+    allSessions,
+    projectAliases,
+    true,
+    persistentLocalProjects,
+    window.electronAPI.platform,
+    undefined,
+    allSessions,
+  );
+  const allProjectBySessionId = useMemo(() => {
+    const map = new Map<string, { projectKey: string; label: string }>();
+    for (const project of allProjectGroups.projects) {
+      for (const session of project.sessions) {
+        map.set(session.id, { projectKey: project.projectKey, label: project.displayName });
+      }
+    }
+    return map;
+  }, [allProjectGroups.projects]);
+  const activeProjectKeys = useMemo(
+    () => new Set(projectGroups.projects.map((project) => project.projectKey)),
+    [projectGroups.projects],
+  );
+
   const projectEntries = useMemo<PaletteEntry[]>(() => {
     if (commandsOnly || projectScope) return [];
     return [...projectGroups.projects]
@@ -656,18 +729,23 @@ function CommandPaletteContent({
       });
   }, [commandsOnly, projectGroups.projects, projectScope, t]);
 
-  const taskEntries = useMemo<PaletteEntry[]>(() => {
-    if (commandsOnly || projectsOnly) return [];
-    const scopedProject = projectScope
-      ? projectGroups.projects.find((project) => project.projectKey === projectScope.projectKey)
-      : undefined;
+  const sessionEntries = useMemo<PaletteEntry[]>(() => {
     const sessions = projectScope
-      ? [...(scopedProject?.sessions ?? [])].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a))
-      : paletteSessions;
+      ? allSessions.filter((session) => {
+          const projectKey = projectScope.projectKey;
+          return (
+            projectBySessionId.get(session.id)?.projectKey === projectKey ||
+            allProjectBySessionId.get(session.id)?.projectKey === projectKey
+          );
+        })
+      : allSessions;
     const unnamed = t('ccAgent.common.unnamedSession');
     return sessions.map((session) => {
+      const archived = isPaletteArchived(session, taskListMode === 'inbox');
       const title = getSessionDisplayTitle(session, unnamed, t)?.trim() || unnamed;
-      const project = projectBySessionId.get(session.id);
+      const project = archived
+        ? allProjectBySessionId.get(session.id)
+        : projectBySessionId.get(session.id);
       const tags = session.tags?.join(' ') ?? '';
       return {
         id: `task:${session.id}`,
@@ -678,11 +756,17 @@ function CommandPaletteContent({
           : project?.label || directoryLeaf(session.projectDir ?? session.workingDir) || undefined,
         meta: session.updatedAt ? formatSidebarTime(session.updatedAt, t) : undefined,
         keywords: `${tags} ${session.workingDir ?? ''}`,
-        icon: MessageSquare,
+        icon: archived ? (taskListMode === 'inbox' ? CheckCircle2 : Archive) : MessageSquare,
+        archived,
         run: () => {
           void resolveSessionRoute(session.id, session).then((route) => {
             navigate(route);
-            if (project && taskListMode !== 'inbox') {
+            if (!project || taskListMode === 'inbox') return;
+            if (archived) {
+              if (activeProjectKeys.has(project.projectKey)) {
+                requestProjectFocus(project.projectKey, { onlyIfVisible: true });
+              }
+            } else {
               requestProjectFocus(project.projectKey, { sessionId: session.id });
             }
           });
@@ -690,19 +774,36 @@ function CommandPaletteContent({
       };
     });
   }, [
-    commandsOnly,
+    activeProjectKeys,
+    allProjectBySessionId,
+    allSessions,
     navigate,
-    paletteSessions,
     projectBySessionId,
-    projectGroups.projects,
     projectScope,
-    projectsOnly,
     t,
     taskListMode,
   ]);
 
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let archived = 0;
+    for (const entry of sessionEntries) {
+      if (!matchesQuery(entry, queryTerms, '')) continue;
+      if (entry.archived) archived += 1;
+      else active += 1;
+    }
+    return { active, archived, all: active + archived };
+  }, [queryTerms, sessionEntries]);
+
+  const visibleTaskEntries = useMemo(() => {
+    if (statusTab === 'archived') return sessionEntries.filter((entry) => entry.archived);
+    if (statusTab === 'all') return sessionEntries;
+    return sessionEntries.filter((entry) => !entry.archived);
+  }, [sessionEntries, statusTab]);
+
   const filteredItems = useMemo(() => {
-    const matchTasks = () => taskEntries.filter((entry) => matchesQuery(entry, queryTerms, ''));
+    const matchTasks = () =>
+      visibleTaskEntries.filter((entry) => matchesQuery(entry, queryTerms, ''));
     const matchProjects = () =>
       projectEntries
         .filter((entry) => matchesQuery(entry, queryTerms, ''))
@@ -711,11 +812,22 @@ function CommandPaletteContent({
         .map(({ entry }) => entry);
     if (projectScope) return matchTasks().slice(0, MAX_LISTED_ENTRIES);
     if (projectsOnly) return matchProjects().slice(0, MAX_LISTED_ENTRIES);
-    const matchedProjects = commandsOnly || queryTerms.length === 0 ? [] : matchProjects().slice(0, 3);
-    const matchedTasks = commandsOnly ? [] : matchTasks().slice(0, queryTerms.length > 0 ? 12 : 6);
-    const matchedCommands = commandEntries
-      .filter((entry) => matchesQuery(entry, queryTerms, formatShortcut(entry.shortcutId)))
-      .slice(0, commandsOnly || queryTerms.length > 0 ? 30 : 8);
+    const matchedProjects =
+      commandsOnly || statusTab === 'archived' || queryTerms.length === 0
+        ? []
+        : matchProjects().slice(0, 3);
+    const matchedTasks = commandsOnly
+      ? []
+      : matchTasks().slice(
+          0,
+          statusTab === 'archived' ? MAX_LISTED_ENTRIES : queryTerms.length > 0 ? 12 : 6,
+        );
+    const matchedCommands =
+      statusTab === 'archived' && !commandsOnly
+        ? []
+        : commandEntries
+            .filter((entry) => matchesQuery(entry, queryTerms, formatShortcut(entry.shortcutId)))
+            .slice(0, commandsOnly || queryTerms.length > 0 ? 30 : 8);
     return [...matchedProjects, ...matchedTasks, ...matchedCommands];
   }, [
     commandEntries,
@@ -725,7 +837,8 @@ function CommandPaletteContent({
     projectScope,
     projectsOnly,
     queryTerms,
-    taskEntries,
+    statusTab,
+    visibleTaskEntries,
   ]);
 
   const filteredItemsRef = useRef(filteredItems);
@@ -737,7 +850,7 @@ function CommandPaletteContent({
       ? filteredItemsRef.current.findIndex((item) => item.projectKey === restoreKey)
       : -1;
     setActiveIndex(Math.max(restoredIndex, 0));
-  }, [query, commandsOnly, projectScope]);
+  }, [query, commandsOnly, projectScope, statusTab]);
 
   const enterProject = useCallback(
     (entry: PaletteEntry) => {
@@ -807,6 +920,31 @@ function CommandPaletteContent({
       ? t('shortcuts.palette.commandsPlaceholder')
       : t('shortcuts.palette.placeholder');
 
+  const showStatusTabs = !commandsOnly && !projectsOnly;
+
+  const switchStatusTab = useCallback((direction: 1 | -1) => {
+    setStatusTab((previous) => {
+      const nextIndex = Math.min(
+        Math.max(PALETTE_STATUS_TABS.indexOf(previous) + direction, 0),
+        PALETTE_STATUS_TABS.length - 1,
+      );
+      return PALETTE_STATUS_TABS[nextIndex] ?? previous;
+    });
+    setActiveIndex(0);
+  }, []);
+
+  const handleStatusSwitchKeyDown = (event: ReactKeyboardEvent<HTMLElement>): boolean => {
+    if (!showStatusTabs || event.nativeEvent.isComposing) return false;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return false;
+    if (event.altKey || event.shiftKey) return false;
+    const modifierPressed = platform === 'darwin' ? event.metaKey : event.ctrlKey;
+    if (!modifierPressed) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    switchStatusTab(event.key === 'ArrowRight' ? 1 : -1);
+    return true;
+  };
+
   return (
     <Dialog.Root
       open
@@ -830,6 +968,7 @@ function CommandPaletteContent({
             event.stopPropagation();
           }}
           onKeyDown={(event) => {
+            handleStatusSwitchKeyDown(event);
             if (event.key === 'Enter') event.stopPropagation();
           }}
           onOpenAutoFocus={(event) => {
@@ -877,6 +1016,7 @@ function CommandPaletteContent({
               aria-label={t('shortcuts.palette.title')}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
+                if (handleStatusSwitchKeyDown(event)) return;
                 const hasModifier = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
                 const input = inputRef.current;
                 const caretAtEnd =
@@ -935,6 +1075,36 @@ function CommandPaletteContent({
                 }
               }}
             />
+            {showStatusTabs && (
+              <div
+                className="mt-2 flex"
+                onKeyDownCapture={(event) => handleStatusSwitchKeyDown(event)}
+              >
+                <SegmentedControl
+                  role="tablist"
+                  density="sm"
+                  preserveMouseFocus
+                  value={statusTab}
+                  onValueChange={setStatusTab}
+                  aria-label={t('ccAgent.sidebar.filterStatusHeading')}
+                  options={PALETTE_STATUS_TABS.map((tab) => ({
+                    value: tab,
+                    label: (
+                      <>
+                        {tab === 'archived' && taskListMode === 'inbox'
+                          ? t('ccAgent.sidebar.inbox.archived')
+                          : t(PALETTE_STATUS_LABEL_KEYS[tab])}
+                        {queryTerms.length > 0 && (
+                          <span className="tabular-nums text-[var(--text-secondary)]">
+                            {statusCounts[tab]}
+                          </span>
+                        )}
+                      </>
+                    ),
+                  }))}
+                />
+              </div>
+            )}
           </div>
 
           <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5" role="listbox">
@@ -1082,6 +1252,13 @@ function CommandPaletteContent({
                   <Kbd>⌫</Kbd>
                   <Kbd>←</Kbd>
                   {t('shortcuts.palette.footerBack')}
+                </span>
+              )}
+              {showStatusTabs && (
+                <span className="inline-flex items-center gap-1">
+                  <Kbd>{platform === 'darwin' ? '⌘←' : 'Ctrl+←'}</Kbd>
+                  <Kbd>{platform === 'darwin' ? '⌘→' : 'Ctrl+→'}</Kbd>
+                  {t('shortcuts.palette.footerSwitchStatus')}
                 </span>
               )}
               <Dialog.Close asChild>
