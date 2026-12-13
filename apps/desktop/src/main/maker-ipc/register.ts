@@ -44,6 +44,7 @@ import {
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
   readSubscriptionTaskUsage,
+  readSubscriptionPoolResetAt,
   readBoundSubscriptionBelowReserve,
   refreshSubscriptionPoolCodexModels,
 } from '../subscription-accounts/runtime.js';
@@ -1633,6 +1634,7 @@ import { resolveSessionUsageReset } from './sessionUsageReset.js';
 import {
   readAccountUsageLimit,
   readRemoteAccountUsageLimit,
+  readRemotePoolUsageLimit,
   claudeAccountUsageLimit,
   codexAccountUsageLimit,
   sessionUsesOtherMachineAccount,
@@ -2300,6 +2302,25 @@ async function resolveSessionUsageResetAt(
         : family === 'codex'
           ? codexAccountUsageLimit(await readCodexAccountUsageSnapshotWithWebRefresh(providerId ?? undefined, { fresh: true }), { agentKind, modelId })
           : readAccountUsageLimit(agentKind, providerId, modelId);
+    },
+    readPoolReset: async (route, family) => {
+      if (family !== 'claude' && family !== 'codex') return null;
+      if (route.agentDeviceId) {
+        if (isProviderShareAgentDeviceId(route.agentDeviceId) || !route.providerId) return null;
+        const scope = activeOwnerScopeKey();
+        const limit = await readRemotePoolUsageLimit(
+          { deviceId: route.agentDeviceId, providerId: route.providerId, family, agentKind: route.agentKind, modelId: route.modelId },
+          (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args, {
+            preSend: () => { if (scope !== activeOwnerScopeKey()) throw new Error('Account changed'); },
+          }),
+        );
+        return limit?.limited ? limit.resetAtMs : null;
+      }
+      return readSubscriptionPoolResetAt(
+        family === 'claude' ? 'anthropic' : 'openai',
+        { providerId: route.providerId, agentKind: route.agentKind, modelId: route.modelId },
+        { fresh: true },
+      );
     },
     unavailable: (error) => log.info('usage reset lookup unavailable; retaining provider error hint', { sessionId, error: String(error) }),
   });
