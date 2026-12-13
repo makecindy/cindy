@@ -171,6 +171,14 @@ export function answeredAsyncQuestionRequestId(clientId: unknown): string | null
   return sep > 0 ? rest.slice(0, sep) : rest;
 }
 
+export function queuedAsyncQuestionReplyRequestId(clientId: string): string | undefined {
+  if (!isAsyncQuestionReplyClientId(clientId) || isAnsweredAsyncQuestionClientId(clientId)
+    || clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) return undefined;
+  const end = clientId.lastIndexOf(':');
+  if (end <= ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX.length || end === clientId.length - 1) return undefined;
+  return clientId.slice(ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX.length, end);
+}
+
 export type AsyncQuestionPlacementRole =
   | { kind: 'answered-ask'; requestId: string; optimisticTail?: boolean }
   | { kind: 'answer-reply'; requestId: string }

@@ -68,6 +68,7 @@ export interface MessageNavRailProps {
 function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?: string }) {
   const { t } = useTranslation();
   const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
+  const authorName = entry.responderName ?? sharedAuthorName;
   const time = formatAbsolute(createdAt);
   let author;
   if (entry.isOwn) {
@@ -79,7 +80,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
     );
     author = (
       <>
-        {sharedAuthorName && <span className="truncate">{sharedAuthorName}</span>}
+        {authorName && <span className="truncate">{authorName}</span>}
         {entry.orcaSource ? (
           <>{labels(automationOrigin)}<OrcaMessageHeading source={entry.orcaSource} origin={automationOrigin} /></>
         ) : hookSource ? (
@@ -91,6 +92,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
       <SessionNavigationModeProvider mode="sidebar-embedded">{author}</SessionNavigationModeProvider>
+      {entry.isAnswer && <span className="shrink-0 text-[var(--text-tertiary)]">{t('chat.messageNavRail.answeredQuestion')}</span>}
       {time && <time dateTime={createdAt} title={time} className="shrink-0 text-[var(--text-tertiary)]">· {time.slice(11, 16)}</time>}
     </div>
   );
@@ -795,7 +797,9 @@ export const MessageNavRail = memo(function MessageNavRail({
                 type="button"
                 aria-label={t('chat.messageNavRail.jumpAria', {
                   index: plan.startIndex + i + 1,
-                  preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                  preview: entry.isAnswer
+                    ? `${t('chat.messageNavRail.answeredQuestion')} · ${preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS)}`
+                    : preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
                 })}
                 aria-describedby={descriptionId}
                 tabIndex={dimmed ? -1 : undefined}

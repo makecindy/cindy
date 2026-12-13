@@ -5,6 +5,12 @@ import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
+import { ProjectImportBanner } from '@/session/ProjectImportBanner';
+import {
+  refreshMobileProjectImports,
+  subscribeMobileProjectImportCompletion,
+} from '@/session/projectImportStore';
+import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
@@ -542,6 +548,7 @@ import {
   shouldShowWorktreeToggle,
   worktreeEligibilityForTarget,
   worktreeEligibilityFromError,
+  canSelectOnDemandWorktree,
   worktreeSourceBranchFromPreference,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeProbeSnapshot,
@@ -1150,6 +1157,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [goalError, setGoalError] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
+  const pendingImportRef = useRef<{ deviceId: string; importId: string } | null>(null);
+  useEffect(() => {
+    if (!selectedDeviceId || deviceAvailable === false) return;
+    if ((projectInfo?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) return;
+    void refreshMobileProjectImports(selectedDeviceId, invoke);
+  }, [deviceAvailable, deviceConnectionEpoch, invoke, projectInfo?.settingsVersion, selectedDeviceId]);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
@@ -2003,6 +2016,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && worktreeProbe.target.workingDir.trim() === worktreeTarget.workingDir.trim()
     && worktreeProbe.supportsCheckout === true,
   );
+  const worktreeCanDefer = canSelectOnDemandWorktree(
+    worktreeEligibility,
+    worktreeProbe?.supportsOnDemand,
+    Boolean(pluginEnginePick || remoteAgentPick),
+  );
   const worktreeBranchBaseRepo = worktreeEligibility.status === 'eligible'
     ? worktreeEligibility.baseRepo
     : '';
@@ -2082,9 +2100,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     resolveWorktreeCreateErrorKey,
     isWorktreeCreateIntentCurrent,
     toggleWorktree,
+    selectWorktreeMode,
+    worktreeOnDemand,
     prepareWorktreeCreateIntent,
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
+    worktreeModeByProject: newSessionPreferences?.worktreeModeByProject,
+    saveProjectWorktreeMode: (key, mode) => {
+      setNewSessionPreferences((previous) => previous ? {
+        ...previous,
+        worktreeModeByProject: { ...previous.worktreeModeByProject, [key]: mode },
+      } : previous);
+      void saveNewSessionPreferences({ worktreeForProject: { key, mode } });
+    },
     connectionEpoch: worktreeConnectionEpoch,
     presenceVersion: worktreePresenceEpoch,
     deviceLinkStatus,
@@ -2410,6 +2438,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setAttachedSourceRouteChoice(null);
       setPinnedSourceDeviceId(null);
       initialWorkspaceKeyRef.current = null;
+      pendingImportRef.current = null;
     }
     selectedDeviceIdRef.current = option.deviceId;
     setSelectedDeviceId(option.deviceId);
@@ -2701,6 +2730,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
   }, [selectedDeviceId, maker, openLink]);
 
+  const clearPendingImport = useCallback(() => {
+    pendingImportRef.current = null;
+  }, []);
+
   const {
     selectWorkingDir,
     rememberWorkingDirForDevice,
@@ -2723,7 +2756,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
+    onUserWorkspaceChange: clearPendingImport,
   });
+
+  useEffect(() => {
+    pendingImportRef.current = null;
+  }, [selectedDeviceId]);
+
+  useEffect(() => subscribeMobileProjectImportCompletion((event) => {
+    const pending = pendingImportRef.current;
+    if (pending && pending.deviceId === event.deviceId && pending.importId === event.job.id) {
+      pendingImportRef.current = null;
+      if (event.deviceId === selectedDeviceId) {
+        selectRecentProject(event.createdDirectory);
+        registeredProjects.refresh();
+      }
+      return;
+    }
+    if (event.deviceId === selectedDeviceId) {
+      registeredProjects.refresh();
+    }
+  }), [registeredProjects, selectRecentProject, selectedDeviceId]);
 
   const persistModelPreferences = useCallback((patch: NewSessionPreferencePatch) => {
     if (patch.remoteAgentForDevice || patch.pluginEngineForDevice || patch.modelGroupForDevice) {
@@ -3401,6 +3454,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           eligibility,
           supportsRecoveryKeyDiscard: result.supportsRecoveryKeyDiscard === true,
           supportsCheckout: result.supportsCheckout === true,
+          supportsOnDemand: result.supportsOnDemand === true,
+          recommendOnDemand: result.recommendOnDemand === true,
         });
       })
       .catch((err: unknown) => {
@@ -5017,6 +5072,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const worktreeCreationIntent: DurableCreationWorktreeIntent | undefined = wantsDeferredWorktree
           ? {
               workingDir: effectiveDraft.workingDir,
+              ...(worktreeCanDefer && worktreeIntent.onDemand ? { onDemand: true } : {}),
               ...(worktreeIntent.eligibility.status === 'eligible'
                 ? { baseRepo: worktreeIntent.eligibility.baseRepo }
                 : {}),
@@ -5325,7 +5381,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         authOwnerAtCreate,
         worktreeAccountId,
         creatingWorktree,
-        worktreeIntent,
+        worktreeIntent: worktreeCanDefer ? worktreeIntent : { ...worktreeIntent, onDemand: undefined },
         isCurrentOwner,
         ensureDeviceAlive,
         isWorktreeCreateIntentCurrent,
@@ -5876,6 +5932,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
     worktreeCaptionKey,
     worktreeEnabled,
+    worktreeCanDefer,
     prepareWorktreeCreateIntent,
     isWorktreeCreateIntentCurrent,
     resolveWorktreeCreateErrorKey,
@@ -6806,6 +6863,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   }
                 />
               </View>
+              {selectedDeviceId ? (
+                <ProjectImportBanner deviceId={selectedDeviceId} />
+              ) : null}
               {worktreeRowVisible ? (
                 <View style={styles.worktreeToggleWrap}>
                   <View style={styles.worktreeControlTouchWrap}>
@@ -6889,6 +6949,41 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       </Pressable>
                     </View>
                   </View>
+                  {worktreeCanDefer && worktreeChecked ? (
+                    <>
+                      <View style={styles.worktreeModeRow}>
+                        {[true, false].map((defer) => {
+                          const active = defer === worktreeOnDemand;
+                          return (
+                            <Pressable
+                              key={String(defer)}
+                              testID={defer ? 'newSession.worktreeOnDemand' : 'newSession.worktreeImmediate'}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked: active, disabled: worktreeToggleEffectiveDisabled }}
+                              disabled={worktreeToggleEffectiveDisabled}
+                              onPress={() => selectWorktreeMode(defer)}
+                              style={({ pressed }) => [
+                                styles.worktreeModeButton,
+                                active && styles.worktreeModeActive,
+                                pressed && styles.pressed,
+                                worktreeToggleEffectiveDisabled && styles.disabled,
+                              ]}
+                            >
+                              <Text style={[styles.worktreeToggleLabel, active && styles.worktreeModeActiveLabel]}>
+                                {defer ? t('session.new.isolateOnDemand') : t('session.new.isolateNow')}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <Text style={[styles.worktreeCaption, readingSurface]}>
+                        {worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint')}
+                      </Text>
+                      {worktreeProbe?.recommendOnDemand ? (
+                        <Text style={[styles.worktreeCaption, readingSurface]}>{t('session.new.slowProjectHint')}</Text>
+                      ) : null}
+                    </>
+                  ) : null}
                   {worktreeControlCaptionKey ? (
                     <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
@@ -7473,6 +7568,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {createProjectOpen && selectedDeviceId && (
         <ProjectSettingsSheet create deviceId={selectedDeviceId} projectKey="local:"
           title="" directory="" visible onClose={() => setCreateProjectOpen(false)}
+          onImportStarted={(job) => {
+            pendingImportRef.current = { deviceId: selectedDeviceId, importId: job.id };
+          }}
           onCreated={(path) => {
             selectRecentProject(path);
             registeredProjects.refresh();
@@ -8611,6 +8709,8 @@ function NewSessionComposerInput({
           cardActive={composerCardActive}
           cursorColor={colors.inputCaret}
           inputRef={firstMessageInputRef}
+          onHardwareSubmit={canCreate && composerShowCreateButton && !voiceIsBusy && !voiceStartPending
+            ? () => { void create(); } : undefined}
           leading={leading}
           inputFrameAnimatedStyle={composerResize.frameStyle}
           collapseProgress={composerResize.collapseProgress}
@@ -8959,6 +9059,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.border,
     height: 16,
     width: StyleSheet.hairlineWidth,
+  },
+  worktreeModeRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeActive: {
+    backgroundColor: colors.cta,
+    borderColor: colors.cta,
+  },
+  worktreeModeActiveLabel: {
+    color: colors.ctaText,
   },
   worktreeToggleRow: {
     alignItems: 'center',
