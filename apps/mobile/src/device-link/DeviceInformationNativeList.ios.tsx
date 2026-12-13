@@ -51,6 +51,7 @@ export function DeviceInformationNativeList({
   onOpenRemoteTerminal,
   onImportSessions,
   onOpenProviderShares,
+  onOpenMcpServers,
   update,
   agentNetUpgrade,
   liveStatus,
@@ -279,6 +280,14 @@ export function DeviceInformationNativeList({
               onPress={onOpenProviderShares}
               modifiers={[disabled(busy), tint(colors.textPrimary)]}
               testID="deviceInformation.providerShares"
+            />
+          ) : null}
+          {onOpenMcpServers ? (
+            <Button
+              label={t('settings.mcp.title')}
+              onPress={onOpenMcpServers}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.mcpServers"
             />
           ) : null}
           {onEditIcon ? (

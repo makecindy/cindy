@@ -10,6 +10,14 @@ const nativeLayout = vi.hoisted(() => new WeakMap<Element, (height: number) => v
 
 const scrollViewProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
+const keyboardScope = vi.hoisted(() => ({ available: false, submit: null as (() => void) | null }));
+vi.mock('@/session/ComposerKeyboardScope', () => {
+  function Scope({ children, onHardwareSubmit }: { children: ReactNode; onHardwareSubmit(): void }) {
+    keyboardScope.submit = onHardwareSubmit;
+    return children;
+  }
+  return { get ComposerKeyboardScope() { return keyboardScope.available ? Scope : null; } };
+});
 const glass = vi.hoisted(() => ({ available: false }));
 const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
 const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -415,5 +423,34 @@ it('routes programmatic inputRef.current.focus() through iOS keyboard focus reco
     keyboardListeners.clear();
     platform.OS = 'ios';
     vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('routes hardware Return using the latest send state without remounting the editor (rich=%s)', rich => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const submit = vi.fn();
+  keyboardScope.available = true;
+  const render = (editable: boolean, enabled: boolean) => act(() => root.render(<MobileComposerInputRow
+    accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+    editable={editable} value="Hello" onChangeText={() => {}} onHardwareSubmit={enabled ? submit : undefined}
+    inputElement={rich ? <textarea /> : undefined}
+  />));
+  try {
+    render(true, false);
+    const input = container.querySelector(rich ? 'textarea' : '[data-native-input]');
+    expect(input).not.toBeNull();
+    keyboardScope.submit!();
+    render(false, true);
+    keyboardScope.submit!();
+    expect(submit).not.toHaveBeenCalled();
+    render(true, true);
+    keyboardScope.submit!();
+    expect(submit).toHaveBeenCalledOnce();
+    expect(container.contains(input)).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    keyboardScope.available = false;
+    keyboardScope.submit = null;
   }
 });

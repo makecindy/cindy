@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readDeviceFile, type DeviceFileResult } from "../fileAccess";
+import { exportDeviceFile, readDeviceFile, type DeviceFileResult } from "../fileAccess";
 
 const metadata = {
   ossKey: "",
@@ -306,5 +306,57 @@ describe("shared file read policy", () => {
     ).rejects.toThrow("FILE_PEER_CANCELLED");
     expect(discard).toHaveBeenCalledWith(metadata);
     expect(fallback).not.toHaveBeenCalled();
+  });
+  it("forwards videoCompat, reusable, and skipCache on exportDeviceFile and returns transcoded size and mimeType", async () => {
+    vi.useFakeTimers();
+    const calls: Record<string, unknown>[] = [];
+    const onProgress = vi.fn();
+    let statusCalls = 0;
+    const invoke = vi.fn(async <T,>(args: Record<string, unknown>): Promise<T> => {
+      calls.push(args);
+      if (args.op === "exportFileStart") {
+        return { ok: true, transferId: "exp-1", size: 9000 } as T;
+      }
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return { ok: true, state: "uploading", size: 4200, uploaded: 2100 } as T;
+      }
+      return {
+        ok: true,
+        state: "done",
+        key: "oss/mp4-key",
+        size: 4200,
+        uploaded: 4200,
+        mimeType: "video/mp4",
+      } as T;
+    });
+    try {
+      const pending = exportDeviceFile(
+        <T,>(args: Record<string, unknown>) => invoke(args) as Promise<T>,
+        "/repo",
+        "clip.webm",
+        undefined,
+        onProgress,
+        { videoCompat: "mp4", reusable: true, skipCache: true },
+      );
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(calls[0]).toEqual({
+        op: "exportFileStart",
+        workdir: "/repo",
+        relPath: "clip.webm",
+        videoCompat: "mp4",
+        reusable: true,
+        skipCache: true,
+      });
+      expect(result).toEqual({
+        ossKey: "oss/mp4-key",
+        size: 4200,
+        mimeType: "video/mp4",
+      });
+      expect(onProgress).toHaveBeenCalledWith(2100, 4200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

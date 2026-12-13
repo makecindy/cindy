@@ -80,7 +80,7 @@ export interface ModelGroupAlignmentPlanView {
 }
 
 export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
-export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only';
+export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only' | 'recently-aligned';
 
 export interface ModelGroupAlignmentTaskView {
   sessionId: string;

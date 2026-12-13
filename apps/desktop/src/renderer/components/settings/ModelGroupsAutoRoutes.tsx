@@ -1,3 +1,4 @@
+import { useRoutingPrivacy } from './routingPrivacy';
 import { sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
@@ -212,6 +213,7 @@ function AllocationSummary({ providerId, group, pooled, children }: {
 function ProviderAllocationRow({ providerId, name, lead, group, pooled }: {
   providerId: string; name: string; lead: ReactNode; group: ProviderGroupConfig | undefined; pooled: boolean;
 }) {
+  const privacy = useRoutingPrivacy();
   const summary = useAllocationSummary(providerId, group, pooled);
   const open = useProviderOpen({ providerId });
   if (!summary) return null;
@@ -221,8 +223,8 @@ function ProviderAllocationRow({ providerId, name, lead, group, pooled }: {
       data-auto-route={`${group ? 'computers' : 'accounts'}:${providerId}`}
       data-route-provider={providerId}
       data-settings-search-action="Opens one provider's page in Model providers, where its accounts and how they are picked are set"
-      lead={lead}
-      title={name}
+      lead={privacy ? undefined : lead}
+      title={privacy?.source({ providerId }) ?? name}
       hint={summary}
       {...(open ? { chevron: true, onClick: open } : {})}
     />
@@ -575,13 +577,13 @@ export interface StandaloneSharedPluginEngine extends StandaloneProvider {
   pluginEngine?: PluginEngineView;
 }
 
-export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): StandaloneSharedPluginEngine[] {
+export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig, active = true): StandaloneSharedPluginEngine[] {
   const target = useModelGroupsTarget();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
   const { received: receivedShares } = useRouteReceivedShares();
   const shareDeviceIds = useMemo(
-    () => (target ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
-    [target, sharedPluginEngineDevices],
+    () => (target || !active ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
+    [target, active, sharedPluginEngineDevices],
   );
   const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
   useEffect(() => {
@@ -630,6 +632,7 @@ export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): Sta
 }
 
 function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine }) {
+  const privacy = useRoutingPrivacy();
   const open = useProviderOpen({ providerId: item.providerId, agentDeviceId: item.agentDeviceId });
   return (
     <SettingsRow
@@ -642,8 +645,8 @@ function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine })
           <PluginEngineIcon size={16} iconDataUrl={item.iconDataUrl} />
         </SettingsRowIcon>
       }
-      title={item.name}
-      hint={item.location}
+      title={privacy?.source(item) ?? item.name}
+      hint={privacy ? undefined : item.location}
       {...(open ? { chevron: true, onClick: open } : {})}
     />
   );
@@ -702,6 +705,7 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
   route: ModelGroupSourceRoute; config: ModelGroupsConfig; options: readonly SourceOption[]; onOpen(): void;
 }) {
   const { t } = useTranslation();
+  const privacy = useRoutingPrivacy();
   const activeSources = route.sources.filter((source) => !source.off);
   const first = [...route.sources.filter(isMergedRouteSource), ...activeSources, ...route.sources]
     .map((source) => options.find((option) => option.key === optionKey(source)))
@@ -712,8 +716,8 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
     <SettingsRow
       media
       data-source-route={route.id}
-      lead={first ? <ProviderLead provider={first.provider} pluginEngine={first.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
-      title={route.name}
+      lead={!privacy && first ? <ProviderLead provider={first.provider} pluginEngine={first.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
+      title={privacy?.route(route.id) ?? route.name}
       tag={route.hidden ? t('modelGroups.auto.hiddenTag') : route.auto ? t('modelGroups.sources.autoTag') : undefined}
       hint={[
         t('modelGroups.sourceCount', { count: activeSources.length }),
