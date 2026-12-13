@@ -46,11 +46,24 @@ export function orcaMemberOperations<Event>(run: RunMember) {
 }
 
 export function createHostOrcaProfileOperations<Event>(
-  sources: (assertCurrent: () => void) => HostOperationSources<Event>,
+  sources: (assertCurrent: () => void) => HostOperationSources<Event> & {
+    worker: HostOperationSources<Event>['worker'] & { assertDeliveryCurrent?: () => void };
+  },
   lease?: OperationAdmissionLease,
 ) {
   function admitted<T>(operation: (source: HostOperationSources<Event>, assertCurrent: () => void) => T | Promise<T>) {
     return admittedOperation(lease, async check => operation(sources(check), check));
+  }
+
+  function workerCommand(name: 'acknowledgeDone' | 'archive', body: unknown) {
+    if (!lease) throwIpcError('PRECONDITION_FAILED', 'Host admission lease required');
+    return lease.run(async check => {
+      check();
+      const worker = sources(check).worker;
+      const result = await createOrcaWorkerLifecycleCommands(worker)[name](body);
+      (worker.assertDeliveryCurrent ?? check)();
+      return result;
+    });
   }
 
   return {
@@ -61,7 +74,7 @@ export function createHostOrcaProfileOperations<Event>(
     testPreRunHook: (payload: unknown) => admitted((s, check) => createSchedulePreRunCommands(s.schedule, check).test(payload)),
     terminateAgent: (request: unknown) => admitted(s => createAgentProcessTermination(s.terminate)(request)),
     ...orcaMemberOperations<Event>(operation => admitted((s, check) => operation(s.team, check))),
-    acknowledgeDone: (body: unknown) => admitted(s => createOrcaWorkerLifecycleCommands(s.worker).acknowledgeDone(body)),
-    archiveWorker: (body: unknown) => admitted(s => createOrcaWorkerLifecycleCommands(s.worker).archive(body)),
+    acknowledgeDone: (body: unknown) => workerCommand('acknowledgeDone', body),
+    archiveWorker: (body: unknown) => workerCommand('archive', body),
   };
 }

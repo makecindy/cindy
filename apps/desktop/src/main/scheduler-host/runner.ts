@@ -73,6 +73,7 @@ import {
 } from '@cindy/maker-scheduler';
 import type {
   Schedule,
+  ScheduleMutationGuard,
   ScheduleRun,
   ScheduleRunner,
   Notifier,
@@ -125,9 +126,11 @@ import {
   type PluginSkillProjectionRemapTarget,
 } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import { runPreRunHookWithReport, type OnPreRunHookReport } from './pre-run-hook-report.js';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
 import {
   beginUnattendedTurn,
+  takeUnattendedPermissionBlocks,
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
 import type {
@@ -316,6 +319,7 @@ export interface MakerScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  onPreRunHookReport?: OnPreRunHookReport;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
@@ -473,6 +477,11 @@ const PERSISTENT_PERMISSION_MISMATCH_FIRES = 3;
 const UNATTENDED_PLAN_REVIEW_DECLINED_NOTE =
   '[plan review declined] This scheduled run is unattended, so its plan was not approved automatically and nothing was executed. The plan above is the result — approve it in the session to continue.';
 
+function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string {
+  const list = tools.length > 0 ? ` (${tools.slice(0, 4).join(', ')})` : '';
+  return `[permission blocked] This scheduled run is unattended and required interactive permission approval${list}. Switch the task to Auto-review or approve the tool in the session so future runs do not stall.`;
+}
+
 class ScheduledDispatchStoppedError extends Error {}
 
 interface TurnCompletionWaiter {
@@ -587,6 +596,38 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!targetId) return true;
     const target = await this.runtime.getSessionRowSnapshot(targetId).catch(() => null);
     return !target || target.status === 'deleted';
+  }
+
+  private readPreRunHook(schedule: Schedule, expectedWorkingDir?: string) {
+    const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
+    const effectiveHookCommand = rawPreRunCommand
+      ? (this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
+        : rawPreRunCommand)
+      : undefined;
+    const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
+    const decoupledPrHook = Boolean(
+      effectiveHookCommand &&
+      schedulePrTriggers(schedule).length > 0 &&
+      !schedule.workingDir?.trim() &&
+      expectedWorkingDir === undefined &&
+      isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
+    );
+    return { effectiveHookCommand, hookEnv, decoupledPrHook };
+  }
+
+  private canPrecheckBusyWorker(schedule: Schedule, decoupledPrHook: boolean, target: SessionRowSnapshot | null): boolean {
+    return decoupledPrHook && Boolean(this.deps.onPreRunHookReport)
+      && schedule.source !== 'bot' && schedule.executionMode !== 'script'
+      && target?.status === 'active' && target.orcaRole === 'worker'
+      && !target.agentDeviceId && !target.remoteHostId && !target.orcaRemoteLead;
+  }
+
+  async canPrecheckBusyPrWatch(schedule: ScheduleMutationGuard): Promise<boolean> {
+    if (!schedule.targetSessionId) return false;
+    const { decoupledPrHook } = this.readPreRunHook(schedule, schedule.effectiveWorkingDir || undefined);
+    const target = decoupledPrHook ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
+    return this.canPrecheckBusyWorker(schedule, decoupledPrHook, target);
   }
 
   async validateModelSelection(schedule: Schedule, previous?: Schedule): Promise<void> {
@@ -1163,20 +1204,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw new Error(errMsg);
     }
 
-    const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
-    const effectiveHookCommand = rawPreRunCommand
-      ? (this.deps.resolvePluginSkillProjection
-        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
-        : rawPreRunCommand)
-      : undefined;
-    const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
-    const decoupledPrHook = Boolean(
-      effectiveHookCommand &&
-      schedulePrTriggers(schedule).length > 0 &&
-      !schedule.workingDir?.trim() &&
-      ctx.expectedPreRunWorkingDir === undefined &&
-      isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
-    );
+    const { effectiveHookCommand, hookEnv, decoupledPrHook } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
 
     let confirmedBoundSessionId: string | undefined;
     let boundTarget: SessionRowSnapshot | null = null;
@@ -1271,7 +1299,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
     }
 
-    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+    const deferBusyBoundTarget = async (): Promise<FireResult | undefined> => {
+      if (schedule.source === 'bot' || !schedule.targetSessionId || !this.canDefer(schedule, ctx)) return;
       if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
         return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
       }
@@ -1307,6 +1336,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
         }
       }
+    };
+    const checkPrBeforeBusyDeferral = this.canPrecheckBusyWorker(schedule, decoupledPrHook, boundTarget);
+    if (!checkPrBeforeBusyDeferral) {
+      const deferred = await deferBusyBoundTarget();
+      if (deferred) return deferred;
     }
 
     if (effectiveHookCommand) {
@@ -1349,7 +1383,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
       }
       const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
-      const hook = await withPreRunHookDiagnosis(await executePreRunHook({
+      const onReport = this.deps.onPreRunHookReport;
+      const hook = await withPreRunHookDiagnosis(await runPreRunHookWithReport({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook?.timeoutMs,
         cwd: effectiveHookCwd,
@@ -1367,7 +1402,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
           ...(webhookHealthy ? { webhookHealthy: true } : {}),
         },
-      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
+        effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
         hook.precheckContext.failures = hookOutcome.precheckFailures;
@@ -1422,6 +1458,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         durationMs: hook.durationMs,
         stdout: hook.stdout.slice(0, 200),
       });
+      if (checkPrBeforeBusyDeferral) {
+        const deferred = await deferBusyBoundTarget();
+        if (deferred) return deferred;
+      }
       if (decoupledPrHook && schedule.source !== 'bot' && schedule.targetSessionId) {
         ctx.assertFireContext?.();
         throwIfFireAborted(ctx.signal, 'bound target restoration');
@@ -4232,7 +4272,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const noReply = !runError && holder.cindyGroupDelivery?.hasTarget === true
       && assistantText.trim() === BOT_GROUP_NO_REPLY_SENTINEL;
     const finalText = noReply ? '' : assistantText;
-    const silent = !runError && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
+    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
+    const permissionBlocked = blockedPermissions.count > 0 ? blockedPermissions : undefined;
+    const silent = !runError && !permissionBlocked && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
     const deliveryText = runError || silent ? '' : finalText;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
       const deliveryError = await holder.feishuDelivery.finish(deliveryText, silent);
@@ -4244,17 +4287,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
       else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
-    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
     if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
       if (!claimScheduledBillingNotice(rejectedProvider)) throw new Error(runError);
       runError += '\n' + (this.runtime.billingWaitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
     }
     const streamedResultText = !runError && finalText ? finalText : undefined;
+    const unattendedNotes = [
+      declinedPlanReviews > 0 ? UNATTENDED_PLAN_REVIEW_DECLINED_NOTE : '',
+      permissionBlocked ? formatUnattendedPermissionBlockedNote(permissionBlocked.tools) : '',
+    ].filter(Boolean);
     const resultText: string | undefined = runError
       ? undefined
-      : declinedPlanReviews > 0
-        ? [streamedResultText?.trim(), UNATTENDED_PLAN_REVIEW_DECLINED_NOTE].filter(Boolean).join('\n\n')
+      : unattendedNotes.length > 0
+        ? [streamedResultText?.trim(), ...unattendedNotes].filter(Boolean).join('\n\n')
         : streamedResultText;
     const finalRun: ScheduleRun = {
       id: ctx.runId,
@@ -4269,7 +4315,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       errorMsg: runError,
       resultText,
     };
-    const silenced = finalRun.status === 'success' && (noReply || !!this.scheduler?.isRunSilenced(ctx.runId));
+    const silenced = finalRun.status === 'success' && !permissionBlocked && (noReply || !!this.scheduler?.isRunSilenced(ctx.runId));
     const abandoned = !!this.scheduler?.isRunAbandoned?.(ctx.runId);
     const successAfterAbort = finalRun.status === 'success' && ctx.signal.aborted;
     const missingFinalReply =
@@ -4351,7 +4397,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     if (runError) throw new Error(runError);
     if (reportPersistFailed) throw new Error('Scheduled result could not be saved');
-    return { sessionId, resultText: resultText || undefined };
+    return {
+      sessionId,
+      resultText: resultText || undefined,
+      ...(permissionBlocked ? { permissionBlocked } : {}),
+    };
   }
 
   private createTurnCompletionWaiter(

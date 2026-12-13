@@ -5,12 +5,12 @@ export function filterFiles(
   files: readonly string[],
   limit = FILTER_RESULT_LIMIT,
 ): string[] {
-  const q = query.trim().toLowerCase();
+  const q = query.trim().toLowerCase().normalize('NFC');
   if (!q) return [];
   const basenameMatches: string[] = [];
   const pathMatches: string[] = [];
   for (const f of files) {
-    const lower = f.toLowerCase();
+    const lower = f.toLowerCase().normalize('NFC');
     if (!lower.includes(q)) continue;
     const slash = lower.lastIndexOf('/');
     const basename = slash < 0 ? lower : lower.slice(slash + 1);

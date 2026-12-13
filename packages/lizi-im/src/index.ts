@@ -32,6 +32,7 @@ export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
 export type { IM } from './createIM.js';
+export { reactToMessageAutomatically } from './channelIM.js';
 export type {
   ChannelIM,
   TextChannelIM,
@@ -69,6 +70,7 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export type { FeishuHttpInstance, FeishuRequestGuard } from './feishu/restHttp.js';
 export {
   requestAppRegistration as requestFeishuAppRegistration,
   pollAppRegistration as pollFeishuAppRegistration,

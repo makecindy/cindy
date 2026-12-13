@@ -240,6 +240,8 @@ import { buildProviderSections, isSelectedSourceDisconnected, withFollowedAccoun
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { mergeSshCodexCatalog, sshCodexReadinessErrorKeys, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 
+import './ModelSelector.css';
+
 const MAX_PREFETCH_REMOTE_CATALOGS = 8;
 const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
 const failedRemoteCatalogWarmAt = new WeakMap<DataOwnerGeneration, Map<string, number>>();
@@ -6182,6 +6184,8 @@ function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
+        data-model-selector-popover=""
+        inert={!open}
         side={side}
         align="end"
         sideOffset={4}
