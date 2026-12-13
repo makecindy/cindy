@@ -2,13 +2,19 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { assertProjectRootSync } from '@cindy/maker-core/at-resources';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { schedules, sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { readAtResourceRootGrants } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { ownTeammateProjectState } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { assertProjectWrite } from '../../../../desktop/src/main/utils/importProjectOperationLease.js';
 import { requireObject, requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { readBoundedFileNoFollowSync } from '../../../../desktop/src/main/utils/readBoundedFile.js';
+import { getManagedWorktreeBasePath } from '../../../../desktop/src/shared/managedWorktreePaths.js';
+import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { createHostImportProjectSources } from '../import-project-sources.js';
 import { captureLocalRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
@@ -46,33 +52,59 @@ function inside(root: string, dir: string) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-function gitMetadata(repo: string, file: string) {
-  const bytes = readBoundedFileNoFollowSync(file, 16_384, { containWithin: repo }) ?? expired();
+function gitMetadata(base: string, file: string) {
+  let bytes: Buffer | null;
+  try { bytes = readBoundedFileNoFollowSync(file, 16_384, { containWithin: base }); }
+  catch { expired(); }
+  if (!bytes) expired();
   return bytes.toString('utf8').replace(/\r?\n$/, '');
 }
 
+function linkedAdmin(base: string, marker: string, expectedCommon?: string) {
+  const match = /^gitdir: ([^\r\n\0]+)$/.exec(gitMetadata(base, marker));
+  if (!match) return expectedCommon ? null : expired();
+  const rawAdmin = path.resolve(path.dirname(marker), match[1]);
+  if (expectedCommon) {
+    let parent: string;
+    try { parent = fs.realpathSync.native(path.dirname(rawAdmin)); } catch { return null; }
+    if (path.relative(path.join(expectedCommon, 'worktrees'), parent)) return null;
+  }
+  if (!fs.lstatSync(rawAdmin, { bigint: true, throwIfNoEntry: false })?.isDirectory()) expired();
+  const admin = fs.realpathSync.native(rawAdmin);
+  const back = path.resolve(admin, gitMetadata(admin, path.join(admin, 'gitdir')));
+  if (!fs.lstatSync(back, { bigint: true, throwIfNoEntry: false })?.isFile()
+    || path.relative(marker, fs.realpathSync.native(back))) expired();
+  const rawCommon = path.resolve(admin, gitMetadata(admin, path.join(admin, 'commondir')));
+  if (!fs.lstatSync(rawCommon, { bigint: true, throwIfNoEntry: false })?.isDirectory()) expired();
+  const common = fs.realpathSync.native(rawCommon);
+  if (expectedCommon && path.relative(expectedCommon, common)) expired();
+  if (path.relative(path.join(common, 'worktrees'), path.dirname(admin))) expired();
+  return { admin, common };
+}
+
+function repoCheckout(repo: string) {
+  const marker = path.join(repo, '.git');
+  const stat = fs.lstatSync(marker, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isDirectory()) return { admin: marker, common: marker };
+  if (stat?.isFile()) return linkedAdmin(repo, marker)!;
+  expired();
+}
+
 function checkoutDirectory(repo: string, directory: string) {
-  const main = path.join(repo, '.git');
+  const base = repoCheckout(repo);
   for (let dir = directory; path.relative(repo, dir); dir = path.dirname(dir)) {
     const marker = path.join(dir, '.git');
     if (!fs.lstatSync(marker, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
-    const match = /^gitdir: ([^\r\n\0]+)$/.exec(gitMetadata(repo, marker));
-    if (!match) continue;
-    const admin = path.resolve(dir, match[1]);
-    if (path.relative(path.join(main, 'worktrees'), path.dirname(admin))) continue;
-    if (path.relative(admin, fs.realpathSync.native(admin))) expired();
-    const back = gitMetadata(repo, path.join(admin, 'gitdir'));
-    const common = gitMetadata(repo, path.join(admin, 'commondir'));
-    if (path.relative(marker, path.resolve(admin, back)) || path.relative(main, path.resolve(admin, common))) expired();
-    return admin;
+    const linked = linkedAdmin(repo, marker, base.common);
+    if (linked) return { admin: linked.admin, repoAdmin: base.admin };
   }
-  return main;
+  return { admin: base.admin, repoAdmin: base.admin };
 }
 
 function affectsCheckout(repo: string, directory: string, branch?: string) {
-  const admin = checkoutDirectory(repo, directory);
-  if (!branch) return admin === path.join(repo, '.git');
-  const head = gitMetadata(repo, path.join(admin, 'HEAD'));
+  const { admin, repoAdmin } = checkoutDirectory(repo, directory);
+  if (!branch) return !path.relative(repoAdmin, admin);
+  const head = gitMetadata(admin, path.join(admin, 'HEAD'));
   const attached = /^ref:\s+refs\/heads\/(.+)$/.exec(head);
   if (attached) return attached[1] === branch;
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(head)) expired();
@@ -81,15 +113,62 @@ function affectsCheckout(repo: string, directory: string, branch?: string) {
 
 export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
   const account = captureLocalRuntime(ports);
+  const database = getCurrentDbClientSnapshot() ?? expired();
   const scheduler = ports.getScheduler() ?? expired();
   if (bound.has(scheduler)) expired();
   const documents = new WeakMap<object, string>();
+  const scans = new Set<Promise<unknown>>();
   const requests = new AsyncLocalStorage<{
     context: HostIpcHandlerContext;
     token: string;
     recipient(): void;
     beforeWrite(): void;
   }>();
+  function assertWritable() {
+    if (ports.getScheduler() !== scheduler) expired();
+    ports.assertWritable();
+    requests.getStore()?.beforeWrite();
+  }
+  function registeredProject(directory: string) {
+    return readAtResourceRootGrants([directory]).some(grant => !grant.attachmentScope);
+  }
+  async function listRegisteredWorkingDirs() {
+    const db = database.client.drizzleWithPreSend?.(assertWritable) ?? database.client.drizzle;
+    const found = new Map<string, string>();
+    const seen = new Set<string>();
+    const add = async (workingDir: string | null | undefined) => {
+      if (!workingDir || !path.isAbsolute(workingDir)) return;
+      const resolved = path.resolve(workingDir);
+      const spelling = normalizeWorkingDirForStorage(resolved) ?? resolved;
+      if (seen.has(spelling)) return;
+      seen.add(spelling);
+      if (!registeredProject(workingDir)) return;
+      let physical: string;
+      try { physical = await fs.promises.realpath(workingDir); }
+      catch { physical = resolved; }
+      const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
+      if (getManagedWorktreeBasePath(normalized) || getManagedWorktreeBasePath(spelling)) return;
+      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      if (!found.has(key)) found.set(key, workingDir);
+    };
+    assertWritable();
+    const projectSchedules = await db
+      .select({ workingDir: schedules.workingDir })
+      .from(schedules)
+      .where(and(eq(schedules.source, 'project'), isNotNull(schedules.workingDir)));
+    for (const row of projectSchedules) await add(row.workingDir);
+    assertWritable();
+    const projectSessions = await db
+      .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir, remoteHostId: sessions.remoteHostId })
+      .from(sessions)
+      .where(isNotNull(sessions.workingDir));
+    for (const row of projectSessions) {
+      if (row.remoteHostId) continue;
+      await add(row.workingDir);
+      await add(sessionProjectDirectory(row));
+    }
+    return [...found.values()];
+  }
   function busy(session: Session) {
     return session.isTurnRunning() || session.listBackgroundTasks().length > 0 ||
       ports.isSessionInTurn(session.id) || ports.hasPendingQueuedWork(session.id) ||
@@ -120,11 +199,7 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
       readOwnerStamp: getActiveDataOwnerPushStamp,
       isOwnerBoundaryPending: isAppSessionBoundaryPending,
       profileHoldGeneration: () => ports.profileHoldGeneration(),
-      assertWritable() {
-        if (ports.getScheduler() !== scheduler) expired();
-        ports.assertWritable();
-        requests.getStore()?.beforeWrite();
-      },
+      assertWritable,
     },
   });
   const git = sources.worktree<HostIpcHandlerContext>({
@@ -215,7 +290,26 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
         git: { requireIdle: true, branch: requireString(body.branch, 'branch') },
       });
     },
-    pendingImports: (context: HostIpcHandlerContext) => invoke(context, automation.pendingImports),
+    pendingImports(context: HostIpcHandlerContext) {
+      const scan = invoke(context, async () => {
+        const pending = [];
+        for (const workingDir of await listRegisteredWorkingDirs()) {
+          if (!registeredProject(workingDir)) continue;
+          try {
+            const result = await automation.reconcile(workingDir);
+            if (result.pendingImport) pending.push(result.pendingImport);
+          } catch (error) {
+            assertWritable();
+            if (!registeredProject(workingDir)) continue;
+            throw error;
+          }
+        }
+        return pending;
+      });
+      scans.add(scan);
+      void scan.then(() => scans.delete(scan), () => scans.delete(scan));
+      return scan;
+    },
     async reconcile(context: HostIpcHandlerContext, input: unknown) {
       return project(context, input, (dir, body) => automation.reconcile(dir,
         body.approvedHash === undefined ? undefined : requireString(body.approvedHash, 'approvedHash')));
@@ -229,7 +323,9 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
     },
     retire() {
       account.retire();
-      return draining ??= sources.drain().finally(() => bound.delete(scheduler));
+      return draining ??= Promise.all([sources.drain(), Promise.allSettled([...scans])])
+        .then(() => undefined)
+        .finally(() => bound.delete(scheduler));
     },
   };
 }

@@ -20,7 +20,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { Scheduler } from '@cindy/maker-scheduler';
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
-import { forgetProjectRootIdentity, recordProjectRoot } from '../../../../desktop/src/main/projectDirectoryStore.js';
+import { forgetProjectRoot, forgetProjectRootIdentity, recordProjectRoot, setProjectDirectories } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
 import { assertScheduleWriteAdmitted, guardDrizzleWriteSession, noteScheduleMutationAccepted } from '../scheduler-call-context.js';
 import { runRegisteredProject } from '../import-project-dispatch.js';
@@ -119,8 +119,8 @@ async function fixture(t: TestContext) {
   const count = () => db.prepare('SELECT count(*) FROM schedules').pluck().get();
   const consents = () => db.prepare('SELECT count(*) FROM project_automation_consents').pluck().get();
   const upsert = () => runtime.upsertSchedule(ctx(), { workingDir: repo, config });
-  return { runtime, scheduler, services, repo, file, ctx, window, primary, state, hold, client, db, occupancy,
-    ownerDir, count, consents, upsert };
+  return { runtime, scheduler, services, root, repo, file, ctx, window, primary, state, hold, client, db, occupancy,
+    ownerDir, lease, count, consents, upsert };
 }
 
 function repository(t: TestContext, repo: string) {
@@ -393,4 +393,109 @@ test('a superseded project request cannot publish after asynchronous model valid
     state.authorized = true;
     state.held = false;
   }
+});
+
+test('pendingImports skips forgotten, unregistered, attachment-only, and concurrently removed projects', async t => {
+  const { runtime, root, repo, ctx, db, lease, ownerDir, state, hold } = await fixture(t);
+  const removed = path.join(root, 'removed');
+  const attached = path.join(root, 'attached');
+  const second = path.join(root, 'second');
+  const concurrent = path.join(root, 'concurrent');
+  for (const dir of [removed, attached, second, concurrent]) {
+    fs.mkdirSync(path.join(dir, '.cindy', 'automations'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.cindy', 'automations', 'schedules.json'), JSON.stringify({ version: 1, schedules: [config] }));
+  }
+  await recordProjectRoot(await captureProjectRoot(removed), lease.assertCurrent);
+  await forgetProjectRoot(removed, lease.assertCurrent);
+  await setProjectDirectories('local:' + repo, [{ path: attached, access: 'write' }], lease.assertCurrent);
+  await recordProjectRoot(await captureProjectRoot(second), lease.assertCurrent);
+  db.prepare("INSERT INTO sessions (id,working_dir) VALUES ('removed-session',?),('attached-session',?),('second-session',?)")
+    .run(removed, attached, second);
+  const firstPass = await runtime.pendingImports(ctx());
+  assert.deepEqual(firstPass.map(item => item.workingDir), [second]);
+
+  await recordProjectRoot(await captureProjectRoot(concurrent), lease.assertCurrent);
+  db.prepare("INSERT INTO sessions (id,working_dir) VALUES ('concurrent-session',?)").run(concurrent);
+  const { dev, ino } = fs.statSync(concurrent, { bigint: true });
+  const key = createHash('sha256').update(dev + ':' + ino).digest('hex');
+  const lockFile = path.join(ownerDir, 'project-operation-locks', key + '.lock');
+  let scan: ReturnType<typeof runtime.pendingImports> | undefined;
+  await withCrossProcessLock(lockFile, { label: 'project-operation' }, async lock => {
+    assert.ok(lock.held);
+    const contending = Promise.withResolvers<void>();
+    const open = fs.promises.open.bind(fs.promises);
+    const spy = t.mock.method(fs.promises, 'open', (...args: Parameters<typeof open>) => {
+      if (String(args[0]) === lockFile) contending.resolve();
+      return open(...args);
+    });
+    try {
+      scan = runtime.pendingImports(ctx());
+      await contending.promise;
+    } finally { spy.mock.restore(); }
+    await forgetProjectRoot(concurrent, lease.assertCurrent);
+  });
+  const secondPass = await scan!;
+  assert.deepEqual(secondPass.map(item => item.workingDir), [second]);
+
+  const { dev: sDev, ino: sIno } = fs.statSync(second, { bigint: true });
+  const secondKey = createHash('sha256').update(sDev + ':' + sIno).digest('hex');
+  const secondLockFile = path.join(ownerDir, 'project-operation-locks', secondKey + '.lock');
+  for (const change of ['hold', 'authority'] as const) {
+    state.held = false;
+    state.authorized = true;
+    let rejected: Promise<void> | undefined;
+    await withCrossProcessLock(secondLockFile, { label: 'project-operation' }, async lock => {
+      assert.ok(lock.held);
+      const contending = Promise.withResolvers<void>();
+      const open = fs.promises.open.bind(fs.promises);
+      const spy = t.mock.method(fs.promises, 'open', (...args: Parameters<typeof open>) => {
+        if (String(args[0]) === secondLockFile) contending.resolve();
+        return open(...args);
+      });
+      try {
+        rejected = assert.rejects(runtime.pendingImports(ctx()));
+        await contending.promise;
+      } finally { spy.mock.restore(); }
+      if (change === 'hold') hold();
+      else state.authorized = false;
+    });
+    await rejected;
+  }
+});
+
+test('syncBranch supports a separately registered linked worktree as baseRepo', async t => {
+  const { runtime, root, repo, ctx, state, lease } = await fixture(t);
+  const { git, calls, origin } = repository(t, repo);
+  const linked = path.join(root, 'linked-base');
+  git(repo, 'worktree', 'add', '-q', '-b', 'other', linked);
+  await recordProjectRoot(await captureProjectRoot(linked), lease.assertCurrent);
+  git(origin, 'branch', '-f', 'feature', 'main');
+  git(origin, 'branch', '-f', 'other', 'main');
+  const nested = path.join(linked, '.cindy-worktrees', 'nested');
+  git(linked, 'worktree', 'add', '-q', '-b', 'nested-branch', nested);
+  const nestedSub = path.join(nested, 'pkg');
+  const linkedSub = path.join(linked, 'src');
+  fs.mkdirSync(nestedSub);
+  fs.mkdirSync(linkedSub);
+  state.busy = 'turn';
+  const sync = (branch: string) => runtime.syncBranch(ctx(), { baseRepo: linked, branch });
+  const initial = calls();
+
+  state.workDir = linked;
+  await assert.rejects(sync('other'));
+  state.workDir = linkedSub;
+  await assert.rejects(sync('other'));
+  assert.equal(calls(), initial);
+
+  const feature = await sync('feature');
+  assert.ok('updated' in feature && feature.updated === 1);
+
+  state.workDir = nestedSub;
+  const beforeNested = calls();
+  await assert.rejects(sync('nested-branch'));
+  assert.equal(calls(), beforeNested);
+
+  const other = await sync('other');
+  assert.ok('updated' in other && other.updated === 1);
+  assert.equal(git(linked, 'rev-parse', 'HEAD'), git(origin, 'rev-parse', 'other'));
 });
