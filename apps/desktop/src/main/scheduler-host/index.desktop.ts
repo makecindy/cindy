@@ -79,7 +79,7 @@ import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
-import { wecomGroupNotificationService } from '../wecomGroupNotification';
+import { wecomNotificationPublisher } from '../wecomGroupNotification';
 import { isTeammateProjectElsewhere, withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
@@ -170,7 +170,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       shouldNotifyDesktop: getDesktopNotificationsEnabled,
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
-      wecomGroupPublisher: wecomGroupNotificationService,
+      wecomGroupPublisher: { publishMarkdown: text => wecomNotificationPublisher.publishMarkdown(text) },
     });
     const promptRunner = new MakerScheduleRunner({
       replyRequest: scheduledReplyRequest,

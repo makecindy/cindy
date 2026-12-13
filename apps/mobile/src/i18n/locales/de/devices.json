@@ -294,9 +294,12 @@
         "never": "Noch nie online",
         "unknown": "Letzter Onlinezeitpunkt unbekannt",
         "justNow": "Gerade eben online",
-        "minutesAgo": "Vor {{count}} Minuten online",
-        "hoursAgo": "Vor {{count}} Stunden online",
-        "daysAgo": "Vor {{count}} Tagen online",
+        "minutesAgo_one": "Vor {{count}} Minute online",
+        "minutesAgo_other": "Vor {{count}} Minuten online",
+        "hoursAgo_one": "Vor {{count}} Stunde online",
+        "hoursAgo_other": "Vor {{count}} Stunden online",
+        "daysAgo_one": "Vor {{count}} Tag online",
+        "daysAgo_other": "Vor {{count}} Tagen online",
         "onDate": "Zuletzt online: {{date}}"
       }
     },

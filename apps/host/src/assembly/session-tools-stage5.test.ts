@@ -201,14 +201,12 @@ test('branch preference writes recheck write admission after queuing and before 
 test('branch preference rejects a stale reply and push after the preference was committed', async context => {
   const state = await fixture(context);
   const baseRepo = path.join(state.root, 'repo');
-  const file = path.join(state.root, 'new-maker-worktree-branch-preferences.json');
-  const rename = fs.rename;
-  context.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
-    await rename(...args);
-    if (args[1] === file) {
-      state.setHeld(true);
-      state.setHeld(false);
-    }
+  const { apply } = state.ports.branchPreferences;
+  context.mock.method(state.ports.branchPreferences, 'apply', async (...args: Parameters<typeof apply>) => {
+    const committed = await apply(...args);
+    state.setHeld(true);
+    state.setHeld(false);
+    return committed;
   });
   await assert.rejects(async () => state.tools['maker:apply-new-maker-worktree-branch-pref'](state.call(), {
     baseRepo, sourceBranch: 'committed',

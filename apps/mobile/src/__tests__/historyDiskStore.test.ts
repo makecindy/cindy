@@ -119,9 +119,47 @@ describe('history disk cache', () => {
     h.io.read = async name => { const value = await original(name); active = false; return value; };
     expect(await h.cache.read('s', () => active)).toBeNull();
   });
-  it('recovers from a corrupt index and removes orphaned bodies', async () => {
+  it('retries a failed index warmup without sweeping valid history or overwriting the index', async () => {
     const h = fixture();
-    h.files.set('index.json', '{'); h.files.set('view-orphan.json', 'discard');
+    await h.cache.write('a', 'first', current);
+    await h.cache.write('b', 'second', current);
+    const restarted = new HistoryDiskStore(h.io);
+    vi.mocked(h.io.files).mockClear();
+    vi.mocked(h.io.write).mockClear();
+    vi.mocked(h.io.read).mockRejectedValueOnce(Error('temporarily unavailable'));
+    await restarted.warm();
+    expect(h.io.files).not.toHaveBeenCalled();
+    expect(h.io.remove).not.toHaveBeenCalled();
+    expect(h.io.write).not.toHaveBeenCalled();
+    expect(restarted.peek('a')).toBeNull();
+    expect(await restarted.read('a', current)).toBe('first');
+    expect(await restarted.read('b', current)).toBe('second');
+    expect(h.io.files).toHaveBeenCalledTimes(1);
+  });
+  it('preserves unrelated history on a failed scoped clear and allows a full clear without a readable index', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'first', current);
+    await h.cache.write('b', 'second', current);
+    const restarted = new HistoryDiskStore(h.io);
+    const read = vi.mocked(h.io.read).mockClear();
+    read.mockRejectedValueOnce(Error('busy')).mockRejectedValueOnce(Error('busy'));
+    await expect(restarted.clear(key => key === 'a')).rejects.toThrow('busy');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(h.io.remove).not.toHaveBeenCalled();
+    read.mockRejectedValueOnce(Error('busy'));
+    await restarted.clear(key => key === 'a');
+    expect(await restarted.read('a', current)).toBeNull();
+    expect(await restarted.read('b', current)).toBe('second');
+    read.mockClear().mockRejectedValue(Error('busy'));
+    await new HistoryDiskStore(h.io).clear();
+    expect(read).not.toHaveBeenCalled();
+    expect([...h.files.keys()]).toEqual(['index.json']);
+    expect(h.files.get('index.json')).toBe('{}');
+  });
+  it.each([null, '{'])('recovers and removes orphaned bodies with index %j', async index => {
+    const h = fixture();
+    if (index !== null) h.files.set('index.json', index);
+    h.files.set('view-orphan.json', 'discard');
     expect(await h.cache.read('s', current)).toBeNull();
     expect(h.files.has('view-orphan.json')).toBe(false);
     expect(await h.cache.write('s', 'new', current)).toBe(true);

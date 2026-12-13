@@ -101,6 +101,7 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
       sendToAgent: vi.fn(async () => { throw new Error('unexpected dispatch'); }),
       steerToAgent: vi.fn(async () => {}),
       abortSession: vi.fn(async () => {}),
+      closeSessionForRebuild: vi.fn(async () => {}),
       createUserMessage: vi.fn(async () => { throw new Error('unexpected history write'); }),
       touchUserSend: vi.fn(async () => { throw new Error('unexpected touch'); }),
       emitProjection: () => {},

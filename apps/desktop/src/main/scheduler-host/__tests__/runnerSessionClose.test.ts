@@ -332,6 +332,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       const discarded = vi.fn();
       const terminalErrors = vi.fn();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (_id, message, _opts, sendOpts) => {
           const text = typeof message === 'string' ? message : message.content;
           if (typeof text !== 'string') throw new Error('This fixture only sends text');

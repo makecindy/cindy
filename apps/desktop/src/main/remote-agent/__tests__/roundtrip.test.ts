@@ -6235,6 +6235,7 @@ describe('shared startup lease budget', () => {
       handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_id, message, _create, options) => {
         for (const row of [options.persistUserMessage, ...(options[QUEUED_TURN_BATCH] ?? [])]) {
           row?.onPersisting?.();

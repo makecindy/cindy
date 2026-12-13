@@ -28,7 +28,7 @@ import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -885,7 +885,7 @@ export function MessageRenderer({
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
-  const tableDocuments = useTableDocumentList(richContent);
+  const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -988,6 +988,7 @@ export function MessageRenderer({
   const tailFollowerRef = useRef<MobileTailFollower | null>(null);
   const inlineEditorCountRef = useRef(0);
   const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
+  const followingDisclosureKeyRef = useRef<string | null>(null);
   const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
     const listState = listRef.current?.getState();
     const trailingGapSpace = !conversationHeader && listState
@@ -1003,7 +1004,22 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     setIsAwayFromBottom(true);
-  }, () => setProcessLeadingSpace(null));
+  }, () => {
+    followingDisclosureKeyRef.current = null;
+    setProcessLeadingSpace(null);
+  });
+  const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
+    const state = userMessageKey ? listRef.current?.getState() : null;
+    if (followingDisclosureKeyRef.current !== userMessageKey) followingDisclosureKeyRef.current = null;
+    if (userMessageKey && !conversationHeader && state && state.scrollLength > 0 && state.contentLength > 0
+      && nearBottomRef.current && !anchoredTurnTopKeyRef.current && !processViewport.inspecting.current
+      && !readingOlderRef.current && !focusedItemKeyRef.current && !inlineEditorCountRef.current
+      && !isDraggingRef.current && !isMomentumScrollingRef.current) {
+      followingDisclosureKeyRef.current = userMessageKey;
+      if (state.contentLength <= state.scrollLength + 1) return;
+    }
+    processViewport.inspect(shrinkingBy);
+  }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
   } | null>(null);
@@ -3037,6 +3053,24 @@ export function MessageRenderer({
     setIsAwayFromBottom,
   ]);
 
+  const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    reconcileReopeningAnchor();
+    if (followingDisclosureKeyRef.current !== itemKey) return;
+    const state = listRef.current?.getState();
+    if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
+    if (state.contentLength > state.scrollLength + 1) {
+      if (nearBottomRef.current && !isDraggingRef.current) processViewport.inspect(0);
+      return;
+    }
+    followingDisclosureKeyRef.current = null;
+    if (processViewport.inspecting.current) {
+      processViewport.resume();
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+    }
+  }, [processViewport.inspect, processViewport.inspecting, processViewport.resume, reconcileReopeningAnchor, setIsAwayFromBottom]);
+
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
@@ -3451,7 +3485,7 @@ export function MessageRenderer({
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
-    <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
+    <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
@@ -3476,12 +3510,12 @@ export function MessageRenderer({
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={reconcileReopeningAnchor}
+        onItemSizeChanged={handleItemSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
         alwaysRender={tableDocuments.alwaysRender}
-        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
+        viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
@@ -4694,7 +4728,7 @@ function MessageBubble({
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
           onPress={() => {
-            inspectViewport?.(0);
+            inspectViewport?.(0, item.key);
             setLongMessageExpanded((expanded) => !expanded);
           }}
           style={styles.collapseToggleText}
@@ -8131,6 +8165,9 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
+  const inViewport = useContext(MessageListItemInViewportContext);
+  const positioning = useMessageHistoryPositioning();
+  const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
@@ -8149,43 +8186,56 @@ function MediaPreview({
       ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
       ?? null,
   );
-  const imageRetryUsedRef = useRef(false);
+  const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
-  const resolveThumbnail = useCallback((forceRefresh: boolean, signal?: AbortSignal) => {
+  const resolveThumbnail = useCallback((forceRefresh: boolean) => {
     if (!onResolveRemoteMedia) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    thumbnailRequest.current = { controller, forceRefresh };
+    const acceptResult = () => {
+      if (thumbnailRequest.current?.controller !== controller) return false;
+      if (!signal.aborted) return true;
+      thumbnailRequest.current = null;
+      setResolveState({ status: 'idle' });
+      return false;
+    };
     setResolveState({ status: 'loading' });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: media.kind === 'image' },
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) {
+        if (acceptResult()) {
           resolvedSourceRef.current = media.url;
           setResolveState({ status: 'ready', media: resolved });
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
+        if (acceptResult()) setResolveState({ status: 'error', error });
       });
-    return () => {
-      cancelled = true;
-    };
   }, [media.kind, media.previewable, media.url, onResolveRemoteMedia]);
+
+  useEffect(() => () => {
+    thumbnailRequest.current?.controller.abort();
+    thumbnailRequest.current = null;
+  }, [autoResolve, resolveThumbnail]);
 
   useEffect(() => {
     if (!autoResolve) return;
+    const request = thumbnailRequest.current;
+    if (!allowThumbnail) {
+      if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
+      return;
+    }
+    if (request) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    imageRetryUsedRef.current = false;
-    const controller = new AbortController();
-    const cancel = resolveThumbnail(false, controller.signal);
-    return () => {
-      cancel?.();
-      controller.abort();
-    };
-  }, [autoResolve, resolveThumbnail]);
+    resolveThumbnail(false);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
 
-  const phase = mediaThumbnailPhase(media, resolveState, !!onResolveRemoteMedia);
+  const phase = mediaThumbnailPhase(media,
+    resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
+    !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
     ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
@@ -8197,11 +8247,10 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (imageRetryUsedRef.current) {
+    if (thumbnailRequest.current?.forceRefresh) {
       setResolveState({ status: 'error' });
       return;
     }
-    imageRetryUsedRef.current = true;
     resolveThumbnail(true);
   }, [media.previewable, onImageError, resolveThumbnail]);
 

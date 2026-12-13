@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { agentNetRequestLane } from '../session/sessionLinks.js';
+import { AgentNetSessionLinks, agentNetRequestLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -400,20 +400,26 @@ it('detaches oversized head and tail buffers across many fragments without resca
   }
 });
 
-function bodyPeers() {
+function bodyPeers(mode: 'v2' | 'v1' | 'inline-fallback' = 'v2', deferBackground = false) {
+  const frames: Array<{ lane: SessionLane; bytes: Uint8Array }> = [];
   const bodies = new Map<number, { bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number }>();
   let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void, toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;
   let bodyToCaller!: (key: number, bytes: Uint8Array | null) => void;
   const requests: string[] = [];
   const pushes: Array<[string, unknown]> = [];
   let toCallerBytes = 0;
-  const caller = new SessionPeer({ bodies: true, laneFor: () => 'normal', wire: { write: (lane, bytes) => toCallee(lane, bytes),
+  const caller = new SessionPeer({ bodies: mode !== 'v1', laneFor: () => 'normal', wire: { write: (lane, bytes) => toCallee(lane, bytes),
     bufferedAmount: 0, onData: (handler) => { toCaller = handler; }, onBody: (handler) => { bodyToCaller = handler; } },
     onPush: (channel, payload) => { pushes.push([channel, payload]); } });
-  const callee: SessionPeer = new SessionPeer({ bodies: true, laneFor: () => 'normal',
-    wire: { write: (lane, bytes) => { toCallerBytes += bytes.length; toCaller(lane, bytes); }, bufferedAmount: 0,
+  const callee: SessionPeer = new SessionPeer({ bodies: mode !== 'v1', laneFor: () => 'normal',
+    wire: { write: (lane, bytes) => {
+      toCallerBytes += bytes.length;
+      if ((mode !== 'v2' && bytes.length > 10_000) || (deferBackground && lane === 'background')) frames.push({ lane, bytes });
+      else toCaller(lane, bytes);
+    }, bufferedAmount: 0,
       onData: (handler) => { toCallee = handler; },
       openBody: (_lane, key) => {
+        if (mode === 'inline-fallback') return null;
         const body: { bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number } = { bytes: [], sent: 0 };
         bodies.set(key, body);
         return { write: (bytes) => { body.bytes.push(bytes); }, finish: () => { body.end ??= 'finish'; }, abandon: () => { body.end = 'abandon'; } };
@@ -429,7 +435,16 @@ function bodyPeers() {
     }
     if (end) bodyToCaller(key, null);
   };
-  return { caller, callee, bodies, requests, pushes, trickle, sentToCaller: () => toCallerBytes };
+  const trickleFrame = async (everyMs: number) => {
+    const { lane, bytes } = frames.shift()!;
+    toCaller(lane, bytes.subarray(0, 2));
+    toCaller(lane, bytes.subarray(2, 23));
+    for (let i = 23; i < bytes.length; i += 10_000) {
+      await vi.advanceTimersByTimeAsync(everyMs);
+      toCaller(lane, bytes.subarray(i, i + 10_000));
+    }
+  };
+  return { caller, callee, bodies, requests, pushes, trickle, trickleFrame, bodyToCaller, sentToCaller: () => toCallerBytes };
 }
 
 it('v2: lets a large result take as long as its bytes keep coming, and gives up on one that stalls', async () => {
@@ -453,6 +468,103 @@ it('v2: lets a large result take as long as its bytes keep coming, and gives up 
   const echo = caller.request('test:echo', [], { timeoutMs: 1_000 });
   callee.respond(requests[2], { ok: true, result: 'echo' });
   await expect(echo).resolves.toEqual({ ok: true, result: 'echo' });
+});
+
+function watchWorkerReads(caller: SessionPeer, path: 'direct' | 'relay', lane: SessionLane = 'normal') {
+  const main = new WorkerSessions(message => worker(message), () => {});
+  const started = vi.fn();
+  const worker = serveWorkerSessions({ useSessions() {}, session: () => caller, onSession() {} }, message => {
+    if ((message as { type: string }).type === 'session-result-started') started();
+    main.receive(message);
+  });
+  main.use({ laneFor: () => lane, handlers: () => ({}) });
+  main.receive({ type: 'session-up', peer: 'peer', device: 'peer' });
+  const stalled = vi.fn();
+  const links = new AgentNetSessionLinks({
+    session: id => main.session(id), connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => path, rttMs: () => 220, onDirectStall: stalled, onRelayStall: stalled,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  return { links, stalled, started };
+}
+
+it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: stops watching a progressing read once, even across a worker', async mode => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);
+  const { links, stalled, started } = watchWorkerReads(caller, mode === 'inline-fallback' ? 'relay' : 'direct');
+  const pending = ['maker:model-catalog:read', 'local-db:messages:view']
+    .map(channel => links.invoke('peer', { channel, args: [] }, 30_000));
+  const listing = { ok: true, result: 'i'.repeat(190_000) };
+  callee.respond(requests[0], { ok: true, result: listing });
+  if (mode === 'v2') await trickle([...bodies.keys()][0], 20, 1_000, true);
+  else await trickleFrame(1_000);
+  callee.respond(requests[1], { ok: true, result: { ok: true, result: 'ok' } });
+  await expect(Promise.all(pending)).resolves.toEqual([listing, { ok: true, result: 'ok' }]);
+  expect(stalled).not.toHaveBeenCalled();
+  expect(started).toHaveBeenCalledOnce();
+  links.stop();
+});
+
+it.each(['inline', 'body', 'body-first'] as const)('%s: stops watching complete replies while keeping them behind a slow push', async mode => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, pushes, trickle, trickleFrame, bodyToCaller } = bodyPeers('v2', mode === 'body-first');
+  const { links, stalled, started } = watchWorkerReads(caller, 'relay', 'background');
+  const delivered = vi.fn();
+  const pending = ['maker:model-catalog:read', 'maker:remote-resources:list']
+    .map(channel => links.invoke('peer', { channel, args: [] }, 30_000));
+  for (const reply of pending) void reply.then(delivered);
+  const change = 'p'.repeat(120_000);
+  callee.push('test:changed', change);
+  const result = { ok: true, result: mode === 'inline' ? 'ready' : 'r'.repeat(90_000) };
+  for (const id of requests) callee.respond(id, { ok: true, result });
+  const [push, ...replies] = bodies.keys();
+  expect(replies).toHaveLength(mode === 'inline' ? 0 : 2);
+  for (const key of replies) {
+    bodyToCaller(key, Buffer.concat(bodies.get(key)!.bytes));
+    bodyToCaller(key, null);
+    if (mode === 'body-first') await trickleFrame(0);
+  }
+  await trickle(push, 9, 1_000);
+  expect(stalled).not.toHaveBeenCalled();
+  expect(started).toHaveBeenCalledTimes(2);
+  expect(delivered).not.toHaveBeenCalled();
+  expect(pushes).toEqual([]);
+  await trickle(push, 10, 1_000, true);
+  await expect(Promise.all(pending)).resolves.toEqual([result, result]);
+  expect(pushes).toEqual([['test:changed', change]]);
+  expect(started).toHaveBeenCalledTimes(2);
+  links.stop();
+});
+
+it('keeps the inline deadline and drops a cancelled start while results wait for a push', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, requests, trickleFrame } = bodyPeers('v1');
+  const started = vi.fn(), cancelled = vi.fn();
+  const pending = [started, cancelled].map(onResultStarted =>
+    caller.request('test:list', [], { lane: 'background', timeoutMs: 500, onResultStarted }));
+  callee.push('test:changed', 'p'.repeat(90_000));
+  for (const id of requests) callee.respond(id, { ok: true, result: 'ready' });
+  caller.cancelRequest(requests[1]);
+  await vi.advanceTimersByTimeAsync(500);
+  await expect(Promise.all(pending)).resolves.toMatchObject(Array(2).fill({ ok: false, error: { code: 'INVOKE_TIMEOUT' } }));
+  await trickleFrame(0);
+  expect(started).toHaveBeenCalledOnce();
+  expect(cancelled).not.toHaveBeenCalled();
+});
+
+it('v1: ignores a fragmented push and keeps the original deadline for an incomplete inline result', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, requests, trickleFrame } = bodyPeers('v1');
+  const started = vi.fn();
+  const pending = caller.request('test:read', [], { timeoutMs: 5_000, onResultStarted: started });
+  const large = 'a'.repeat(90_000);
+  callee.push('test:progress', { t: 'result', id: requests[0], result: large });
+  await trickleFrame(100);
+  expect(started).not.toHaveBeenCalled();
+  callee.respond(requests[0], { ok: true, result: large });
+  await trickleFrame(1_000);
+  await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+  expect(started).toHaveBeenCalledOnce();
 });
 
 it('v2: delivers ready independent results without head-of-line blocking behind a larger body still arriving', async () => {
