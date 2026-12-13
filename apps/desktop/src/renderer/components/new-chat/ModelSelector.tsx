@@ -240,6 +240,8 @@ import { buildProviderSections, isSelectedSourceDisconnected, withFollowedAccoun
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { mergeSshCodexCatalog, sshCodexReadinessErrorKeys, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 
+import './ModelSelector.css';
+
 const MAX_PREFETCH_REMOTE_CATALOGS = 8;
 const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
 const failedRemoteCatalogWarmAt = new WeakMap<DataOwnerGeneration, Map<string, number>>();
@@ -4278,14 +4280,46 @@ export function ModelSelector({
   }, [sessionEngineFilter, setOpenWithoutAutoRefresh]);
 
   const agentKind = vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey);
-  const cc = useAgentCapabilities('claude-code', deviceId);
-  const codex = useAgentCapabilities('codex', deviceId);
-  const pi = useAgentCapabilities('pi', deviceId);
+  const closedRemoteTrigger = !!deviceId && !open && !keepOpenForAgentSwitch;
+  const closedRemoteFallbackTrigger = closedRemoteTrigger && !!fallbackOption?.active && !modelId;
+  const closedRemotePluginTrigger =
+    closedRemoteTrigger &&
+    (!!pluginEnginePending || !!pluginEngineSession || (!actualRoute && !!pluginEngines?.active)) &&
+    !modelGroups?.managedMeta?.pendingSwitch;
+  const closedRemoteSkipCapabilities = closedRemotePluginTrigger || closedRemoteFallbackTrigger;
+  const activeTriggerPluginProviderId =
+    pluginEnginePending?.providerId ??
+    pluginEngineSession?.providerId ??
+    (!actualRoute ? pluginEngines?.active?.providerId : undefined);
+  const closedRemotePluginNeedsHostProviders =
+    !!pluginEngineHostProviderIdFromProviderId(activeTriggerPluginProviderId);
+  const cc = useAgentCapabilities(
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'claude-code'))
+      ? 'claude-code'
+      : null,
+    deviceId,
+  );
+  const codex = useAgentCapabilities(
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'codex'))
+      ? 'codex'
+      : null,
+    deviceId,
+  );
+  const pi = useAgentCapabilities(
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'pi'))
+      ? 'pi'
+      : null,
+    deviceId,
+  );
   const gatewayPricing = useGatewayModelPricing();
   const referencePricing = useReferenceModelPricing();
   const { accountTier: modelAccessAccountTier } = useModelAccessStatus();
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(deviceId);
+  const remoteProviders = useDeviceProviders(
+    (closedRemotePluginTrigger && !closedRemotePluginNeedsHostProviders) || closedRemoteFallbackTrigger
+      ? undefined
+      : deviceId,
+  );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
     () => (sshCodexProviders ? mergeSshCodexCatalog(localProviders.providers, sshCodexProviders) : null),
@@ -4301,7 +4335,7 @@ export function ModelSelector({
   const sshCodexCurrent = sshCodex !== undefined && agentKind === 'codex';
   const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const remoteModelListStatus = resolveRemoteModelListStatus({
-    deviceId,
+    deviceId: closedRemoteSkipCapabilities ? undefined : deviceId,
     agentKind,
     cc,
     codex,
@@ -4378,6 +4412,20 @@ export function ModelSelector({
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
     : undefined) ?? managedRouteLocalFallback?.model.name;
+  const actualRouteLocalFallbackName = actualRoute && deviceId && remoteModelLoading && !draftModelPending && agentKind
+    ? (currentProviderId
+        ? findCatalogModel(
+            localProviders.providers.find((provider) => provider.id === currentProviderId),
+            modelId,
+            agentKind,
+            { exact: true },
+          )?.name
+        : undefined) ??
+      localProviders.providers
+        .filter((provider) => provider.source === 'builtin')
+        .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
+        .find((name) => name !== undefined)
+    : undefined;
   const providerCatalogName = agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined;
   const catalogName = providerCatalogName ?? currentModel?.displayName;
   const nameToCache = currentProviderId == null ? catalogName : providerCatalogName;
@@ -4403,19 +4451,29 @@ export function ModelSelector({
     ?? localFallbackName
     ?? ((!managedAutoSwitchTrigger || canBorrowModelName) && lastModelName.current?.key === labelKey
       ? lastModelName.current.name : undefined)
-    ?? cachedModelName;
+    ?? cachedModelName
+    ?? actualRouteLocalFallbackName;
   useEffect(() => {
     if (catalogName !== undefined) {
       lastModelName.current = { key: labelKey, name: catalogName };
       if (nameCacheKey && nameToCache !== undefined) {
         recordModelDisplayName(nameCacheKey, nameToCache, nameCacheGeneration);
+        if (currentProviderId == null && displayProvider?.id && providerCatalogName !== undefined) {
+          recordModelDisplayName(
+            { ...nameCacheKey, providerId: displayProvider.id },
+            providerCatalogName,
+            nameCacheGeneration,
+          );
+        }
       }
     } else if (lastModelName.current?.key !== labelKey) {
       lastModelName.current = { key: labelKey, name: undefined };
     }
-  }, [labelKey, catalogName, nameCacheKey, nameToCache]);
+  }, [labelKey, catalogName, nameCacheKey, nameToCache, currentProviderId, displayProvider?.id, providerCatalogName]);
   const triggerModelName = resolvedTriggerSource?.modelName ?? modelName;
   const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
+  const triggerRemoteModelLoading =
+    remoteModelLoading && !(actualRoute && Boolean(modelId) && !draftModelPending && Boolean(localizedName));
   const unknownLabel = modelId && unknownModelLabel ? unknownModelLabel(modelId).trim() : '';
   const followResolved = !!fallbackOption?.active && !!fallbackOption.badge && !!localizedName;
   const followLabelShown = !!fallbackOption?.active && !followResolved;
@@ -4425,7 +4483,7 @@ export function ModelSelector({
   const displayLabel = followLabelShown && fallbackOption
     ? fallbackOption.label
     : (localizedName ??
-      (remoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
+      (triggerRemoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
       (draftModelPending ? t('newChat.modelSelector.trigger.loading') : null) ??
       (triggerRemoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
       managedAutoSwitchFallbackLabel ??
@@ -4450,7 +4508,7 @@ export function ModelSelector({
     ? `${agentName} · ${displayLabel}`
     : displayLabel;
   const remoteStatusLabel = currentModel
-    ? remoteModelLoading
+    ? triggerRemoteModelLoading
       ? t('newChat.modelSelector.remoteLoading')
       : triggerRemoteModelLoadFailed
         ? t('newChat.modelSelector.remoteLoadFailedShort')
@@ -4963,7 +5021,7 @@ export function ModelSelector({
   const effortField = showEffortField && isFieldTrigger;
   const fieldEngine = effortField && fieldShowsBuiltinModel ? engineMarkOption : null;
   const shortcutAllowed = (effortField || (showEffortShortcut && morphEnabled)) && configurationEnabled === true &&
-    showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
+    showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !triggerRemoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? (effortField ? efforts : []);
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
     (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
@@ -4983,7 +5041,7 @@ export function ModelSelector({
     );
     if (!isManagedCustomRoute) {
       if (modelGroups?.managedMeta?.pendingSwitch && modelGroups.managedMeta.isSourceRoute) {
-        if (noSource || showSourceIssue || remoteModelLoading || triggerRemoteModelLoadFailed) return null;
+        if (noSource || showSourceIssue || triggerRemoteModelLoading || triggerRemoteModelLoadFailed) return null;
         const uniform = pendingMergedRoute ? modelGroupUniformEffort(pendingMergedRoute) : null;
         let resolvedEfforts: readonly Effort[] = [];
         let resolvedDefault: Effort | null = null;
@@ -5076,7 +5134,7 @@ export function ModelSelector({
     const taskHint = t('modelGroups.picker.taskEffortHint');
     const managedRouteAction = routeSettingsAction(managedSelection?.id, managedSelection?.deviceId);
     if (managedCustomPendingSwitch) {
-      if (noSource || showSourceIssue || remoteModelLoading || triggerRemoteModelLoadFailed) return null;
+      if (noSource || showSourceIssue || triggerRemoteModelLoading || triggerRemoteModelLoadFailed) return null;
       const uniform = pendingUniformEffort;
       const taskOverride = sanitizeModelGroupRouteEffort(deferredRouteEffort) as Effort | null;
       const customEffortLabel = t('modelGroups.picker.customEffort');
@@ -5175,7 +5233,7 @@ export function ModelSelector({
         disabled: switching || disabled,
       };
     }
-    if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
+    if (noSource || showSourceIssue || triggerRemoteModelLoading || remoteModelLoadFailed) return null;
     if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
         (!effortField && !triggerProvider?.connected)) return null;
     const clampedRouteDefault = rawRouteDefaultEffort
@@ -5384,10 +5442,10 @@ export function ModelSelector({
     : undefined;
 
   const controlledWarmKeys = useMemo(
-    () => (remoteAgent?.catalogHostDeviceId
+    () => (!actualRoute && remoteAgent?.catalogHostDeviceId
       ? orderedRemoteCatalogKeys(remoteAgent.devices, remoteAgent.catalogHostDeviceId)
       : []),
-    [remoteAgent?.catalogHostDeviceId, remoteAgent?.devices],
+    [actualRoute, remoteAgent?.catalogHostDeviceId, remoteAgent?.devices],
   );
   const controlledWarmKeysKey = controlledWarmKeys.join('\n');
   useEffect(() => {
@@ -5745,7 +5803,7 @@ export function ModelSelector({
         </>
       ) : (
         <>
-          {!currentModel && (remoteModelLoading || draftModelPending) && (
+          {!currentModel && (triggerRemoteModelLoading || draftModelPending) && (
             <span className="inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
               <Loader2 size={dense ? 12 : 13} />
             </span>
@@ -5878,7 +5936,7 @@ export function ModelSelector({
               )}
             />
           )}
-          {currentModel && remoteModelLoading && (
+          {currentModel && triggerRemoteModelLoading && (
             <span className="ml-0.5 inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
               <Loader2 size={dense ? 11 : 12} />
             </span>
@@ -6126,6 +6184,8 @@ function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
+        data-model-selector-popover=""
+        inert={!open}
         side={side}
         align="end"
         sideOffset={4}

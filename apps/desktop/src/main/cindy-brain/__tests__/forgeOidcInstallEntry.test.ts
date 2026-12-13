@@ -43,9 +43,9 @@ describe('Forge OIDC install entry wiring', () => {
     const body = forgeInstallBody();
     expect(body).toContain("const debugConfirmed = oidcConfirm === 'debug-confirmed';");
     expect(body).not.toMatch(/debug-declined'\)\s*\{\s*throwIpcError/);
-    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, forgeNamespace, debugConfirmed\)/g)).toHaveLength(1);
+    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, legacyForge \? null : forgeNamespace, debugConfirmed\)/g)).toHaveLength(1);
     expect(body).toContain('beforeStart: recordDebugConfirmation,');
-    expect(body).toMatch(/updateSource\?\.sourceChanged,\s*undefined,\s*recordDebugConfirmation,\s*\)/);
+    expect(body).toMatch(/updateSource\?\.sourceChanged,\s*undefined,\s*recordDebugConfirmation,\s*legacyForge\?\.packageSha256,\s*\)/);
   });
 
   it('Agent 安装先在锁外求得插件确认，再在锁内交给装入事务复核', () => {
@@ -93,12 +93,21 @@ describe('Forge OIDC install entry wiring', () => {
   it('resolves an explicit target before consent and pins its receiver', () => {
     const body = forgeInstallBody();
     const check = body.indexOf('if (!existingForForge && !isValidNewGhostId(inspected.manifest.id))');
-    const existing = body.indexOf('const target = resolveForgeInstallTarget(');
+    const existing = body.indexOf('resolveForgeInstallTarget(');
     expect(existing).toBeGreaterThanOrEqual(0);
     expect(check).toBeGreaterThan(existing);
     expect(body).not.toContain('ghost.manifest.id === inspected.manifest.id');
     expect(body).toContain('const existingForForge = target.installed');
     expect(body).toContain('!== receiverApproval');
+  });
+
+  it('only routes pending legacy Forge receivers through the dedicated in-place check', () => {
+    const body = forgeInstallBody();
+    const legacy = body.indexOf('const legacyForge = resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource)');
+    expect(legacy).toBeGreaterThanOrEqual(0);
+    expect(legacy).toBeLessThan(body.indexOf('resolveForgeInstallTarget('));
+    expect(body).toContain('legacyForge?.packageSha256');
+    expect(body).toContain("readLocalGhostUpdateSource(manager, ghost, inspected, 'agent-forge')");
   });
 
 });

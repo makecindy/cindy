@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
+    "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+  },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
     "note": "請掃描 QR 碼或開啟 Google 頁面完成驗證。Antigravity 確認可存取帳戶後，任務會自動繼續。",
@@ -2498,6 +2505,19 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
+      "limitedAppearance": {
+        "label": "介面特效",
+        "mascot": "節日貓咪",
+        "options": {
+          "off": "無",
+          "christmas": "聖誕白雪"
+        },
+        "menu": {
+          "hideMascot": "隱藏貓咪",
+          "closeAll": "關閉所有",
+          "openSettings": "前往外觀設定"
+        }
+      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",
@@ -10992,10 +11012,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "評價文字（選填）",
+        "howWasIt": "用起來怎麼樣？",
+        "experiencePrompt": "用它做了什麼？哪一步很順手，或遇到了什麼困難？（選填）",
         "submit": "提交評價",
         "update": "更新評價",
         "cancel": "取消",
-        "action": "評價",
+        "action": "寫短評",
         "distribution": "評分分布",
         "open": "評價插件",
         "collapse": "收起評價",
@@ -13938,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具權限",
         "catchup": {
+          "mentionedYou": "提到你",
           "title": "@ 我的訊息",
           "me": "我",
           "markAll": "全部標為已讀",
@@ -16488,8 +16511,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 新存檔已開 — 之前的對話清掉了，從頭聊~",
-          "help": "🤖 我能幫你做這些：\n\n/new         開個新存檔（清掉目前對話上下文）\n/project     切到某個專案目錄做事（在 bot 這邊跑，不接管 desktop）\n/model       換個模型上場\n/permission  調一下權限模式（auto / bypass / ask 等）\n/ctr         遠端接管桌面端上的某個專案（接管中再發可直接換任務）\n/exctr       結束接管，回到我們倆的私訊\n/help        看看我會什麼\n\n有工作在跑想讓它停？直接發 `!stop`，我會立刻中止目前執行、把排隊的訊息也撤掉，任務保留可繼續。\n\n平時直接發訊息就好，我在聽~",
+          "new": "🌱 新任務已建立。先前的訊息仍在原任務中。",
+          "help": "🤖 我能幫你做這些：\n\n/new         建立新任務，保留原任務的訊息\n/project     切到某個專案目錄做事（在 bot 這邊跑，不接管 desktop）\n/model       換個模型上場\n/permission  調一下權限模式（auto / bypass / ask 等）\n/ctr         遠端接管桌面端上的某個專案（接管中再發可直接換任務）\n/exctr       結束接管，回到我們倆的私訊\n/help        看看我會什麼\n\n有工作在跑想讓它停？直接發 `!stop`，我會立刻中止目前執行、把排隊的訊息也撤掉，任務保留可繼續。\n\n平時直接發訊息就好，我在聽~",
           "unknownCommand": "沒認出 `{{cmd}}` 這個指令 🤔\n我聽得懂的：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接管結束，我們回到私訊頻道。下次想遠端操控桌面端再 /ctr",
           "detachedByRevoke": "⚠️ 你在桌面端收回了接管，後續訊息會回到我們倆的私訊。",
@@ -18583,6 +18606,7 @@
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
+      "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
@@ -20657,6 +20681,7 @@
         "delete": "刪除",
         "pin": "置頂",
         "unpin": "取消置頂",
+        "markAsUnread": "標記為未讀",
         "muteNotifications": "訊息免打擾",
         "unmuteNotifications": "允許訊息通知",
         "archived": "歸檔",
@@ -24095,7 +24120,8 @@
       "companionModel": "夥伴自帶模型",
       "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
       "viewProgress": "查看進度",
-      "retryFailed": "重試未建成的成員"
+      "retryFailed": "重試未建成的成員",
+      "taskComputer": "任務所在電腦"
     },
     "teamView": {
       "localComputerDescription": "本機 · 這台電腦",
