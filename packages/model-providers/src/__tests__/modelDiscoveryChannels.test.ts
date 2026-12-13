@@ -13,6 +13,41 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('keeps only AI/ML API Chat Completions rows from the mixed endpoint catalog', () => {
+    const catalog = { object: 'list', data: [
+      { id: 'vendor/model-a', type: 'openai/responses/submit', info: { name: 'Model A', contextLength: 1000 } },
+      { id: 'vendor/model-a', type: 'openai/chat-completions', info: { name: 'Model A', contextLength: 1_000_000 } },
+      { id: 'vendor/image-model', type: 'openai/image-generations', info: { name: 'Image' } },
+      { id: 'vendor/claude-like', type: 'anthropic/messages', info: { name: 'Messages only' } },
+      { id: 'vendor/model-b', type: 'openai/chat-completions', info: { name: 'Model B', contextLength: 262_144 } },
+    ] };
+    const discovered = parseModelsListResponse(catalog, 'https://api.aimlapi.com/v1/models');
+    expect(discovered?.map(m => [m.id, m.name, m.contextWindow])).toEqual([
+      ['vendor/model-a', 'Model A', 1_000_000],
+      ['vendor/model-b', 'Model B', 262_144],
+    ]);
+    expect(parseModelsListResponse(catalog, 'https://api.aimlapi.com.evil.test/v1/models')?.map(m => m.id))
+      .toEqual(['vendor/model-a', 'vendor/image-model', 'vendor/claude-like', 'vendor/model-b']);
+  });
+
+  it('refreshes AI/ML API upstream names on saved models but keeps explicit user names', () => {
+    const url = 'https://api.aimlapi.com/v1/models';
+    const row = (name: string) => ({ object: 'list', data: [
+      { id: 'vendor/model-a', type: 'openai/chat-completions', info: { name } },
+    ] });
+    const shown = (models: ReturnType<typeof mergeDiscoveredRuntimeModels>) => buildUserProvider({
+      id: 'aimlapi', name: 'AI/ML API', runtimes: { codex: { baseUrl: 'https://api.aimlapi.com/v1', models } },
+    }).models.codex?.[0].name;
+    const saved = mergeDiscoveredRuntimeModels([], parseModelsListResponse(row('Model A'), url)!);
+    expect(saved[0].discoveredMetadata?.name).toBe('Model A');
+    const refreshed = mergeDiscoveredRuntimeModels(saved, parseModelsListResponse(row('Model A v2'), url)!);
+    expect(refreshed[0].discoveredMetadata?.name).toBe('Model A v2');
+    expect(shown(refreshed)).toBe('Model A v2');
+    const manual = mergeDiscoveredRuntimeModels([{ ...saved[0], name: 'Mine', nameExplicit: true }],
+      parseModelsListResponse(row('Model A v2'), url)!);
+    expect(shown(manual)).toBe('Mine');
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
