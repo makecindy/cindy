@@ -29,6 +29,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 
 export interface AgentHandoffHistoryRow {
   rowid?: number;
+  refusedTurnStart?: HistoryCursor;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
   content: unknown;
@@ -169,6 +170,7 @@ async function readHistoryPage(
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
+  const refusedTurnStarts = new Map<string, HistoryCursor>();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
@@ -193,6 +195,7 @@ async function readHistoryPage(
   if (role === 'replay') {
     const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
     const missingRefusedUserIds = new Set<string>();
+    const refusedUserBySwitch = new Map<string, string>();
     for (const row of orderedRows) {
       if (row.role !== 'agent_switch') continue;
       try {
@@ -200,6 +203,7 @@ async function readHistoryPage(
         if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
         const value = (content as Record<string, unknown>).refusedTurnClientId;
         const clientId = typeof value === 'string' ? value.trim() : '';
+        if (clientId) refusedUserBySwitch.set(row.clientId, clientId);
         if (clientId && !userIds.has(clientId)) missingRefusedUserIds.add(clientId);
       } catch {
       }
@@ -209,6 +213,19 @@ async function readHistoryPage(
         .where(and(scope, eq(messages.role, 'user'), inArray(messages.clientId, [...missingRefusedUserIds])));
       orderedRows = [...orderedRows, ...refusedUsers]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
+    }
+    const userStarts = new Map(orderedRows.filter(row => row.role === 'user')
+      .map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
+    const missingStartIds = [...new Set(refusedUserBySwitch.values())].filter(id => !userStarts.has(id));
+    if (missingStartIds.length > 0) {
+      const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), inArray(messages.clientId, missingStartIds)));
+      for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
+    }
+    for (const [switchId, userId] of refusedUserBySwitch) {
+      const start = userStarts.get(userId);
+      if (start) refusedTurnStarts.set(switchId, start);
     }
   }
   const page = orderedRows
@@ -254,6 +271,7 @@ async function readHistoryPage(
       }
       return {
         rowid: r.rowid,
+        ...(refusedTurnStarts.has(r.clientId) ? { refusedTurnStart: refusedTurnStarts.get(r.clientId)! } : {}),
         clientId: r.clientId,
         role: r.role,
         content,

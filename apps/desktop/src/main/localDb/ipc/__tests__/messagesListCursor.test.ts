@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
 import { buildHandoffText, buildUserReplayHandoff } from '../../../maker-ipc/agentHandoff';
+import { performMessageDeletion, type MessageDeleteHandlerDeps } from '../../../maker-ipc/messageDeleteHandler';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -531,6 +532,66 @@ describe('local-db:messages:list cursor', () => {
       expect(retry?.userClientId).toBe('a');
       expect(retry?.text).toContain('Keep the earlier approved plan.');
       expect(retry?.text).not.toMatch(/Original retry request|Refused partial output|Failed tool fragment/);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('cleans a refused replacement after an ordinary relocation without a second user row', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('u', 'u', 's1', 'user', 'Keep the original request.', 1);
+      add.run('move', 'move', 's1', 'agent_switch', JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex' }), 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Rejected relocation output.', 3);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const options = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      expect(buildHandoffText(page.messages, options)).not.toContain('Rejected relocation output.');
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the original request.');
+      expect(buildUserReplayHandoff(page.messages, options, 'u')?.text).not.toContain('Rejected relocation output.');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each([2000, null])('preserves a supplemental plan while deleting a refused user and rebuilding again (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal-user', 'normal-user', 's1', 'user', 'Keep normal history before deletion.', 0);
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier deletion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Deleted refused request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Refused deleted tool output"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused deleted partial.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay' });
+      let committedHandoff = '';
+      const deps: MessageDeleteHandlerDeps = {
+        getSessionRow: async () => ({ status: 'active', agentKind: 'cc' }),
+        getMessage: async () => ({ id: 'a', role: 'user', deletedClientIds: ['a'] }),
+        listMessagesForContext: async () => (await read()).messages,
+        getLiveSession: () => null,
+        hasBackgroundActivity: () => false,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitDeletion: async (sessionId, deletedClientIds, handoff) => {
+          committedHandoff = handoff;
+          sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'a'").run();
+          return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 3000, preview: null };
+        },
+        setPendingHandoff: () => undefined,
+        onCommitted: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined },
+      };
+      await performMessageDeletion(deps, { sessionId: 's1', clientId: 'a' });
+      const subsequent = await read();
+      const rebuilt = buildHandoffText(subsequent.messages, { fromLabel: 'A', toLabel: 'B' });
+      for (const text of [committedHandoff, rebuilt]) {
+        expect(text).toContain('Keep the earlier deletion plan.');
+        expect(text).not.toMatch(/Deleted refused request|Refused deleted partial|Refused deleted tool output/);
+      }
+      expect(subsequent.messages.some(row => row.clientId === 'a')).toBe(false);
     } finally {
       sqlite.close();
     }

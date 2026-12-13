@@ -31,6 +31,7 @@ export interface HandoffSourceMessage {
   content: unknown;
   createdAt: number;
   rowid?: number;
+  refusedTurnStart?: { createdAt: number; rowid: number };
   toolUseId?: string | null;
   agentMeta?: unknown;
 }
@@ -751,7 +752,10 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
 }
 
 function isRefusalTurnBoundary(row: HandoffSourceMessage): boolean {
-  if (row.role === 'agent_switch') return true;
+  if (row.role === 'agent_switch') {
+    const content = asRecord(parseJsonObjectString(row.content));
+    return typeof content?.refusedTurnClientId === 'string' && content.refusedTurnClientId.trim().length > 0;
+  }
   if (row.role !== 'user') return false;
   return !hasSubagentParent({ agentMeta: asRecord(parseJsonObjectString(row.agentMeta)) });
 }
@@ -798,9 +802,15 @@ function refusedTurnFragmentSet(
     if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
       explicitIds.push(boundaryRefusedId);
     }
-    if (boundaryRefusedId && index === firstTurnBoundary) {
+    if (boundaryRefusedId && (row.refusedTurnStart || index === firstTurnBoundary)) {
+      const start = row.refusedTurnStart;
       for (let j = 0; j < index; j++) {
-        dropped.add(messages[j]!);
+        const fragment = messages[j]!;
+        if (!start || fragment.createdAt > start.createdAt
+          || (fragment.createdAt === start.createdAt && (fragment.rowid ?? Infinity) > start.rowid)) {
+          if (start && isRefusalTurnBoundary(fragment)) break;
+          dropped.add(fragment);
+        }
       }
     }
   }
