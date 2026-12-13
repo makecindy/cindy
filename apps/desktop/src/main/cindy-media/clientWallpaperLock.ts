@@ -1,6 +1,4 @@
 import { app } from 'electron';
-import { withProfileWallpaperLock } from '../companionWallpaperCommandsCore.js';
+import { createProfileWallpaperLock } from '../companionWallpaperCommandsCore.js';
 
-export function withClientWallpaperLock<T>(action: () => Promise<T>, assertWritable?: () => void): Promise<T> {
-  return withProfileWallpaperLock(app.getPath('userData'), action, assertWritable);
-}
+export const withClientWallpaperLock = createProfileWallpaperLock(() => app.getPath('userData'));

@@ -1,7 +1,7 @@
-import type { SharedWiringServices } from './services.js';
+import type { WorktreesServices } from './worktrees.js';
 
-export type PluginOperationsServices = Pick<SharedWiringServices, never>;
+export type PluginOperationsServices = Pick<WorktreesServices, 'plugins'>;
 
-export function wirePluginOperations(_ports: PluginOperationsServices) {
-  return {};
+export function wirePluginOperations(ports: PluginOperationsServices) {
+  return { pluginOperationsRuntime: () => ports.plugins };
 }

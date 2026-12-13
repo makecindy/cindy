@@ -207,19 +207,33 @@ export function useHomeSessionPr(
   );
   useEffect(() => {
     if (!key || !deviceId || !online) return;
+    let disposed = false;
+    let cancelPending: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let retryDeadline = Number.POSITIVE_INFINITY;
     let retryEventful = false;
     let retryReuseRecent = false;
     let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
+    const canRead = () => !disposed && AppState.currentState === 'active' && (foreground || isActive());
     const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false, force = false) => {
-      if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
+      if (!canRead()) return;
       const now = Date.now();
       let started = false;
       const retryIn = refreshHomeSessionPr(key, (previous, load) => {
         started = true;
-        return loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic);
+        const pending = loadHomeSessionPr(
+          invoke,
+          deviceId,
+          sessionId,
+          previous,
+          includeRelated,
+          load?.reuseStatuses,
+          periodic,
+          foreground ? undefined : { batchGenerationKey: linkGeneration(deviceId), shouldContinue: canRead },
+        );
+        cancelPending = pending?.cancel;
+        return pending;
       }, {
         eventful: eventful || force,
         now,
@@ -261,7 +275,7 @@ export function useHomeSessionPr(
       }
     };
     const stopInvalidation = subscribeHomeSessionPrInvalidation(key, () => {
-      if (AppState.currentState === 'active' && (foreground || isActive())) {
+      if (canRead()) {
         refresh(true, false, false, true);
       } else {
         expireHomeSessionPr(key);
@@ -274,6 +288,8 @@ export function useHomeSessionPr(
     });
     const stopResume = onResume(() => refresh(true, false, true));
     return () => {
+      disposed = true;
+      cancelPending?.();
       stopSchedule();
       if (retry !== undefined) clearTimeout(retry);
       stopInvalidation();

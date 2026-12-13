@@ -2,6 +2,7 @@ import { collaborationSettings } from './CollaborationSection.settings-search';
 
 import { useState, useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS } from '@cindy/maker-shared/orca-team';
 import { toast } from '@/lib/toast';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
@@ -28,7 +29,7 @@ export function CollaborationSection() {
         if (c && typeof c.workerSoftLimit === 'number') setSettings(c);
       })
       .catch(() => {
-        setSettings({ workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 });
+        setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
       });
   }, []);
 
