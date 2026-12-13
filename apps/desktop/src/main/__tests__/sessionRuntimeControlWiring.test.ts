@@ -2068,13 +2068,13 @@ function sessionAcpHintReader(): string {
 async function assembleAcpSendToSessionHint(supportsRemoteSessionHandoff: boolean | undefined) {
   const sendToSession = vi.fn();
   const authorizeCall = vi.fn();
-  const session = {
+  const session: Record<string, unknown> & {
+    sendToSessionHint?: unknown;
+    readSendToSessionHint?: () => Promise<unknown>;
+  } = {
     id: 'acp-task', instanceId: 'acp-runtime', workDir: '/fixture', agentKind: 'acp', remoteHostId: undefined,
     hasAcceptedMcpServer: (name: string) => name === 'cindy_helper',
     hasStartedClosing: () => false,
-  } as Record<string, unknown> & {
-    sendToSessionHint?: unknown;
-    readSendToSessionHint: () => Promise<unknown>;
   };
   const owner = {};
   const readSessionAcpSendToSessionHint = compileAssembly(`${sessionAcpHintReader()}\nreturn readSessionAcpSendToSessionHint;`, {
@@ -2396,7 +2396,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
   ] as const)('assembles the ACP send_to_session hint with host remote handoff %s as supportsRemote %s', async (handoff, expected) => {
     const { session, sendToSession, authorizeCall } = await assembleAcpSendToSessionHint(handoff);
     expect(session.sendToSessionHint).toEqual({ agentKind: 'acp', supportsRemote: expected });
-    expect(await session.readSendToSessionHint()).toEqual({ agentKind: 'acp', supportsRemote: expected });
+    expect(await session.readSendToSessionHint?.()).toEqual({ agentKind: 'acp', supportsRemote: expected });
     expect(sendToSession).not.toHaveBeenCalled();
     expect(authorizeCall).not.toHaveBeenCalled();
   });
