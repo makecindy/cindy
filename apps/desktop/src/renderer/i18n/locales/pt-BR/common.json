@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
+    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+  },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
     "note": "Escaneie o código QR ou abra a página do Google. A tarefa continuará quando o Antigravity confirmar o acesso.",
@@ -11170,10 +11177,12 @@
         "stars_other": "{{count}} estrelas",
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
+        "howWasIt": "Como foi a experiência?",
+        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
-        "action": "Avaliar",
+        "action": "Escrever avaliação",
         "distribution": "Distribuição das notas",
         "open": "Avaliar plugin",
         "collapse": "Fechar avaliação",
@@ -14141,6 +14150,7 @@
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {
+          "mentionedYou": "Mencionaram você",
           "title": "Menções a mim",
           "me": "Eu",
           "markAll": "Marcar todas como lidas",
@@ -18855,6 +18865,7 @@
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
+      "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
@@ -21015,6 +21026,7 @@
         "delete": "Excluir",
         "pin": "Fixar",
         "unpin": "Desafixar",
+        "markAsUnread": "Marcar como não lida",
         "muteNotifications": "Silenciar notificações",
         "unmuteNotifications": "Permitir notificações",
         "archived": "Arquivadas",
