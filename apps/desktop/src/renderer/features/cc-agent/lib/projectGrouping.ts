@@ -409,10 +409,22 @@ export function groupSessions(
       workingDir,
     });
   }
-  const remoteRepresentative = (deviceId: string, workingDir: string) =>
-    remoteRepresentativeByComparison.size > 0
+  const remoteDirectories = new Map<string, Map<string, { projectKey: string; workingDir: string }>>();
+  const remoteIdentity = (deviceId: string, workingDir: string) => {
+    let directories = remoteDirectories.get(deviceId);
+    if (!directories) {
+      directories = new Map();
+      remoteDirectories.set(deviceId, directories);
+    }
+    const cached = directories.get(workingDir);
+    if (cached) return cached;
+    const representative = remoteRepresentativeByComparison.size > 0
       ? remoteRepresentativeByComparison.get(remoteComparisonKey(deviceId, workingDir))
       : undefined;
+    const identity = representative ?? { projectKey: deviceLinkProjectKey(deviceId, workingDir), workingDir };
+    directories.set(workingDir, identity);
+    return identity;
+  };
 
   const aliasMembersByProject = new Map<string, Session[]>();
   for (const member of aliasMembers) {
@@ -420,8 +432,7 @@ export function groupSessions(
       || !member.deviceLinkDeviceId) continue;
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!dir) continue;
-    const key = remoteRepresentative(member.deviceLinkDeviceId, dir)?.projectKey
-      ?? deviceLinkProjectKey(member.deviceLinkDeviceId, dir);
+    const key = remoteIdentity(member.deviceLinkDeviceId, dir).projectKey;
     const members = aliasMembersByProject.get(key);
     if (members) members.push(member);
     else aliasMembersByProject.set(key, [member]);
@@ -477,10 +488,9 @@ export function groupSessions(
     } else {
       const deviceId = s.deviceLinkDeviceId;
       const scope: ProjectScope = deviceId || s.remoteHostId ? 'remote' : 'local';
-      let projectKey = deviceId
-        ? deviceLinkProjectKey(deviceId, dir)
-        : projectIdentityKey(scope, dir, s.remoteHostId ?? null);
-      let identityWorkingDir = dir;
+      const remote = deviceId ? remoteIdentity(deviceId, dir) : undefined;
+      let projectKey = remote?.projectKey ?? projectIdentityKey(scope, dir, s.remoteHostId ?? null);
+      let identityWorkingDir = remote?.workingDir ?? dir;
       if (scope === 'local') {
         const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
         const representative = comparisonKey
@@ -491,12 +501,6 @@ export function groupSessions(
           identityWorkingDir = representative.workingDir;
         } else if (comparisonKey) {
           localRepresentativeByComparison.set(comparisonKey, { projectKey, workingDir: dir });
-        }
-      } else if (deviceId) {
-        const representative = remoteRepresentative(deviceId, dir);
-        if (representative) {
-          projectKey = representative.projectKey;
-          identityWorkingDir = representative.workingDir;
         }
       }
       const arr = groups.get(projectKey);
@@ -559,8 +563,7 @@ export function groupSessions(
   for (const project of options.persistentRemoteProjects ?? []) {
     const workingDir = normalizeWorkingDir(project.workingDir);
     if (!workingDir) continue;
-    const representative = remoteRepresentative(project.deviceLinkDeviceId, workingDir);
-    if (!representative) continue;
+    const representative = remoteIdentity(project.deviceLinkDeviceId, workingDir);
     const key = representative.projectKey;
     if (!groups.has(key)) {
       if (options.includeEmptyRemoteProjects === false) continue;

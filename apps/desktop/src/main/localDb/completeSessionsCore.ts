@@ -1,3 +1,4 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { inArray } from 'drizzle-orm';
 import { isScopedPeer } from '@cindy/device-link';
 
@@ -78,8 +79,10 @@ export async function completeSessionsInCore(
             id: sessions.id,
             status: sessions.status,
             source: sessions.source,
+            ...imRouteColumns(sessions),
             title: sessions.title,
             workingDir: sessions.workingDir,
+            projectDir: sessions.projectDir,
             pinnedAt: sessions.pinnedAt,
             lastActivityAt: sessions.lastActivityAt,
             userSendAt: sessions.userSendAt,
@@ -99,7 +102,7 @@ export async function completeSessionsInCore(
       if (row.source === 'bot') {
         await assertGenericSessionLifecycleAllowed(deps.db, id);
       }
-      const keepActive = row.pinnedAt != null || followingIds.has(id);
+      const keepActive = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(id);
       if (!keepActive && row.status === 'active' && deps.callerSessionId && id === deps.callerSessionId) {
         throwIpcError('PRECONDITION_FAILED', '不能通过完成操作归档当前正在运行的任务本身。');
       }
@@ -122,7 +125,7 @@ export async function completeSessionsInCore(
         });
         continue;
       }
-      const keepActive = row.pinnedAt != null || followingIds.has(sessionId);
+      const keepActive = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(sessionId);
       if (keepActive) {
         if (deps.isBusyForArchive?.(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE);

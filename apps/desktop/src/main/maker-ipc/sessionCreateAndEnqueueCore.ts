@@ -5,6 +5,8 @@ import type {
   CreateSessionAndEnqueueWorktree,
 } from '@cindy/maker-shared/device-link-contract';
 import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-providers/registry';
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import { isBelowReserveUnavailable } from '../../shared/modelGroups.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export interface SessionCreateAndEnqueueExistingRow {
@@ -362,6 +364,12 @@ export async function runSessionCreateAndEnqueue(
     if (request.modelRoute && ports.resolveModelGroup) {
       resolvedModelRoute = await ports.resolveModelGroup(request.modelRoute, request);
       ports.assertOwnerCurrent();
+      if (resolvedModelRoute && isBelowReserveUnavailable(resolvedModelRoute)) {
+        throwIpcError(
+          'MODEL_SELECTION_UNAVAILABLE',
+          formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['belowReserve']),
+        );
+      }
       if (resolvedModelRoute) {
         request = applyResolvedRouteToRequest(request, resolvedModelRoute);
       }

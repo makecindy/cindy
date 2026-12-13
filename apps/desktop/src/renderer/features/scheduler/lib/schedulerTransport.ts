@@ -119,10 +119,10 @@ export async function deleteScheduleOnDevice(
 export async function pauseScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
-): Promise<void> {
-  await routeDeviceCall(
+): Promise<Schedule> {
+  return routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.pause(scheduleId),
+    async () => (await window.electronAPI.maker.schedule.pause(scheduleId)) as Schedule,
     'maker:schedule:pause',
     [scheduleId],
   );
@@ -131,12 +131,15 @@ export async function pauseScheduleOnDevice(
 export async function resumeScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
+  expected?: Schedule,
 ): Promise<void> {
   await routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.resume(scheduleId),
+    () => expected
+      ? window.electronAPI.maker.schedule.resume(scheduleId, expected)
+      : window.electronAPI.maker.schedule.resume(scheduleId),
     'maker:schedule:resume',
-    [scheduleId],
+    expected ? [scheduleId, expected] : [scheduleId],
   );
 }
 

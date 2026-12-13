@@ -54,7 +54,9 @@ export function readBotCreationDraft(token: unknown): Entry {
 export async function generateBotCreationDraft(
   raw: unknown,
   names: string[],
+  guard?: () => void,
 ): Promise<BotCreationDraft> {
+  guard?.();
   const input = z
     .object({
       prompt: z.string().trim().min(1).max(4000),
@@ -73,6 +75,7 @@ export async function generateBotCreationDraft(
   const owner = activeOwnerScopeKey();
   const client = getDbClient();
   const assertOwner = () => {
+    guard?.();
     if (
       isAppSessionBoundaryPending() ||
       owner !== activeOwnerScopeKey() ||
@@ -170,15 +173,19 @@ ${JSON.stringify({ skills, tools, previous: previous ? { ...previous, name: inpu
 const portraits = new Map<string, Promise<{ avatarImageBase64: string }>>();
 export async function generateBotCreationAvatar(
   token: string,
+  guard?: () => void,
 ): Promise<{ avatarImageBase64: string }> {
+  guard?.();
   const entry = readBotCreationDraft(token);
   const assertOwner = () => {
+    guard?.();
     readBotCreationDraft(token);
   };
   if (portraits.has(token)) return portraits.get(token)!;
   const result = (async () => {
     const invocation = entry.avatarInvocationId ?? (await prepareBotInvitationAvatar(assertOwner));
     if (!invocation) throwIpcError('PRECONDITION_FAILED', '当前没有可用的图像模型');
+    assertOwner();
     entry.avatarInvocationId = invocation;
     const avatar = await finishBotInvitationAvatar(
       invocation,
