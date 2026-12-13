@@ -42,8 +42,8 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   ],
   orca_worker_bridge: [['send_to_lead', 'Report to the Lead.'], ['read_lead'], ['lead_status']],
   cindy_helper: [
-    ['list_tools', 'Find Cindy controls and capabilities; returns the next call.'],
-    ['ask_user_question_async'],
+    ['list_tools', 'Find tools and task models.'],
+    ['ask_user_question_async', 'Ask without waiting.'],
     ['call_tool', 'Call a tool that list_tools returned.'],
     ['request_input_handoff'],
   ],

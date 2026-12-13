@@ -190,7 +190,7 @@ export function buildAiModelGroupDiscovery(
       continue;
     }
     const sources = route.candidates.filter((candidate) => !candidate.off).length;
-    if (sources <= 0) continue;
+    if (sources <= 0 || route.candidates.every(candidate => candidate.off || isLocalCandidateUsable(candidate, options) === false)) continue;
     mergedProviderRoutes.push({
       id: route.id,
       name: route.name,

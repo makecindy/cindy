@@ -1,4 +1,3 @@
-import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -12,7 +11,7 @@ type ModelMembershipSource = 'account-catalog' | 'public-catalog' | 'user-config
 export interface ModelDescriptor {
   id: string;
   label: string;
-  providers?: Array<{ id: string; name: string; modelDetails?: { membershipSource?: ModelMembershipSource } }>;
+  providers?: Array<{ id: string; name: string; access?: { kind: string }; modelDetails?: { membershipSource?: ModelMembershipSource } }>;
   defaultProviderId?: string | null;
 }
 
@@ -129,10 +128,10 @@ function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
 
-const CUSTOM_ROUTE_SELECTION_GUIDANCE = routeSelectionGuidance('custom_routes', 'model_group');
+const CUSTOM_ROUTE_SELECTION_GUIDANCE = 'model_group 选择托管路由，组内可能切换来源或型号。型号与具体来源是不同约束。';
 
 const DESCRIPTION = [
-  '列出当前 host 可用的自定义路由（优先展示）及每个 agent 的 model id 目录候选, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。列入目录不保证上游账号准入。',
+  '列出当前 host 可用的自定义路由及每个 agent 的 model id 目录候选, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。列入目录不保证上游账号准入。',
   'Codex 和 Claude Code 支持的 model 完全不同, 不可跨用。',
   '',
   '普通任务使用 device 选择任务电脑、provider_device_id 选择供应商位置；execution_device_id / agent_device_id 是兼容旧名。位置参数同时给新旧名时必须一致。',
@@ -142,8 +141,8 @@ const DESCRIPTION = [
   '- provider_device_id: 可选，模型供应商位置，取 locations[].provider_device_id；local 相对 device 指定的任务电脑。不传 device 时保留当前任务的模型位置。旧名 agent_device_id 继续支持。',
   '',
   '返回值:',
-  '- custom_routes（排在最前）: 用户自建的自定义路由 [{id, name, note?, models, strategy, effort?, sources, available?}]。send_to_session(create)、set_session_runtime、create_worker / create_workers 与 set_worker_runtime 均可传 model_group: id 按路由自动选路并持续托管（跨电脑建任务或建 Worker 传该目标电脑的 custom_routes[].id 亦可）。当用户说「换成某某路由」「找某某去做…」或未指定具体模型时，优先按 name 和 note 选用匹配的 custom_routes。',
-  '- selection_guidance: 存在 custom_routes 时返回选型优先级提示。',
+  '- custom_routes: 用户自建的自定义路由 [{id, name, note?, models, strategy, effort?, sources, available?}]。send_to_session(create)、set_session_runtime、create_worker / create_workers 与 set_worker_runtime 均可传 model_group: id 按路由自动选路并持续托管（跨电脑建任务或建 Worker 传该目标电脑的 custom_routes[].id 亦可）。',
+  '- selection_guidance: 存在 custom_routes 时返回路由参数说明。',
   '- device: 显式查询的任务电脑；provider_device_id: 实际模型位置；locations: 其他可选供应商位置。agent_device_id 保留为旧名。send_to_session 使用同一 device、provider_device_id 和 model；Worker 仍用 execution_device_id、agent_device_id。',
   '- codex: Codex agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
   '- claude_code: Claude Code agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
@@ -152,15 +151,13 @@ const DESCRIPTION = [
   '- plugin_engine_catalog_unavailable: true 表示未能取得插件目录，不等于没有插件引擎，已返回的内置模型仍有效。',
   '- providers: 当前已连接且在目录中声明该模型的来源 [{provider_id, provider_name, membership_source?}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
   '- membership_source: 该来源的选型依据。account-catalog = 当前或恢复的账号目录列出；public-catalog = 仅公共 Pi 目录候选；user-configured = 用户显式添加。缺失表示未知（旧 host 或其它路由），不表示不支持。账号目录也可能过期，最终准入由上游决定。',
-  '从具体 ChatGPT 订阅候选中自主选型时，在用户允许的型号、来源和位置范围内优先 account-catalog；不要把公共候选当成账号已支持。保留用户明确选择与显式添加的型号，不凭目录缺席拒绝，也不据此切换到 API key、付费网关或其它账号。',
+  '不要把公共候选当成账号已支持。保留用户明确选择与显式添加的型号，不凭目录缺席拒绝，也不据此切换到 API key、付费网关或其它账号。',
   '- default_provider_id: 未显式选择来源时 host 当前解析出的默认来源；providers 只有一项时直接使用该项。',
   '- merged_provider_routes: 按供应商合并的路由展开项 [{id, name, parent_name, strategy, sources}]，同样可传给 model_group: id；与用户自建的 custom_routes 分离列出（旧 host 仍可能只返回扁平 model_groups）。',
   '',
   'tier 字段 (用于精准选型, 不要靠 label 推断):',
   "- tier='budget': openai-codex/ 或 codex/ 前缀的 gateway 折扣路由 (如 openai-codex/gpt-5.5、codex/gpt-5.5)",
-  "- tier='standard': 官方原版 (如 gpt-5.5)",
-  '选型规则: 用户明确要求折扣路由 → 选 tier=budget 的模型; 说「官方 / 原版 / 普通版」→ 选 tier=standard。',
-  '默认规则: 用户只报模型名 (如 "gpt-5.5") 时, 一律默认 tier=standard (官方原版); 只有用户明确要求折扣路由才允许选 tier=budget。',
+  "- tier='standard': 非上述前缀的型号 (如 gpt-5.5)",
   '注意 budget 与 standard 可能 label 同名 (都叫 GPT-5.5), 必须用 tier 区分, 不能只看 label。',
   'tier=budget 仅在 Codex「API key 模式」下可用; OAuth 模式下 create_worker 会返 BUDGET_MODEL_REQUIRES_API_MODE。用户要 budget 档时, 若被拒就如实告知需切到 API key 模式。',
 ].join('\n');
