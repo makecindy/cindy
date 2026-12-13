@@ -116,6 +116,7 @@ import {
   useBotGroupIdentities,
 } from './BotGroupAvatars';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
+import { HEADER_BLUR_FADE_OUTSIDE } from './edgeBlurMask';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, CHAT_HEADER_MIN_HEIGHT, CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { BotGroupThreadListSheet } from './BotGroupThreadListSheet';
@@ -322,6 +323,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [measuredHeader, setMeasuredHeader] = useState<{ geometry: string; height: number } | null>(null);
   const headerHeight = measuredHeader?.geometry === headerGeometry ? measuredHeader.height
     : nativeHeader ? nativeHeaderHeight : insets.top + CHAT_HEADER_MIN_HEIGHT;
+  const headerBlurHeight = systemBack ? headerHeight
+    : Math.max(headerHeight, nativeHeader ? nativeHeaderHeight : insets.top + navigationChrome.target);
   const stickToBottom = useRef(!messageId && !threadRootId);
   const jumpingToBottom = useRef(false);
   const [jumpTarget, setJumpTarget] = useState(messageId ?? '');
@@ -1444,7 +1447,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           />
         </View>
       ) : null}
-      <View style={styles.flex}>
+      <View style={[styles.flex, floatingHeader && { minHeight: headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE }]} testID="botGroup.timelineViewport">
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <ChatMediaTintColor.Provider value={colors.textPrimary}>
         <SessionQuickSendProvider value={groupExecutionAvailable && !imageSelectionActive && !group.archived && !group.dissolvedAt && (chat.online || chat.canQueue) ? sendRichAnswer : null}>
@@ -1582,7 +1585,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       {groupExecutionAvailable ? (threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
-        : <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
+        : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         quoteMessageId={replyTo?.messageId}
@@ -1604,8 +1607,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     paddingLeft: panePersistent ? 0 : insets.left,
     paddingRight: panePersistent ? 0 : insets.right,
   };
-  const headerBlurHeight = systemBack ? headerHeight
-    : Math.max(headerHeight, nativeHeader ? nativeHeaderHeight : insets.top + navigationChrome.target);
   return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
     {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
     {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
@@ -2720,6 +2721,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   flex: { flex: 1 },
   hiddenPane: { opacity: 0 },
   overlayPane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  composerContainer: { flexShrink: 1 },
   hiddenComposer: { display: 'none' },
   newMessages: { position: 'absolute', bottom: spacing.lg - spacing.xs, right: spacing.lg - spacing.xs, padding: spacing.xs, alignItems: 'flex-end', gap: spacing.sm, maxWidth: '90%' },
   newMessagesButton: { backgroundColor: colors.surfaceElevated },
