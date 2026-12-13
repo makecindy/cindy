@@ -2672,6 +2672,40 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('keeps new child receipts distinct when the same Codex session resumes twice', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const readReceipt = async (turnId: string) => {
+      const handle = await agent.startSession({
+        sessionId: 'child-usage-resume', resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+        providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo',
+      });
+      try {
+        const handlers = host.getThreadHandlers()!;
+        const threadId = 'same-child';
+        handlers.descendantThreadStarted!({ thread: { id: threadId, parentThreadId: 'resume-thread-id' } });
+        handlers.descendantNotification!(threadId, 'turn/started', { threadId, turn: { id: turnId } });
+        const usage = { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 };
+        handlers.descendantNotification!(threadId, 'thread/tokenUsage/updated', {
+          threadId, turnId, tokenUsage: { total: usage, last: usage },
+        });
+        for await (const event of handle.events()) {
+          if (event.type !== 'account_usage') continue;
+          const data = event.data as { type: string; isSubagent?: boolean; usage: { segments: { id: string }[] } };
+          if (data.type === 'codex/usage_receipt' && data.isSubagent) return data.usage.segments[0]!.id;
+        }
+        throw new Error('Missing child usage receipt');
+      } finally {
+        await handle.close();
+      }
+    };
+    const first = await readReceipt('first');
+    const second = await readReceipt('second');
+    expect(first).toMatch(/^codex-child:/);
+    expect(second).toMatch(/^codex-child:/);
+    expect(second).not.toBe(first);
+  });
+
   it.skipIf(process.platform !== 'win32')('rejects Windows Review runtimes without a disableable native image reader', async () => {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-review-old-windows-'));
     tempRoots.push(workingDir);

@@ -4438,6 +4438,7 @@ assertRouteCurrent();
     const deferredTerminalTurnCompletions = new Map<string, TurnCompletedParams>();
     let lastTurnTokenUsage: TokenUsageBreakdown | null = null;
     let lastModelContextWindow: number | null = null;
+    const usageHandleId = randomUUID();
     let usageExecutionGeneration = 0;
     let codexUsageReceiptSeq = 0;
     const settledTurnSegmentIds = new Set<string>();
@@ -4459,7 +4460,7 @@ assertRouteCurrent();
       });
     };
     const nextCodexUsageReceiptId = (prefix: 'codex' | 'codex-child'): string =>
-      `${prefix}:${usageExecutionGeneration}:${++codexUsageReceiptSeq}`;
+      `${prefix}:${usageHandleId}:${usageExecutionGeneration}:${++codexUsageReceiptSeq}`;
     const buildCodexReceiptUsagePayload = (
       segments: UsageSegment[],
       executionModel: string | undefined,
