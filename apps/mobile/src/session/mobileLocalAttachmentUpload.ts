@@ -163,6 +163,12 @@ function isTaskActivelyExecuting(state: UploadTask['state']): boolean {
   return state === 'preparing' || state === 'uploading';
 }
 
+function attachTokenRejectionGuard(token: string | Promise<string | null>): void {
+  if (typeof token !== 'string') {
+    void token.catch(() => undefined);
+  }
+}
+
 export function createMobileLocalAttachmentUploadController(
   deps: MobileLocalAttachmentUploadDeps,
 ): MobileLocalAttachmentUploadController {
@@ -326,6 +332,7 @@ export function createMobileLocalAttachmentUploadController(
         };
       } finally { clearTimeout(timer); }
     })();
+    preparation.catch(() => undefined);
     task.prepared = preparation;
     return preparation;
   }
@@ -610,6 +617,7 @@ export function createMobileLocalAttachmentUploadController(
       };
     },
     enqueue(candidates, opts) {
+      attachTokenRejectionGuard(opts.token);
       if (disposed) {
         for (const candidate of candidates) {
           try { candidate.onAbandoned?.(); } catch { }
@@ -653,6 +661,7 @@ export function createMobileLocalAttachmentUploadController(
     },
 
     retry(localId, opts) {
+      attachTokenRejectionGuard(opts.token);
       const task = tasks.get(localId);
       if (!task || task.discarded || task.state !== 'failed') return;
       const renewed = createOutcome();

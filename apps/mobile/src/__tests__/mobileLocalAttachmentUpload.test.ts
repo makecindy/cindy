@@ -1379,4 +1379,60 @@ describe('上传阶段与准备阶段取消不产生未捕获 rejection', () => 
       }
     },
   );
+
+  it.each(['remove', 'removeAll', 'dispose'] as const)(
+    '入队带待决 token 后立即 %s，随后 token 以 AUTH_STORAGE_LOCKED 拒绝不产生 unhandledRejection',
+    async (action) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        let rejectToken!: (error: Error) => void;
+        const token = new Promise<string | null>((_resolve, reject) => { rejectToken = reject; });
+        const { deps, failed } = makeDeps();
+        const controller = createMobileLocalAttachmentUploadController(deps);
+        controller.enqueue([candidate('token-race.jpg')], { token });
+        if (action === 'remove') controller.remove('local-attachment-upload-1');
+        else if (action === 'removeAll') controller.removeAll();
+        else controller.dispose();
+        rejectToken(new Error('AUTH_STORAGE_LOCKED'));
+        await flush();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(unhandled).toEqual([]);
+        expect(failed).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    },
+  );
+
+  it('retry 传入待决 token 后立即取消不产生 unhandledRejection，活跃任务仍报告 AUTH_STORAGE_LOCKED 失败', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectActiveToken!: (error: Error) => void;
+      const activeToken = new Promise<string | null>((_resolve, reject) => { rejectActiveToken = reject; });
+      const { deps, failed } = makeDeps();
+      const controller = createMobileLocalAttachmentUploadController(deps);
+      controller.enqueue([candidate('active-token-fail.jpg')], { token: activeToken });
+      rejectActiveToken(new Error('AUTH_STORAGE_LOCKED'));
+      const idle = await controller.waitForIdle();
+      expect(idle.failedCount).toBe(1);
+      expect(failed).toHaveLength(1);
+      expect((failed[0] as Error)?.message).toBe('AUTH_STORAGE_LOCKED');
+
+      let rejectRetryToken!: (error: Error) => void;
+      const retryToken = new Promise<string | null>((_resolve, reject) => { rejectRetryToken = reject; });
+      controller.retry('local-attachment-upload-1', { token: retryToken });
+      controller.remove('local-attachment-upload-1');
+      rejectRetryToken(new Error('AUTH_STORAGE_LOCKED'));
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+      expect(failed).toHaveLength(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
