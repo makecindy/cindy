@@ -1230,6 +1230,46 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
+  await t.test('Worker permission snapshots stay on the member and never overwrite the Host default on retry', async () => {
+    const leadSessionId = 'snapshot-lead';
+    await insert(leadSessionId);
+    const team = await fromAgent(runtime.mcp, leadSessionId, 'start_team', {});
+    assert.equal(team.ok, true, JSON.stringify(team));
+    const member = { leadSessionId, agent: 'codex', model: model.id, providerId: provider.id, role: 'reviewer' };
+    const readMode = id => sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(id).permission_mode;
+    const followsAuto = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      ...member, label: 'follows-auto', followsWorkerPermissionDefault: true, workerPermissionMode: 'auto',
+    });
+    assert.equal(readMode(followsAuto.workerSessionId), 'auto');
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+
+    const followsFull = { ...member, label: 'follows-full', followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions' };
+    runtime.unavailableModels.add(model.id);
+    try {
+      const failed = await phone.invoke(MAKER_INVOKE.WORKER_CREATE, followsFull);
+      assert.equal(failed.ok, false, JSON.stringify(failed));
+      assert.match(JSON.stringify(failed), /The old route is unavailable/);
+    } finally {
+      runtime.unavailableModels.delete(model.id);
+    }
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+
+    const explicitAuto = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+      ...member, label: 'explicit-auto', workerPermissionMode: 'auto',
+    });
+    assert.equal(readMode(explicitAuto.workerSessionId), 'auto');
+    assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
+
+    const retried = await call(phone, MAKER_INVOKE.WORKER_CREATE, followsFull);
+    assert.equal(readMode(retried.workerSessionId), 'bypassPermissions');
+    assert.equal(JSON.parse(await fs.readFile(preferencePath, 'utf8')), 'auto');
+    assert.equal((await call(phone, preferenceChannel)).override, 'auto');
+    await until(() => [followsAuto, explicitAuto, retried].every(worker => !runtime.input.isTurnRunning(worker.workerSessionId)));
+    assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, leadSessionId)).ok, true);
+    await call(desktop, preferenceChannel, resetPreference);
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  });
+
   await t.test('a client-mode auto preference seeds an empty Host file and the Lead then creates auto Workers', async () => {
     const [entry] = HOST_IPC_FAMILIES['maker-worker-permission'];
     const stamp = { dataOwnerId: ownerId, ownerGeneration: 3 };
