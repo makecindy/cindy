@@ -52,6 +52,12 @@ describe('repairMermaidSource', () => {
     'A -- #quot;前 → 后#quot; --> B',
     'A -->|first\n→ second| B',
     'A e→1@--> B',
+    'A |id|@--> B',
+    'A@{label: yes}|id|@--> B',
+    'A |id|@x@--> B',
+    'A e→1@\n--> B',
+    'A e→1;x@--> B',
+    'A :::id→1@--> B',
     'A e--1@-- 先 → 后 --> B',
     'A -- foo(x:y) --> B',
     'A e(foo:bar)@--> B',
@@ -112,6 +118,10 @@ describe('repairMermaidSource', () => {
   });
 
   it.each([
+    'A(-first → second-)',
+    'A(-first → second/)',
+    'A(-first → second))',
+    'A[|foo:bar|first → second]',
     'A(/api → /home)',
     'A{/api → /home}',
     'A(\\in ⇒ \\out)',
@@ -120,7 +130,7 @@ describe('repairMermaidSource', () => {
     'A[`hello` → `ok`]',
     'A(`hello → ok`)',
     'A{`hello → ok` }',
-  ])('修复前置注释时保留路径和反引号开头的标签 (%s)', (node) => {
+  ])('修复前置注释时保留特殊形状、路径和反引号开头的标签 (%s)', (node) => {
     const chart = 'flowchart LR\n' + node;
     expect(repairMermaidSource('// note\n' + chart + ' --> B')).toBe('%% note\n' + chart + ' --> B');
     expect(repairMermaidSource('// note\n' + chart + ' → B')).toBe('%% note\n' + chart + ' --> B');
@@ -168,6 +178,12 @@ describe('repairMermaidSource', () => {
   it.each(['', '\n  '])('前置注释和管道边标签的括号不阻断后续连线修复 (%j)', (gap) => {
     expect(repairMermaidSource('// note\nflowchart LR\nA -->' + gap + '|hello (world)| B → C')).toBe(
       '%% note\nflowchart LR\nA -->' + gap + '|"hello (world)"| B --> C',
+    );
+  });
+
+  it('连线标识不阻止行首注释转换', () => {
+    expect(repairMermaidSource('// note\nflowchart TD\n//|id|@--> B\nA → B')).toBe(
+      '%% note\nflowchart TD\n%%|id|@--> B\nA --> B',
     );
   });
 

@@ -145,11 +145,17 @@ function repairFlowchart(source: string, leadingComment = false): string {
   if (!leadingComment && !source.includes('"') && !source.includes('@{') && source.search(UNICODE_ARROW_RE) === -1) {
     return repairLines(source, true);
   }
-  const baseTokens = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?<directive>(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*))|"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*|(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))|--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(/\\]|\{\{|[({[>])/gmu;
+  const statements = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?<directive>(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*))/;
   const groupTitle = /(?<title>(?:^|;)[^\S\r\n]*subgraph[^\S\r\n]+(?:"[^"]*"|[^";[\r\n])*\[?)/;
-  const tokens = leadingComment
-    ? new RegExp(groupTitle.source + '|' + baseTokens.source, baseTokens.flags)
-    : baseTokens;
+  const labels = /"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*/u;
+  const edgeId = leadingComment
+    ? /(?<![^\s";}])[^\s"]+@(?=\s*[xo<]?(?:--|==|-\.|\.+-|~~~))/
+    : /(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))/;
+  const symbols = /--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(/\\]|\{\{|[({[>])/u;
+  const patterns = leadingComment
+    ? [groupTitle, statements, edgeId, labels, symbols]
+    : [statements, labels, edgeId, symbols];
+  const tokens = new RegExp(patterns.map((pattern) => pattern.source).join('|'), 'gmu');
   const edgeLabelClosers = new Map([['--', /^--+[-xo>]$/], ['==', /^==+[=xo>]$/], ['-.', /^\.+-[xo>]?$/]]);
   let result = '';
   let start = 0;
@@ -194,6 +200,7 @@ function repairFlowchart(source: string, leadingComment = false): string {
       }
       const unquotedNode = token.length > 2 && token.at(-1) === LABEL_BRACKET_ENDS.get(token[0])
         && (!/[A-Za-z0-9_-]/.test(source[match.index - 1])
+          || token.startsWith('(-') || token.startsWith('[|')
           || SHAPE_MODIFIER_HEAD.has(token[1]) || token[1] === '`');
       if (match.groups?.title || match.groups?.directive || token.endsWith('@') || unquotedNode) {
         preserve(match.index, tokens.lastIndex);
