@@ -274,6 +274,7 @@ interface TurnState {
   done: boolean;
   hadOutput: boolean;
   forceContinuationOnRetry: boolean;
+  firstBeatCatalogRecovery: boolean;
   hadInTurnOverloadRetry: boolean;
   sameSourceOverloadRetryCount: number;
   overloadRetryCount: number;
@@ -1471,6 +1472,7 @@ export function createTurnRunner(
       done: false,
       hadOutput: false,
       forceContinuationOnRetry: false,
+      firstBeatCatalogRecovery: false,
       hadInTurnOverloadRetry: false,
       sameSourceOverloadRetryCount: 0,
       overloadRetryCount: 0,
@@ -5034,7 +5036,9 @@ export function createTurnRunner(
       totalAttempt: turn.overloadRetryCount,
       hasOutput: turn.hadOutput,
       hasRecoverableSessionContext:
-        turn.hadOutput || state.hasObservedProgress || state.makerSession.resumedFromNativeSession === true,
+        turn.hadOutput ||
+        state.hasObservedProgress ||
+        (state.makerSession.resumedFromNativeSession === true && !turn.firstBeatCatalogRecovery),
       providerId: resolvedProviderId,
       hadInTurnOverloadRetry: turn.hadInTurnOverloadRetry,
       canSwitchAccount,
@@ -5049,6 +5053,9 @@ export function createTurnRunner(
     }
     if (decision.forceContinuation) {
       turn.forceContinuationOnRetry = true;
+    }
+    if (decision.action === 'retry-same-source' && decision.firstBeatCatalog === true) {
+      turn.firstBeatCatalogRecovery = true;
     }
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();

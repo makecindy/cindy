@@ -5227,6 +5227,7 @@ describe('Chat Server result delivery and refresh', () => {
     queued.retrySourceClientId = `bot-group:${roomId}:${execution.id}:${execution.epoch}:local-bot`;
     let snapshot: AgentInputQueuedMessage[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       isTurnRunning: () => true, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,

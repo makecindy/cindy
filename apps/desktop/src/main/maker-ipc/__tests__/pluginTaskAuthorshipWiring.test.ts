@@ -39,6 +39,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let running = false, delivered!: () => void;
   const accepted = new Promise<void>(resolve => { delivered = resolve; });
   const inputCoordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (_id, _message, _opts, sendOpts) => {
       const persisted = sendOpts.persistUserMessage!;
       history.push({ clientId: persisted.clientId, role: 'user', content: persisted.content, createdAt: 2,

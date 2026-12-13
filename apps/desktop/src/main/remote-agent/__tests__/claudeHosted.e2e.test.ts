@@ -1245,6 +1245,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
         });
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, message, opts, sendOpts) =>
             (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome,
           steerToAgent: async () => {}, abortSession: async () => {},
@@ -1426,6 +1427,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (id, message, opts, sendOpts) =>
           (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome);
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
           isTurnRunning: () => live?.isTurnRunning() === true,
           getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
@@ -1840,6 +1842,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const persistTerminalSendError = vi.fn();
         const onAutomaticEnqueue = vi.fn(wiring.onAutomaticEnqueue);
         coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           persistTerminalSendError,
           onAutomaticEnqueue: inputBeforeQuotaReply ? onAutomaticEnqueue : undefined,
           beforeDispatchUserTurn: async () => {

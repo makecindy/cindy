@@ -1794,6 +1794,7 @@ describe('durable Hook recovery', () => {
     const reachedBarrier = new Promise<void>(resolve => { reached = resolve; });
     const coordinator = new AgentInputCoordinator({
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => true,
+      closeSessionForRebuild: vi.fn(),
       hasPendingInteraction: () => false, getAgentKind: () => 'pi', getSdkSessionId: async () => undefined,
       createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: () => {},
       isInputDeliveryCancelled: hasInputDeliveryCancellation,
