@@ -75,6 +75,7 @@ import {
   assertFileReadActive,
   validFileVersion,
   type DeviceFileResult,
+  type FilePeerVideoCompat,
   type OrcaWorkerRolesMutation,
 } from "@cindy/device-link";
 import { errorText, mediaExtOf, nextFileTrace } from "@/debug/fileDiagnostics";
@@ -851,6 +852,9 @@ export interface MobileMakerTransport {
       beforeInvoke?: () => Promise<unknown>,
       options?: {
         stream?: boolean;
+        playback?: boolean;
+        videoCompat?: FilePeerVideoCompat;
+        skipCache?: boolean;
         retainBackground?: MobileRemoteMediaFetchOptions['retainBackground'];
         onProgress?: (uploaded: number, total: number) => void;
       },
@@ -1049,6 +1053,9 @@ export function createMobileMakerTransport({
     fallback?: () => Promise<MobileRemoteMediaFetchResult>,
     stream = opts?.stream ?? true,
   ) => {
+    const videoCompat = !isSharedTaskPeer(deviceId) ? opts?.videoCompat : undefined;
+    const reusable = !isSharedTaskPeer(deviceId) && opts?.reusable === true;
+    const cacheUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
     const peerPreview = opts?.preview
       ? parseFilePeerPreview(opts.preview)
       : opts?.thumbnail
@@ -1065,6 +1072,8 @@ export function createMobileMakerTransport({
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
           ...(thumbnail ? { thumbnail: true } : {}),
+          ...(videoCompat ? { videoCompat } : {}),
+          ...(reusable && !prepareOnly ? { reusable: true } : {}),
         },
       ]);
     };
@@ -1074,7 +1083,7 @@ export function createMobileMakerTransport({
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
         const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, url, result, downloadUrl, active, opts?.signal).catch(() => null);
+        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch(() => null);
         if (!active()) {
           const uri = local && peerMediaUri(local);
           if (uri) releasePeerMedia(uri);
@@ -1127,13 +1136,13 @@ export function createMobileMakerTransport({
       () =>
         readDeviceFile({
           cacheFirst: stream || opts?.revalidate || opts?.skipCache || opts?.thumbnail || peerPreview || isSharedTaskPeer(deviceId) ? undefined : {
-            read: async () => (await getFileCache())?.readLatest(deviceId, url, () => fileIsCurrent() && !opts?.signal?.aborted) ?? null,
+            read: async () => (await getFileCache())?.readLatest(deviceId, cacheUrl, () => fileIsCurrent() && !opts?.signal?.aborted) ?? null,
             retain: async (result) => { await opts?.retainBackground?.(withDownload(result), fileIsCurrent); },
           },
           stream,
           peerStream: opts?.playback && !isSharedTaskPeer(deviceId) ? async metadata => {
             const { openPeerMediaStream } = await import("./peerMediaStream");
-            return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal);
+            return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal, videoCompat);
           } : undefined,
           inline: () => fetch(true),
           revalidate: () => fetch(true, true, false),
@@ -1144,14 +1153,14 @@ export function createMobileMakerTransport({
             read: async (metadata) => {
               const cache = await getFileCache();
               if (opts?.skipCache) {
-                await cache?.invalidate(deviceId, url);
+                await cache?.invalidate(deviceId, cacheUrl);
                 return null;
               }
-              return cache?.readInline(deviceId, url, metadata, () => isCurrent() && !opts?.signal?.aborted) ?? null;
+              return cache?.readInline(deviceId, cacheUrl, metadata, () => isCurrent() && !opts?.signal?.aborted) ?? null;
             },
             store: async (result) => {
               const cache = await getFileCache();
-              if (isCurrent() && !opts?.signal?.aborted) await cache?.storeInline(deviceId, url, result);
+              if (isCurrent() && !opts?.signal?.aborted) await cache?.storeInline(deviceId, cacheUrl, result);
             },
           },
           peerResultIsTransient: true,
@@ -1183,12 +1192,15 @@ export function createMobileMakerTransport({
                     opts?.skipCache ? { ...metadata, skipCache: true } : metadata,
                     opts?.onProgress,
                     peerPreview,
+                    videoCompat,
                   ),
                   (result) => ({ hit: result !== null }),
                 )
               : Promise.resolve(null),
           fallback: () => {
-            try { opts?.onProgress?.(0, 0); } catch { }
+            if (!fallback || isSharedTaskPeer(deviceId)) {
+              try { opts?.onProgress?.(0, 0); } catch { }
+            }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);
           },
         }),
@@ -1716,9 +1728,27 @@ export function createMobileMakerTransport({
           });
         const referenceKey = JSON.stringify([referenceOwner, deviceId, workdir, relPath]);
         const knownUrl = fileReferences.get(referenceKey);
+        const videoCompat = !isSharedTaskPeer(deviceId) ? options?.videoCompat : undefined;
+        const exportOptions =
+          videoCompat || options?.stream === true || options?.skipCache
+            ? {
+                ...(videoCompat ? { videoCompat } : {}),
+                ...(options?.stream === true ? { reusable: true } : {}),
+                ...(options?.skipCache ? { skipCache: true } : {}),
+              }
+            : undefined;
         const fallback = () =>
-          exportDeviceFile(retryOp, workdir, relPath, signal, options?.onProgress);
-        const fetchOptions = { signal, beforeFetch: beforeInvoke, retainBackground: options?.retainBackground };
+          exportDeviceFile(retryOp, workdir, relPath, signal, options?.onProgress, exportOptions);
+        const fetchOptions: MobileRemoteMediaFetchOptions = {
+          signal,
+          beforeFetch: beforeInvoke,
+          retainBackground: options?.retainBackground,
+          ...(options?.onProgress ? { onProgress: options.onProgress } : {}),
+          ...(options?.playback ? { playback: true } : {}),
+          ...(videoCompat ? { videoCompat } : {}),
+          ...(options?.stream === true ? { reusable: true } : {}),
+          ...(options?.skipCache ? { skipCache: true } : {}),
+        };
         if (knownUrl && !isSharedTaskPeer(deviceId))
           return fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
         const caps = await retryOp<{ fileRead?: boolean }>({
