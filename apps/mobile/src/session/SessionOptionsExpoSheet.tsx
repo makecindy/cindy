@@ -22,6 +22,8 @@ import { NativeTagSwatch, NativeTaskTagsExpanded } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SessionActionSheet } from './SessionActionSheet';
 import { SessionContextHeader } from './SessionContextHeader';
+import { copyMessageText } from './messageActions';
+import { sessionMenuCopyLink } from './sessionMenu';
 import type { RemoteSession } from './types';
 import { buildSessionActionMenu, type SessionSwipeAction } from './swipeRowRegistry';
 import { useTheme, iconSize } from '@/theme';
@@ -42,16 +44,42 @@ type SessionOptionsProps = {
   visible: boolean;
 };
 
+type SessionOptionsSheetProps = SessionOptionsProps & {
+  copyLink?: { label: string; onPress(): void };
+};
+
 export function SessionOptionsPresenter(props: SessionOptionsProps) {
+  const { session, sharingOnly, visible } = props;
+  const { t } = useTranslation();
+  const [copyFeedback, setCopyFeedback] = useState<{ session: RemoteSession; copied: boolean } | null>(null);
+  useEffect(() => {
+    if (!copyFeedback) return;
+    if (!visible || copyFeedback.session !== session) {
+      setCopyFeedback(null);
+      return;
+    }
+    const timer = setTimeout(() => setCopyFeedback(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copyFeedback, session, visible]);
+
+  const copyLink = session && !sharingOnly ? {
+    label: copyFeedback?.session === session
+      ? t(copyFeedback.copied ? 'session.menu.linkCopied' : 'session.menu.copyFailed')
+      : t('session.menu.copyLinkAction'),
+    onPress: async () => {
+      const result = await copyMessageText(sessionMenuCopyLink(session));
+      setCopyFeedback({ session, copied: result === 'copied' });
+    },
+  } : undefined;
   const move = useSessionProjectMoveSheet();
   const onMove = !props.sharingOnly && sessionAllowsProjectMove(props.session)
     ? () => move.open(props.session!, props.onClose) : undefined;
   const onClosed = () => { props.onClosed?.(); move.parentClosed(); };
   return <>
     {Platform.OS === 'ios' ? (
-      <SessionOptionsExpoSheet {...props} onMove={onMove} onClosed={onClosed} />
+      <SessionOptionsExpoSheet {...props} copyLink={copyLink} onMove={onMove} onClosed={onClosed} />
     ) : (
-      <SessionActionSheet {...props} onMove={onMove} onClosed={onClosed} />
+      <SessionActionSheet {...props} copyLink={copyLink} onMove={onMove} onClosed={onClosed} />
     )}
     {move.sheet}
   </>;
@@ -141,6 +169,7 @@ function SessionOptionsExpoSheet({
   inboxMode = false,
   allowAiRename,
   allowFork,
+  copyLink,
   onAction,
   onMove,
   onOpenSharing,
@@ -150,7 +179,7 @@ function SessionOptionsExpoSheet({
   pinnedAt,
   status,
   visible,
-}: SessionOptionsProps) {
+}: SessionOptionsSheetProps) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [tagsExpanded, setTagsExpanded] = useState(false);
@@ -197,6 +226,8 @@ function SessionOptionsExpoSheet({
               testID={`home.sessionActions.${item.action}`}
             />
           ))}
+          {copyLink ? <ComposerNativeRow title={copyLink.label}
+            onPress={copyLink.onPress} testID="home.sessionActions.copyLink" /> : null}
           {onMove ? <ComposerNativeRow title={t('session.menu.moveToProject')}
             onPress={onMove} testID="home.sessionActions.move" /> : null}
           {onOpenSharing ? <ComposerNativeRow title={t('sharedTask.title')}

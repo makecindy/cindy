@@ -14,7 +14,9 @@ vi.mock('@/session/ComposerNativeSection', () => import('@/session/ComposerNativ
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ os: 'ios' }));
+const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => true) }));
 
+vi.mock('expo-clipboard', () => clipboard);
 vi.mock('react-native', () => ({
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   View: 'View',
@@ -159,12 +161,13 @@ function makeProps(overrides: Record<string, unknown> = {}) {
 
 function renderSheet(overrides: Record<string, unknown> = {}) {
   const props = makeProps(overrides);
-  const tree = SessionOptionsPresenter(props as never);
+  const tree = createElement(SessionOptionsPresenter, props);
   return { props, tree };
 }
 
 beforeEach(() => {
   platform.os = 'ios';
+  clipboard.setStringAsync.mockClear();
 });
 
 describe('SessionOptionsExpoSheet 关闭生命周期', () => {
@@ -223,6 +226,19 @@ describe('SessionOptionsExpoSheet 关闭生命周期', () => {
 });
 
 describe('SessionOptionsExpoSheet 菜单接线', () => {
+  it.each([['ios', 'Button'], ['android', 'Pressable']])('%s copies the selected task link with its device from the options menu', async (os, type) => {
+    platform.os = os;
+    const { props, tree } = renderSheet({
+      session: { id: 'task-1', canonicalDeviceId: 'task-computer', deviceLinkDeviceId: 'current-route' },
+    });
+    const copyLink = collectByType(tree, type).find((row) => row.props.testID === 'home.sessionActions.copyLink');
+
+    await (copyLink!.props.onPress as () => Promise<void>)();
+
+    expect(clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith('cindy://session/task-1?device=task-computer');
+    expect(props.onAction).not.toHaveBeenCalled();
+  });
+
   it.each([['ios', 'Button'], ['android', 'Pressable']])('%s renders and dispatches the fork row only when available', (os, type) => {
     platform.os = os;
     const button = (tree: unknown) => collectByType(tree, type!).find(row => row.props.testID === 'home.sessionActions.fork');

@@ -58,6 +58,7 @@ export function SessionActionSheet({
   inboxMode = false,
   allowAiRename,
   allowFork,
+  copyLink,
   onAction,
   onMove,
   onOpenSharing,
@@ -72,6 +73,7 @@ export function SessionActionSheet({
   inboxMode?: boolean;
   allowAiRename?: boolean;
   allowFork?: boolean;
+  copyLink?: { label: string; onPress(): void };
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
@@ -148,6 +150,14 @@ export function SessionActionSheet({
                 </Pressable>
               );
             })}
+        {!tagsExpanded && copyLink ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={copyLink.label}
+            onPress={copyLink.onPress} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
+            testID="home.sessionActions.copyLink">
+            <Link2 color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+            <Text style={styles.actionLabel}>{copyLink.label}</Text>
+          </Pressable>
+        ) : null}
         {!tagsExpanded && onMove ? (
           <Pressable accessibilityRole="button" accessibilityLabel={t('session.menu.moveToProject')}
             onPress={onMove} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
