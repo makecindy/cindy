@@ -137,6 +137,13 @@ describe('pluginEngineQuota', () => {
     expect(gpt.groupName).toBe('Claude and GPT models');
   });
 
+  it('retains generic single-group windows for unrelated model names', () => {
+    const snapshot: PluginQuotaSnapshot = { updatedAt: NOW, windows: [
+      { label: 'Premium · weekly', remainingPercent: 63, windowMinutes: 10080 },
+    ] };
+    expect(pickPluginModelPickerWindow(snapshot, { id: 'model-a', displayName: 'Model A' }, NOW).primary?.remainingPercent).toBe(63);
+  });
+
   it('prefers explicit models[] declarations and refuses to borrow another model group in strict mode', () => {
     const scopedWindows: PluginQuotaWindow[] = [
       { label: 'Pro · weekly', remainingPercent: 90, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: ['model-a'] },
