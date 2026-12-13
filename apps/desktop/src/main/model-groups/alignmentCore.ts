@@ -2,8 +2,9 @@ import type { ModelGroupAlignmentActivityWindow } from '../../shared/modelGroups
 
 export const MODEL_GROUP_ALIGNMENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export function modelGroupAlignmentExpired(alignment: { scheduledAt?: number }, now: number, lastActiveAt?: number): boolean {
-  return (alignment.scheduledAt ?? lastActiveAt ?? now) <= now - MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+export function modelGroupAlignmentExpired(alignment: { expiresAt?: number; scheduledAt?: number }, now: number, lastActiveAt?: number): boolean {
+  const expiresAt = alignment.expiresAt ?? (alignment.scheduledAt ?? lastActiveAt ?? now) + MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+  return expiresAt <= now;
 }
 
 export interface AlignmentSource {

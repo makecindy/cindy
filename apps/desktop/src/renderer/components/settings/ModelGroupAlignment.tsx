@@ -125,7 +125,6 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     }
   };
   const showEntry = !!details && (moveCount > 0 || hasPending);
-  if (!showEntry && !open) return null;
   const otherComputers = details?.otherComputers
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
@@ -141,22 +140,24 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   };
 
   return <>
-    {showEntry && <Button ref={returnFocus} type="button" variant="secondary" size="sm" title={entry}
-      aria-haspopup="dialog" data-model-group-alignment-entry={moveCount ? 'proposed' : 'pending'}
-      data-settings-search-action="Opens a preview of task distribution; changes no setting"
-      className="min-w-0 max-w-[70%] shrink-0 px-3 text-12 tabular-nums"
-      onClick={() => { setError(false); setOpen(true); void refresh(); }}>
-      <span className="truncate">{entry}</span>
-    </Button>}
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+      <SegmentedControl value={activityWindow} onValueChange={selectActivityWindow} density="sm" className="shrink-0" disabled={busy}
+        aria-label={t(`${key}.activityWindow`)} data-settings-search-action="Updates the activity range used to preview task moves"
+        options={activityWindows.map(value => ({ value, label: t(`${key}.activityDays`, { count: Number(value) }) }))} />
+      {showEntry && <Button ref={returnFocus} type="button" variant="secondary" size="sm" title={entry}
+        aria-haspopup="dialog" data-model-group-alignment-entry={moveCount ? 'proposed' : 'pending'}
+        data-settings-search-action="Opens a preview of task distribution; changes no setting"
+        className="min-w-0 max-w-full px-3 text-12 tabular-nums"
+        onClick={() => { setError(false); setOpen(true); void refresh(); }}>
+        <span className="truncate">{entry}</span>
+      </Button>}
+    </div>
     {open && <ProviderTaskListPanel returnFocus={returnFocus} onClose={close}
       title={moveCount ? t(`${key}.title`, { count: moveCount }) : t(`${key}.${hasPending ? 'pendingTitle' : 'activityTitle'}`)}
       description={moveCount || !hasPending ? t(`${key}.applyDescription`) : t(`${key}.pendingDescription`, { count: pending.length })}
-      controls={<div className="flex flex-wrap items-center gap-2 px-5 pb-3">
-        <span className="text-12 text-[var(--text-secondary)]">{t(`${key}.activityWindow`)}</span>
-        <SegmentedControl value={activityWindow} onValueChange={selectActivityWindow} density="sm" disabled={busy}
-          aria-label={t(`${key}.activityWindow`)} data-settings-search-action="Updates the activity range used to preview task moves"
-          options={activityWindows.map(value => ({ value, label: t(`${key}.activityDays`, { count: Number(value) }) }))} />
-      </div>}
+      controls={<p className="px-5 pb-3 text-12 text-[var(--text-secondary)]">
+        {t(`${key}.activityWindow`)} · {t(`${key}.activityDays`, { count: Number(activityWindow) })}
+      </p>}
       footer={<div className="flex flex-wrap justify-end gap-2 px-5 py-3">
         {error && <p role="alert" className="basis-full text-12 text-[var(--text-danger)]">{t(`${key}.error`)}</p>}
         {hasPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || loading} onClick={() => void mutate('undo')}>{t(`${key}.undo`)}</Button>}

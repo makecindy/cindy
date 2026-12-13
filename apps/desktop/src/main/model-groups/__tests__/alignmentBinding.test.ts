@@ -144,11 +144,11 @@ describe('persisted alignment', () => {
     expect(await current.readModelGroupBindingForDispatch('recent')).toMatchObject({ alignment });
   });
 
-  it('uses the selected activity range without extending the pending move lifetime', async () => {
+  it.each(['1', '3', '7'] as const)('uses the %s-day activity range and keeps applied moves until their own expiry', async activityWindow => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const { MODEL_GROUP_ALIGNMENT_WINDOW_MS: day } = await import('../alignmentCore.js');
     let time = now;
-    owner.rows = [0.5, 2, 5, 8].map((age, index) => {
+    owner.rows = [0.25, 0.5, 2, 5, 8].map((age, index) => {
       const id = `age-${age}`;
       bindModelGroupSession(id, selection, fromKey, now - age * day);
       return {
@@ -169,20 +169,22 @@ describe('persisted alignment', () => {
     const seven = await runtime.plan(selection.id, '7');
     expect(await runtime.plan(selection.id, '1')).toEqual(one);
     expect([one, three, seven].map(plan => [plan.total, plan.moves.length, plan.details.older])).toEqual([
-      [1, 1, 3], [2, 1, 2], [3, 2, 1],
+      [2, 1, 3], [3, 2, 2], [4, 3, 1],
     ]);
-    expect(seven.moves.map(move => move.sessionId)).toEqual(['age-5', 'age-2']);
-    await expect(runtime.apply(selection.id, seven.planId, '3')).rejects.toThrow('Alignment plan changed');
-    await expect(runtime.apply(selection.id, seven.planId, '7')).resolves.toEqual({ planId: seven.planId, pending: 2 });
+    const plan = { '1': one, '3': three, '7': seven }[activityWindow];
+    const ids = { '1': ['age-0.5'], '3': ['age-2', 'age-0.5'], '7': ['age-5', 'age-2', 'age-0.5'] }[activityWindow];
+    expect(plan.moves.map(move => move.sessionId)).toEqual(ids);
+    await expect(runtime.apply(selection.id, plan.planId, activityWindow === '7' ? '3' : '7')).rejects.toThrow('Alignment plan changed');
+    await expect(runtime.apply(selection.id, plan.planId, activityWindow)).resolves.toEqual({ planId: plan.planId, pending: ids.length });
+    const expiry = now + Number(activityWindow) * day;
     const withPending = await runtime.plan(selection.id);
-    expect(withPending.details.older).toBe(1);
-    expect(withPending.details.pending.map(task => task.sessionId)).toEqual(['age-2', 'age-5']);
-    expect(readModelGroupSessionBinding('age-2')?.alignment).toMatchObject({ scheduledAt: now });
-    time = now + day - 1;
-    expect(await runtime.pending(selection.id)).toHaveLength(2);
-    time = now + day;
+    expect(withPending.details.pending.map(task => task.sessionId).sort()).toEqual(ids.toSorted());
+    expect(readModelGroupSessionBinding(ids[0])?.alignment).toMatchObject({ expiresAt: expiry });
+    time = expiry - 1;
+    expect(await runtime.pending(selection.id)).toHaveLength(ids.length);
+    time = expiry;
     expect((await runtime.plan(selection.id, '7')).details.pending).toEqual([]);
-    expect(readModelGroupSessionBinding('age-2')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding(ids[0])?.alignment).toBeUndefined();
   });
 
   it.each(['limited', 'apply-failed'] as const)('clears the pending target and sends normally if it cannot switch (%s)', async reason => {

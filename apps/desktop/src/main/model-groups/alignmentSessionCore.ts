@@ -294,8 +294,6 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     return {
       plan: { ...plan, planId, details, moves: plan.moves.map(move => ({ ...move, title: views.get(move.sessionId) ?? '' })) },
       selected,
-      now,
-      activeTimes: new Map(recentTasks.map(task => [task.id, task.activeAt])),
     };
   }
 
@@ -309,20 +307,19 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     async plan(routeId: string, activityWindow?: ModelGroupAlignmentActivityWindow) {
       return (await requirePlan(routeId, ports.scope(), activityWindow)).plan;
     },
-    async apply(routeId: string, planId: string, activityWindow?: ModelGroupAlignmentActivityWindow) {
+    async apply(routeId: string, planId: string, activityWindow: ModelGroupAlignmentActivityWindow = '1') {
       const scope = ports.scope();
-      const { plan, selected, now, activeTimes } = await requirePlan(routeId, scope, activityWindow);
+      const { plan, selected } = await requirePlan(routeId, scope, activityWindow);
       assertScope(scope);
       if (planId !== plan.planId) throwIpcError('PRECONDITION_FAILED', 'Alignment plan changed; read it again');
       const running = ports.running();
       if (plan.moves.some(move => running.has(move.sessionId))) {
         throwIpcError('PRECONDITION_FAILED', 'Alignment tasks changed; read the plan again');
       }
+      const expiresAt = ports.now() + Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS;
       if (!setModelGroupAlignment(plan.moves.map(move => ({
         sessionId: move.sessionId, from: selected.get(move.sessionId)!,
-        alignment: { id: planId, routeId, targetKey: move.targetKey,
-          ...(activeTimes.get(move.sessionId)! <= now - MODEL_GROUP_ALIGNMENT_WINDOW_MS ? { scheduledAt: now } : {}),
-        },
+        alignment: { id: planId, routeId, targetKey: move.targetKey, expiresAt },
       })))) throwIpcError('PRECONDITION_FAILED', 'Alignment could not be saved; read the plan again');
       return { planId, pending: plan.moves.length };
     },

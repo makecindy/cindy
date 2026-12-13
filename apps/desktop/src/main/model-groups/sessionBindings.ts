@@ -53,6 +53,7 @@ export interface ModelGroupPendingAlignment {
   id: string;
   routeId: string;
   targetKey: string;
+  expiresAt?: number;
   scheduledAt?: number;
 }
 
@@ -101,6 +102,7 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     && typeof next.targetKey === 'string' && next.targetKey.length > 0 && next.targetKey.length <= PICKED_KEY_MAX
     ? {
         id: next.id, routeId: next.routeId, targetKey: next.targetKey,
+        ...(typeof next.expiresAt === 'number' && Number.isFinite(next.expiresAt) ? { expiresAt: next.expiresAt } : {}),
         ...(typeof next.scheduledAt === 'number' && Number.isFinite(next.scheduledAt) ? { scheduledAt: next.scheduledAt } : {}),
       } : undefined;
   const alignedAt = typeof raw.alignedAt === 'number' && Number.isFinite(raw.alignedAt) ? raw.alignedAt : undefined;
