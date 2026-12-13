@@ -21,6 +21,7 @@ import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, format
 import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import { runPreRunHookWithReport, type OnPreRunHookReport } from './pre-run-hook-report.js';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
 import { spawnPosixScopedProcess } from './posix-scoped-process.js';
@@ -110,6 +111,7 @@ export interface ScriptScheduleRunnerDeps {
   windowsProcessJobAddon?: string;
   posixScopeLauncher?: string;
   residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
+  onPreRunHookReport?: OnPreRunHookReport;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
 
@@ -259,14 +261,16 @@ export class ScriptScheduleRunner {
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
       const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
-      const hook = await withPreRunHookDiagnosis(await executePreRunHook({
+      const onReport = this.deps.onPreRunHookReport;
+      const hook = await withPreRunHookDiagnosis(await runPreRunHookWithReport({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
         stdinPayload: buildPreRunHookPayload(schedule, ctx, schedule.workingDir, webhookHealthy),
-      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
+        effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
         hook.precheckContext.failures = hookOutcome.precheckFailures;

@@ -10,12 +10,15 @@ import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../cindy-brain/no
 import { GHOST_NODE_CHILD_MODE_FLAG, GHOST_NODE_STDIO_B64_MAX_CHARS } from '../../shared/ghost.js';
 import { configurePreRunNodeScriptSpawner } from './pre-run-hook.js';
 import { PRE_RUN_HOOK_UTILITY_SERVICE_NAME } from './pre-run-hook-protocol.js';
+import { PRE_RUN_REPORT_FILE_ENV } from './pre-run-hook-report.js';
 
 configurePreRunNodeScriptSpawner((script, cwd, env) => {
   const baseEnv = pluginNodeEnvironment('schedule-hook');
-  const childEnv = env?.CINDY_PR_WEBHOOK_HEALTHY === '1'
-    ? { ...baseEnv, CINDY_PR_WEBHOOK_HEALTHY: '1' }
-    : baseEnv;
+  const childEnv = { ...baseEnv };
+  delete childEnv[PRE_RUN_REPORT_FILE_ENV];
+  if (env?.CINDY_PR_WEBHOOK_HEALTHY === '1') childEnv.CINDY_PR_WEBHOOK_HEALTHY = '1';
+  const reportPath = env?.[PRE_RUN_REPORT_FILE_ENV];
+  if (reportPath) childEnv[PRE_RUN_REPORT_FILE_ENV] = reportPath;
   const windows = process.platform === 'win32';
   const addon = windows ? (app.isPackaged
     ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')

@@ -89,7 +89,7 @@ function readPortPrefs(): PortPrefs {
   return portPrefsCache;
 }
 
-async function readPortPrefsAsync(): Promise<PortPrefs> {
+async function readPortPrefsAsync(check?: () => void): Promise<PortPrefs> {
   if (portPrefsCache) return portPrefsCache;
   let loaded: PortPrefs = {};
   try {
@@ -101,20 +101,27 @@ async function readPortPrefsAsync(): Promise<PortPrefs> {
       });
     }
   }
+  check?.();
   return portPrefsCache ??= loaded;
 }
 
 let portPrefsWriteChain: Promise<void> = Promise.resolve();
 
-function writePortPrefs(next: PortPrefs): Promise<void> {
-  portPrefsCache = next;
+function writePortPrefs(next: PortPrefs, check?: () => void): Promise<void> {
+  check?.();
+  const previous = portPrefsCache;
+  if (!check) portPrefsCache = next;
   const content = JSON.stringify(next, null, 2);
   const file = portPrefsPath();
   const write = portPrefsWriteChain.then(async () => {
     const tmp = `${file}.tmp`;
+    check?.();
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    check?.();
     await fs.promises.writeFile(tmp, content, 'utf-8');
+    check?.();
     await fs.promises.rename(tmp, file);
+    if (check && portPrefsCache === previous) { check(); portPrefsCache = next; }
   });
   portPrefsWriteChain = write.catch(() => {});
   return write;
@@ -153,9 +160,11 @@ function daemonEnvGeneration(hostId: string): number {
   return daemonEnvGenerations.get(hostId) ?? 0;
 }
 
-export async function invalidateRemoteCodexMcpDaemonEnv(hostId: string): Promise<void> {
+export async function invalidateRemoteCodexMcpDaemonEnv(hostId: string, check?: () => void): Promise<void> {
+  check?.();
   daemonEnvGenerations.set(hostId, daemonEnvGeneration(hostId) + 1);
-  const prefs = portPrefsCache ?? await readPortPrefsAsync();
+  const prefs = portPrefsCache ?? await readPortPrefsAsync(check);
+  check?.();
   const current = prefs[hostId];
   if (!current?.appliedFingerprint) return;
   if (current.appliedFingerprint === DAEMON_ENV_INVALIDATED) {
@@ -163,10 +172,10 @@ export async function invalidateRemoteCodexMcpDaemonEnv(hostId: string): Promise
     return;
   }
   const next = { ...prefs, [hostId]: { ...current, appliedFingerprint: DAEMON_ENV_INVALIDATED } };
-  portPrefsCache = next;
   try {
-    await writePortPrefs(next);
+    await writePortPrefs(next, check);
   } catch (err) {
+    check?.();
     log.warn('failed to persist remote codex MCP daemon env invalidation', {
       host: hostId,
       error: err instanceof Error ? err.message : String(err),
