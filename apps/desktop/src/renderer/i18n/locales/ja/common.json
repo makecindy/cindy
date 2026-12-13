@@ -27303,6 +27303,10 @@
     "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
+    "hideAccounts": "アカウント情報を隠す",
+    "hiddenAccountsHint": "アカウント情報を非表示にしています。スイッチをオフにするとルートを編集できます。",
+    "privateRoute": "ルート {{index}}",
+    "privateSource": "ソース {{index}}",
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",

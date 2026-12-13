@@ -27782,6 +27782,10 @@
     "packageReadyHint": "Paquete de complemento o tema de Cindy listo para instalar."
   },
   "modelGroups": {
+    "hideAccounts": "Ocultar datos de la cuenta",
+    "hiddenAccountsHint": "Los datos de la cuenta están ocultos. Desactiva la opción para editar las rutas.",
+    "privateRoute": "Ruta {{index}}",
+    "privateSource": "Fuente {{index}}",
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
