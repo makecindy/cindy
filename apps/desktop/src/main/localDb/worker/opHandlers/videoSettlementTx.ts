@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import type { DbClient } from '../../client/DbClient.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import {
   planGatewayVideoSettlementWrite,
@@ -129,4 +130,39 @@ export function writeVideoSettlement(db: Database.Database, args: VideoSettlemen
     deps.updateTurn(db, binding);
     return { kind: 'settled', record: plan.record, session };
   })();
+}
+
+export function postponeVideoSettlementCheck(
+  db: Pick<DbClient, 'exec'>,
+  record: GatewayVideoSettlementRecord,
+  next: { nextCheckAt: number; observedAt: number },
+  assertCurrent: () => void,
+) {
+  return db.exec(`UPDATE video_settlements SET next_check_at = ?, observed_at = ?
+    WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
+  [next.nextCheckAt, next.observedAt, record.binding.owner, record.settlement.ref, record.attempt, record.nextCheckAt],
+  assertCurrent);
+}
+
+export function recordVideoSettlementRetry(
+  db: Pick<DbClient, 'exec'>,
+  record: GatewayVideoSettlementRecord,
+  next: { attempt: number; nextCheckAt: number | null; observedAt: number },
+  assertCurrent: () => void,
+) {
+  return db.exec(`UPDATE video_settlements SET attempt = ?, next_check_at = ?, observed_at = ?
+    WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
+  [next.attempt, next.nextCheckAt, next.observedAt, record.binding.owner, record.settlement.ref, record.attempt, record.nextCheckAt],
+  assertCurrent);
+}
+
+export function reopenPendingVideoSettlements(
+  db: Pick<DbClient, 'exec'>,
+  input: { owner: string; sessionId: string; nextCheckAt: number; attempt: number; createdAfter: number; observedAtOrBefore: number },
+  assertCurrent: () => void,
+) {
+  return db.exec(`UPDATE video_settlements SET next_check_at = ?, attempt = ?
+    WHERE owner = ? AND session_id = ? AND state = 'pending' AND next_check_at IS NULL AND created_at > ? AND observed_at <= ?`,
+  [input.nextCheckAt, input.attempt, input.owner, input.sessionId, input.createdAfter, input.observedAtOrBefore],
+  assertCurrent);
 }

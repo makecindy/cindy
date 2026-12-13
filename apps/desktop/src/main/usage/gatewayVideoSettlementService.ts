@@ -1,7 +1,13 @@
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { retainDbClient } from '../localDb/client/pendingOperations.js';
 import { localDayKey } from '../localDb/dailySpend.js';
-import { videoSettlementFromRow, type VideoSettlementRow } from '../localDb/worker/opHandlers/videoSettlementTx.js';
+import {
+  postponeVideoSettlementCheck,
+  recordVideoSettlementRetry,
+  reopenPendingVideoSettlements,
+  videoSettlementFromRow,
+  type VideoSettlementRow,
+} from '../localDb/worker/opHandlers/videoSettlementTx.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
@@ -117,10 +123,10 @@ export const gatewayVideoSettlementObserver: VideoSettlementObserver = {
       const now = Date.now();
       const next = videoSettlementNextRetryAt({ createdAt: previous.binding.createdAt, attempt: previous.attempt, now });
       if (next !== null && next > previous.nextCheckAt) {
-        await captured.snapshot.client.exec(`UPDATE video_settlements SET next_check_at = ?, observed_at = ?
-          WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
-        [next, now, task.owner, previous.settlement.ref, previous.attempt, previous.nextCheckAt],
-        () => { if (!current(captured.snapshot, captured.generation)) throw new Error('Video settlement account changed'); });
+        await postponeVideoSettlementCheck(
+          captured.snapshot.client, previous, { nextCheckAt: next, observedAt: now },
+          () => { if (!current(captured.snapshot, captured.generation)) throw new Error('Video settlement account changed'); },
+        );
       }
     }
   },
@@ -168,9 +174,7 @@ export function startVideoSettlementRecovery() {
     },
     async defer(record, next) {
       if (!isCurrent()) return;
-      await db.exec(`UPDATE video_settlements SET attempt = ?, next_check_at = ?, observed_at = ?
-        WHERE owner = ? AND ref = ? AND state = 'pending' AND attempt = ? AND next_check_at = ?`,
-        [next.attempt, next.nextCheckAt, Date.now(), owner, record.settlement.ref, record.attempt, record.nextCheckAt],
+      await recordVideoSettlementRetry(db, record, { ...next, observedAt: Date.now() },
         () => { if (!isCurrent()) throw new Error('Video settlement account changed'); });
     },
     onError: () => log.warn('Video settlement recovery deferred'),
@@ -185,10 +189,10 @@ export async function reopenVideoSettlementForSession(sessionId: string) {
   if (!entry || !current(entry.snapshot, entry.generation) || now - (entry.reopened.get(sessionId) ?? 0) < REOPEN_INTERVAL_MS) return;
   if (entry.reopened.size >= 128) entry.reopened.delete(entry.reopened.keys().next().value!);
   entry.reopened.set(sessionId, now);
-  const result = await entry.snapshot.client.exec(`UPDATE video_settlements SET next_check_at = ?, attempt = ?
-    WHERE owner = ? AND session_id = ? AND state = 'pending' AND next_check_at IS NULL AND created_at > ? AND observed_at <= ?`,
-    [now, VIDEO_SETTLEMENT_MAX_BACKGROUND_ATTEMPTS - 1, entry.snapshot.userId, sessionId,
-      now - VIDEO_SETTLEMENT_MAX_QUERY_AGE_MS, now - REOPEN_INTERVAL_MS],
+  const result = await reopenPendingVideoSettlements(entry.snapshot.client, {
+    owner: entry.snapshot.userId, sessionId, nextCheckAt: now, attempt: VIDEO_SETTLEMENT_MAX_BACKGROUND_ATTEMPTS - 1,
+    createdAfter: now - VIDEO_SETTLEMENT_MAX_QUERY_AGE_MS, observedAtOrBefore: now - REOPEN_INTERVAL_MS,
+  },
     () => { if (!current(entry.snapshot, entry.generation)) throw new Error('Video settlement account changed'); });
   if (result.changes && active === entry) entry.scheduler.wake();
 }
