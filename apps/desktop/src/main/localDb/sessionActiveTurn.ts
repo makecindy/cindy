@@ -1,6 +1,6 @@
 import type { AgentEvent } from '@cindy/maker-core';
 import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
 import { drizzleForWrite } from './client/drizzleProxy.js';
@@ -380,6 +380,23 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+export function markSessionTurnEndedIfStarted(sessionId: string, event?: MarkerTerminal): void {
+  if (isEndedWriteSuppressed()) return;
+  const notifyContext = captureTurnEndedPersistedContext();
+  const observedAt = Date.now();
+  const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  if (event && endSilentContinuation(sessionId, event, observedAt, Promise.resolve(), notifyContext)) return;
+  enqueueEndedWrite(
+    sessionId,
+    endedAt,
+    notifyContext,
+    undefined,
+    true,
+    undefined,
+    true,
+  );
+}
+
 export async function markSessionTurnEndedDurable(sessionId: string, endedAt: number, assertUndispatchedCurrent?: () => void): Promise<boolean> {
   const suppressed = () => _quitFrozen || (!assertUndispatchedCurrent && _endedWriteSuppressions > 0);
   if (suppressed()) return false;
@@ -473,7 +490,7 @@ export async function ackSessionTurnEndedIfUnchanged(
 
 function enqueueEndedWrite(
   sessionId: string, endedAt: number, notifyContext: unknown, db = captureMarkerDb(),
-  preserveCompleted = false, assertAdmission?: () => void,
+  preserveCompleted = false, assertAdmission?: () => void, onlyIfStarted = false,
 ): Promise<void> {
   return chainWrite(sessionId, async () => {
     try {
@@ -489,10 +506,14 @@ function enqueueEndedWrite(
             THEN ${sessions.lastTurnEndedAt}
             ELSE MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt}) END`
           : sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
-        .where(eq(sessions.id, sessionId));
+        .where(onlyIfStarted
+          ? and(eq(sessions.id, sessionId), isNotNull(sessions.activeTurnStartedAt))
+          : eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
         if ((await update.run()).changes !== 1) throw new Error('Turn marker is missing');
+      } else if (onlyIfStarted) {
+        if ((await update.run()).changes === 0) return;
       } else {
         await update;
       }

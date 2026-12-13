@@ -222,6 +222,19 @@
         "handheld": "Perangkat genggam"
       },
       "defaultDetectedHint": "Default · Terdeteksi {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Aktifkan Agent-Net di komputer ini",
+      "enableDescription": "\"{{name}}\" masih memakai Device Link lama. Aktifkan Agent-Net untuk koneksi terenkripsi yang lebih cepat.",
+      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Kontrol Jarak Jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "updateTitle": "Perbarui Cindy untuk Agent-Net",
+      "updateDescription": "\"{{name}}\" memakai versi lama dengan Device Link. Perbarui Cindy di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "openSettings": "Buka pengaturan Agent-Net di komputer",
+      "openSettingsShort": "Buka",
+      "opening": "Membuka…",
+      "openedOnComputer": "Pengaturan Kontrol Jarak Jauh dibuka di \"{{name}}\".",
+      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Kontrol Jarak Jauh di komputer.",
+      "dismiss": "Tutup"
     }
   },
   "common": {

@@ -4,7 +4,7 @@ export interface CodexSubagentRouteSnapshot {
   providerId: string;
   catalogModel: string;
   reasoningEffort?:
-    'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
+    'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent' | null;
 }
 
 export interface CodexSmartSubagentConfig {
