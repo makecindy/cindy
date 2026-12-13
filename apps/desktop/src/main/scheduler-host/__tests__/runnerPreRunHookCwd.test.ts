@@ -233,20 +233,52 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     }
   });
 
-  it('skips without restoring files when a managed target becomes archived while acquiring its route lock', async () => {
+  it.each([
+    { kind: 'archived while acquiring its route lock', admittedStatus: 'active' },
+    { kind: 'already archived when admitted', admittedStatus: 'archived' },
+  ])('restores a managed target $kind and reports when it was archived', async ({ admittedStatus }) => {
     const workingDir = '/repo/.cindy-worktrees/task';
-    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'active', workingDir })
-      .mockResolvedValue({ status: 'archived', workingDir });
-    const { runner } = createRunner(vi.fn() as never);
-    await expect(runner.fire(baseSchedule({ targetSessionId: 'owner' }), createFireContext()))
-      .resolves.toEqual({
-        sessionId: 'owner',
-        skipped: true,
-        resultText: 'Scheduled target archived during preparation',
+    const target: { status: string; workingDir: string; archivedAt: number | null } =
+      { status: 'archived', workingDir, archivedAt: 4_242 };
+    mocks.getSessionRowSnapshot
+      .mockImplementationOnce(async () => ({ ...target, status: admittedStatus }))
+      .mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      Object.assign(target, { status: 'active', archivedAt: null });
+    });
+    const onTargetRestoredFromArchive = vi.fn();
+    const { runner } = createRunner(vi.fn(async () => ({ workDir: workingDir })) as never);
+    await expect(runner.fire(
+      baseSchedule({ targetSessionId: 'owner' }),
+      { ...createFireContext(), onTargetRestoredFromArchive },
+    )).resolves.toMatchObject({ skipped: true });
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledWith('owner', expect.objectContaining({ routeLockHeld: true }));
+    expect(onTargetRestoredFromArchive).toHaveBeenCalledOnce();
+    expect(onTargetRestoredFromArchive).toHaveBeenCalledWith('owner', 4_242);
+    expect(mocks.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith('owner', workingDir);
+    expect(mocks.executePreRunHook).toHaveBeenCalledOnce();
+    expect(target.status).toBe('active');
+  });
+
+  it.each(['cancelled', 'manually restored'])('does not claim a restore if %s during the locked read', async (change) => {
+    const workingDir = '/repo/.cindy-worktrees/task';
+    const controller = new AbortController();
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived', workingDir, archivedAt: 500 })
+      .mockImplementation(async () => {
+        if (change === 'cancelled') controller.abort();
+        return { status: change === 'cancelled' ? 'archived' : 'active', workingDir };
       });
+    const onTargetRestoredFromArchive = vi.fn();
+    const { runner } = createRunner(vi.fn(async () => ({ workDir: workingDir })) as never);
+    const run = runner.fire(baseSchedule({ targetSessionId: 'owner' }), {
+      ...createFireContext(), signal: controller.signal, onTargetRestoredFromArchive,
+    });
+    if (change === 'cancelled') await expect(run).rejects.toThrow(/abort/i);
+    else await expect(run).resolves.toMatchObject({ skipped: true });
+    expect(mocks.executePreRunHook).toHaveBeenCalledTimes(change === 'cancelled' ? 0 : 1);
     expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
-    expect(mocks.getManagedWorktreeReadinessForSession).not.toHaveBeenCalled();
-    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+    expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
   });
 
   it('fails without restoring files when a managed target becomes deleted while acquiring its route lock', async () => {
