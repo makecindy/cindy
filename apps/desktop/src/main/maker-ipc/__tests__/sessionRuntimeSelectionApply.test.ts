@@ -7,6 +7,7 @@ import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoo
 import { createSessionContextBudget } from '../../maker-host/sessionContextBudgetCore.js';
 import { createModelContextProviderResolver } from '../../maker-host/modelContextProvider.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
+import { getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
@@ -58,9 +59,18 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number } = {},
+  options: { cold?: boolean; finalWindow?: number; selection?: unknown } = {},
 ) {
   const catalog = pooledCatalog();
+  if (options.selection !== undefined) {
+    const openai = catalog.providers.find(provider => provider.id === 'openai')!;
+    Object.assign(openai, { connected: true });
+    openai.models = { ...openai.models, pi: [...(openai.models.pi ?? []), {
+      id: target, name: 'Pool target', contextWindow: 500_000,
+      contextWindowVerified: false, efforts: [], defaultEffort: null,
+      discoveredMetadata: { contextWindow: 500_000 },
+    }] };
+  }
   const id = 'pi-pool-window';
   const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
     model: current, providerId: 'openai', contextTokens: 147_988,
@@ -110,12 +120,20 @@ async function selectPoolModel(
   setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch,
-    apply: () => select(id, target, 'openai', undefined, undefined,
+    apply: () => select(id, target, 'openai', undefined, options.selection,
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
 
 describe('Pi account-pool model window selection', () => {
+  it('accepts an empty-string effort at the set-model entry and normalizes it to null', async () => {
+    const fixture = await selectPoolModel('hot', 'owner', { selection: { effort: '', fastMode: false } });
+    setSessionEffort('pi-pool-window', 'medium');
+    await expect(fixture.apply()).resolves.toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(getSessionEffort('pi-pool-window')).toBeNull();
+  });
+
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {
     const fixture = await selectPoolModel('rebuild');
     expect(getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.pi?.some(model => model.id === target)).toBe(false);
