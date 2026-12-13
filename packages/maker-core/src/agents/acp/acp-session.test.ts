@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -63,6 +63,7 @@ import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
+import { buildClaudeSystemPromptAppend } from '../claude-code/index.js';
 
 type Handler = (params: AcpRecord) => unknown;
 
@@ -803,6 +804,11 @@ describe('AcpSession turns', () => {
         { usageModel: 'quoted', usagePrice: nextQuote, usage: { inputTokens: 50 } },
       ] } : { usagePrice: quote }),
     });
+    if (!changedQuote) {
+      const parts = (events.at(-1)?.data as { usageParts?: Array<{ usageModel: string }> }).usageParts;
+      expect(parts).toHaveLength(changedQuote || resumedUsage ? 2 : 1);
+      expect(parts?.every(part => part.usageModel === 'quoted')).toBe(true);
+    }
     if (changedQuote) expect(events.at(-1)?.data).not.toHaveProperty('usagePrice');
     await session.close();
   });
@@ -1433,6 +1439,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         type: 'acp/compact_usage',
         usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
         usageModel: '',
+        usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
       { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
@@ -3408,7 +3415,7 @@ describe('AcpAgent (the acp engine)', () => {
     ['a hosted guest requests an approved model that the engine does not apply', {
       agentCapabilities: { mcpCapabilities: { http: true } },
       configOptions: [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'default-unapproved', options: [{ value: 'default-unapproved', name: 'Default' }] }],
-    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, 'does not offer model'],
+    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, ACP_MODEL_NOT_OFFERED_MESSAGE],
   ])('refuses a remote task when %s', async (_name, agentOptions, extra, message) => {
     const agent = createFakeAgent(agentOptions);
     await expect(createAcpAgent(() => agent.transport).startSession({
@@ -3461,9 +3468,12 @@ describe('AcpAgent (the acp engine)', () => {
     } } });
     const engine = createAcpAgent(() => fake.transport);
     const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
-    await expect(engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
+    const failure = await engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
       botRuntimeProfile: { botId: 'research', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
-    })).rejects.toThrow(/model/i);
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as Error).message).toMatch(/model/i);
+    expect((failure as Error).message === ACP_MODEL_NOT_OFFERED_MESSAGE).toBe(condition === 'missing');
     expect(fake.prompts).toHaveLength(0);
     expect(fake.closedByClient).toBe(true);
   });
@@ -3553,6 +3563,20 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.setModel?.('default');
     expect(handle.model).toBe('first');
     await handle.close();
+  });
+
+  it('shares compressed and fallback roster text with the native Claude briefing', () => {
+    const roster = [
+      '<ghost-roster>',
+      '{"id":"art","name":"Art","command":"art","recall":"生成或编辑图片时使用。"}',
+      '{"id":"archive","name":"Archive","brief":"任务归档。"}',
+      '{"id":"sync","name":"Sync","brief":"可以同步文件。可以导出文件。"}',
+      '</ghost-roster>',
+    ].join('\n');
+    const acp = renderPluginEngineCapabilityBriefing({ pluginRoster: roster, skills: [] }, ['cindy']);
+    const native = buildClaudeSystemPromptAppend({ ghostRosterPrompt: roster });
+    expect(acp).toBe(roster);
+    expect(native).toBe([buildClaudeSystemPromptAppend({}), acp].filter(Boolean).join('\n\n'));
   });
 
   it('defuses slash-command mentions in host briefings and handoffs without touching paths, URLs or user text', async () => {

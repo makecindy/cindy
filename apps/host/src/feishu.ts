@@ -4,6 +4,7 @@ import { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
+import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -70,6 +71,8 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   };
   const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
+    resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
+    reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
   });
   const attached = ports.attach(im);
@@ -84,14 +87,19 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     stopConnection: () => im.pause(),
     onStartError: () => log.warn('Feishu connection could not start'),
   });
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
-  const mutate = <T>(action: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: () => void) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await action();
-    assertCurrent();
+    assertOwner();
+    if (assertDelivery) assertDelivery();
+    else ports.assertWritable();
     return result;
   });
   const project = (nativeClient = false) => {
@@ -144,7 +152,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
           }
           case 'remove':
             await im.clearCredentials(assertWritable);
-            assertCurrent();
+            assertWritable();
             ports.onDisconnect?.();
             break;
           case 'reconnect': {
@@ -155,7 +163,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      });
+      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
     },
   };
 }

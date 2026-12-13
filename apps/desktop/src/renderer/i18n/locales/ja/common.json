@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "古いバージョンの Cindy を完全に終了してください。それでも引き継ぎが完了しない場合は、コンピュータを再起動してからもう一度お試しください。",
+    "WRITER_UPGRADE_REQUIRED": "Cindy を更新してから、もう一度開いてこのプロファイルを使用してください。",
+    "HOST_PROFILE_ADOPTED": "このプロファイルは Cindy バックグラウンドサービスに切り替わりました。古いデスクトップアプリを閉じ、更新された Cindy クライアントを開いてください。",
+    "WRITER_STILL_RUNNING": "別の Cindy プロセスがこのプロファイルを使用しています。完全に終了してから、もう一度お試しください。",
+    "HANDOVER_UNVERIFIED": "引き継ぎを確認できませんでした。古いアプリを閉じ、プロファイルの場所を確認してからもう一度お試しください。"
+  },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
     "note": "QR コードをスキャンするか、Google のページを開いて確認してください。Antigravity がアクセスを確認すると、タスクが再開します。",
@@ -1094,11 +1101,6 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
-    "title": "次の自動化には Node.js が必要です",
-    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -1270,19 +1272,6 @@
   "appBadge": {
     "attentionCount": "対応が必要なタスク：{{count}}"
   },
-  "deviceTerminal": {
-    "title": "ターミナル",
-    "openFailed": "ターミナルを開けませんでした",
-    "ended": "SSH 接続が終了しました",
-    "disconnected": "切断されました (終了コード {{code}})",
-    "reconnect": "再接続",
-    "retry": "再試行",
-    "errors": {
-      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
-      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
-      "SPAWN_FAILED": "ターミナルを起動できませんでした"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
     "windowsready": "現在の Cindy で有効です。Cindy を再起動すると管理者の再承認が必要です。",
@@ -1350,6 +1339,10 @@
     "zoomOut": "縮小",
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
+    "followWindow": "アクティブなウインドウに追従",
+    "moveWindowHere": "アクティブなウインドウをこの画面に移動",
+    "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
+    "moveWindowFailed": "ウインドウを移動できません。ディスプレイを切り替えてください。",
     "gestureHint": "ピンチで拡大縮小。2本指でスクロール、画面移動モードではパン。長押しして移動するとドラッグします。",
     "textPlaceholder": "コンピューターに文字を入力",
     "sendText": "文字を送信",
@@ -1370,6 +1363,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "networkRoundTrip": "往復時間 {{value}} ms",
     "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
@@ -2498,6 +2492,19 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
+      "limitedAppearance": {
+        "label": "画面エフェクト",
+        "mascot": "ホリデーの猫",
+        "options": {
+          "off": "なし",
+          "christmas": "ホワイトクリスマス"
+        },
+        "menu": {
+          "hideMascot": "猫を非表示",
+          "closeAll": "すべてオフ",
+          "openSettings": "外観設定を開く"
+        }
+      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -4192,6 +4199,8 @@
         "close": "閉じる",
         "title": "{{provider}} を使用中のタスク",
         "routeTitle": "このルートで {{provider}} を使用中のタスク",
+        "routeTotalTitle": "{{provider}} ルートのタスク",
+        "otherRouteSources": "その他のソース",
         "total_other": "計 {{count}} 件",
         "menu": "使用中のタスク",
         "activeGroup_other": "アクティブ <qty>{{count}}</qty> 件",
@@ -5535,8 +5544,15 @@
         "begin": "認証を開始",
         "retry": "再度認証する",
         "connecting": "ボットに接続中…",
-        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
-        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+        "cardActionHint": "カードの送信にはカード権限が必要です。ボタンを使うにはカードのコールバックも設定してください。",
+        "cardActionHintAction": "{{service}} の開発者コンソールを開く"
+      },
+      "cardSetup": {
+        "permission": "カード権限を有効にする",
+        "callback": "カードのコールバックを設定",
+        "version": "バージョンを管理",
+        "releaseHint": "コンソールの案内に従って新しいバージョンを公開し、審査が必要な場合は承認を待ちます。",
+        "permissionStep": "カードの送信には、カードの作成と更新の権限（cardkit:card:write）も有効にしてください。"
       }
     },
     "wechatBot": {
@@ -10992,10 +11008,12 @@
         "stars_one": "星{{count}}つ",
         "stars_other": "星{{count}}つ",
         "textOptional": "レビュー本文（任意）",
+        "howWasIt": "使い心地はいかがでしたか？",
+        "experiencePrompt": "何に使いましたか？ 便利だった点や困った点を教えてください（任意）",
         "submit": "レビューを投稿",
         "update": "レビューを更新",
         "cancel": "キャンセル",
-        "action": "レビュー",
+        "action": "レビューを書く",
         "distribution": "評価の分布",
         "open": "プラグインを評価",
         "collapse": "レビューを閉じる",
@@ -12722,6 +12740,14 @@
       "styleTweaksSubmitting": "コメントを送信中…",
       "styleReset": "リセット",
       "styleTextLabel": "テキスト",
+      "bookmarks": {
+        "title": "マイブックマーク",
+        "add": "ブックマークに追加",
+        "edit": "ブックマークを編集",
+        "remove": "削除",
+        "empty": "ページを開き、アドレスバーの ☆ をクリックしてブックマークに追加します。",
+        "failed": "ブックマークにアクセスできません。もう一度お試しください。"
+      },
       "moreTools": "その他",
       "openInSystemBrowser": "システムブラウザで開く",
       "copyLink": "リンクをコピー",
@@ -13793,14 +13819,20 @@
       "resume": "仲間を再開",
       "delete": "完全に削除",
       "deleteTitle": "仲間を完全に削除",
-      "deleteDescription": "{{name}} を削除すると、プロフィール、記憶、作業ディレクトリ、チャンネル接続、自動化タスクが完全に削除されます。タスク履歴と独立したworktreeは保持されます。",
+      "deleteDescription": "{{name}} を削除すると、グループチャットや外部 IM 連携が解除され、ローカルフォルダ、自動化、チャット履歴、worktree も完全に削除されます。この操作は取り消せません。",
       "working": "更新中…",
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",
-      "restarted": "再起動しました。メッセージを送信して続けられます。"
+      "restarted": "再起動しました。メッセージを送信して続けられます。",
+      "deleteNamedTitle": "「{{name}}」を削除しますか？",
+      "deleteDescriptionKeepProject": "{{name}} を削除し、グループチャットや外部 IM 連携を解除しますが、ローカルプロジェクトフォルダ、ファイル、自動化は通常のプロジェクトとして残ります。",
+      "deleteOfflineDescription": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、自動化、チャット履歴、worktree をバックグラウンドで自動削除します。",
+      "deleteOfflineDescriptionKeepProject": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、ファイル、自動化を通常のプロジェクトとして自動的に残します。",
+      "keepLocalProject": "ローカルプロジェクトと自動化を残す",
+      "deleted": "仲間を削除しました"
     },
     "backToChat": "チャットに戻る",
     "memory": {
@@ -13938,6 +13970,7 @@
       "mask": {
         "toolAccess": "ツールの権限",
         "catchup": {
+          "mentionedYou": "あなたへのメンション",
           "title": "自分へのメンション",
           "me": "自分",
           "markAll": "すべて既読にする",
@@ -14779,6 +14812,8 @@
               "resume": "再開"
             }
           },
+          "botReplyInThread": "ボットがスレッドで返信",
+          "botReplyInThreadHint": "グループの Cindy と仲間が元のメッセージのスレッドに返信します。既存のスレッドには影響しません。",
           "topicModeSection": "トピックモード",
           "topicMode": "トピックモード",
           "topicModeHint": "メインタイムラインの各投稿がトピックとなり、返信はそのトピック内にまとまります。グループオーナーと管理者はいつでも切り替えられます。",
@@ -15303,6 +15338,13 @@
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
       "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "feishuReply": {
+        "reactions": "絵文字リアクション",
+        "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
+        "progressCard": "進捗カード",
+        "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
+        "saveFailed": "保存できませんでした。もう一度お試しください。"
+      },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
       "sharedMemoryNote": "{{name}} はここでの情報と他の会話の情報をまとめて使います。記憶を分けたい場合は別の仲間を使ってください。",
       "groups": {
@@ -15936,6 +15978,7 @@
             },
             "preparingImage": "🎨 画像を現像中です。少々お待ちください〜",
             "preparingFile": "📦 ファイルを梱包中、まもなくお届けします〜",
+            "answerBelow": "回答は下にあります 👇",
             "fileSentOne": "🎉 ファイルをお届けしました。ご確認ください！",
             "filesSent_other": "🎉 {{count}} 件のファイルをすべてお届けしました〜",
             "emptyReply": "_(空の返信)_",
@@ -16488,8 +16531,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 新しく始めましょう — これまでの会話はクリアしました。最初からどうぞ〜",
-          "help": "🤖 できることはこちらです:\n\n/new         新しく始める（現在の会話コンテキストをクリア）\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替える\n/permission  権限モードを調整する（auto / bypass / ask など）\n/ctr         デスクトップ版のプロジェクトをリモート操作する（操作中にもう一度送るとタスクを切り替え）\n/exctr       リモート操作を終了して個別チャットに戻る\n/help        できることを表示する\n\n実行中の処理を止めたいときは `!stop` を送ってください。現在の実行をすぐに中止し、順番待ちのメッセージも取り消します。タスクは残るので、続きから再開できます。\n\n普段はそのままメッセージを送ってください。ちゃんと聞いています〜",
+          "new": "🌱 新しいタスクを作成しました。これまでのメッセージは元のタスクに残ります。",
+          "help": "🤖 できることはこちらです:\n\n/new         新しいタスクを作成（メッセージは元のタスクに残ります）\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替える\n/permission  権限モードを調整する（auto / bypass / ask など）\n/ctr         デスクトップ版のプロジェクトをリモート操作する（操作中にもう一度送るとタスクを切り替え）\n/exctr       リモート操作を終了して個別チャットに戻る\n/help        できることを表示する\n\n実行中の処理を止めたいときは `!stop` を送ってください。現在の実行をすぐに中止し、順番待ちのメッセージも取り消します。タスクは残るので、続きから再開できます。\n\n普段はそのままメッセージを送ってください。ちゃんと聞いています〜",
           "unknownCommand": "`{{cmd}}` というコマンドはわかりませんでした 🤔\n使えるコマンド: /new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 リモート操作を終了しました。個別チャットに戻ります。またデスクトップ版を操作したいときは /ctr を送ってください",
           "detachedByRevoke": "⚠️ デスクトップ版でリモート操作が解除されました。以降のメッセージは個別チャットに戻ります。",
@@ -18039,6 +18082,11 @@
       "oneOffBadge": "今回のみ",
       "oneOffDefaultUnchanged": "既定設定は維持",
       "setAsDefault": "既定にする",
+      "isolateOnDemand": "必要時に作成",
+      "isolateNow": "今すぐ作成",
+      "onDemandHint": "すぐに会話を始め、プロジェクトの操作が必要になった時点で専用の作業環境を作成します。",
+      "immediateHint": "タスク開始前に専用の作業環境を準備します。",
+      "slowProjectHint": "準備に時間がかかるため、必要時の作成をおすすめします。",
       "perProjectScopeHint": "プロジェクトごとに記憶",
       "compareExistingTitle": "既存 worktree",
       "compareExistingNote": "未コミットの変更を保ったまま続きから作業",
@@ -18490,6 +18538,7 @@
       "label_other": "{{count}} 件の新着"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答済みの質問",
       "onlyMine": "自分の質問だけ表示",
       "showAll": "すべての質問を表示",
       "you": "あなた",
@@ -18527,6 +18576,9 @@
       "turnCost": "このターンの消費",
       "turnCostEstimated": "このターンの token 価値(API 単価換算)",
       "turnCostEstimatedValue": "価値 {{cost}}",
+      "videoSettlementPending": "動画の精算中",
+      "videoSettlementCharged": "動画の確定料金 {{cost}}",
+      "videoSettlementComplete": "動画の精算済み",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "リクエストの明細",
       "relative": {
@@ -18584,6 +18636,8 @@
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
+      "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
+      "turnPolicyUnsupported": "このエンジンは、このチャットで必要なメッセージごとの権限確認に対応していません。Codex など別のエンジンに切り替え、元のチャットから再送してください。",
       "chooseAnotherModel": "別のモデルを選ぶ",
       "replyFailed": "返信を完了できませんでした",
       "queuedSendRecovery": "直前のメッセージは送信されていません。「再試行」でそのまま送信できます。新しいメッセージを送ると、直前のメッセージは置き換わります。",
@@ -20657,6 +20711,7 @@
         "delete": "削除",
         "pin": "ピン留め",
         "unpin": "ピン留め解除",
+        "markAsUnread": "未読にする",
         "muteNotifications": "通知をミュート",
         "unmuteNotifications": "通知のミュートを解除",
         "archived": "アーカイブ済み",
@@ -24022,7 +24077,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "コラボレーションモード",
+      "label": "メンバーの作成方法",
       "single": "単独",
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます",
@@ -24041,6 +24096,7 @@
       "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
+      "configurationUnavailable": "モデルまたはメンバーの設定は利用できません。選び直してください。",
       "title": "作成の進捗",
       "summary": "{{created}} / {{total}} 準備完了",
       "headingCreating": "作成中 {{created}} / {{total}}",
@@ -24051,7 +24107,7 @@
       "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
       "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
       "retry": "再試行",
-      "retryFailed": "作成できなかったメンバーを再試行",
+      "retryFailed": "作成に失敗したメンバーを再試行",
       "reconcile": "メンバー一覧を確認",
       "edit": "チームを編集",
       "background": "バックグラウンドで続行",
@@ -24063,8 +24119,8 @@
       "status": {
         "pending": "待機中",
         "creating": "作成中",
-        "created": "作成済み",
-        "not-created": "未作成",
+        "created": "準備完了",
+        "not-created": "作成失敗",
         "uncertain": "確認待ち",
         "not-started": "未開始"
       },
@@ -24085,29 +24141,42 @@
       "partial": "チームの一部が準備完了",
       "incomplete": "チームの作成が未完了",
       "count": "{{ready}} / {{total}} 人が準備完了",
-      "readyWaiting": "準備完了 · 待機中",
-      "readyWorking": "準備完了 · 作業を開始",
+      "readyWaiting": "準備完了 · タスクの割り当て待ち",
+      "readyWorking": "準備完了 · 最初のタスクを送信済み",
       "readyQueued": "準備完了 · 最初のタスクは順番待ち",
-      "failed": "作成できませんでした：{{reason}}",
+      "failed": "作成失敗：{{reason}}",
       "unconfirmed": "未確認：{{reason}}",
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "仲間のモデル",
       "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
       "viewProgress": "進捗を表示",
-      "retryFailed": "作成できなかったメンバーを再試行"
+      "retryFailed": "作成に失敗したメンバーを再試行",
+      "taskComputer": "タスクを実行するコンピューター",
+      "append": {
+        "creating": "メンバーを追加中",
+        "finished": "メンバーを追加しました",
+        "partial": "一部のメンバーを追加しました",
+        "incomplete": "メンバーの追加が完了しませんでした"
+      }
     },
     "teamView": {
+      "appendTitle": "チームメンバーを追加",
+      "alreadyOnTeam": "チームに参加済み",
+      "existingCount_other": "参加済み {{count}} 人",
+      "appendCount_other": "追加予定 {{count}} 人",
+      "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
-      "anotherComputerHint": "コンピューターを選んでメンバーを追加",
-      "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
+      "anotherComputerHint": "コンピューターを選びメンバーを追加",
+      "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
       "followLeadProject": "Lead に従う",
       "companionModel": "仲間のモデル",
       "acpEngine": "ACP",
       "companionBadge": "仲間",
+      "fillInitialTask": "よく使う初期タスクを入力：{{task}}",
       "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
@@ -24117,7 +24186,7 @@
         "new": "新しい保存済みチーム",
         "saveNew": "新しいチームとして保存",
         "empty": "保存済みチームはまだありません。",
-        "unavailable": "このコンピューターではチームを保存できません。",
+        "unavailable": "タスクを実行するコンピューターではチームを保存できません。",
         "customized": "カスタマイズ済み",
         "save": "チームを保存",
         "saved": "チーム保存済み",
@@ -24138,14 +24207,20 @@
           "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、保存済みチームをもう一度適用してください。",
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
-        "blank": "空の編成",
+        "blank": "空のチーム",
         "modified": "未保存",
-        "saveChanges": "チームの変更を保存",
         "restore": "保存済みチームの内容に戻す",
-        "removeModifiedWarning": "このチームには未保存の変更があります。保存済みチームから削除すると、その変更も失われます。",
-        "keepFavorite": "そのままにする"
+        "removeConfirmTitle": "保存済みチームを削除しますか？",
+        "removeConfirmBody": "「{{name}}」が保存済みチームから削除されます。作成済みのチームやメンバーには影響しません。",
+        "removeConfirm": "削除",
+        "update": "保存済みチームを更新",
+        "updateNamed": "保存済みチーム「{{name}}」を更新",
+        "updateMenu": "「{{name}}」を更新",
+        "saveOptions": "保存オプション",
+        "saveAsNew": "新しいチームとして保存"
       },
-      "templates": "共通テンプレート",
+      "templates": "テンプレート",
+      "modifiedTemplate": "変更あり",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
       "delivery": "開発から納品まで",
@@ -24160,23 +24235,30 @@
       "removeComputer": "コンピューター {{name}} を削除",
       "anotherComputer": "別のコンピューターを使う",
       "memberSettings": "メンバー設定",
-      "planner": "チーム構成",
       "engineAndModel": "エンジンとモデル",
       "permission": "権限",
+      "memberPermissionLabel": "権限：{{mode}}",
       "removeSelectedMember": "このメンバーを削除",
       "selectMember": "メンバーを選択して設定",
+      "addMemberToEdit": "新しいメンバーを追加して設定を編集",
       "selectMemberHint": "タスク、モデル、権限、プロジェクト、実行コンピューターを変更できます。キャンバスの空白をクリックすると選択を解除できます。",
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
       "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
+      "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
+      "hardLimitWithResolution": "現在のチームは {{active}} 人で、上限は {{limit}} 人です。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "reachesHardLimit": "追加するとチームの上限（{{count}} 人）に達します。",
+      "overHardLimit": "あと {{available}} 人追加できます。この下書きから {{excess}} 人減らしてください。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "submitDeviceOffline": "{{name}} はオフラインです",
+      "submitDeviceNeedsUpdate": "{{name}} は更新が必要です",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
-      "close": "チーム編成を閉じる"
+      "close": "チームのウィンドウを閉じる"
     },
     "createWorker": {
       "title": "新しい Worker を作成",
@@ -24228,7 +24310,7 @@
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
-      "leadComputer": "Lead のコンピューター",
+      "leadComputer": "タスクを実行するコンピューター",
       "deviceOnline": "オンライン",
       "deviceNeedsUpdate": "要アップデート",
       "executionDeviceHint": "同じアカウントで、オンラインかつリモート操作が有効なコンピューターのみ表示します。",
@@ -24267,7 +24349,7 @@
       "copyIdentifier": "Worker ID をコピー",
       "identifierCopied": "Worker ID をコピーしました",
       "identifierCopyFailed": "Worker ID をコピーできませんでした。",
-      "deviceLabel": "実行デバイス",
+      "deviceLabel": "実行コンピューター",
       "modelLabel": "モデル",
       "statusAwaiting": "要対応",
       "status": {
@@ -24412,6 +24494,7 @@
       "budgetLimited": "上限到達",
       "usageLimited": "利用上限",
       "capacityLimited": "モデルサービスが混雑",
+      "waiting": "待機中",
       "networkWaiting": "ネットワーク復旧待ち"
     },
     "turns": "{{used}} ターン",
@@ -24439,7 +24522,6 @@
     "capacityRetryAt": "{{time}} に再試行",
     "usageResumeNotice": "利用枠が回復しました。目標を再開します",
     "capacityRetryNotice": "モデルサービスが混雑していました。目標を再試行します",
-    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します",
     "complete": {
       "record": "目標達成 · {{turns}} ターン · {{duration}}"
     },
@@ -24466,7 +24548,9 @@
       "failed": "目標の設定に失敗しました",
       "set": "目標を設定しました。自動で進めます",
       "cleared": "目標をクリアしました"
-    }
+    },
+    "wake": "目標を起こす",
+    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
     "sessionTitle": "レビュー · {{title}}",
@@ -27254,6 +27338,10 @@
     "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
+    "hideAccounts": "アカウント情報を隠す",
+    "hiddenAccountsHint": "アカウント情報を非表示にしています。スイッチをオフにするとルートを編集できます。",
+    "privateRoute": "ルート {{index}}",
+    "privateSource": "ソース {{index}}",
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",
@@ -27303,6 +27391,7 @@
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "mergedLabel_other": "{{name}} · ルート（ソース {{count}} 件）",
+      "sourceCount_other": "{{name}} · ソース {{count}} 件",
       "routeDecides": "このタスクで使うソースはルート「{{name}}」が決めます",
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",
@@ -27709,7 +27798,44 @@
     "mutedToast": "このプロジェクトの通知をミュートしました",
     "unmutedToast": "このプロジェクトの通知を許可しました",
     "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
-    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。"
+    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。",
+    "startingClone": "クローンを開始しています…",
+    "shallowClone": "シャロークローン",
+    "shallowCloneHint": "最新のコミットのみ取得します（--depth 1）。大規模なリポジトリの取得が速くなります。",
+    "importCompletedToast": "プロジェクト「{{name}}」の準備ができました",
+    "importStatus": {
+      "failed": "失敗"
+    },
+    "importActions": {
+      "cancel": "クローンをキャンセル",
+      "cancelFailed": "クローンをキャンセルできませんでした",
+      "retry": "再試行",
+      "dismiss": "閉じる"
+    },
+    "importProgress": {
+      "connecting": "接続中…",
+      "cancelling": "キャンセル中…",
+      "phase": {
+        "enumerating": "オブジェクトを列挙中",
+        "counting": "オブジェクトを集計中",
+        "compressing": "オブジェクトを圧縮中",
+        "receiving": "受信中",
+        "resolving": "差分を解決中",
+        "checkout": "チェックアウト中",
+        "filtering": "ファイルをダウンロード中"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "5 分間進行がなかったため、クローンを中止しました。",
+      "timeout": "クローンがタイムアウトしました。",
+      "authFailed": "Git 認証に失敗しました。認証情報または SSH 鍵を確認してください。",
+      "notFound": "リポジトリが見つからないか、アクセス権限がありません。",
+      "networkError": "リポジトリのクローン中にネットワークエラーが発生しました。",
+      "diskFull": "ディスク容量が不足しているため、クローンできません。",
+      "directoryNotEmpty": "保存先フォルダはすでに存在し、空ではありません。",
+      "tooManyImports": "同時に実行中のクローンが多すぎます。完了を待つかキャンセルしてください。",
+      "unknown": "リポジトリをクローンできませんでした。URL と Git のアクセス権を確認してください。"
+    }
   },
   "taskManagement": {
     "scope": "このコンピューターの現在のアカウントにのみ適用されます。",
@@ -27805,6 +27931,7 @@
       "footerOpenProject": "タスクを表示",
       "footerBack": "戻る",
       "footerClose": "閉じる",
+      "footerSwitchStatus": "切替",
       "sections": {
         "projects": "プロジェクト",
         "tasks": "タスク",
@@ -27826,6 +27953,24 @@
       "noAttentionTasks": "確認待ちのタスクはありません",
       "notificationsMuted": "このタスクの通知をミュートしました",
       "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
+  "deviceTerminal": {
+    "title": "ターミナル",
+    "openFailed": "ターミナルを開けませんでした",
+    "ended": "SSH 接続が終了しました",
+    "disconnected": "切断されました (終了コード {{code}})",
+    "reconnect": "再接続",
+    "retry": "再試行",
+    "errors": {
+      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
+      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
+      "SPAWN_FAILED": "ターミナルを起動できませんでした"
     }
   },
   "cloudComputer": {

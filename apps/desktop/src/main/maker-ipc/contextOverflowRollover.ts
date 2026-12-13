@@ -220,7 +220,7 @@ function isSyntheticUser(message: OverflowSourceMessage): boolean {
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
-  return messagesAfterUser.some((message) => message.role !== 'error' && !isEmptyModelChangeMarker(message));
+  return messagesAfterUser.some((message) => message.role !== 'error' && message.role !== 'agent_switch' && !isEmptyModelChangeMarker(message));
 }
 
 export type OverflowReplayWireMessage =
@@ -600,6 +600,7 @@ export function shouldRebuildForModelWindowSwitch(input: {
 
 interface ModelWindowSwitchTarget {
   contextWindow: number;
+  verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
@@ -828,10 +829,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const alreadyRolled =
         rebuildMeta?.reason === 'context-overflow' ? rebuildMeta.sourceUserClientId : null;
       let recoverySource = source;
-      if (oversized && !source.some((message) => message.role === 'user' && !isSyntheticUser(message))) {
+      if (oversized) {
         const sourceUser = await deps.findLatestUser?.(sessionId);
         signal?.throwIfAborted();
-        if (sourceUser && !isSyntheticUser(sourceUser)) recoverySource = [sourceUser, ...source];
+        if (sourceUser && !isSyntheticUser(sourceUser) && !source.some(message => message.clientId === sourceUser.clientId)) {
+          recoverySource = [...source, sourceUser]
+            .sort((a, b) => a.createdAt - b.createdAt || (a.rowid ?? 0) - (b.rowid ?? 0));
+        }
       }
       const plan = planContextOverflowRollover(recoverySource, alreadyRolled, oversized);
       if (plan.action === 'stop') {
@@ -985,12 +989,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
         : (sessionRow.contextWindow ?? 0);
-    const verifiedCurrentWindow = lookupVerifiedContextWindow(
-      deps.resolveVerifiedWindow,
-      sessionRow.model,
-      sessionRow.providerId,
-      sessionRow.agentKind,
-    );
+    const verifiedCurrentWindow =
+      typeof target.verifiedCurrentWindow === 'number' && target.verifiedCurrentWindow > 0
+        ? target.verifiedCurrentWindow
+        : sessionRow.agentDeviceId
+          ? null
+          : lookupVerifiedContextWindow(
+              deps.resolveVerifiedWindow,
+              sessionRow.model,
+              sessionRow.providerId,
+              sessionRow.agentKind,
+            );
     const piRuntimeWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow

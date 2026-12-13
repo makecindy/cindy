@@ -16,6 +16,7 @@ import type {
   BotImConnectionListPayload,
   BotImConnectionRemoveResult,
   BotImGroupActivationMode,
+  FeishuReplySettingInput,
 } from '../../../shared/botImConnection';
 
 export type BotImConnectionApi = Window['electronAPI']['botImConnection'];
@@ -90,6 +91,18 @@ export function setBotImConnectionGroupActivation(
 ): Promise<BotImConnectionGroupsPayload> {
   if (!api?.setGroupActivation) return Promise.reject(new Error('botImConnection IPC unavailable'));
   return api.setGroupActivation({ id, chatId, mode });
+}
+
+export function botImConnectionFeishuReplySupported(api: BotImConnectionApi | null): boolean {
+  return !!api && typeof api.setFeishuReplySetting === 'function';
+}
+
+export function setBotImConnectionFeishuReplySetting(
+  api: BotImConnectionApi | null,
+  input: FeishuReplySettingInput,
+): Promise<BotImConnectionListPayload> {
+  if (!api?.setFeishuReplySetting) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  return api.setFeishuReplySetting(input);
 }
 
 export function botImConnectionDiscordChannelsSupported(api: BotImConnectionApi | null = botImConnectionApi()): boolean {

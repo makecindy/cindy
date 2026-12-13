@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type {
   CreateSessionAndEnqueueModelRoute,
   CreateSessionAndEnqueueRequest,
@@ -113,6 +114,9 @@ export interface SessionCreateAndEnqueuePorts {
     baseRepo: string;
     workingDir: string;
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     fastWaitMs?: number;
     assertCurrent?: () => void;
     shouldAbortBeforeLock?: () => boolean;
@@ -440,6 +444,11 @@ async function resolveWorktreePlan(
   ports.assertOwnerCurrent();
   if (!detected || typeof detected.isGitRepo !== 'boolean') {
     throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Worktree directory probe failed');
+  }
+  if ((worktree.baseRepo || worktree.onDemand) && (
+    !detected.isGitRepo || detected.isInsideWorktree === true || detected.gitInstalled === false
+  )) {
+    throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Selected repository is no longer available');
   }
   if (!detected.isGitRepo) {
     return { fallbackToBaseDir: true };
@@ -863,6 +872,8 @@ export async function runSessionCreateAndEnqueue(
             baseRepo: plan.baseRepo,
             workingDir: request.worktree.workingDir,
             ...(plan.sourceBranch ? { sourceRef: plan.sourceBranch } : {}),
+            ...(request.worktree.sparseProfile ? { sparseProfile: request.worktree.sparseProfile } : {}),
+            ...onDemandWorktreeRequest(request.worktree.onDemand === true && !request.orcaEnable, request.agentKind, request.agentDeviceId),
             fastWaitMs: 0,
             assertCurrent: ports.assertOwnerCurrent,
           });

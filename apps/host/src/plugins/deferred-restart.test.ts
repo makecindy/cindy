@@ -367,6 +367,7 @@ test('a busy worker stops at once when its plugin is disabled on disk', bounded,
 test('disabling a deferred plugin through Host stops it and ends the deferral', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();
@@ -773,6 +774,7 @@ for (const running of [false, true]) test(
   `an unrepairable journal isolates one plugin while another resident starts automatically (running=${running})`, bounded, async t => {
   const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
   const original = running ? await f.started() : f.current();
+  if (running) assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
   t.after(() => writer.disposeNotificationIndex());
   const id = 'healthy-resident';

@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:goal:clear", "maker:goal:pause", "maker:goal:resume", "maker:goal:update"]
+}
