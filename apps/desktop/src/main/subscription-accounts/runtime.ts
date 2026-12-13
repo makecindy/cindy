@@ -3105,6 +3105,20 @@ export async function readSubscriptionPoolScheduling(
   });
   return summary;
 }
+export async function pickSubscriptionPoolAccountId(
+  providerId: string,
+  model?: string,
+  options: { agent?: AgentKind } = {},
+): Promise<string | null> {
+  let selected: string | null = null;
+  await acquireSubscriptionAccount(providerId, model, [], false, {
+    ...options,
+    resuming: false,
+    dryRun: true,
+    reportSelected: (accountId) => { selected = accountId; },
+  });
+  return selected;
+}
 interface AccountAcquireOptions {
     remote?: boolean;
     agent?: AgentKind;
@@ -3119,6 +3133,7 @@ interface AccountAcquireOptions {
     reservePercent?: number;
     dryRun?: boolean;
     reportScheduling?(value: SubscriptionPoolScheduling): void;
+    reportSelected?(accountId: string): void;
     userSettingsLoaded?: boolean;
 }
 
@@ -3485,7 +3500,10 @@ export async function acquireSubscriptionAccount(
   }
   if ('scheduling' in selection) return null;
   const { selected, pinned, pending, pendingKey } = selection;
-  if (options.dryRun) return null;
+  if (options.dryRun) {
+    options.reportSelected?.(selected);
+    return null;
+  }
   const api = provider === 'openai' ? apiKeyPoolMember(selected) : undefined;
   const credentialRevision = api ? getProviderRouteCredentialRevision(api.connectionId) : undefined;
   const token = randomUUID();
