@@ -51,7 +51,7 @@ export function parseHeadContent(content: string): GitHeadInfo | null {
   if (refMatch) {
     return { kind: 'branch', branch: refMatch[1], shortSha: null };
   }
-  if (/^[0-9a-f]{40}$/i.test(line)) {
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(line)) {
     return { kind: 'detached', branch: null, shortSha: line.slice(0, 8) };
   }
   return null;

@@ -1,3 +1,4 @@
+import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,8 +43,8 @@ type TeamApi = Pick<PluginAuthorApi, 'changes' | 'listPages' | 'reviewReads' | '
 export interface ReviewReadPorts {
   ownerKey(): string;
   assertOwner(owner: string): void;
-  publicApi(): PublicApi;
-  teamApi(): TeamApi;
+  publicApi(scope?: ContributionRequestScope): PublicApi;
+  teamApi(scope?: ContributionRequestScope): TeamApi;
   organizationScope(): { id: string; lease: string } | null;
   passive(): boolean;
   file(): string;
@@ -75,9 +76,9 @@ export function createReviewReadStateCore(ports: ReviewReadPorts) {
   return {
     reviewUpdates: personal.reviewUpdates,
     async organizationReviewUpdates() { return organizationReviews().organizationReviewUpdates(); },
-    async markReviewRead(id: string, key: string) {
+    async markReviewRead(id: string, key: string, scope?: ContributionRequestScope) {
       const core = id.startsWith(ORGANIZATION_REVIEW_ID_PREFIX) ? organizationReviews() : personal;
-      return core.markReviewRead(id, key);
+      return core.markReviewRead(id, key, scope);
     },
   };
 }
@@ -86,7 +87,12 @@ function createScopedReviews(ports: ReviewReadPorts) {
   const { ownerKey: contributionOwnerKey, assertOwner: assertContributionOwner, passive: isPassiveSharedUserDataInstance,
     teamApi: createPluginAuthorApi, file: readFile } = ports;
   let cache: ReviewCache | null = null;
-  let inFlight: { owner: string; task: Promise<PluginReviewUpdate[]> } | null = null;
+  let inFlight: {
+    owner: string;
+    waiters: Set<{ scope?: ContributionRequestScope }>;
+    isCancelled: () => boolean;
+    task: Promise<PluginReviewUpdate[]>;
+  } | null = null;
   let teamInFlight: { owner: string; task: Promise<OrganizationReviewSnapshot> } | null = null;
   let publicServerReads: ServerReadsCache | null = null;
   let teamServerReads: ServerReadsCache | null = null;
@@ -109,10 +115,12 @@ function createScopedReviews(ports: ReviewReadPorts) {
       throw error;
     }
   }
-  function writeMarkers(file: string, read: Record<string, string>): void {
+  function writeMarkers(file: string, read: Record<string, string>, check: () => void): void {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
     try {
+      check();
       fs.writeFileSync(temporary, JSON.stringify({ version: 1, read }), { mode: 0o600, flag: 'wx' });
+      check();
       fs.renameSync(temporary, file);
     } finally { fs.rmSync(temporary, { force: true }); }
   }
@@ -129,7 +137,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
       check();
       const fresh = readMarkers(file);
       for (const entry of entries) fresh[entry.pluginId] = entry.key;
-      writeMarkers(file, fresh);
+      writeMarkers(file, fresh, check);
     });
     check();
   }
@@ -150,9 +158,9 @@ function createScopedReviews(ports: ReviewReadPorts) {
     if ([401, 403].includes(ports.serverStatus(error) ?? 0)) return true;
     if (error && typeof error === 'object' && 'code' in error) {
       const code = (error as { code?: unknown }).code;
-      if (code === 'OWNER_CHANGED' || code === 'ACCOUNT_REAUTH_REQUIRED' || code === 'PERMISSION_DENIED') return true;
+      if (code === 'OWNER_CHANGED' || code === 'ACCOUNT_REAUTH_REQUIRED' || code === 'PERMISSION_DENIED' || code === 'CONNECTION_CANCELLED') return true;
     }
-    return error instanceof Error && /^\[(OWNER_CHANGED|ACCOUNT_REAUTH_REQUIRED|PERMISSION_DENIED)\]/.test(error.message);
+    return error instanceof Error && /^\[(OWNER_CHANGED|ACCOUNT_REAUTH_REQUIRED|PERMISSION_DENIED|CONNECTION_CANCELLED)\]/.test(error.message);
   }
   function isUnsupportedReadSyncError(error: unknown): boolean {
     return [404, 405].includes(ports.serverStatus(error) ?? 0);
@@ -251,6 +259,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
     tokenReadUpdatedAt: string | null | undefined,
     decisions: readonly Decision[],
     transport: {
+      check?: () => void;
       fetch?: () => Promise<ServerReadsResponse>;
       push?: (reads: ContributionReviewReadInput[]) => Promise<ServerReadsResponse>;
       onTokenUpdated?: (readUpdatedAt: string | null) => void;
@@ -299,6 +308,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
         const batch = missing.slice(index, index + MAX_REVIEW_READ_BATCH);
         try {
           assertWritable(owner);
+          transport.check?.();
           const pushed = await transport.push(batch);
           assertContributionOwner(owner);
           serverCache = {
@@ -320,7 +330,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
     if (!isPassiveSharedUserDataInstance()) {
       assertContributionOwner(owner);
       const missing = decisions.filter(item => serverReads[item.pluginId] === item.key && localMarkers[item.pluginId] !== item.key);
-      if (missing.length) await mergeMarkers(file, owner, missing);
+      if (missing.length) await mergeMarkers(file, owner, missing, transport.check);
       assertContributionOwner(owner);
     }
 
@@ -337,31 +347,86 @@ function createScopedReviews(ports: ReviewReadPorts) {
     }));
   }
 
-  async function reviewUpdates(): Promise<PluginReviewUpdate[]> {
-    const api = ports.publicApi();
-    if (inFlight?.owner === api.owner) {
-      const updates = await inFlight.task;
-      assertContributionOwner(api.owner);
-      return updates;
-    }
-    const owner = api.owner;
-    const task = (async () => {
-      const held = await refreshPublic(api);
-      const decisions = [...held.entries.values()].flatMap(value => value ? [value] : []);
-      assertContributionOwner(owner);
-      const serverReads = await syncServerReads('public', owner, held.token.readUpdatedAt, decisions, {
-        fetch: typeof api.reviewReads === 'function' ? () => api.reviewReads() : undefined,
-        push: typeof api.markReviewReads === 'function' ? (reads) => api.markReviewReads(reads) : undefined,
-        onTokenUpdated: (readUpdatedAt) => {
-          if (cache?.owner === owner) cache.token.readUpdatedAt = readUpdatedAt;
+  async function reviewUpdates(scope?: ContributionRequestScope): Promise<PluginReviewUpdate[]> {
+    scope?.assertCurrent();
+    const owner = contributionOwnerKey();
+    const waiter = { scope };
+    for (;;) {
+      const existing = inFlight;
+      if (existing && existing.owner === owner && !existing.isCancelled()) {
+        existing.waiters.add(waiter);
+        try {
+          const updates = await existing.task;
+          scope?.assertCurrent();
+          assertContributionOwner(owner);
+          return updates;
+        } catch (error) {
+          if (existing.isCancelled()) {
+            scope?.assertCurrent();
+            assertContributionOwner(owner);
+            if (inFlight === existing) inFlight = null;
+            continue;
+          }
+          throw error;
+        } finally {
+          existing.waiters.delete(waiter);
+        }
+      }
+      const waiters = new Set<{ scope?: ContributionRequestScope }>([waiter]);
+      let cancelled = false;
+      const sharedScope: ContributionRequestScope = {
+        assertCurrent() {
+          let failure: unknown;
+          let hasFailure = false;
+          for (const item of waiters) {
+            if (!item.scope) return;
+            try { item.scope.assertCurrent(); return; }
+            catch (error) { failure = error; hasFailure = true; }
+          }
+          cancelled = true;
+          if (hasFailure) throw failure;
+          throwIpcError('CONNECTION_CANCELLED', 'Contribution document changed');
         },
-      });
-      assertContributionOwner(owner);
-      return toUpdates(owner, decisions, serverReads);
-    })();
-    inFlight = { owner, task };
-    try { const updates = await task; assertContributionOwner(owner); return updates; }
-    finally { if (inFlight?.task === task) inFlight = null; }
+        async refresh() {
+          for (const item of waiters) {
+            if (!item.scope?.refresh) continue;
+            try { item.scope.assertCurrent(); }
+            catch { continue; }
+            return item.scope.refresh();
+          }
+          return false;
+        },
+      };
+      const api = ports.publicApi(sharedScope);
+      const activeOwner = api.owner;
+      const task = (async () => {
+        const held = await refreshPublic(api);
+        sharedScope.assertCurrent();
+        const decisions = [...held.entries.values()].flatMap(value => value ? [value] : []);
+        assertContributionOwner(activeOwner);
+        const serverReads = await syncServerReads('public', activeOwner, held.token.readUpdatedAt, decisions, {
+          check: sharedScope.assertCurrent,
+          fetch: typeof api.reviewReads === 'function' ? () => api.reviewReads() : undefined,
+          push: typeof api.markReviewReads === 'function' ? (reads) => api.markReviewReads(reads) : undefined,
+          onTokenUpdated: (readUpdatedAt) => {
+            if (cache?.owner === activeOwner) cache.token.readUpdatedAt = readUpdatedAt;
+          },
+        });
+        assertContributionOwner(activeOwner);
+        return toUpdates(activeOwner, decisions, serverReads);
+      })();
+      const entry = { owner: activeOwner, waiters, isCancelled: () => cancelled, task };
+      inFlight = entry;
+      try {
+        const updates = await task;
+        scope?.assertCurrent();
+        assertContributionOwner(activeOwner);
+        return updates;
+      } finally {
+        waiters.delete(waiter);
+        if (inFlight === entry) inFlight = null;
+      }
+    }
   }
 
   async function organizationReviewUpdates(): Promise<OrganizationReviewSnapshot> {
@@ -390,8 +455,9 @@ function createScopedReviews(ports: ReviewReadPorts) {
     finally { if (teamInFlight?.task === task) teamInFlight = null; }
   }
 
-  async function markReviewRead(pluginId: string, key: string): Promise<void> {
-    const api = ports.publicApi();
+  async function markReviewRead(pluginId: string, key: string, scope?: ContributionRequestScope): Promise<void> {
+    scope?.assertCurrent();
+    const api = ports.publicApi(scope);
     const owner = api.owner;
     assertContributionOwner(owner);
     if (isPassiveSharedUserDataInstance()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance');
@@ -402,6 +468,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
         ? cache.entries.get(pluginId) ?? null
         : null;
     const requireDecision = () => {
+      scope?.assertCurrent();
       const current = decisionForKey();
       if (!current) throwIpcError('PRECONDITION_FAILED', 'Refresh the review result before marking it read');
       return current;
@@ -418,7 +485,8 @@ function createScopedReviews(ports: ReviewReadPorts) {
     if (readUpdatedAt === undefined) return;
     const reads = [{ pluginId: rawPluginId(slice, pluginId), key, decidedAt: current.decidedAt }];
     if (isTeam) {
-      const authorApi = createPluginAuthorApi();
+      const authorApi = createPluginAuthorApi(scope);
+      scope?.assertCurrent();
       if (typeof authorApi.markReviewReads === 'function') {
         void authorApi.markReviewReads(reads).catch(() => undefined);
       }

@@ -185,6 +185,7 @@
     "modelHiddenReselect": "{{model}} 已關閉，請選擇已開啟的模型後再傳送。",
     "modelUnavailableReselect": "{{model}} 在這台電腦上已無法使用，請重新選擇模型後再傳送。",
     "cancel": "取消",
+    "stopRun": "停止",
     "dismissRecommendation": "關閉推薦",
     "delete": "刪除",
     "openContextPanel": "開啟上下文面板",
