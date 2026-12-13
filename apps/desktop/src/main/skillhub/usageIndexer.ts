@@ -277,7 +277,7 @@ async function analyzeSkillUsageTranscriptFromFile(
   const abort = signal
     ? addAbortListener(signal, () => {
         lines.close();
-        stream.destroy(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
+        stream.destroy();
       })
     : undefined;
   try {

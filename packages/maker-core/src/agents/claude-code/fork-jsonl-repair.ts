@@ -429,7 +429,6 @@ export async function repairForkedClaudeSessionJsonl(
 
   let sourceHandle: FileHandle | undefined = await fs.open(filePath, 'r');
   let backupPath: string | undefined;
-  let recoveredFromBackup = false;
   let tmpPath: string | undefined;
 
   try {
@@ -472,17 +471,20 @@ export async function repairForkedClaudeSessionJsonl(
 
       const replacementPath = tmpPath;
       tmpPath = undefined;
-      ({ recoveredFromBackup } = await replaceFileFromTemp(
+      const { recoveredFromBackup } = await replaceFileFromTemp(
         replacementPath,
         filePath,
         originalMode,
         backupPath,
-      ));
+      );
+      if (recoveredFromBackup) {
+        throw new Error('Failed to write repaired Claude session JSONL. Restored original from backup.');
+      }
     }
 
     return {
       filePath,
-      changed: plan.changed && !recoveredFromBackup,
+      changed: plan.changed,
       ...(backupPath ? { backupPath } : {}),
       uuidMap: acc.uuidMap,
       lineCount: passSummary.lineCount,

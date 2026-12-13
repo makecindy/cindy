@@ -466,7 +466,7 @@ describe('repairForkedClaudeSessionJsonl 权限保留(Copilot review)', () => {
     expect((await fs.readdir(projectDir)).filter((name) => name.endsWith('.tmp'))).toHaveLength(0);
   });
 
-  it('restores original transcript from backup when atomic rename fallback fails', async () => {
+  it('restores the original transcript and rejects when both replacement attempts fail', async () => {
     const projectsRoot = await makeTempDir();
     const workingDir = path.join(projectsRoot, 'repo');
     const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
@@ -496,11 +496,14 @@ describe('repairForkedClaudeSessionJsonl 权限保留(Copilot review)', () => {
     });
 
     try {
-      const result = await repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot });
-      expect(result.changed).toBe(false);
-      expect(result.backupPath).toBeDefined();
+      await expect(repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot }))
+        .rejects.toThrow('Failed to write repaired Claude session JSONL. Restored original from backup.');
       expect(await fs.readFile(jsonlPath, 'utf8')).toBe(original);
-      expect((await fs.readdir(projectDir)).filter((name) => name.endsWith('.tmp'))).toHaveLength(0);
+      const files = await fs.readdir(projectDir);
+      const backups = files.filter((name) => name.startsWith(`${sessionId}.jsonl.bak.`));
+      expect(backups).toHaveLength(1);
+      expect(await fs.readFile(path.join(projectDir, backups[0]), 'utf8')).toBe(original);
+      expect(files.filter((name) => name.endsWith('.tmp'))).toHaveLength(0);
     } finally {
       renameSpy.mockRestore();
     }
