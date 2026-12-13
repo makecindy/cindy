@@ -55,6 +55,7 @@ import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisi
 import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
@@ -817,17 +818,13 @@ export function CCAgentSidebarUpper() {
   }, [allSessionsForAttention, hiddenProjectComparisonKeys, projectKeyScope]);
   const filesProjectKey = filesSession ? projectIdentityKeyForSession(filesSession) : null;
 
-  const { refreshSessions } = sessionsHook;
-  const prevSessionRef = useRef(activeSessionId);
-  useEffect(() => {
-    if (activeSessionId && activeSessionId !== prevSessionRef.current) {
-      prevSessionRef.current = activeSessionId;
-      const isInList = sessionsHook.sessions.some((s) => s.id === activeSessionId);
-      if (!isInList) {
-        refreshSessions();
-      }
-    }
-  }, [activeSessionId, refreshSessions, sessionsHook.sessions]);
+  useSyncActiveSessionList({
+    activeSessionId,
+    activeViewedDeviceId,
+    includeArchived,
+    visibleLocalSessions: sessionsHook.sessions,
+    allLocalSessions: allSessionsForAttentionRaw,
+  });
 
   useEffect(() => {
     if (taskListMode !== 'inbox' && filter.status === 'active') return;
@@ -3569,7 +3566,13 @@ function ExpandedView({
       const succeededIds = new Set(
         candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
-      if (localTaskDeleted) await refreshSessions();
+      if (localTaskDeleted) {
+        try {
+          await refreshSessions();
+        } catch (err) {
+          log.error('[bulk session delete] refresh sessions failed', err);
+        }
+      }
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(

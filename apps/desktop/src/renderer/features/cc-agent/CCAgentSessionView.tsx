@@ -1173,7 +1173,7 @@ function CCAgentSessionContent({
     return registerForegroundSession(sessionId, element);
   }, [containerRef, sessionId, viewVisible]);
   const localSessionFromList = useCCSessionById(sessionId);
-  const { refreshSessions, patchLocal: patchLocalSession } = useCCSessionActions();
+  const { patchLocal: patchLocalSession } = useCCSessionActions();
 
   const [serverSession, setServerSession] = useState<Session | null>(null);
   const [, bumpSessionPatchVersion] = useState(0);
@@ -1867,8 +1867,9 @@ function CCAgentSessionContent({
   }, [sessionId]);
 
   const handleTitleUpdate = useCallback(() => {
-    refreshSessions();
-  }, [refreshSessions]);
+    if (remoteDeviceId) return;
+    sessionsStore.refreshInBackground('active', 'session-title-update');
+  }, [remoteDeviceId]);
 
   const {
     agentSwitchIntent: storedAgentSwitchIntent,
@@ -3766,7 +3767,7 @@ function CCAgentSessionContent({
     form: CreateWorkerForm, createdLeadId: string, remoteProject = false, orcaDeviceId?: string,
   ) => {
     if (botChatIdentity) {
-      void sessionsStore.forceRefresh('active');
+      sessionsStore.refreshInBackground('active', 'orca-companion-enabled');
       if (!isCompactRail) {
         void revealOrcaWorkersWithRetry({
           reveal: () => revealOrcaWorkersTab(createdLeadId),
@@ -3792,7 +3793,7 @@ function CCAgentSessionContent({
       return;
     }
     if (remoteProject) setCreateWorkerOpen(false);
-    void sessionsStore.forceRefresh('active');
+    sessionsStore.refreshInBackground('active', 'orca-enabled');
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
   }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
@@ -3818,7 +3819,7 @@ function CCAgentSessionContent({
     requestEnableOrcaMember({ ...request, companion: companionEnable }), [companionEnable, requestEnableOrcaMember]);
   const onTeamFirstCreated = (result: { leadSessionId: string }, form: CreateWorkerForm) => {
     if (mountedTeamLead.current !== collabSessionId) {
-      void sessionsStore.forceRefresh('active');
+      sessionsStore.refreshInBackground('active', 'orca-team-first-created-unmounted');
       return;
     }
     setCollabWorker(normalizeDbAgentKind(form.agent) === 'cc' ? 'cc' : 'codex');
@@ -5907,7 +5908,7 @@ function CCAgentSessionContent({
           });
           if (remoteCollab.ok) {
             deferredUiAssignment = remoteCollab.deferredUiAssignment;
-            void sessionsStore.forceRefresh('active');
+            sessionsStore.refreshInBackground('active', 'pending-first-message-collab');
             void revealOrcaWorkersTab(sessionId).catch((revealErr) => {
               log.warn('revealOrcaWorkersTab after pending collab failed', revealErr);
             });
@@ -6097,7 +6098,7 @@ function CCAgentSessionContent({
           });
           if (remoteCollab.ok) {
             deferredUiAssignment = remoteCollab.deferredUiAssignment;
-            void sessionsStore.forceRefresh('active');
+            sessionsStore.refreshInBackground('active', 'pending-goal-collab');
             void revealOrcaWorkersTab(sessionId).catch((revealErr) => {
               log.warn('revealOrcaWorkersTab after pending goal collab failed', revealErr);
             });
