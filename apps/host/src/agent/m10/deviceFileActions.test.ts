@@ -140,6 +140,26 @@ test('status uses the real device parser and rejects navigation before delivery'
   assert.equal(f.reply(), false);
 });
 
+test('a symlinked adb is discovered and pinned to its resolved executable', {
+  skip: process.platform === 'win32' ? 'File symlinks need elevated privileges on Windows' : false,
+}, async t => {
+  const f = fixture(t);
+  const real = path.join(f.root, 'tools', adb);
+  fs.mkdirSync(path.dirname(real));
+  fs.writeFileSync(real, 'test-tool', { mode: 0o755 });
+  fs.symlinkSync(real, f.command);
+  await f.actions.setAdbPath(f.caller, { adbPathOverride: f.command });
+  assert.equal((await f.actions.status(f.caller)).devices[0]!.device_serial, 'serial');
+  assert.equal((await f.actions.setDefaultDevice(f.caller, { defaultDeviceSerial: 'serial' })).value.defaultDeviceSerial, 'serial');
+  await f.actions.status(f.caller);
+  const other = path.join(f.root, 'tools', 'other-' + adb);
+  fs.writeFileSync(other, 'test-tool', { mode: 0o755 });
+  fs.unlinkSync(f.command);
+  fs.symlinkSync(other, f.command);
+  await assert.rejects(f.actions.setDefaultDevice(f.caller, { defaultDeviceSerial: null }), /executable changed/);
+  assert.equal(JSON.parse(fs.readFileSync(f.settings, 'utf8')).defaultDeviceSerial, 'serial');
+});
+
 test('device preference requires the original discovery and rejects a successor transport', async t => {
   const f = fixture(t);
   fs.writeFileSync(f.command, 'test-tool', { mode: 0o755 });

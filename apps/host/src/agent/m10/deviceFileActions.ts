@@ -28,13 +28,25 @@ function changed(message: string): never {
   throwIpcError('PRECONDITION_FAILED', message);
 }
 
+function selectExecutable(file: string) {
+  let target: string;
+  try { target = fs.realpathSync.native(file); } catch { return null; }
+  const selection = selectLocalFile(target);
+  if (!selection) return null;
+  const current = () => {
+    try { return path.relative(target, fs.realpathSync.native(file)) === '' && selection.current(); }
+    catch { return false; }
+  };
+  return { ...selection, current };
+}
+
 function executable(file: string) {
   if (!path.isAbsolute(file)) changed('Select an absolute adb path');
-  const selection = selectLocalFile(file);
+  const selection = selectExecutable(file);
   if (!selection) changed('Select an adb executable');
   return () => {
     if (!selection.current()) changed('Android executable changed');
-    fs.accessSync(file, fs.constants.X_OK);
+    fs.accessSync(selection.physical, fs.constants.X_OK);
   };
 }
 
@@ -71,7 +83,7 @@ function androidActions(profile: string, ports: Ports['android']) {
     const tools = captureDirectory(toolsPath);
     if (path.relative(toolsPath, tools.physical)) changed('Android tools directory changed');
     const override = state.before.value.adbPathOverride;
-    const pinned = override && path.isAbsolute(override) ? selectLocalFile(override) : null;
+    const pinned = override && path.isAbsolute(override) ? selectExecutable(override) : null;
     const checkExecution = () => {
       state.check();
       tools.check();
