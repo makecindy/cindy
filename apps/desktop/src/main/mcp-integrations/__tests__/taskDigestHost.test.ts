@@ -356,6 +356,7 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const load = vi.fn(async () => []);
   const abortSession = async () => { running = false; };
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: send,
     steerToAgent: async () => {},
     abortSession,

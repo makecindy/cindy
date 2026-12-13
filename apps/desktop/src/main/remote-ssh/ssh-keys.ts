@@ -1,7 +1,7 @@
 import fsSync from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { captureKeyDirectory } from './sshLocalFileCore.js';
-import { captureSshKeySelection, type SshKeySelection } from './sshKeyOperationsCore.js';
+import { captureSshKeySelection, SSH_PUBLIC_KEY_MAX_BYTES, type SshKeySelection } from './sshKeyOperationsCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -32,43 +32,39 @@ const SSH_DIR_DEFAULT = path.join(os.homedir(), '.ssh');
 
 export async function listLocalSshKeys(options?: { directory?: string; check(): void; agentCurrent?(): void; selected(key: SshKeySelection): void }): Promise<LocalSshKey[]> {
   const dir = options?.directory ?? SSH_DIR_DEFAULT;
-  let names: string[];
-  let original: ReturnType<typeof captureKeyDirectory>;
-  try {
-    original = captureKeyDirectory(dir);
-    options?.check();
-    names = await fs.readdir(original.physical);
-    original();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  options?.check();
+  if (!fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })) return [];
+  const original = captureKeyDirectory(dir);
+  const current = () => { options?.check(); original(); };
+  const checkScan = () => { options?.check(); original.checkEntries(); };
+  const names = await fs.readdir(original.physical);
+  checkScan();
 
-  const pairs: { priv: string; pub: string }[] = [];
+  const selections: SshKeySelection[] = [];
   const nameSet = new Set(names);
+  const isUnsupportedEntry = (name: string) => {
+    const stat = fsSync.lstatSync(path.join(original.physical, name), { bigint: true });
+    return !stat.isFile() || stat.nlink > 1n;
+  };
   for (const name of names) {
     if (!name.endsWith('.pub')) continue;
     const privName = name.slice(0, -'.pub'.length);
     if (!nameSet.has(privName)) continue;
-    pairs.push({
-      priv: path.join(dir, privName),
-      pub: path.join(dir, name),
-    });
+    current();
+    if (isUnsupportedEntry(name) || isUnsupportedEntry(privName)) continue;
+    selections.push(captureSshKeySelection(dir, path.join(dir, name)));
   }
 
-  options?.check();
-  const agentFingerprints = await listAgentFingerprints(() => { options?.check(); options?.agentCurrent?.(); });
+  checkScan();
+  const agentFingerprints = await listAgentFingerprints(() => { current(); options?.agentCurrent?.(); });
 
   const keys: LocalSshKey[] = [];
-  for (const { priv, pub } of pairs) {
-    options?.check();
-    original();
-    let selection: SshKeySelection;
-    try { selection = captureSshKeySelection(dir, pub); } catch { continue; }
-    const key = await readKeyMetadata(priv, pub, agentFingerprints, selection, options?.check);
-    original();
+  for (const selection of selections) {
+    const pubContent = await selection.readForList(current);
+    if (pubContent === null) continue;
+    const key = await readKeyMetadata(selection, pubContent, agentFingerprints);
+    current();
     selection.check();
-    options?.check();
     options?.selected(selection);
     keys.push(key);
   }
@@ -80,8 +76,9 @@ export async function listLocalSshKeys(options?: { directory?: string; check(): 
     if (r !== 0) return r;
     return a.privateKeyPath.localeCompare(b.privateKeyPath);
   });
-  options?.check();
-  original();
+  current();
+  for (const selection of selections) selection.check();
+  current();
   return keys;
 }
 
@@ -248,7 +245,7 @@ function buildFailure(err: unknown): AddKeyToAgentResult {
 
 export async function readPubkey(pubkeyPath: string): Promise<string> {
   const stat = await fs.stat(pubkeyPath, { bigint: true });
-  if (stat.size > 4096n) {
+  if (stat.size > BigInt(SSH_PUBLIC_KEY_MAX_BYTES)) {
     throw new Error(`pubkey file unexpectedly large (${stat.size} bytes): ${pubkeyPath}`);
   }
   return (await fs.readFile(pubkeyPath, 'utf-8')).trim();
@@ -284,13 +281,10 @@ export function buildInstallCommand(
 }
 
 async function readKeyMetadata(
-  priv: string,
-  pub: string,
+  { privateKeyPath: priv, pubkeyPath: pub }: SshKeySelection,
+  pubContent: string,
   agentFingerprints: ReadonlyArray<string>,
-  selection: SshKeySelection,
-  check = () => {},
 ): Promise<LocalSshKey> {
-  const pubContent = await selection.read(check);
   const parts = pubContent.split(/\s+/);
   const typeRaw = parts[0] ?? '';
   const type = typeRaw.startsWith('ssh-') ? typeRaw.slice('ssh-'.length)

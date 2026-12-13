@@ -308,6 +308,7 @@ describe('renderer input queue facade', () => {
     const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send,
       steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
       abortSession: async () => {},

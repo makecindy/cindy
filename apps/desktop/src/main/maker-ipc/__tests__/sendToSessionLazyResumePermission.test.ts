@@ -1417,6 +1417,7 @@ describe('idle forwarded request authorization', () => {
     }
     const group = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: dispatch, steerToAgent: async () => {}, abortSession: async () => {},
       createUserMessage: persist, touchUserSend: async () => {}, emitProjection: () => {},
       onDispatchedUserTurn: () => sent.resolve(),
