@@ -716,6 +716,7 @@ test("help groups copyable desktop, binary, and Mobile workflows", async () => {
 	]) {
 		assert.match(output, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 	}
+	assert.ok(lines.some((line) => line.trim() === "pnpm benchmark:desktop-workers -- --workers=1,2,4,8"));
 	assert.match(output, /pnpm test:guard/);
 });
 
