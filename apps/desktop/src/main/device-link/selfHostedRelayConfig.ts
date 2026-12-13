@@ -43,6 +43,7 @@ export interface RelayHostSettings {
 
 export interface RelayDeployment {
   sshHostId: string;
+  kind?: 'ssh' | 'docker';
   address: string;
   baseUrl: string;
   relayId: string;
@@ -135,8 +136,10 @@ function parseActive(raw: unknown): ActiveRelay | null {
 function parseDeployment(raw: unknown): RelayDeployment | null {
   if (!raw || typeof raw !== 'object') return null;
   const d = raw as Record<string, unknown>;
+  const kind = d.kind === 'docker' ? 'docker' : 'ssh';
+  const sshHostOk = kind === 'docker' ? typeof d.sshHostId === 'string' : isString(d.sshHostId);
   if (
-    !isString(d.sshHostId) ||
+    !sshHostOk ||
     !isString(d.address) ||
     !isString(d.baseUrl) ||
     !isString(d.relayId) ||
@@ -149,7 +152,8 @@ function parseDeployment(raw: unknown): RelayDeployment | null {
     return null;
   }
   return {
-    sshHostId: d.sshHostId,
+    sshHostId: d.sshHostId as string,
+    ...(kind === 'docker' ? { kind } : {}),
     address: d.address,
     baseUrl: d.baseUrl,
     relayId: d.relayId,
@@ -166,7 +170,15 @@ function parseDeployments(value: Record<string, unknown>): RelayDeployment[] {
   const result: RelayDeployment[] = [];
   for (const item of raw) {
     const deployment = parseDeployment(item);
-    if (deployment && !result.some((d) => d.relayId === deployment.relayId || d.sshHostId === deployment.sshHostId)) {
+    if (
+      deployment &&
+      !result.some(
+        (d) =>
+          d.relayId === deployment.relayId ||
+          (Boolean(d.sshHostId) && d.sshHostId === deployment.sshHostId) ||
+          (d.kind === 'docker' && deployment.kind === 'docker' && d.baseUrl === deployment.baseUrl),
+      )
+    ) {
       result.push(deployment);
     }
   }

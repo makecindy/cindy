@@ -9,11 +9,13 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import {
   ArrowRightLeft,
+  Box,
   Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   Cloud,
+  Copy,
   Info,
   Link2,
   Monitor,
@@ -43,12 +45,17 @@ import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  buildDockerComposeSnippet,
   DEFAULT_RELAY_PORT,
+  DOCKER_SETUP_TOKEN_MAX_LENGTH,
+  DOCKER_SETUP_TOKEN_MIN_LENGTH,
+  normalizeDockerRelayAddress,
   normalizeRelayAddress,
   normalizeRelayName,
   RELAY_DEPLOY_STEPS,
   RELAY_NAME_MAX_LENGTH,
   RELAY_UNINSTALL_STEPS,
+  relayBaseUrlForAddress,
   type SelfHostedRelayAccountRelayView,
   type SelfHostedRelayCommand,
   type SelfHostedRelayCommandResult,
@@ -428,6 +435,179 @@ function JoinForm({
         ) : null}
       </DialogFooter>
     </>
+  );
+}
+
+function generateDockerSetupToken(): string {
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function DockerForm({
+  controller,
+  initial,
+  onRemove,
+  onClose,
+}: {
+  controller: SelfHostedRelayController;
+  initial: SelfHostedRelayDeploymentView | null;
+  onRemove?: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const dk = 'settings.remoteControl.relay.docker';
+  const [address, setAddress] = useState(initial?.address ?? '');
+  const [name, setName] = useState(() => initial?.name || t(`${dk}.defaultName`));
+  const [generatedToken] = useState<string | null>(() => (initial ? null : generateDockerSetupToken()));
+  const [setupToken, setSetupToken] = useState(() => generatedToken ?? '');
+  const [copied, setCopied] = useState(false);
+
+  const normalizedAddress = normalizeDockerRelayAddress(address);
+  const normalizedName = normalizeRelayName(name);
+  const trimmedToken = setupToken.trim();
+  const tokenValid = trimmedToken.length >= DOCKER_SETUP_TOKEN_MIN_LENGTH && trimmedToken.length <= DOCKER_SETUP_TOKEN_MAX_LENGTH;
+  const canSubmit = Boolean(normalizedAddress && normalizedName && tokenValid) && !controller.busy;
+  const composeSnippet = buildDockerComposeSnippet(
+    normalizedAddress ? relayBaseUrlForAddress(normalizedAddress) : '${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}',
+    tokenValid ? trimmedToken : generatedToken,
+  );
+
+  const copyCompose = async () => {
+    try {
+      await navigator.clipboard.writeText(composeSnippet);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2_000);
+    } catch {
+      toast.error(t('settings.remoteControl.relay.share.copyFailed'));
+    }
+  };
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    const ok = await controller.run({
+      type: 'claim-docker',
+      address: normalizedAddress!,
+      name: normalizedName!,
+      setupToken: trimmedToken,
+    });
+    if (ok) {
+      toast.success(t(`${dk}.done`));
+      onClose();
+    }
+  };
+
+  return (
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <div className="flex flex-col gap-4 overflow-y-auto px-4 pb-4">
+        <Disclosure label={t(`${dk}.composeToggle`)}>
+          <div className="flex flex-col gap-2">
+            <Hint>{t(`${dk}.composeHint`)}</Hint>
+            <div className="relative">
+              <pre className="select-text overflow-x-auto rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2.5 font-mono text-11 leading-[1.5] text-[var(--text-secondary)]">
+                {composeSnippet}
+              </pre>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                compact
+                className="mt-1.5"
+                data-settings-search-action="Copy the self-hosted relay docker-compose example"
+                onClick={() => void copyCompose()}
+              >
+                {copied ? <Check aria-hidden size={12} /> : <Copy aria-hidden size={12} />}
+                {t(copied ? `${dk}.copied` : `${dk}.copyCompose`)}
+              </Button>
+            </div>
+          </div>
+        </Disclosure>
+        <FieldRow label={t(`${dk}.address`)} hint={<Hint>{t(`${dk}.addressHint`)}</Hint>}>
+          <Input
+            value={address}
+            onChange={setAddress}
+            placeholder={t(`${dk}.addressPlaceholder`)}
+            size="sm"
+            mono
+            className="w-full"
+            error={Boolean(address.trim()) && !normalizedAddress}
+            ariaLabel={t(`${dk}.address`)}
+            data-settings-search-action="Enter HTTPS domain for claiming a Docker relay"
+          />
+        </FieldRow>
+        <FieldRow label={t(`${dk}.token`)} hint={<Hint>{t(`${dk}.tokenHint`)}</Hint>}>
+          <Input
+            value={setupToken}
+            onChange={setSetupToken}
+            placeholder={t(`${dk}.tokenPlaceholder`)}
+            size="sm"
+            mono
+            className="w-full"
+            error={Boolean(trimmedToken) && !tokenValid}
+            ariaLabel={t(`${dk}.token`)}
+            data-settings-search-action="Enter one-time setup token for claiming a Docker relay"
+          />
+        </FieldRow>
+        <FieldRow label={t(`${DEPLOY}.name`)}>
+          <Input
+            value={name}
+            onChange={setName}
+            size="sm"
+            maxLength={RELAY_NAME_MAX_LENGTH}
+            className="w-full"
+            error={!normalizedName}
+            ariaLabel={t(`${DEPLOY}.name`)}
+            data-settings-search-action="Enter display name for claiming a Docker relay"
+          />
+        </FieldRow>
+        <CommandError error={controller.error} port={0} detail={controller.errorDetail} />
+      </div>
+      <DialogFooter
+        start={
+          initial && onRemove ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={controller.busy}
+              data-settings-search-action="Remove incomplete Docker relay deployment"
+              onClick={() => void onRemove()}
+            >
+              {t(`${MANAGE}.remove`)}
+            </Button>
+          ) : undefined
+        }
+      >
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={controller.busy}
+          data-settings-search-action="Cancel connecting a Docker relay"
+          onClick={onClose}
+        >
+          {t(`${DEPLOY}.cancel`)}
+        </Button>
+        <Button
+          type="submit"
+          variant="cta"
+          size="sm"
+          loading={controller.busy}
+          disabled={!canSubmit}
+          data-settings-search-action="Claim and initialize the Docker relay"
+        >
+          {t(`${dk}.submit`)}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -861,6 +1041,7 @@ function DeployFormStep({
   onCancel,
   onAbandon,
   onStarted,
+  onSwitchToDocker,
 }: {
   state: SelfHostedRelayState;
   controller: SelfHostedRelayController;
@@ -869,6 +1050,7 @@ function DeployFormStep({
   onCancel: () => void;
   onAbandon: (() => void) | null;
   onStarted: () => void;
+  onSwitchToDocker?: () => void;
 }) {
   const { t } = useTranslation();
   const [hostId, setHostId] = useState(initial?.sshHostId ?? '');
@@ -922,6 +1104,22 @@ function DeployFormStep({
               </FieldRow>
               <div className="rounded-lg border border-[var(--border-default)] px-3 py-2.5">
                 <ServerCheckLine idle={!hostId} check={check} checking={checking} onRecheck={recheck} />
+                {!checking && check && !check.ok && (check.error === 'PORT_BUSY_CONTAINER' || check.error === 'UNSUPPORTED_SYSTEM') && onSwitchToDocker ? (
+                  <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--border-default)] pt-2">
+                    <span className="text-12 text-[var(--text-secondary)]">{t('settings.remoteControl.relay.docker.blockedTip')}</span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      compact
+                      data-settings-search-action="Switch from blocked SSH deploy check to Docker relay setup"
+                      onClick={onSwitchToDocker}
+                    >
+                      <Box aria-hidden size={12} />
+                      {t('settings.remoteControl.relay.actions.docker')}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </div>
             <FieldRow label={t(`${DEPLOY}.address`)} hint={<Hint>{t(`${DEPLOY}.addressHint`)}</Hint>}>
@@ -984,6 +1182,7 @@ function DeployDialog({
   startInForm,
   openKey,
   onUse,
+  onOpenDocker,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -994,6 +1193,7 @@ function DeployDialog({
   startInForm: boolean;
   openKey: number;
   onUse: (relayId: string) => void;
+  onOpenDocker?: () => void;
 }) {
   const { t } = useTranslation();
   const confirm = useConfirm();
@@ -1084,6 +1284,7 @@ function DeployDialog({
                 onCancel={() => (backToJob && job ? setEditing(undefined) : close())}
                 onAbandon={incomplete ? abandon : null}
                 onStarted={() => setEditing(undefined)}
+                onSwitchToDocker={onOpenDocker}
               />
             </>
           ) : view === 'progress' && job ? (
@@ -1438,7 +1639,7 @@ function ServerDetails({
   const { t } = useTranslation();
   const job = state.deployJob;
   const task = job && job.relayId === deployment.relayId && job.action !== 'deploy' && job.status !== 'done' ? job : null;
-  const busy = controller.busy || job?.status === 'running';
+  const busy = controller.busy || job?.status === 'running' || Boolean(state.dockerClaiming);
   const expiresAt = status?.certificateExpiresAt ? Date.parse(status.certificateExpiresAt) : NaN;
   const daysLeft = Number.isFinite(expiresAt) ? Math.max(0, Math.ceil((expiresAt - Date.now()) / DAY_MS)) : null;
   return (
@@ -1473,7 +1674,9 @@ function ServerDetails({
               {status?.agentNet !== undefined ? (
                 <span className="block">{keepName(t(status.agentNet ? `${MANAGE}.protocolsBoth` : `${MANAGE}.protocolsLegacy`))}</span>
               ) : null}
-              {deployment.upgradeAvailable ? (
+              {deployment.kind === 'docker' ? (
+                <span className="block">{t(`${MANAGE}.dockerUpgradeHint`)}</span>
+              ) : deployment.upgradeAvailable ? (
                 <>
                   {status?.online && !status.tenants ? <span className="block">{t(`${MANAGE}.upgradeForSharing`)}</span> : null}
                   <Button
@@ -1553,7 +1756,9 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const { t } = useTranslation();
   const confirmDialog = useOptionalConfirmDialog();
   const confirm = useConfirm();
-  const [form, setForm] = useState<'none' | 'host' | 'join'>('none');
+  const [form, setForm] = useState<'none' | 'host' | 'join' | 'docker'>('none');
+  const [dockerInitial, setDockerInitial] = useState<SelfHostedRelayDeploymentView | null>(null);
+  const [dockerOpenKey, setDockerOpenKey] = useState(0);
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployInitial, setDeployInitial] = useState<DeployTarget | null>(null);
   const [deployInForm, setDeployInForm] = useState(false);
@@ -1596,7 +1801,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const isSharedOwner = Boolean(shared && relay?.role === 'owner');
   const confirmKey = isHost ? 'owner' : isServer ? 'server' : isSharedOwner ? 'sharedOwner' : 'member';
   const leavingMember = (name: string) => t(isSharedOwner ? `${ROUTE}.switchFromShared` : `${ROUTE}.switchFromMember`, { name });
-  const busy = controller.busy || job?.status === 'running';
+  const busy = controller.busy || job?.status === 'running' || Boolean(state.dockerClaiming);
 
   const switchToOfficial = async () => {
     const ok = !confirmDialog || (await confirmDialog.confirm({
@@ -1639,10 +1844,15 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
     setForm('none');
     await controller.run({ type: 'join-account-relay', ownerDeviceId: offer.ownerDeviceId, relayId: offer.relayId });
   };
-  const removeDeployment = (relayId: string) => {
-    void confirm(t(`${SERVER}.removeTitle`), t(`${SERVER}.removeDescription`), t(`${SERVER}.remove`)).then((ok) => {
-      if (ok) void controller.run({ type: 'uninstall-deployment', relayId, removeData: true });
-    });
+  const removeDeployment = async (deployment: SelfHostedRelayDeploymentView): Promise<boolean> => {
+    if (deployment.kind === 'docker') {
+      const ok = await confirm(t(`${SERVER}.forgetTitle`), t(`${k}.docker.removeDescription`), t(`${SERVER}.remove`));
+      if (!ok) return false;
+      return controller.run({ type: 'forget-deployment', relayId: deployment.relayId });
+    }
+    const ok = await confirm(t(`${SERVER}.removeTitle`), t(`${SERVER}.removeDescription`), t(`${SERVER}.remove`));
+    if (!ok) return false;
+    return controller.run({ type: 'uninstall-deployment', relayId: deployment.relayId, removeData: true });
   };
   const openDeploy = (initial: DeployTarget | null, inForm: boolean) => {
     controller.clearError();
@@ -1652,12 +1862,20 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
     setDeployOpenKey((value) => value + 1);
     setDeployOpen(true);
   };
-  const openForm = (next: 'host' | 'join') => {
+  const openForm = (next: 'host' | 'join' | 'docker') => {
     controller.clearError();
+    if (next !== 'docker') setDockerInitial(null);
     setForm(next);
+  };
+  const openDockerForm = (initial: SelfHostedRelayDeploymentView | null) => {
+    controller.clearError();
+    setDockerInitial(initial);
+    setDockerOpenKey((value) => value + 1);
+    setForm('docker');
   };
   const closeForm = () => {
     controller.clearError();
+    setDockerInitial(null);
     setForm('none');
   };
   const openRename = (deployment: SelfHostedRelayDeploymentView) => {
@@ -1697,6 +1915,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   );
 
   const serverRow = (deployment: SelfHostedRelayDeploymentView) => {
+    const isDocker = deployment.kind === 'docker';
     const rowJob = job?.relayId === deployment.relayId ? job : null;
     const running = rowJob?.status === 'running';
     const deploying = running && rowJob.action === 'deploy';
@@ -1714,7 +1933,13 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
     ) : (
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
         <span className="truncate">
-          {hostLabel(hosts, deployment.sshHostId)} · <span className="font-mono">{deployment.address}</span>
+          {isDocker ? (
+            <span className="font-mono">{deployment.address}</span>
+          ) : (
+            <>
+              {hostLabel(hosts, deployment.sshHostId)} · <span className="font-mono">{deployment.address}</span>
+            </>
+          )}
         </span>
         {showStatus ? (
           <>
@@ -1734,18 +1959,28 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         {t(`${ROUTE}.viewProgress`)}
       </Button>
     ) : removing ? null : needsResume ? (
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={busy}
-        onClick={() =>
-          rowJob?.action === 'deploy'
-            ? openDeploy(null, false)
-            : openDeploy({ sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, relayId: deployment.relayId }, true)
-        }
-      >
-        {t(`${ROUTE}.resume`)}
-      </Button>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          data-settings-search-action="Resume incomplete server or Docker relay deployment"
+          onClick={() =>
+            isDocker
+              ? openDockerForm(deployment)
+              : rowJob?.action === 'deploy'
+                ? openDeploy(null, false)
+                : openDeploy({ sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, relayId: deployment.relayId }, true)
+          }
+        >
+          {t(`${ROUTE}.resume`)}
+        </Button>
+        {isDocker ? (
+          <IconAction label={t(`${MANAGE}.remove`)} disabled={busy} onClick={() => void removeDeployment(deployment)}>
+            <Trash2 aria-hidden size={14} />
+          </IconAction>
+        ) : null}
+      </div>
     ) : (
       <RouteSide
         switchAction={deployment.active ? null : switchAction(deployment.name, () => void switchToDeployment(deployment))}
@@ -1754,7 +1989,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
           <IconAction key="rename" label={t(`${ROUTE}.rename`)} disabled={busy} onClick={() => openRename(deployment)}>
             <Pencil aria-hidden size={14} />
           </IconAction>,
-          <IconAction key="remove" label={t(`${MANAGE}.remove`)} disabled={busy} onClick={() => removeDeployment(deployment.relayId)}>
+          <IconAction key="remove" label={t(`${MANAGE}.remove`)} disabled={busy} onClick={() => removeDeployment(deployment)}>
             <Trash2 aria-hidden size={14} />
           </IconAction>,
         ]}
@@ -1765,9 +2000,9 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
       <RouteRow
         key={deployment.relayId}
         selected={inUse}
-        icon={<Server size={15} />}
+        icon={isDocker ? <Box size={15} /> : <Server size={15} />}
         title={deploying && rowJob.target ? rowJob.target.name : deployment.name}
-        tag={t(`${ROUTE}.kindServer`)}
+        tag={t(isDocker ? `${ROUTE}.kindDocker` : `${ROUTE}.kindServer`)}
         hint={hint}
         side={side}
       >
@@ -1924,6 +2159,18 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
                 <Plus aria-hidden size={13} />
                 {t(`${k}.actions.deploy`)}
               </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                tone="quiet"
+                compact
+                disabled={busy}
+                data-settings-search-action="Open dialog to deploy and claim a Docker self-hosted relay"
+                onClick={() => openDockerForm(null)}
+              >
+                <Box aria-hidden size={13} />
+                {t(`${k}.actions.docker`)}
+              </Button>
               {!relay ? (
                 <Button variant="secondary" size="sm" tone="quiet" compact disabled={busy} onClick={() => openForm('join')}>
                   <Link2 aria-hidden size={13} />
@@ -1972,6 +2219,21 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
       <FormDialog open={form === 'join'} onClose={closeJoin} title={t(`${k}.join.title`)} description={t(`${k}.join.hint`)}>
         <JoinForm state={state} controller={controller} onClose={closeJoin} />
       </FormDialog>
+      <FormDialog open={form === 'docker'} onClose={closeForm} title={t(`${k}.docker.title`)} description={t(`${k}.docker.hint`)}>
+        <DockerForm
+          key={dockerInitial ? dockerInitial.relayId : `new-${dockerOpenKey}`}
+          controller={controller}
+          initial={dockerInitial}
+          onRemove={
+            dockerInitial
+              ? async () => {
+                  if (await removeDeployment(dockerInitial)) closeForm();
+                }
+              : undefined
+          }
+          onClose={closeForm}
+        />
+      </FormDialog>
       {sharing && relay && relay.role === 'owner' ? (
         <RelayShareDialog relayName={relay.name} onClose={() => setSharing(false)} />
       ) : null}
@@ -1988,6 +2250,10 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         startInForm={deployInForm}
         openKey={deployOpenKey}
         onUse={switchToDeploymentById}
+        onOpenDocker={() => {
+          setDeployOpen(false);
+          openDockerForm(null);
+        }}
       />
     </div>
   );
