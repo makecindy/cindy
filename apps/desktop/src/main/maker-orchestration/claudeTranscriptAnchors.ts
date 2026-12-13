@@ -1,6 +1,7 @@
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 
 const PROJECT_KEY_MAX_LENGTH = 200;
 const SYNTHETIC_BLOCK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-0{10}\d{2}$/i;
@@ -210,18 +211,24 @@ export async function loadClaudeTranscriptAnchorIndex(
   }
   if (!filePath) return null;
 
-  const text = await fs.readFile(filePath, 'utf-8');
   const byUuid = new Map<string, ClaudeTranscriptEntry>();
   const assistantByUuid = new Map<string, ClaudeTranscriptEntry>();
   const assistantByRequestId = new Map<string, ClaudeTranscriptEntry>();
-  for (const line of text.split('\n')) {
-    const entry = parseTranscriptEntry(line);
-    if (!entry) continue;
-    byUuid.set(entry.uuid, entry);
-    if (isTopLevelAssistant(entry)) {
-      assistantByUuid.set(entry.uuid, entry);
-      if (entry.requestId) assistantByRequestId.set(entry.requestId, entry);
+  const stream = createReadStream(filePath, { encoding: 'utf-8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const entry = parseTranscriptEntry(line);
+      if (!entry) continue;
+      byUuid.set(entry.uuid, entry);
+      if (isTopLevelAssistant(entry)) {
+        assistantByUuid.set(entry.uuid, entry);
+        if (entry.requestId) assistantByRequestId.set(entry.requestId, entry);
+      }
     }
+  } finally {
+    lines.close();
+    stream.destroy();
   }
 
   return { filePath, byUuid, assistantByUuid, assistantByRequestId };

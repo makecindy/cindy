@@ -6,6 +6,7 @@ import { resolveAuthorizedMedia } from './mediaFetch';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { handlePeerAttachment } from './peerAttachmentStore';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
+import { setDesktopWebmTranscoder } from './videoCompatCacheCore';
 import { FILE_PEER_LOCAL } from '../../shared/filePeer';
 import { FILE_PEER_CHUNK_BYTES } from '@cindy/device-link';
 import { createFilePeerCore } from './filePeerCore.js';
@@ -34,9 +35,10 @@ export const {
   tryPeerInvoke,
   __filePeerTesting
 } = core;
-const { serveRpc, stopConnection, reply, readSource, writeSink } = core.ipc;
+const { serveRpc, stopConnection, reply, readSource, writeSink, transcodeWebmViaFilePeerHost } = core.ipc;
 
 export function registerFilePeerIpc() {
+  setDesktopWebmTranscoder(transcodeWebmViaFilePeerHost);
   ipcMain.handle(FILE_PEER_LOCAL.INVOKE, async (e, id: unknown, text: unknown, body: unknown) => {
     host.assertSender(e);
     return serveRpc(id, text, body, () => host.assertSender(e));

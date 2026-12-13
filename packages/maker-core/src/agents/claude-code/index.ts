@@ -7213,10 +7213,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
 
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
       async commitRewindFiles(
         userUuid: string,
         priorAssistantUuid: string,
         rewindOpts?: RewindCommitOptions,
+        beforeDispatch?: () => void,
       ): Promise<undefined> {
         rewindOperationsInFlight++;
         try {
@@ -7227,10 +7229,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             await rebuildCancelledContinuationQuery(undefined, { queueCompactBridge: false });
           }
           log.info('commitRewindFiles ▶', { userUuid, priorAssistantUuid, sdkSessionId });
+          beforeDispatch?.();
           try {
             await q.rewindFiles(userUuid, { dryRun: false });
             log.debug('commitRewindFiles: SDK rewindFiles ok');
           } catch (err) {
+            if (beforeDispatch) throw err;
             if (rewindOpts?.rewindsToNativeThreadStart) {
               log.warn('commitRewindFiles: rewindFiles failed on files-only rewind', {
                 error: err instanceof Error ? err.message : String(err),
