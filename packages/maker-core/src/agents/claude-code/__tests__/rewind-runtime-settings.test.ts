@@ -971,6 +971,24 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it('checks the final rewind dispatch before the SDK and propagates a lost reply without arming a fork', async () => {
+    const { agent, handle, firstQuery, workingDir } = await startRewindableSession();
+    const session = new Session({ id: 'guarded', agentKind: 'claude-code', workDir: workingDir,
+      handle, capabilities: agent.capabilities, logger: createNoopLogger() });
+    try {
+      await expect(session.commitRewindFiles('user', 'prior', undefined, () => { throw Error('writer changed'); }))
+        .rejects.toThrow('writer changed');
+      expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+      expect(firstQuery.close).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockRejectedValueOnce(Error('lost reply'));
+      const guard = vi.fn();
+      await expect(session.commitRewindFiles('user', 'prior', undefined, guard)).rejects.toThrow('lost reply');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles).toHaveBeenCalledTimes(1);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await session.close(); }
+  });
+
   it('rolls back files only when the host restarts the native session', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 

@@ -7500,7 +7500,12 @@ assertRouteCurrent();
     const replaceThreadWithCurrentProfile = async (
       signal?: AbortSignal,
       retainHistory = false,
+      beforeDispatch?: () => void,
     ): Promise<void> => {
+      const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
+        if (beforeDispatch) Object.assign(options, { beforeDispatch });
+        return withMcpDiscoveryContext(run);
+      };
       const previousThreadId = threadId;
       const replacementProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
       const replacementServiceTierGeneration = serviceTierMutationGeneration;
@@ -7517,7 +7522,7 @@ assertRouteCurrent();
         const resp = await requestProfileLifecycle<ThreadStartResponse>({
           action: 'replacement',
           signal,
-          request: (options) => withMcpDiscoveryContext(() => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
+          request: (options) => withStartContext(options, () => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
             ...(retainHistory ? { threadId: previousThreadId, excludeTurns: true } : {}),
             cwd: opts.workingDir,
             ...currentThreadWorkspaceConfig(retainHistory ? appliedContextLimit : undefined),
@@ -14215,7 +14220,8 @@ assertRouteCurrent();
         };
       },
 
-      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
+      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts, beforeDispatch) {
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) {
           log.warn('commitRewindFiles called without tailTurnsToDrop; skipping thread/rollback', {
@@ -14234,14 +14240,20 @@ assertRouteCurrent();
             tailTurnsToDrop,
           });
           assertCurrentHost('thread/rollback');
+          let admitted = !beforeDispatch;
+          const guard = () => {
+            beforeDispatch?.();
+            admitted = true;
+          };
           try {
             const rollbackResp = await host.request<ThreadRollbackResponse>(
               Method.ThreadRollback,
               { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
+              ...(beforeDispatch ? [{ beforeDispatch: guard }] as const : []),
             );
             replacementThread = rollbackResp.thread;
           } catch (error) {
-            if (!isCodexRollbackUnavailableError(error)) throw error;
+            if (!admitted || !isCodexRollbackUnavailableError(error)) throw error;
             rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
               ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
               : 'paginated thread rejects thread/rollback';
@@ -14261,7 +14273,7 @@ assertRouteCurrent();
               tailTurnsToDrop,
               reason: unavailableReason,
             });
-            await replaceThreadWithCurrentProfile();
+            await replaceThreadWithCurrentProfile(undefined, false, beforeDispatch);
             currentTurnId = null;
             isTurnInFlight = false;
             log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
@@ -14308,7 +14320,7 @@ assertRouteCurrent();
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };
           const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
+            Method.ThreadFork, forkParams, { ...criticalThreadRpcOptions(), ...(beforeDispatch && { beforeDispatch }) },
           ));
           replacementThread = forkResp.thread;
         }

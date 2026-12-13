@@ -2293,10 +2293,16 @@ export class Session {
     return this.handle.previewRewindFiles(userUuid);
   }
 
+  get supportsGuardedRewind(): boolean {
+    return !this.agentDeviceId && !this.remoteHostId && this.agentKind !== 'acp' &&
+      this.handle.finalDispatchGuard === true && !!this.handle.commitRewindFiles && this.capabilities.rewind.supported;
+  }
+
   async commitRewindFiles(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult> {
     if (!this.capabilities.rewind.supported) {
       throw new NotSupportedError('rewind', this.capabilities.rewind);
@@ -2310,7 +2316,15 @@ export class Session {
       (err as { code?: string }).code = 'SESSION_RUNNING';
       throw err;
     }
-    return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
+    if (!beforeDispatch) return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
+    if (!this.supportsGuardedRewind) {
+      throw new NotSupportedError('commitRewindFiles', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts, () => {
+      this.ensureActive();
+      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+      beforeDispatch();
+    });
   }
 
   onEvent(listener: SessionEventListener): () => void {

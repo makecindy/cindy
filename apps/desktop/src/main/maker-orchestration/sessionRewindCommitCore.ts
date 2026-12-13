@@ -30,7 +30,11 @@ export interface RewindEffects<S> {
   historyState(target: RewindTarget): RewindHistoryState;
   stop?(session: S, beforeStop: () => void): Promise<void>;
   restoreWorkspace?(beforeWrite: () => void): Promise<void>;
-  native?: { finalDispatchGuard: true; send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs, 'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap'>>> };
+  native?: {
+    finalDispatchGuard: true;
+    rejectUnconfirmed?(): never;
+    send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs, 'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap'>>>;
+  };
   commit(args: RewindCommitArgs, beforeCommit: () => void): Promise<string[]>;
   publish(ids: string[], beforeDelivery: () => void): Promise<void>;
 }
@@ -83,6 +87,8 @@ export async function commitGuardedRewind<S>(input: {
     if (prior.phase === 'pending' && prior.restoring === true && prior.restored !== true)
       throw new Error('Rewind workspace restore requires reconciliation');
     dispatched = prior.phase === 'pending' && priorState === 'eligible' && prior.dispatched === true;
+    if (prior.phase === 'pending' && prior.dispatched === true && (repeated || dispatched))
+      effects.native.rejectUnconfirmed?.();
     if (dispatched && !repeated)
       throw new Error('Rewind requires reconciliation');
     restored = repeated && prior.phase === 'pending' && priorState === 'eligible' && prior.restored === true;
@@ -124,15 +130,21 @@ export async function commitGuardedRewind<S>(input: {
     records.publish(record, pending(), check);
   }
   assertTarget();
-  const native = await effects.native.send(authority.original, () => {
-    assertTarget();
-    if (dispatched) return;
-    dispatched = true;
-    try { records.publish(record, pending(), assertTarget); }
-    catch (error) { dispatched = false; throw error; }
-  });
-  check();
-  const ids = await effects.commit({ ...args, ...native, requireHistoryWriter: true }, check);
+  let ids: string[];
+  try {
+    const native = await effects.native.send(authority.original, () => {
+      assertTarget();
+      if (dispatched) return;
+      dispatched = true;
+      try { records.publish(record, pending(), assertTarget); }
+      catch (error) { dispatched = false; throw error; }
+    });
+    check();
+    ids = await effects.commit({ ...args, ...native, requireHistoryWriter: true }, check);
+  } catch (error) {
+    if (dispatched) effects.native.rejectUnconfirmed?.();
+    throw error;
+  }
   const receipt = { ...intent, phase: 'committed', ids };
   try {
     publishReceiptIfCurrent({ ...receipt, deliveryPending: true });
