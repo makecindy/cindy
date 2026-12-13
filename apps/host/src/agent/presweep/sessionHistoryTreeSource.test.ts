@@ -189,7 +189,14 @@ async function fixture(t: TestContext, mode = 'guarded') {
       case 'release': admission.release(); break;
       case 'ledger': {
         const ledger = path.join(profile, WRITER_ADMISSION_LEDGER_FILE);
-        fs.renameSync(ledger, ledger + '.old');
+        try {
+          fs.renameSync(ledger, ledger + '.old');
+        } catch (error) {
+          if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) throw error;
+          t.skip('OS prevents replacement of the open SQLite ledger');
+          admission.release();
+          break;
+        }
         fs.copyFileSync(ledger + '.old', ledger);
         break;
       }
