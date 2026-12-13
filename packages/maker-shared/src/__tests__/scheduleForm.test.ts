@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import {
   formatScheduleDeadline,
   parseScheduleDeadline,
+  resolveSystemTimezone,
   applyMobileTemplateParams,
   applyScheduleWireCompat,
   ScheduleModelSelectionUnsupportedError,
@@ -100,7 +101,7 @@ describe('mobile schedule form model', () => {
       prompt: '每天检查 PR 状态',
       kind: 'cron',
       cronExpr: '*/15 * * * *',
-      timezone: 'Asia/Shanghai',
+      timezone: resolveSystemTimezone(),
       recurring: true,
       manual: false,
       intervalMs: 900_000,
@@ -110,6 +111,83 @@ describe('mobile schedule form model', () => {
       useWorktree: false,
       effort: 'medium',
       notify: { desktop: true, feishu: false },
+    });
+  });
+
+  describe('system timezone resolution', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each(['Asia/Seoul', 'America/New_York'])(
+      'defaults new drafts to runtime system timezone %s',
+      (systemZone) => {
+        vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+          locale: 'en-US',
+          calendar: 'gregory',
+          numberingSystem: 'latn',
+          timeZone: systemZone,
+        });
+        expect(resolveSystemTimezone()).toBe(systemZone);
+        expect(createMobileScheduleDraft(null).timezone).toBe(systemZone);
+      },
+    );
+
+    it('falls back to UTC when runtime timezone is empty or throws', () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        locale: 'en-US',
+        calendar: 'gregory',
+        numberingSystem: 'latn',
+        timeZone: '   ',
+      });
+      expect(resolveSystemTimezone()).toBe('UTC');
+      expect(createMobileScheduleDraft(null).timezone).toBe('UTC');
+    });
+
+    it('preserves existing schedule timezone regardless of current system timezone', () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        locale: 'en-US',
+        calendar: 'gregory',
+        numberingSystem: 'latn',
+        timeZone: 'America/New_York',
+      });
+      const existing = createMobileScheduleDraft(schedule({ timezone: 'Asia/Shanghai' }));
+      expect(existing.timezone).toBe('Asia/Shanghai');
+
+      const missingZone = createMobileScheduleDraft(schedule({ timezone: '' }));
+      expect(missingZone.timezone).toBe('America/New_York');
+    });
+
+    it('keeps draft timezone when applying a template without timezone and honors explicit template timezone', () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        locale: 'en-US',
+        calendar: 'gregory',
+        numberingSystem: 'latn',
+        timeZone: 'Asia/Seoul',
+      });
+      const base = createMobileScheduleDraft(null);
+      const fromBuiltin = applyTemplateToMobileScheduleDraft(base, {
+        id: 'nightly-test-heal',
+        name: 'Nightly',
+        description: '',
+        category: 'dev-automation',
+        source: 'builtin',
+        prompt: 'run tests',
+        cronExpr: '0 2 * * *',
+      });
+      expect(fromBuiltin.timezone).toBe('Asia/Seoul');
+
+      const fromExplicit = applyTemplateToMobileScheduleDraft(base, {
+        id: 'custom-tz',
+        name: 'Custom',
+        description: '',
+        category: 'custom',
+        source: 'user',
+        prompt: 'run tests',
+        cronExpr: '0 2 * * *',
+        timezone: 'Europe/London',
+      });
+      expect(fromExplicit.timezone).toBe('Europe/London');
     });
   });
 

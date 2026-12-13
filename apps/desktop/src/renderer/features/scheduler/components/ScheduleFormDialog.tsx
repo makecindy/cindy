@@ -27,6 +27,9 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Select, type SelectOption } from '@/components/ui/select';
+import { COMMON_TIMEZONES, shortOffset } from '@/features/cloud-settings/timezones';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -180,6 +183,17 @@ interface Props {
 
 const FIELD_LABEL = 'w-[4.5rem] shrink-0 text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]';
 
+const ALL_SUPPORTED_TIMEZONES: readonly string[] = (() => {
+  try {
+    const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
+    if (typeof intl.supportedValuesOf === 'function') {
+      return intl.supportedValuesOf('timeZone');
+    }
+  } catch {
+  }
+  return [];
+})();
+
 export function ScheduleFormDialog({
   open,
   onOpenChange,
@@ -241,6 +255,69 @@ export function ScheduleFormDialog({
     ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
     : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
+  const [timezoneSelectOpen, setTimezoneSelectOpen] = useState(false);
+  const systemTimezone = resolveSystemTimezone();
+  const activeTimezone = form.timezone.trim() || systemTimezone;
+  const formatTimezoneOption = useCallback((zone: string): SelectOption => {
+    const cityKey = COMMON_TIMEZONES[zone];
+    const city = cityKey ? t(`cloudSettings.instance.timezoneCities.${cityKey}`) : null;
+    const offset = shortOffset(zone);
+    const label = zone === 'UTC'
+      ? 'UTC'
+      : city
+        ? offset
+          ? t('cloudSettings.instance.zoneWithOffset', { city, offset })
+          : city
+        : offset
+          ? t('cloudSettings.instance.zoneWithOffset', { city: zone, offset })
+          : zone;
+    return {
+      value: zone,
+      label,
+      title: zone === 'UTC' ? 'UTC' : `${zone}${offset ? ` (${offset})` : ''}`,
+    };
+  }, [t]);
+  const timezoneGroups = useMemo(() => {
+    const commonOrder: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (zone: string) => {
+      if (!zone || seen.has(zone)) return;
+      seen.add(zone);
+      commonOrder.push(zone);
+    };
+    if (!COMMON_TIMEZONES[activeTimezone]) pushUnique(activeTimezone);
+    if (!COMMON_TIMEZONES[systemTimezone]) pushUnique(systemTimezone);
+    for (const zone of Object.keys(COMMON_TIMEZONES)) pushUnique(zone);
+    const commonGroup = {
+      label: t('scheduler.editor.timezone.common'),
+      options: commonOrder.map(formatTimezoneOption),
+    };
+    if (!timezoneSelectOpen) return [commonGroup];
+    const remaining = ALL_SUPPORTED_TIMEZONES
+      .filter((zone) => !seen.has(zone))
+      .map(formatTimezoneOption);
+    return remaining.length > 0
+      ? [commonGroup, { label: t('scheduler.editor.timezone.all'), options: remaining }]
+      : [commonGroup];
+  }, [activeTimezone, formatTimezoneOption, systemTimezone, t, timezoneSelectOpen]);
+  const timezoneRow = (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <span className={FIELD_LABEL}>
+        {t('scheduler.editor.fields.timezone')}
+      </span>
+      <Select
+        label={t('scheduler.editor.fields.timezone')}
+        value={activeTimezone}
+        groups={timezoneGroups}
+        onValueChange={(value) => setField('timezone', value)}
+        onOpenChange={setTimezoneSelectOpen}
+        size="compact"
+        width="sm"
+        truncateOptions
+        contentClassName="w-[260px]"
+      />
+    </div>
+  );
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
@@ -735,7 +812,7 @@ export function ScheduleFormDialog({
     if (template.name) setField('name', template.name);
     if (template.prompt !== undefined) setField('prompt', template.prompt);
     if (template.cronExpr) setField('cronExpr', template.cronExpr);
-    if (template.timezone) setField('timezone', template.timezone);
+    if (template.timezone?.trim()) setField('timezone', template.timezone.trim());
     if (template.recurring !== undefined) {
       setField('recurring', template.recurring);
       setField('manual', false);
@@ -1649,7 +1726,7 @@ export function ScheduleFormDialog({
                       aria-label={t('scheduler.editor.trigger.label')}
                       className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
                     >
-                      <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex min-h-[34px] flex-wrap items-center gap-2.5">
                         <span className={FIELD_LABEL}>
                           {t('scheduler.editor.trigger.label')}
                         </span>
@@ -1760,6 +1837,7 @@ export function ScheduleFormDialog({
                           </Popover>
                         )}
                       </div>
+                      {!eventMode && !form.manual && timezoneRow}
                       {webhookSettingsVisible && webhookReceiverReady && form.webhookPreset !== 'github-app' && form.webhookPreset !== 'plugin'
                         && form.webhookPreset !== 'gitlab-plugin' && form.webhookPreset !== 'gitlab-mr-poll'
                         && (!itemScope || (gitlabItemScope && !gitlabMrItem && form.gitlabItemNumber !== undefined))
@@ -1963,6 +2041,7 @@ export function ScheduleFormDialog({
                             onChangeSchedule={value => { setField('cronExpr', value.cronExpr); setField('intervalMs', value.intervalMs); }} />}
                         </div>
                       )}
+                      {eventMode && !form.manual && timezoneRow}
                       {eventMode && form.prEnabled && form.prUrl && isGithubPrTriggerUrl(form.prUrl)
                         && (form.prChange ?? 'any') !== 'any' && buildPreRunHook(form) && (
                         <p className="text-12 leading-relaxed text-[var(--text-secondary)]">

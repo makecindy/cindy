@@ -22033,7 +22033,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "行機"
+        "device": "行機",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "行之差事",
@@ -22352,7 +22353,11 @@
       },
       "runSettings": "運行設定",
       "deviceOfflineWarning": "{{device}} 今方離席，草稿已存，俟復聯即可落定。",
-      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑"
+      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "諸方時區"
+      }
     },
     "chips": {
       "selectProject": "擇案",

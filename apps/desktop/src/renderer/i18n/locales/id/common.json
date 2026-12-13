@@ -22136,7 +22136,8 @@
         "finishSendToGroup": "Kirim ke grup Cindy",
         "groupPickerPlaceholder": "Pilih grup",
         "groupSenderAssistant": "@Cindy",
-        "device": "Komputer"
+        "device": "Komputer",
+        "timezone": "Zona waktu"
       },
       "runSession": {
         "label": "Jalankan tugas",
@@ -22455,7 +22456,11 @@
       },
       "runSettings": "Pengaturan eksekusi",
       "deviceOfflineWarning": "{{device}} sedang luring. Draf tetap tersimpan dan dapat disimpan setelah kembali daring.",
-      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target"
+      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target",
+      "timezone": {
+        "common": "Zona waktu umum",
+        "all": "Semua zona waktu"
+      }
     },
     "chips": {
       "selectProject": "Pilih proyek",
