@@ -320,3 +320,55 @@ describe('运行中子 Agent — 流式尾 turn(groupLegacyWorkRuns)', () => {
     expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(false);
   });
 });
+
+describe('未完成后台工具 — 活跃回合已出正文后仍标记 hasRunningTools', () => {
+  it('仅在当前流式回合且存在未 settle 工具时标记 hasRunningTools，完成后与历史回合不标记', () => {
+    const baseMessages: ChatMessage[] = [
+      mkUser('u0', '上一轮问题'),
+      mkTool('stale-old', 'Bash', { command: 'old-cmd' }),
+      mkAssistant('a0', '上一轮已完成回答', true),
+      mkUser('u1', '查一下 MacBook 16 状态'),
+      mkThinking('th1'),
+      mkTool('b1', 'Bash', { command: 'ls' }),
+      mkResult('r1', 'tu-b1'),
+      mkTool('bg', 'Bash', { command: 'grep -rn foo .' }),
+      mkTool('b2', 'Bash', { command: 'git status' }),
+      mkResult('r2', 'tu-b2'),
+      mkAssistant('a1', '目前已经查清楚问题了。'),
+    ];
+
+    const streamingItems = groupWorkRuns(buildRenderItems(baseMessages).items, true);
+    const groups = workGroups(streamingItems);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].hasRunningTools).toBeUndefined();
+    expect(groups[1].isStreaming).toBe(false);
+    expect(groups[1].hasRunningTools).toBe(true);
+
+    const settledItems = groupWorkRuns(
+      buildRenderItems([...baseMessages, mkResult('r-bg', 'tu-bg', 'done')]).items,
+      true,
+    );
+    expect(workGroups(settledItems)[1].hasRunningTools).toBeUndefined();
+
+    const endedItems = groupWorkRuns(buildRenderItems(baseMessages).items, false);
+    expect(workGroups(endedItems)[1].hasRunningTools).toBeUndefined();
+  });
+
+  it('多阶段 work-summary 折叠块向前传播嵌套阶段里仍在运行的后台工具', () => {
+    const messages: ChatMessage[] = [
+      mkUser('u1', '多阶段排查'),
+      mkAssistant('a-draft', '我先搜一下代码。'),
+      mkTool('bg', 'Bash', { command: 'grep -rn foo .' }),
+      mkAssistant('a-mid', '再查一下日志。'),
+      mkTool('b2', 'Bash', { command: 'tail -n 20 app.log' }),
+      mkResult('r2', 'tu-b2'),
+      mkAssistant('a-final', '结论如下。'),
+    ];
+
+    const items = groupWorkRuns(buildRenderItems(messages).items, true);
+    const summary = workGroups(items)[0];
+    expect(summary.key).toBe('work-summary-bg');
+    expect(summary.openTail).toBe(0);
+    expect(summary.hasRunningTools).toBe(true);
+  });
+});

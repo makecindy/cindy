@@ -4,7 +4,7 @@ import type { GhostManager, InstallRejection } from './GhostManager.js';
 import { installApprovedGhostPackage, type GhostPackageInstallOptions } from './ghostPackageInstallCore.js';
 
 export function createDesktopGhostPackageInstaller(ports: {
-  captureCommitNotification?(): (ghost: InstalledGhost) => void;
+  captureCommitNotification?(): (ghost: InstalledGhost, fresh: boolean) => void | Promise<void>;
   reject(rejection: InstallRejection): never;
   rememberAddition(instanceKey: string): void;
   startIfResident(ghost: InstalledGhost): void;
@@ -19,7 +19,7 @@ export function createDesktopGhostPackageInstaller(ports: {
     return installApprovedGhostPackage(manager, file, options, {
       reject: rejection => ports.reject(rejection),
       async committed(ghost, installedBefore) {
-        notifyCommitted?.(ghost);
+        await notifyCommitted?.(ghost, !installedBefore);
         if (!installedBefore) {
           try { ports.rememberAddition(installedGhostStoragePart(ghost)); }
           catch { ports.warn('ghost addition history unavailable'); }

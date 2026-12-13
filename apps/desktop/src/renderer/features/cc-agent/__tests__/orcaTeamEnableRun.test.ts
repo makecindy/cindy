@@ -212,7 +212,7 @@ describe('Orca team enable progress', () => {
     readTeamA.mockClear();
     orcaTeamEnableRuns.view(teamA, viewId);
 
-    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(teamA);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run: teamA, viewId });
     expect(teamA.queue.canRetry('next')).toBe(true);
     const retried = await teamA.queue.retry(['next']);
     expect(readTeamA).toHaveBeenCalledExactlyOnceWith(leadA);

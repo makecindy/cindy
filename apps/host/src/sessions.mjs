@@ -40,7 +40,8 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
           ? (prov.status === 'provisioning' ? 'running' : 'error')
           : (activity?.phase ?? 'idle'),
         activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
-        ...(!prov && typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+...(!prov && typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+        ...(!prov && activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
         ...(!prov && activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         ...(!prov && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),

@@ -10008,6 +10008,32 @@ test('list activity: a dispatched or steered input moves the task\'s activity ti
     patch: { lastActivityAt: new Date(row.last_activity_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() } });
 });
 
+test('a silent group final stays out of the task history and list activity', async t => {
+  const { beginScheduledGroupOutput } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
+  const db = await recoveryDatabase(t);
+  const { createHostSessionActivity } = await import('./session-activity.ts');
+  const write = createHostSessionActivity({ getOwner: getCurrentDbClientSnapshot, publish: () => {} });
+  const { h } = assembledRuntime(t, db, { touchSessionActivity: write });
+  const sessionId = 'group-check';
+  await db.createTask(sessionId);
+  db.db.prepare('UPDATE sessions SET last_activity_at = 1000 WHERE id = ?').run(sessionId);
+  const turnOrigin = { kind: 'scheduler', scheduleId: 'check', scheduleName: 'Check', runId: 'quiet' };
+  t.after(beginScheduledGroupOutput(turnOrigin.scheduleId, turnOrigin.runId));
+  await h.queue.schedulerQueue().enqueuePrompt({
+    sessionId, text: 'check', persistedContent: 'check', origin: turnOrigin, onAccepted: () => {},
+  });
+  await waitFor(() => h.maker.sessions.get(sessionId)?.sent.length === 1);
+  const session = h.maker.sessions.get(sessionId);
+  session.emit({ type: 'status', data: { isRunning: true }, turnOrigin });
+  session.emit({ type: 'text', data: { text: 'NO_REPLY', isFinal: true }, turnOrigin });
+  session.emit({ type: 'status', data: { isRunning: false }, turnOrigin });
+  session.emit({ type: 'done', data: { result: 'NO_REPLY' }, turnOrigin });
+  await waitFor(() => !h.queue.isTurnRunning(sessionId));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(db.db.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get(sessionId).last_activity_at, 1000);
+  assert.deepEqual(db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'").all(sessionId), []);
+});
+
 test('list activity: a silenced scheduler turn leaves last_activity_at unchanged while notified and failed turns advance it', { timeout: 30_000 }, async t => {
   const { setSilencedRunProbe } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
   const silencedRuns = new Set(['run-silent']);

@@ -81,6 +81,9 @@
    新装默认本地开发副本（`namespace:"local"`），仅原位更新同名 local，不覆盖市场或企业实例。
    显式更新已有实例传 `target_instance_id`；明确新副本传 `install_copy:true`，两者互斥，
    `namespace` 与 `target_instance_id` 也互斥。企业自测必须显式传当前企业 namespace。
+   尚未确认 namespace 的旧 Forge 安装，仅在同 id 原实例唯一、原批准回执和来源仍一致时，
+   允许按原实例更新并保留账号与数据；不会把未知归属自动改成 local、root 或企业。来源冲突或回执
+   变化会拒绝更新，不要通过手动导入、换 id 或修改安装状态绕过。
    local 文件与 Forge 交替更新保留账号；同实例、同来源、未扩权的更新不因同名并存重复确认。
    换源或扩权照旧确认。新副本单独连接私有账号，不自动复制市场账号；共享 gh 依声明使用。
    local 不获得企业 OIDC 或 Broker。要测企业身份，使用现有 Forge 企业自测路径，每次仍需确认。
