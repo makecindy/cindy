@@ -134,6 +134,11 @@ export class PrivacyScreen {
         signal: dialogAbort.signal,
         noLink: true,
       });
+      if (confirmTimer) {
+        clearTimeout(confirmTimer);
+        confirmTimer = undefined;
+      }
+      if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (response === 1 && generation === this.generation && !dialogAbort.signal.aborted) {
         resumeInput = undefined;
         await this.disconnect(generation);

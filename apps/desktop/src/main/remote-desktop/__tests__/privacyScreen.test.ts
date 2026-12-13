@@ -1164,3 +1164,18 @@ it('still disconnects when exit confirmation fails without an intentional abort'
   expect(f.stopped).toHaveBeenCalledOnce();
   expect(f.masks.active).toBe(false);
 });
+
+it('does not abort a settled confirmation dialog when disconnect tears down the parent mask', async () => {
+  const f = fixture();
+  let observedSignal!: AbortSignal;
+  state.confirm.mockImplementationOnce((_win: unknown, opts: { signal: AbortSignal }) => {
+    observedSignal = opts.signal;
+    return Promise.resolve({ response: 1 });
+  });
+  await f.masks.set(true, () => true);
+  f.local();
+  await settle();
+  expect(f.stopped).toHaveBeenCalledOnce();
+  expect(f.masks.active).toBe(false);
+  expect(observedSignal.aborted).toBe(false);
+});
