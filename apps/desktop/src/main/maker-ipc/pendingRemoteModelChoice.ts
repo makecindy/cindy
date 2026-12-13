@@ -18,6 +18,8 @@ export function sanitizePendingManualModelChoice(raw: unknown): PendingAgentSwit
     targetAgentKind, targetAgentDeviceId, model,
     providerId,
     ...(value.sameAgentSelection === true ? { sameAgentSelection: true } : {}),
+    ...(targetAgentDeviceId === null && id(value.blockedLocalInputClientId)
+      ? { blockedLocalInputClientId: value.blockedLocalInputClientId } : {}),
     ...(id(effort) ? { effort } : {}),
     ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
     ...(typeof thinking === 'boolean' ? { thinking } : {}),

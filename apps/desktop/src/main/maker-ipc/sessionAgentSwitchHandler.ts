@@ -424,6 +424,7 @@ export interface PendingAgentSwitchIntent {
   modelChoiceCommit?: SessionModelChoiceCommit;
   rememberRemoteSelection?: true;
   rememberLocalSelection?: true;
+  blockedLocalInputClientId?: string;
   sameAgentSelection?: boolean;
   requiresModelReselection?: true;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
@@ -481,6 +482,7 @@ export interface PendingAgentSwitchRegistry {
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
+  rememberBlockedLocalInput?(sessionId: string, intent: PendingAgentSwitchIntent, clientId: string): Promise<void>;
 }
 
 export function prepareFailedLocalModelChoiceWithdrawal(
@@ -491,11 +493,14 @@ export function prepareFailedLocalModelChoiceWithdrawal(
 ): (() => Promise<boolean>) | undefined {
   const intent = pending.get(sessionId);
   const revision = pending.revision?.(sessionId);
-  if (!intent?.rememberLocalSelection || !intent.persistedModelChoice || intent.preparation !== 'failed'
-    || !queue.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]') || queue.error !== intent.preparationError
-    || queue.pendingQueue.length !== 1 || queue.pendingQueue[0]?.clientId !== clientId
-    || queue.recovery?.kind !== 'queue-head' || queue.recovery.clientId !== clientId
-    || revision === undefined) return undefined;
+  if (!intent?.rememberLocalSelection || !intent.persistedModelChoice || revision === undefined
+    || queue.pendingQueue.length !== 1 || queue.pendingQueue[0]?.clientId !== clientId) return undefined;
+  const matchesFailure = intent.blockedLocalInputClientId !== undefined
+    ? intent.blockedLocalInputClientId === clientId
+    : intent.preparation === 'failed' && queue.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]')
+      && queue.error === intent.preparationError && queue.recovery?.kind === 'queue-head'
+      && queue.recovery.clientId === clientId;
+  if (!matchesFailure) return undefined;
 
   return async () => {
     if (pending.get(sessionId) !== intent) return false;
@@ -675,6 +680,12 @@ export function createPendingAgentSwitchRegistry(
     clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
     revision: (sessionId) => state().revisions.get(sessionId) ?? 0,
     clearIfRevision: (sessionId, expectedRevision) => change(sessionId, undefined, expectedRevision),
+    rememberBlockedLocalInput: async (sessionId, intent, clientId) => {
+      const snapshot = state();
+      if (snapshot.pending.get(sessionId) !== intent || !intent.rememberLocalSelection
+        || !intent.persistedModelChoice || intent.blockedLocalInputClientId === clientId) return;
+      await change(sessionId, { ...intent, blockedLocalInputClientId: clientId }, snapshot.revisions.get(sessionId) ?? 0);
+    },
   };
 }
 
@@ -2193,6 +2204,7 @@ export function applyPendingAgentSwitchIfIdle(
     signal?: AbortSignal;
     expectedRevision?: number;
     nextInputChars?: number;
+    inputClientId?: string;
     scheduled?: boolean;
     cleanSafetyRebuild?: {
       retryClientId?: string;
@@ -2379,15 +2391,23 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
+      if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent)
+        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+        intent.requiresModelReselection = true;
+        intent.reselectionFailureCode = applyFailureCode;
+      }
+      if (isUserPendingAgentSwitchIntent(intent) && intent.rememberLocalSelection && !opts?.scheduled
+        && !opts?.signal?.aborted && opts?.inputClientId && applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE') {
+        try {
+          await deps.pendingSwitches?.rememberBlockedLocalInput?.(sessionId, intent, opts.inputClientId);
+        } catch {
+          deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
+        }
+      }
       if (intent.sameAgentSelection
         && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
           || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
-        if (isUserPendingAgentSwitchIntent(intent)) {
-          intent.requiresModelReselection = true;
-          intent.reselectionFailureCode = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
-            ? 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
-            : 'MODEL_SELECTION_UNAVAILABLE';
-        } else if (deps.pendingSwitches?.get(sessionId) === intent) {
+        if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
           deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }

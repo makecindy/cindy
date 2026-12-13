@@ -23639,7 +23639,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const expectedSwitch = agentInputCoordinatorHolder?.takeRetrySwitchRevision(sessionId, options?.clientId);
       await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
-        signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars, scheduled,
+        signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars,
+        inputClientId: options?.clientId, scheduled,
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);
@@ -26860,9 +26861,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertRemoteInputClearNotInFlight(sid, remote);
         return inputCoordinator.mutateUnsentInput(sid, mutation);
       }
+      const owner = getCurrentDbClientSnapshot();
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const cid = requireClientId(clientId);
       const durable = !!opts && typeof opts === 'object' && (opts as { durableDelivery?: unknown }).durableDelivery === true;
+      if (!remote) {
+        await inputCoordinator.ensureQueueRestored(sid);
+        await agentSwitchPending.restore?.(sid);
+        if (!owner || owner !== getCurrentDbClientSnapshot()) {
+          throwIpcError('PRECONDITION_FAILED', 'Account changed while canceling queued input');
+        }
+      }
       const before = inputCoordinator.getProjection(sid);
       if (durable && (before.steeringQueueClientIds.includes(cid)
         || (!before.pendingQueue.some((item) => item.clientId === cid)

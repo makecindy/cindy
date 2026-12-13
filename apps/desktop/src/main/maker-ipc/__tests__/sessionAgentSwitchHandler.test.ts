@@ -137,6 +137,32 @@ describe('persistent local manual model choices', () => {
     expect(await store.read('s1')).not.toBeNull();
   });
 
+  it('withdraws the blocked local choice after restarting without queue error metadata', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const first = createPendingAgentSwitchRegistry(store);
+    await first.set('s1', { ...local });
+    const { deps } = makeDeps({
+      pendingSwitches: first,
+      getSessionRow: async () => makeRow({ agentKind: 'codex', agentDeviceId: null }),
+      selectSameAgentModel: vi.fn(async () => {
+        throw createIpcError('MODEL_SELECTION_UNAVAILABLE', 'Select an available model');
+      }),
+    });
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1', { inputClientId: 'queued-1' }))
+      .rejects.toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE' });
+
+    const restarted = createPendingAgentSwitchRegistry(store);
+    await restarted.restore!('s1');
+    const queue = { pendingQueue: blockedQueue.pendingQueue, error: null, recovery: null };
+    expect(restarted.get('s1')).toMatchObject({ model: 'gpt-5.5', blockedLocalInputClientId: 'queued-1' });
+    expect(restarted.get('s1')?.preparation).toBeUndefined();
+    expect(prepareFailedLocalModelChoiceWithdrawal(restarted, 's1', 'queued-2', {
+      ...queue, pendingQueue: [{ clientId: 'queued-2' }],
+    })).toBeUndefined();
+    await expect(prepareFailedLocalModelChoiceWithdrawal(restarted, 's1', 'queued-1', queue)?.()).resolves.toBe(true);
+    expect(await store.read('s1')).toBeNull();
+  });
+
   it('does not erase a newer choice staged during queue withdrawal', async () => {
     const store = testModelChoiceStore(() => 'owner');
     const registry = createPendingAgentSwitchRegistry(store);
