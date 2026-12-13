@@ -70,6 +70,12 @@ interface Receipt {
   backupRemaining?: boolean;
   provisioned?: true;
 }
+
+function trimAbsoluteLinksIfReceiptExceedsLimit(receipt: Receipt, phase: Phase): void {
+  if (Buffer.byteLength(JSON.stringify({ ...receipt, phase })) > 12 * 1024)
+    delete receipt.absoluteLinks;
+}
+
 const phases: Phase[] = [
   'pending',
   'copying',
@@ -800,7 +806,7 @@ async function execute(
     const copied = await inspectTree(staging, logicalSource);
     if (before.digest !== copied.digest) throw new Error('WORKSPACE_CHANGED');
     receipt.digest = copied.digest;
-    if (Buffer.byteLength(JSON.stringify(receipt)) > 12 * 1024) delete receipt.absoluteLinks;
+    trimAbsoluteLinksIfReceiptExceedsLimit(receipt, 'prepared');
     await persist('prepared');
     if (receipt.target !== logicalSource) {
       const probe = path.join(path.dirname(source), `.workspace-link-probe-${receipt.id}`);
@@ -848,6 +854,7 @@ async function execute(
     }
     if (phase === 'completed') throw error;
     receipt.error = error instanceof Error ? error.message : 'MIGRATION_FAILED';
+    trimAbsoluteLinksIfReceiptExceedsLimit(receipt, 'failed');
     await persist('failed');
   }
 }

@@ -156,6 +156,55 @@ describe('offline workspace relocation', () => {
     );
   });
 
+  it('keeps a failed receipt readable when a relocated profile has many absolute links', async () => {
+    const profile = path.dirname(path.dirname(owner));
+    const physicalProfile = path.join(temporary, 'original-profile');
+    await fs.rename(profile, physicalProfile);
+    await fs.symlink(physicalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const physicalWorkspace = path.join(physicalProfile, path.relative(profile, source));
+    const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    for (let index = 0; index < 200; index++) {
+      const internalDirectory = path.join(physicalWorkspace, `shared-${index}`);
+      await fs.mkdir(internalDirectory, { recursive: true });
+      await fs.writeFile(path.join(internalDirectory, 'payload.txt'), 'workspace-data');
+      await fs.symlink(
+        internalDirectory,
+        path.join(physicalWorkspace, `absolute-${index}`),
+        directoryLinkType,
+      );
+    }
+
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+
+    const open = fs.open.bind(fs);
+    let failedWorkspaceWrite = false;
+    vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (path.basename(String(args[0])) === 'script.js' && args[1] === 'wx') {
+        failedWorkspaceWrite = true;
+        throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
+      }
+      return open(...args);
+    });
+
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
+    expect(failedWorkspaceWrite).toBe(true);
+
+    const savedReceipt = await receipt();
+    expect(savedReceipt.value.phase).toBe('failed');
+    expect(savedReceipt.value.absoluteLinks).toBeUndefined();
+    expect((await fs.stat(savedReceipt.file)).size).toBeLessThan(16 * 1024);
+    await expect(workspaceMoveStatus(owner, bot)).resolves.toMatchObject({
+      phase: 'failed',
+      workspaceAvailable: true,
+    });
+    await previousProcess();
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
+    await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+  });
+
   it('retries backup cleanup after restart without losing absolute-link digest aliases', async () => {
     const profile = path.dirname(path.dirname(owner));
     const originalProfile = path.join(temporary, 'original-profile');

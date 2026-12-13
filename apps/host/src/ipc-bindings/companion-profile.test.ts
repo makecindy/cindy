@@ -589,9 +589,15 @@ test('custom workspace preserves another writer’s new document at hold', { tim
   const linked = Promise.withResolvers<string>();
   const release = Promise.withResolvers<void>();
   const symlink = fs.promises.symlink;
+  const workspaceParent = await fs.promises.realpath(path.dirname(host.workspace));
   t.mock.method(fs.promises, 'symlink', async function (...args: Parameters<typeof symlink>) {
     const result = await symlink(...args);
-    if (String(args[1]) === host.workspace) { linked.resolve(String(args[0])); await release.promise; }
+    const linkTarget = String(args[1]);
+    if (path.basename(linkTarget) === path.basename(host.workspace) &&
+      await fs.promises.realpath(path.dirname(linkTarget)).then(parent => parent === workspaceParent, () => false)) {
+      linked.resolve(String(args[0]));
+      await release.promise;
+    }
     return result;
   });
   const pending = host.renew();
