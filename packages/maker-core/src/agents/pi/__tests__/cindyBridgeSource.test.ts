@@ -1781,10 +1781,100 @@ describe('cindy-bridge extension source', () => {
     expect(timeout).toContain('task working directory or a system temporary directory');
   });
 
-  it('threads the control-plane write flag into the denial reason', () => {
+  it('runs the write gate: control-plane denials carry the guidance while ordinary writes and Full Access bypasses do not', async () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-    expect(source).toContain('withProtectedRuntimeGuidance(permissionDenialReason(decision), controlPlaneWrite)');
-    expect(source).toContain("if (permission.mode === 'bypassPermissions' && !controlPlaneWrite) return;");
+    const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end));
+    const handlerStart = source.indexOf("  pi.on('tool_call', async");
+    const handlerEnd = source.indexOf('  });', handlerStart) + '  });'.length;
+    const agentHome = mkdtempSync(path.join(tmpdir(), 'cindy-pi-agent-home-'));
+    const project = mkdtempSync(path.join(tmpdir(), 'cindy-pi-project-'));
+    try {
+      const handlers = new Map<string, (event: any, ctx: any) => any>();
+      const permission = { mode: 'bypassPermissions' };
+      const compiled = ts.transpileModule(
+        between('const PERMISSION_TITLE', 'const MANAGED_RG_PATH_ENV')
+        + '\n' + between('function isInsideRoot', 'function reviewAncestorsWithin')
+        + '\n' + source.slice(handlerStart, handlerEnd),
+        { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+      ).outputText;
+      runInNewContext(compiled, {
+        process: { env: { PI_CODING_AGENT_DIR: agentHome }, cwd: () => project },
+        path, realpathSync, lstatSync,
+        guestToolGate: null,
+        toolsDisabledForTurn: () => false,
+        currentPermissionState: () => ({ reviewOnly: false, writableRoots: [], mode: permission.mode }),
+        normalizeReviewReadInput: () => false,
+        resolvedCredentialEvidenceForHost: () => null,
+        ownsPlanTool: () => true,
+        mcpGateway: {
+          resolveHookedCall: () => undefined,
+          isSchemaDisclosed: () => true,
+          markPermissionSkipped: () => undefined,
+        },
+        CINDY_MCP_LIST_TOOLS: 'mcp_list_tools',
+        CINDY_MCP_CALL_TOOL: 'mcp_call_tool',
+        CINDY_DIRECT_BOT_TOOLS: new Set<string>(),
+        CINDY_LIST_MACHINES_TOOL: 'list_machines',
+        CINDY_ASYNC_QUESTION_TOOL: 'ask_user_question_async',
+        CINDY_MANAGE_QUESTIONS_TOOL: 'manage_user_questions',
+        CINDY_INPUT_HANDOFF_TOOL: 'input_handoff',
+        CINDY_BOT_MEMORY_TOOL: 'bot_memory',
+        CINDY_HOSTED: undefined,
+        SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+        pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler) },
+      });
+      const toolCall = handlers.get('tool_call')!;
+      const decide = (decision: string) => {
+        const seen: Array<Record<string, unknown>> = [];
+        const ctx = {
+          isIdle: () => true,
+          ui: {
+            confirm: async () => true,
+            input: async (_title: string, payload: string) => {
+              seen.push(JSON.parse(payload) as Record<string, unknown>);
+              return decision;
+            },
+          },
+        };
+        return { ctx, seen };
+      };
+
+      const ordinary = path.join(project, 'notes.md');
+      const runtimeCopy = path.join(agentHome, 'plan.md');
+
+      const bypassOrdinary = decide('user-deny');
+      expect(await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'full-access-ordinary' }, bypassOrdinary.ctx))
+        .toBeUndefined();
+      expect(bypassOrdinary.seen).toHaveLength(0);
+
+      const bypassControlPlane = decide('user-deny');
+      const denied = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime' }, bypassControlPlane.ctx);
+      expect(bypassControlPlane.seen).toHaveLength(1);
+      expect(bypassControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true, toolName: 'write' });
+      expect(denied).toMatchObject({ block: true });
+      expect(denied.reason).toContain('User denied this tool call via Cindy.');
+      expect(denied.reason).toContain('task working directory or a system temporary directory');
+      expect(denied.reason).toContain('originals in the project or working directory stay editable');
+
+      const allowedControlPlane = decide('allow');
+      expect(await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime-allow' }, allowedControlPlane.ctx))
+        .toBeUndefined();
+      expect(allowedControlPlane.seen).toHaveLength(1);
+
+      permission.mode = 'ask';
+      const askOrdinary = decide('user-deny:Do not publish.');
+      const ordinaryDenial = await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'ask-ordinary' }, askOrdinary.ctx);
+      expect(askOrdinary.seen[0]).not.toHaveProperty('controlPlaneWrite');
+      expect(ordinaryDenial).toMatchObject({ block: true, reason: 'User denied this tool call via Cindy: Do not publish.' });
+
+      const askControlPlane = decide('user-deny:Do not publish.');
+      const controlPlaneDenial = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'ask-runtime' }, askControlPlane.ctx);
+      expect(askControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true });
+      expect(controlPlaneDenial.reason).toBe(ordinaryDenial.reason + ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.');
+    } finally {
+      rmSync(agentHome, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {
