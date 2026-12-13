@@ -2572,7 +2572,9 @@ function CreateWorkerPopoverForm({
               if (isNewTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
                 ...memory, draft: confirmedDraft, confirmedDraft,
               }));
-              for (const { entry, values } of prepared) entry?.remember(values.initialTask);
+              for (const { entry, values } of prepared) {
+                if (values.initialTask.trim()) entry?.remember(values.initialTask);
+              }
             }
           }}
         />
