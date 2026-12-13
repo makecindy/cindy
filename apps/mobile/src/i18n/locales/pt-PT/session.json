@@ -13,6 +13,7 @@
     "all": "Todas",
     "mine": "Minhas",
     "showAll": "Mostrar todas as perguntas",
+    "answeredQuestion": "Pergunta respondida",
     "onlyMine": "Mostrar apenas as minhas perguntas"
   },
   "githubPrs": {

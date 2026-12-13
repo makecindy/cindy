@@ -18527,6 +18527,7 @@
       "label_other": "{{count}} 則新訊息"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答提問",
       "onlyMine": "只看我的提問",
       "showAll": "顯示全部提問",
       "you": "你",

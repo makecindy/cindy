@@ -18528,6 +18528,7 @@
       "label_other": "{{count}} 件の新着"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答済みの質問",
       "onlyMine": "自分の質問だけ表示",
       "showAll": "すべての質問を表示",
       "you": "あなた",

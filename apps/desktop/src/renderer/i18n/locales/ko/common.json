@@ -18528,6 +18528,7 @@
       "label_other": "새 메시지 {{count}}개"
     },
     "messageNavRail": {
+      "answeredQuestion": "답변한 질문",
       "onlyMine": "내 질문만 보기",
       "showAll": "모든 질문 보기",
       "you": "나",

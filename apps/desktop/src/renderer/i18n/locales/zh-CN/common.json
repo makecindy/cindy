@@ -18528,6 +18528,7 @@
       "label_other": "{{count}} 条新消息"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答提问",
       "onlyMine": "只看我的提问",
       "showAll": "显示全部提问",
       "you": "你",

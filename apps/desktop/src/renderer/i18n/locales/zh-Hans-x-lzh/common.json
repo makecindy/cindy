@@ -18519,6 +18519,7 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "answeredQuestion": "已答之问",
       "onlyMine": "但观吾问",
       "showAll": "尽显诸问",
       "you": "君",

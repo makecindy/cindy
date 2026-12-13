@@ -18624,6 +18624,7 @@
       "label_other": "{{count}} new messages"
     },
     "messageNavRail": {
+      "answeredQuestion": "Answered question",
       "onlyMine": "Show only my questions",
       "showAll": "Show all questions",
       "you": "You",
