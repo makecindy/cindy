@@ -6,7 +6,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import {
@@ -90,6 +91,8 @@ const remoteProjectsStore = vi.hoisted(() => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: vi.fn(), remoteProjectsStore }));
 vi.mock('@/lib/sessionStartingStore', () => ({ markSessionStarting: vi.fn() }));
+
+beforeEach(() => resetDesktopRemoteOutboxForTest());
 
 const source = ts.createSourceFile('NewMakerDraftRoute.tsx', readFileSync(
   resolve(__dirname, '../NewMakerDraftRoute.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

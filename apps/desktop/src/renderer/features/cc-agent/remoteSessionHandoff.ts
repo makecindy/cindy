@@ -157,34 +157,36 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
 
 export async function previewRemoteCreation(p: RemoteSessionHandoffParams, title: string | null, message: ChatMessage, files?: AttachedFile[]): Promise<void> {
   const owner = getDataOwnerGeneration();
-  await recordPendingRemoteCreation({
-    deviceId: p.deviceId,
-    deviceName: p.deviceName,
-    sessionId: p.remoteSessionId,
-    clientId: message.clientId,
-    title: title ?? '',
-    createArgs: { ...p.createArgs } as Record<string, unknown>,
-    firstMessage: {
+  if (getPendingRemoteCreation(p.remoteSessionId)?.clientId !== message.clientId) {
+    await recordPendingRemoteCreation({
+      deviceId: p.deviceId,
+      deviceName: p.deviceName,
+      sessionId: p.remoteSessionId,
       clientId: message.clientId,
-      content: message.content,
-      createdAt: message.createdAt ?? p.nowIso,
-      model: p.createArgs.model,
-      effort: p.createArgs.effort ?? undefined,
-      workingDir: p.workDir ?? p.createArgs.workingDir,
-      attachments: toOutboxAttachments(files),
-      ...(p.mentions?.length ? { mentions: p.mentions } : {}),
-      ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
-      ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
-      ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
-      ...(message.slashCommandRanges !== undefined
-        ? { slashCommandRanges: message.slashCommandRanges }
-        : {}),
-      permissionModeAtSend: p.createArgs.permissionMode,
-      ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
-    },
-    ...(p.worktree ? { worktree: p.worktree } : {}),
-    ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
-  });
+      title: title ?? '',
+      createArgs: { ...p.createArgs } as Record<string, unknown>,
+      firstMessage: {
+        clientId: message.clientId,
+        content: message.content,
+        createdAt: message.createdAt ?? p.nowIso,
+        model: p.createArgs.model,
+        effort: p.createArgs.effort ?? undefined,
+        workingDir: p.workDir ?? p.createArgs.workingDir,
+        attachments: toOutboxAttachments(files),
+        ...(p.mentions?.length ? { mentions: p.mentions } : {}),
+        ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
+        ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
+        ...(message.slashCommandRanges !== undefined
+          ? { slashCommandRanges: message.slashCommandRanges }
+          : {}),
+        permissionModeAtSend: p.createArgs.permissionMode,
+        ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
+      },
+      ...(p.worktree ? { worktree: p.worktree } : {}),
+      ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
+    });
+  }
   if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Remote creation owner changed');
   remoteProjectsStore.pinSessionOrigin(p.deviceId, p.remoteSessionId);
   markSessionStarting(p.remoteSessionId);
@@ -383,8 +385,14 @@ export async function resumePersistedRemoteCreation(
   );
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
-  const invokeRemote = (channel: string, args: unknown[]) => invoke(record.deviceId, channel, args);
   const isCurrentOwner = () => isDataOwnerGenerationCurrent(owner);
+  const isCurrentCreation = () => isCurrentOwner() &&
+    getPendingRemoteCreation(record.sessionId)?.clientId === record.clientId;
+  if (!isCurrentCreation()) return;
+  const invokeRemote = (channel: string, args: unknown[]) => {
+    if (!isCurrentCreation()) throw new Error('Remote creation is no longer current');
+    return invoke(record.deviceId, channel, args);
+  };
 
   const isRetryableWorktreeError = (error: unknown): boolean =>
     isTransientRemoteError(error) ||
@@ -557,7 +565,7 @@ export async function resumePersistedRemoteCreation(
         Boolean(record.hostCreateStarted),
       );
     }
-    if (!isDataOwnerGenerationCurrent(owner) || !hasPendingRemoteCreation(record.sessionId)) return;
+    if (!isCurrentCreation()) return;
     const workDir =
       created.workDir ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir ?? '';
     commitRemoteSessionHandoff({
@@ -582,7 +590,7 @@ export async function resumePersistedRemoteCreation(
         ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
       });
     }
-    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isCurrentCreation()) return;
     if (!accepted) {
       const text =
         record.firstMessage.content.trim().length > 0
@@ -604,7 +612,7 @@ export async function resumePersistedRemoteCreation(
     remoteProjectsStore.clearCreationPreview(record.sessionId);
     completePendingRemoteCreation(record.sessionId);
   } catch (err) {
-    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isCurrentCreation()) return;
     log.warn('resumed persisted remote creation failed', {
       sessionId: record.sessionId,
       error: String(err),

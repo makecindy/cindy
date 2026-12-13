@@ -122,6 +122,59 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
   });
 
+  it('restores an already durable creation when new outbox writes fail', async () => {
+    const id = 'creation-restart-disk-full';
+    await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'saved-first-input',
+      title: 'Saved task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'saved-first-input', content: 'Already saved', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    resetDesktopRemoteOutboxForTest();
+    upsertMock.mockClear();
+    upsertMock.mockRejectedValue(new Error('ENOSPC'));
+    let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
+    const invoke = vi.fn(() => new Promise<{ sessionId: string; workDir: string }>((resolve) => { finishCreate = resolve; }));
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    let resumed: Promise<void> | undefined;
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, async () => true);
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(resumed).toBeDefined();
+    expect(invoke).toHaveBeenCalled();
+    expect(remoteProjectsStore.getCreationPreview(id)?.message.content).toBe('Already saved');
+    expect(hasPendingRemoteCreation(id)).toBe(true);
+    expect(storedRecords).toHaveLength(1);
+    expect(upsertMock).not.toHaveBeenCalled();
+    finishCreate({ sessionId: id, workDir: '/repo' });
+    await expect(resumed).resolves.toBeUndefined();
+  });
+
+  it('does not let an account switch after preview dispatch an old creation', async () => {
+    const id = 'creation-resume-owner-boundary';
+    const record = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'owner-first-input',
+      title: 'Private task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'owner-first-input', content: 'Private input', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    const invoke = vi.fn(async () => ({ sessionId: id, workDir: '/repo' }));
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    const unsubscribe = remoteProjectsStore.subscribe(() => {
+      if (remoteProjectsStore.getCreationPreview(id)) {
+        queueMicrotask(() => {
+          setDataOwnerGeneration('owner-2');
+          clearDesktopRemoteOutboxRuntimeState();
+        });
+      }
+    });
+    try {
+      await resumePersistedRemoteCreation(record, async () => true);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('keeps remote creation queued on transient offline error and succeeds on reconnect', async () => {
     const createArgs: DeviceLinkCreateArgs = {
       id: 'sess-offline-1',
