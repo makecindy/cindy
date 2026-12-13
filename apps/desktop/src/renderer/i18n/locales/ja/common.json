@@ -24111,6 +24111,7 @@
       "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
+      "configurationUnavailable": "選択したモデルまたはコラボレーション設定を利用できません。",
       "title": "作成の進捗",
       "summary": "{{created}} / {{total}} 準備完了",
       "headingCreating": "作成中 {{created}} / {{total}}",
@@ -24169,6 +24170,11 @@
       "taskComputer": "タスクを実行するコンピューター"
     },
     "teamView": {
+      "appendTitle": "チームメンバーを追加",
+      "alreadyOnTeam": "チームに参加済み",
+      "existingCount_other": "参加済み {{count}} 人",
+      "appendCount_other": "追加予定 {{count}} 人",
+      "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
@@ -24253,6 +24259,7 @@
       "invalidMember": "マークされたメンバーの設定を確認してください。",
       "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
+      "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}} の役割を変更",

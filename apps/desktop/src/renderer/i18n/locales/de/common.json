@@ -24250,6 +24250,7 @@
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
     "teamProgress": {
+      "configurationUnavailable": "Das ausgewählte Modell oder die Einstellungen für die Zusammenarbeit sind nicht verfügbar.",
       "title": "Erstellungsfortschritt",
       "summary": "{{created}} / {{total}} bereit",
       "headingCreating": "Wird erstellt {{created}} / {{total}}",
@@ -24308,6 +24309,14 @@
       "taskComputer": "Computer, auf dem die Aufgabe läuft"
     },
     "teamView": {
+      "appendTitle": "Mitglieder hinzufügen",
+      "alreadyOnTeam": "Bereits im Team",
+      "existingCount_one": "{{count}} im Team",
+      "appendCount_one": "{{count}} hinzuzufügen",
+      "appendMembers_one": "{{count}} Mitglied hinzufügen",
+      "existingCount_other": "{{count}} im Team",
+      "appendCount_other": "{{count}} hinzuzufügen",
+      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
       "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
@@ -24393,6 +24402,7 @@
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
       "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
+      "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Rolle von {{name}} ändern",

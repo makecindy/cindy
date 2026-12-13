@@ -24111,6 +24111,7 @@
       "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다."
     },
     "teamProgress": {
+      "configurationUnavailable": "선택한 모델 또는 협업 설정을 사용할 수 없습니다.",
       "title": "생성 진행 상황",
       "summary": "{{created}} / {{total}} 준비됨",
       "headingCreating": "생성 중 {{created}} / {{total}}",
@@ -24169,6 +24170,11 @@
       "taskComputer": "작업이 실행되는 컴퓨터"
     },
     "teamView": {
+      "appendTitle": "팀 구성원 추가",
+      "alreadyOnTeam": "팀에 참여 중",
+      "existingCount_other": "기존 {{count}}명",
+      "appendCount_other": "추가 예정 {{count}}명",
+      "appendMembers_other": "{{count}}명 추가",
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
       "anotherComputerHint": "컴퓨터를 선택하여 멤버 추가",
@@ -24253,6 +24259,7 @@
       "invalidMember": "표시된 구성원의 설정을 확인하세요.",
       "permissionConflict": "같은 팀의 다른 멤버에게 선택한 권한이 이 멤버의 권한에 영향을 줄 수 있습니다. 이 멤버의 권한을 선택하세요.",
       "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
+      "applyHardLimit": "적용하면 {{count}}명 제한을 초과합니다. 자리가 있으면 한 명씩 추가하거나 기존 구성원을 보관해 자리를 확보하세요.",
       "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}}의 역할 변경",

@@ -24211,6 +24211,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
+      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24269,6 +24270,11 @@
       "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
+      "appendTitle": "Tambahkan anggota tim",
+      "alreadyOnTeam": "Sudah di tim",
+      "existingCount_other": "{{count}} di tim",
+      "appendCount_other": "{{count}} akan ditambahkan",
+      "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
       "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
@@ -24353,6 +24359,7 @@
       "invalidMember": "Periksa pengaturan anggota yang ditandai.",
       "permissionConflict": "Izin yang dipilih untuk anggota lain dalam tim ini dapat mengubah izin anggota ini. Pilih izin untuk anggota ini.",
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
+      "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Ubah peran {{name}}",
