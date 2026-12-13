@@ -94,7 +94,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -113,6 +113,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
   submitHint?: string;
   memberStatus?: React.ComponentProps<typeof WorkerTeamView>['memberStatus'];
   memberPermission?: React.ComponentProps<typeof WorkerTeamView>['memberPermission'];
+  restoreMember?: React.ComponentProps<typeof WorkerTeamView>['restoreMember'];
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -150,7 +151,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         favoritesContext={favoritesContext}
         autoOpenAddMember={autoOpenAddMember}
         activeCreationDeviceIds={activeCreationDeviceIds}
-        restoreMember={() => createWorkerDraft(false)}
+        restoreMember={restoreMember}
         changeRole={(values) => values}
         validateMember={() => true}
         modelLabel={() => undefined}
@@ -335,9 +336,10 @@ describe('team planner device layout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
     const known = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
     const unknown = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
-    expect(known.getAttribute('aria-describedby')?.split(' ')).toEqual(['first-status', 'first-permission']);
+    expect(known.getAttribute('aria-describedby')?.split(' ')).toEqual(['first-status', 'first-permission', 'first-task']);
     expect(within(known).getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-sparkles')).toBe(true);
-    expect(unknown.getAttribute('aria-describedby')).toBe('second-status');
+    expect(within(known).getByText('Draft:').parentElement?.querySelector('svg.lucide-message-square-text')).toBeTruthy();
+    expect(unknown.getAttribute('aria-describedby')?.split(' ')).toEqual(['second-status', 'second-task']);
     expect(within(unknown).queryByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeNull();
   });
 
@@ -549,6 +551,29 @@ describe('team planner device layout', () => {
       expect(within(grid).getByText('orca.teamView.alreadyOnTeam')).toBeTruthy();
       expect(grid.lastElementChild).toBe(within(grid).getByRole('button', { name: 'orca.teamView.addMember' }));
     }
+  });
+
+  it('starts an appended member without the remembered task from restored role settings', () => {
+    const submitted = vi.fn();
+    const remembered = 'Review the release checklist.';
+    render(<Planner onSubmit={submitted} limits={limitsWithRoom} initiallyEmpty
+      restoreMember={() => ({ ...createWorkerDraft(false), initialTask: remembered })}
+      existingMembers={[{ id: 'existing', name: 'Existing member', executionDeviceId: null }]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const grid = within(screen.getByTestId('worker-team-local-grid'));
+    fireEvent.click(grid.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const task = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    const reviewer = grid.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    expect(task.value).toBe('');
+    expect(reviewer.getAttribute('title')).toBeNull();
+    expect(grid.getByText('Existing member')).toBeTruthy();
+    fireEvent.change(task, { target: { value: '   ' } });
+    expect(reviewer.getAttribute('title')).toBeNull();
+    expect(within(reviewer).queryByText('orca.createWorker.initialTaskLabel:', { exact: false })).toBeNull();
+    fireEvent.change(task, { target: { value: 'Check the result.' } });
+    expect(within(reviewer).getByText('Check the result.')).toBeTruthy();
+    expect(reviewer.getAttribute('title')).toBe('Check the result.');
   });
 
   it('keeps the selected member and edited task when a remote device becomes available', () => {
@@ -878,8 +903,8 @@ describe('team favorites', () => {
     await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
     expect(projectContext).not.toHaveBeenCalledWith('lead', '/repo');
     const card = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
-    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
-      .toBe('orca.teamView.favorites.fix.project');
+    expect(card.getAttribute('aria-describedby')?.split(' ').map(id => document.getElementById(id)?.textContent))
+      .toContain('orca.teamView.favorites.fix.project');
     expect((screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement).disabled).toBe(true);
     expect(submit).not.toHaveBeenCalled();
   });

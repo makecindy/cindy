@@ -24100,6 +24100,7 @@
       "companionModel": "仲間のモデル",
       "acpEngine": "ACP",
       "companionBadge": "仲間",
+      "fillInitialTask": "よく使う初期タスクを入力：{{task}}",
       "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",

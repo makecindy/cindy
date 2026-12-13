@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Bot, ChevronDown, Clock3, Folder, GitBranch, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
+import { Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
@@ -468,10 +468,7 @@ export function WorkerTeamView({
     }
     const template = WORKER_TEAM_TEMPLATES.find((item) => item.id === id);
     if (!template || !fitsTeamSize(latest.limits, template.roles.length)) return;
-    const members = template.roles.map((role) => {
-      const member = createMember({ kind: 'worker', role, executionDeviceId: null });
-      return { ...member, values: { ...member.values, initialTask: '' } };
-    });
+    const members = template.roles.map((role) => createMember({ kind: 'worker', role, executionDeviceId: null }));
     setSelectedId(null);
     setTemplateSelection({ id: template.id, signature: workerTeamDraftSignature(members) });
     latest.favorites.markTemplate(members, updateStoppedTask(latest.draft.members, stopped));
@@ -569,6 +566,7 @@ export function WorkerTeamView({
 
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
+    const task = values.initialTask.trim();
     const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
     const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : card.model;
     const followsCompanion = card.followsCompanionModel ??
@@ -603,7 +601,7 @@ export function WorkerTeamView({
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
-      <div key={id} className={cn('relative min-w-0', singleDevice && 'flex flex-col')}>
+      <div key={id} className="relative min-w-0">
         <button
           type="button"
           data-team-action
@@ -614,16 +612,16 @@ export function WorkerTeamView({
             status && `${id}-status`,
             !progress && (!card.valid || card.error) && `${id}-error`,
             permission && `${id}-permission`,
+            task && `${id}-task`,
           ].filter(Boolean).join(' ') || undefined}
           disabled={showingProgress}
           className={cn(
             'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            singleDevice && 'flex-1 content-center',
             isSelected
               ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
               : 'border-[var(--border-default)] enabled:hover:bg-[var(--surface-hover)]',
           )}
-          title={values.initialTask || undefined}
+          title={task || undefined}
           onClick={() => selectMember(id)}
         >
           <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', showRemove && 'pr-4')}>
@@ -649,6 +647,13 @@ export function WorkerTeamView({
             {branch ? <GitBranch size={13} className="shrink-0" aria-hidden /> : <Folder size={13} className="shrink-0" aria-hidden />}
             <span title={branch || directory || project} className={cn('truncate', branch && 'font-mono')}>{project}</span>
           </span>
+          {task && (
+            <span id={`${id}-task`} className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+              <MessageSquareText size={13} className="shrink-0" aria-hidden />
+              <span className="sr-only">{t('orca.createWorker.initialTaskLabel')}: </span>
+              <span className="truncate">{task}</span>
+            </span>
+          )}
         </button>
         {!progress && card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
         {!progress && (card.error ? <p id={`${id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>

@@ -97,14 +97,13 @@ export function workerTeamMemberDraft(
   seed: WorkerTeamMemberSeed,
   restore: (seed: WorkerTeamMemberSeed) => WorkerDraftValues,
 ): WorkerDraftValues {
-  const restored = restore(seed);
+  const restored = { ...restore(seed), initialTask: '' };
   if (seed.kind === 'companion') {
     const route = companionModelRoute(seed.companion);
     return {
       ...restored,
       selectedBotKey: seed.companion.key,
       executionDeviceId: seed.companion.deviceId,
-      initialTask: '',
       model: '',
       effort: '',
       fast: false,

@@ -254,7 +254,8 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
-    key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
+    key === 'orca.teamView.fillInitialTask' ? `${key} ${values?.task}`
+      : key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
       ? `${key} ${values?.mode}`
       : (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
@@ -605,6 +606,7 @@ describe('CreateWorkerPopover', () => {
       maker: { listAvailableAgents: async () => ['codex'] },
       localDb: { orcaWorkflows: {
         getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
       } },
     };
     setNewTaskDialogueCapability(dialogue);
@@ -619,6 +621,100 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(favorite.disabled).toBe(false));
     await act(async () => fireEvent.click(favorite));
   };
+
+  it.each(['new task', 'existing session'] as const)('keeps added and reassigned team tasks empty for %s', async (entry) => {
+    const owner = 'team-initial-tasks';
+    const remembered = 'Review the release checklist';
+    const newTask = entry === 'new task' ? {} : undefined;
+    setUpNewTaskFavorites(owner);
+    writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
+      kind: 'remember', role: 'reviewer', task: remembered,
+    }));
+    render(<CreateWorkerPopover open leadSessionId={newTask ? undefined : 'lead'} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask, onSubmit: vi.fn() }} />);
+    const instruction = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    const role = (name: string) => `orca.createWorker.templates.${name}.name`;
+    const pickRole = async (name: string) => fireEvent.click(await screen.findByRole('radio', { name: role(name) }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const add = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    if (add.getAttribute('aria-expanded') !== 'true') fireEvent.click(add);
+    await pickRole('reviewer');
+    expect(instruction().value).toBe('');
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const reviewer = canvas.getByRole('button', { name: role('reviewer') });
+    expect(reviewer.getAttribute('title')).toBeNull();
+    const fill = () => screen.queryByRole('button', { name: `orca.teamView.fillInitialTask ${remembered}` });
+    fireEvent.click(fill()!);
+    expect(instruction().value).toBe(remembered);
+    expect(within(reviewer).getByText(remembered)).toBeTruthy();
+    expect(reviewer.getAttribute('title')).toBe(remembered);
+    expect(fill()).toBeNull();
+    fireEvent.change(instruction(), { target: { value: `  ${remembered}\n  ` } });
+    expect(fill()).toBeNull();
+    fireEvent.change(instruction(), { target: { value: 'Keep the existing task.' } });
+    expect(fill()).toBeTruthy();
+    fireEvent.click(fill()!);
+    const appended = `Keep the existing task.\n${remembered}`;
+    expect(instruction().value).toBe(appended);
+    expect(fill()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    await pickRole('tester');
+    expect(instruction().value).toBe(appended);
+    expect(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask orca.createWorker.templates.tester.task' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    const developer = canvas.getByRole('button', { name: role('developer') });
+    fireEvent.click(developer);
+    expect(instruction().value).toBe('');
+    expect(screen.queryByRole('button', { name: /^orca\.teamView\.fillInitialTask/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    await pickRole('tester');
+    expect(instruction().value).toBe('');
+    expect(within(canvas.getByRole('button', { name: role('tester') }))
+      .queryByText('orca.createWorker.initialTaskLabel:', { exact: false })).toBeNull();
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+    ['built-in default', 'orca.createWorker.templates.reviewer.task'],
+    ['too long to remember', 'x'.repeat(2001)],
+    ['edited', 'Review the migration'],
+  ])(
+    'keeps the single-form role memory consistent after submitting a %s team task',
+    async (scenario, initialTask) => {
+      const owner = 'team-task-memory';
+      const remembered = 'Review the release checklist';
+      setUpNewTaskFavorites(owner);
+      writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
+        kind: 'remember', role: 'reviewer', task: remembered,
+      }));
+      const submit = vi.fn(() => true);
+      const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+        teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }} />);
+      fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      const role = 'orca.createWorker.templates.reviewer.name';
+      fireEvent.click(picker.getByRole('radio', { name: role }));
+      const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+      expect(task().value).toBe('');
+      if (initialTask) fireEvent.change(task(), { target: { value: initialTask } });
+      const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+      await waitFor(() => expect(send.disabled).toBe(false));
+      fireEvent.click(send);
+      expect(submit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask }) }),
+      ], expect.anything(), expect.anything());
+      const expected = scenario === 'edited' ? initialTask : remembered;
+      expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.reviewer?.task).toBe(expected);
+      team.unmount();
+      render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={vi.fn()} />);
+      fireEvent.click(screen.getByRole('radio', { name: role }));
+      expect(task().value).toBe(expected);
+      expect(screen.queryByRole('button', { name: /^orca\.teamView\.fillInitialTask/ })).toBeNull();
+    },
+  );
 
   it.each([true, false])('honors the task host capability for a new-task favorite with an independent dialogue (%s)', async (supported) => {
     const owner = 'new-task-dialogue-favorite';
@@ -1110,6 +1206,9 @@ describe('CreateWorkerPopover', () => {
       } },
     };
     const member = { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' } as const;
+    writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
+      kind: 'remember', role: member.role, task: 'Review the release checklist',
+    }));
     expect((await saveOrcaTeamFavorite(owner, { name: 'Release review', members: [member] })).ok).toBe(true);
     expect((await saveOrcaTeamFavorite(owner, {
       name: 'Removed project', members: [{ ...member, workingDir: '/removed' }],

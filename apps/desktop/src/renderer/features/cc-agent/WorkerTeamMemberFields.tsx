@@ -23,10 +23,11 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
   moreSettings: Pick<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'project' | 'execution'> | null;
   feedback?: WorkerFormFieldsProps['feedback'];
   companionLaunchContext?: NonNullable<WorkerFormFieldsProps['task']>['companionLaunchContext'];
+  suggestedTask?: string;
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, singleDevice,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, singleDevice, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
@@ -43,21 +44,46 @@ export function WorkerTeamMemberFields({
     stop: taskVoice.stop,
     cancel: taskVoice.cancel,
   }), [taskVoice.getState, taskVoice.stop, taskVoice.cancel]);
+  const normalizedSuggestion = suggestedTask?.trim();
+  const suggestionLabel = suggestedTask && t('orca.teamView.fillInitialTask', { task: suggestedTask });
 
   return (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      <WorkerTaskField
-        panel
-        companionLaunchContext={companionLaunchContext}
-        companionHasContext={Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0)}
-        carrySourceContext={member.values.carrySourceContext}
-        taskInputRef={taskInputRef}
-        taskVoice={taskVoice}
-        isSubmitting={false}
-        submittingVoice={settlingVoice}
-        onCarrySourceContextChange={(carrySourceContext) => onChange((current) => ({ ...current, carrySourceContext }))}
-        onTaskChange={onTaskChange}
-      />
+      <div className="min-w-0">
+        <WorkerTaskField
+          panel
+          companionLaunchContext={companionLaunchContext}
+          companionHasContext={Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0)}
+          carrySourceContext={member.values.carrySourceContext}
+          taskInputRef={taskInputRef}
+          taskVoice={taskVoice}
+          isSubmitting={false}
+          submittingVoice={settlingVoice}
+          onCarrySourceContextChange={(carrySourceContext) => onChange((current) => ({ ...current, carrySourceContext }))}
+          onTaskChange={onTaskChange}
+        />
+        {suggestedTask && normalizedSuggestion && !taskVoice.displayText.trim().includes(normalizedSuggestion) && (
+          <button
+            type="button"
+            className="mt-1.5 block max-w-full truncate rounded-sm text-left text-12 text-[var(--text-secondary)] enabled:hover:underline focus-visible:outline focus-visible:outline-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+            disabled={taskVoice.isBusy || settlingVoice}
+            title={suggestionLabel}
+            onClick={() => {
+              onChange((current) => {
+                const task = current.initialTask.trim();
+                if (task.includes(normalizedSuggestion)) return current;
+                return {
+                  ...current,
+                  initialTask: task ? [current.initialTask, suggestedTask].join('\n') : suggestedTask,
+                };
+              });
+              taskInputRef.current?.focus();
+            }}
+          >
+            {suggestionLabel}
+          </button>
+        )}
+      </div>
       {model.vendorSwitch && <VendorSegmentedSwitcher {...model.vendorSwitch} />}
       <WorkerModelField {...model} panel />
       {permission && <WorkerPermissionField {...permission} panel />}

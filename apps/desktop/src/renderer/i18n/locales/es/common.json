@@ -24517,6 +24517,7 @@
       "companionModel": "Modelo del amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
+      "fillInitialTask": "Insertar una tarea inicial habitual: {{task}}",
       "waitForLead": "Los miembros sin instrucciones iniciales esperan a Lead.",
       "closeAddMember": "Cerrar la adición de miembros",
       "addMemberHint": "Elige un rol para añadir un miembro y ajusta su configuración a la derecha.",

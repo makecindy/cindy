@@ -21,6 +21,7 @@ export default {
     'v5-new-progress-long-title': { about: 'Truncate the long Lead name on the canvas and fit the member and computer counts in the header', viewport: { width: 760, height: 840 } },
     'v5-summary': { about: 'Partial team summary with the v5 comparison data' },
     'reopen-draft': { about: 'Close an unsent team and reopen it with the same members and initial instruction' },
+    'initial-tasks': { about: 'Compare team cards and the initial-task editor before and after inserting a suggested task', viewport: { width: 1440, height: 900 } },
   },
   async ready(page) {
     await page.locator('[data-ui-page-control]').waitFor();
@@ -246,7 +247,7 @@ export default {
       assert.equal(await instruction.inputValue(), task);
       await ui.capture('new-task-restored-planner');
       await instruction.fill('');
-      await canvas.getByRole('region', { name: await ui.t('orca.createWorker.thisComputer'), exact: true }).waitFor();
+      await canvas.getByTestId('worker-team-local-grid').waitFor();
       await planner.getByRole('button', { name: await ui.t('orca.newTaskTeam.writeToLead'), exact: true }).click();
       await planner.waitFor({ state: 'hidden' });
       await teamChip.waitFor();
@@ -255,7 +256,7 @@ export default {
       await page.getByRole('button', { name: await ui.t('orca.newTaskTeam.sendAndEnable'), exact: true }).click();
       const progress = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title'), exact: true });
       await progress.getByText(await ui.t('orca.teamProgress.status.creating'), { exact: true }).waitFor();
-      await canvas.locator('.worker-team-device[data-creating="true"]').waitFor();
+      await canvas.locator('.worker-team-members[data-team-creating="true"]').waitFor();
       await progress.getByRole('progressbar').waitFor();
       const readOnlyFavorites = page.locator('nav[inert]');
       const saveNew = await ui.t('orca.teamView.favorites.saveNew');
@@ -278,6 +279,40 @@ export default {
     await team.click();
     await page.getByTestId('orca-team-new-dot').waitFor({ state: 'detached' });
     await page.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    if (ui.case === 'initial-tasks') {
+      const canvas = page.getByTestId('worker-team-canvas');
+      const development = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
+      const review = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true });
+      const initialTask = page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true });
+      const task = await ui.t('orca.createWorker.templates.reviewer.task');
+      const suggestion = page.getByRole('button', { name: await ui.t('orca.teamView.fillInitialTask', { task }), exact: true });
+      await review.click();
+      await suggestion.waitFor();
+      assert.equal(await initialTask.inputValue(), '');
+      assert.equal(await review.getAttribute('title'), null);
+      assert.equal(await development.getAttribute('title'), null);
+      const before = await development.boundingBox();
+      await ui.capture('card-without-task', { locator: development });
+      await ui.capture('before-inserting-initial-task');
+      await suggestion.click();
+      assert.equal(await initialTask.inputValue(), task);
+      await suggestion.waitFor({ state: 'hidden' });
+      const preview = review.getByText(task, { exact: true });
+      assert.equal(await review.getAttribute('title'), task);
+      assert.equal(await preview.evaluate(node => {
+        const style = getComputedStyle(node);
+        return style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap';
+      }), true);
+      assert.equal((await development.boundingBox()).height, before.height);
+      assert.ok((await review.boundingBox()).height > before.height);
+      await ui.capture('card-with-task', { locator: review });
+      await ui.capture('after-inserting-initial-task');
+      await initialTask.fill('先核对交付清单。');
+      await suggestion.click();
+      assert.equal(await initialTask.inputValue(), `先核对交付清单。\n${task}`);
+      await suggestion.waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.case === 'reopen-draft') {
       const canvas = page.getByTestId('worker-team-canvas');
       const developer = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });

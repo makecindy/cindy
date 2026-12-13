@@ -82,6 +82,7 @@ import {
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   EMPTY_WORKER_ROLE_PREFS,
+  MAX_REMEMBERED_WORKER_TASK_LENGTH,
   forgetWorkerRole,
   fromRemoteWorkerDefaults,
   fromRemoteWorkerRoles,
@@ -981,11 +982,11 @@ function CreateWorkerPopoverForm({
 
   const leadHasWork = !!leadSessionId;
   const defaultTaskFor = useCallback(
-    (role: string | null, roles: WorkerRolePrefs) => {
+    (role: string | null, roles: WorkerRolePrefs, includeBuiltIn = leadHasWork) => {
       if (role === null) return '';
       const remembered = workerRoleMemory(roles, role)?.task;
       if (remembered !== undefined) return remembered;
-      const key = leadHasWork ? workerStarterTaskKey(role) : null;
+      const key = includeBuiltIn ? workerStarterTaskKey(role) : null;
       return key ? t(key) : '';
     },
     [leadHasWork, t],
@@ -1800,6 +1801,7 @@ function CreateWorkerPopoverForm({
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
+    if (editingTeamMember && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH)) return;
     const persistSubmittedMemory = (
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
@@ -2293,7 +2295,6 @@ function CreateWorkerPopoverForm({
       ...values,
       selectedRole: role,
       customRole: '',
-      initialTask: taskAfterTemplateChange(values.initialTask, defaultTaskFor(values.selectedRole, rolePrefs), defaultTaskFor(role, rolePrefs)),
       ...(route ? { ...workerDraftFromSavedModel(route), modelSelectionChosen: true, restoredModelSelection: true } : {}),
       ...(memory?.permission && supportsWorkerPermissionModeSelection && !leadDefaultsFullAccess
         ? { permissionChosen: true, selectedWorkerPermissionMode: memory.permission } : {}),
@@ -2389,6 +2390,7 @@ function CreateWorkerPopoverForm({
         moreSettings={moreSettingsField}
         feedback={workerFeedback}
         companionLaunchContext={companionLaunchContext}
+        suggestedTask={draft.selectedBotKey ? undefined : defaultTaskFor(activeRole, rolePrefs, true)}
       />
     )}
     {!teamMember && <Dialog.Root open={visibleSingle} onOpenChange={(next) => { if (!next) handleClose(); }}>

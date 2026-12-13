@@ -24100,6 +24100,7 @@
       "companionModel": "同伴自有模型",
       "acpEngine": "ACP",
       "companionBadge": "同伴",
+      "fillInitialTask": "填入常用首件差事：{{task}}",
       "waitForLead": "未有初命之员，待 Lead 分事。",
       "closeAddMember": "闭增员窗",
       "addMemberHint": "择一职即增其员，细目于右改之。",

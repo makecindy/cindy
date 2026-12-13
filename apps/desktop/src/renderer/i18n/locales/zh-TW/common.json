@@ -24100,6 +24100,7 @@
       "companionModel": "夥伴自帶模型",
       "acpEngine": "ACP",
       "companionBadge": "夥伴",
+      "fillInitialTask": "填入常用的初始任務：{{task}}",
       "waitForLead": "沒有初始任務的成員會先待命，由 Lead 分派。",
       "closeAddMember": "關閉新增成員",
       "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",

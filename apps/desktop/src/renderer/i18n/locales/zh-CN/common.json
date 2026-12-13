@@ -24101,6 +24101,7 @@
       "companionModel": "伙伴自带模型",
       "acpEngine": "ACP",
       "companionBadge": "伙伴",
+      "fillInitialTask": "填入常用的初始任务：{{task}}",
       "waitForLead": "没有首条任务的成员会先待命，由 Lead 派活",
       "closeAddMember": "关闭添加成员",
       "addMemberHint": "点一个角色就加进团队，细节在右边改。",

@@ -24240,6 +24240,7 @@
       "companionModel": "Modell des Freundes",
       "acpEngine": "ACP",
       "companionBadge": "Freund",
+      "fillInitialTask": "Häufig verwendete erste Aufgabe einfügen: {{task}}",
       "waitForLead": "Mitglieder ohne Startanweisung warten auf Lead.",
       "closeAddMember": "Mitglieder hinzufügen schließen",
       "addMemberHint": "Wähle eine Rolle und passe die Einstellungen des Mitglieds rechts an.",

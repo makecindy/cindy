@@ -24238,6 +24238,7 @@
       "companionModel": "Buddy’s model",
       "acpEngine": "ACP",
       "companionBadge": "Buddy",
+      "fillInitialTask": "Insert suggested initial instructions: {{task}}",
       "waitForLead": "Members without initial instructions wait for the Lead.",
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
