@@ -1311,11 +1311,13 @@ describe('CreateWorkerPopover', () => {
     ]);
   });
 
-  it.each(['sidebar', 'team panel', 'switch off'] as const)(
+  it.each(['sidebar', 'team panel', 'switch off', 'no active team'] as const)(
     'submits a manual member from the %s',
     async source => {
-      const cardEnabled = source !== 'switch off';
-      vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', cardEnabled ? '1' : '0');
+      const teamModeEnabled = source !== 'switch off';
+      const hasActiveTeam = source !== 'no active team';
+      const cardEnabled = teamModeEnabled && hasActiveTeam;
+      vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', teamModeEnabled ? '1' : '0');
       setDataOwnerGeneration('manual-append-owner');
       onTestFinished(() => {
         setDataOwnerGeneration(null);
@@ -1325,7 +1327,7 @@ describe('CreateWorkerPopover', () => {
       const first = Promise.withResolvers<unknown>();
       const createWorker = vi.fn().mockReturnValueOnce(first.promise)
         .mockResolvedValueOnce({ workerId: 'worker-added', workerSessionId: 'session-added' });
-      const getByLeadSession = vi.fn(async () => ({ id: 'team', leadSessionId, status: 'active' }));
+      const getByLeadSession = vi.fn(async () => hasActiveTeam ? { id: 'team', leadSessionId, status: 'active' } : null);
       const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
       onTestFinished(() => toastError.mockRestore());
       (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -1370,7 +1372,7 @@ describe('CreateWorkerPopover', () => {
       if (!cardEnabled) {
         await act(async () => first.reject(failure));
         expect(toastError).toHaveBeenCalledExactlyOnceWith('newChat.collaboration.errors.NO_PROVIDER_FOR_AGENT');
-        expect(getByLeadSession).not.toHaveBeenCalled();
+        expect(getByLeadSession).toHaveBeenCalledTimes(teamModeEnabled ? 1 : 0);
         expect(orcaTeamEnableRuns.getSnapshot().runs).toEqual([]);
         await waitFor(() => expect(submit().disabled).toBe(false));
         await act(async () => fireEvent.click(submit()));
@@ -1387,10 +1389,27 @@ describe('CreateWorkerPopover', () => {
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamChatCard.retryFailed' })));
       await screen.findByRole('heading', { name: 'orca.teamChatCard.append.finished' });
       expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(createWorker.mock.calls.every(([request]) => !Object.hasOwn(request, 'followsWorkerPermissionDefault'))).toBe(true);
       expect(toastError).not.toHaveBeenCalled();
       expect(orcaTeamEnableRuns.getSnapshot().runs).toHaveLength(1);
     },
   );
+
+  it('shows a refusal when the single-member queue cannot start without bypassing it', async () => {
+    const onCreate = vi.fn();
+    const onSingleSubmit = vi.fn(() => false);
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
+    onTestFinished(() => toastError.mockRestore());
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} onSingleSubmit={onSingleSubmit}
+      projectSelectionEnabled={false} />);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    await act(async () => fireEvent.click(submit));
+    expect(onSingleSubmit).toHaveBeenCalledOnce();
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('orca.teamProgress.reason.state-unavailable');
+    expect(submit.disabled).toBe(false);
+  });
 
   it.each([true, false])('uses the first-member queue only with the team switch enabled (%s)', async enabled => {
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', enabled ? '1' : '0');

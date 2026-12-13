@@ -101,7 +101,7 @@ export function useOrcaWorkerCreationDialog({
       : await readOrcaCreationRoster(leadSessionId, deviceId, { confirmEmptyTeam: true });
     if (!isCurrent() || showRunningBatch()) return;
     const team = roster?.teamId ? snapshotWorkerTeamAppend(roster.teamId, roster.workers, deviceId ?? null, t) : null;
-    if ((mode === 'team' || singleCardAllowed) && !team) {
+    if (mode === 'team' && !team) {
       toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
       return;
     }
@@ -110,7 +110,7 @@ export function useOrcaWorkerCreationDialog({
       reachedHardLimit: result.hardLimit !== null && activeCount >= result.hardLimit ? result.hardLimit : null,
     });
     setOpen(true);
-  }, [appendAllowed, deviceId, leadSessionId, refreshCreationState, setOpen, singleCardAllowed, t, viewId]);
+  }, [appendAllowed, deviceId, leadSessionId, refreshCreationState, setOpen, t, viewId]);
 
   useEffect(() => () => orcaTeamEnableRuns.background(viewId), [viewId]);
   useLayoutEffect(() => {
@@ -170,7 +170,7 @@ export function useOrcaWorkerCreationDialog({
     appendTeam: activeAppendTeam,
     teamProgress: progress,
     favoritesContext: activeAppendTeam ? { leadSessionId, leadIsOnCurrentComputer: deviceId === null, capabilities: null } : undefined,
-    onSingleSubmit: singleCardAllowed ? (member, draft) => submit([member], draft) : undefined,
+    onSingleSubmit: singleCardAllowed && appendTeam ? (member, draft) => submit([member], draft) : undefined,
     teamEnable: appendTeam && currentEntry ? { leadName: leadTitle, onSubmit: submit } : undefined,
   } satisfies Omit<CreateWorkerPopoverProps, 'onCreate'>;
   return { openCreate, dialog };

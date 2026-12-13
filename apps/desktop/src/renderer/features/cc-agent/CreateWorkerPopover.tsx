@@ -220,7 +220,7 @@ export interface CreateWorkerPopoverProps {
   teamModeLockReason?: string;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
-  onSingleSubmit?: (member: TeamEnableMember, draft: WorkerTeamDraft) => void;
+  onSingleSubmit?: (member: TeamEnableMember, draft: WorkerTeamDraft) => boolean;
   title?: string;
   description?: string;
   submitLabel?: string;
@@ -2074,7 +2074,7 @@ function CreateWorkerPopoverForm({
       const form = makeWorkerRequest(submittedTask);
       if (onSingleSubmit) {
         const id = crypto.randomUUID();
-        onSingleSubmit({
+        const started = onSingleSubmit({
           id,
           form,
           displayName: selectedCompanion?.bot.name ?? roleDisplayName(form.role),
@@ -2084,6 +2084,7 @@ function CreateWorkerPopoverForm({
           ...EMPTY_TEAM,
           members: [{ id, values: { ...draft, initialTask: submittedTask } }],
         });
+        if (!started) toast.error(t('orca.teamProgress.reason.state-unavailable'));
       } else {
         await submitWorker(form);
       }

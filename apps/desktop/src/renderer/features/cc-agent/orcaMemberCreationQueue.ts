@@ -326,7 +326,8 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       skipPending('state-unavailable');
       return;
     }
-    if (enableFirst ? state.teamId !== null : teamId === null || teamId !== state.teamId) {
+    const canRecoverEmptyTeam = input.single && state.workers.length === 0;
+    if (enableFirst ? state.teamId !== null && !canRecoverEmptyTeam : teamId === null || teamId !== state.teamId) {
       stop('team-changed');
       return;
     }

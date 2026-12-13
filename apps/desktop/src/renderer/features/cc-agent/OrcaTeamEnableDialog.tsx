@@ -127,15 +127,16 @@ export function OrcaTeamEnableDialog({
       open={(open && !viewing) || Boolean(canPlan && editDraft)}
       onClose={closeDialog}
       onSingleSubmit={singleCardAllowed ? (member, draft) => {
-        if (!singleScope || currentSingleScope.current !== singleScope) return;
+        if (!singleScope || currentSingleScope.current !== singleScope) return false;
         const started = orcaTeamEnableRuns.start({
           leadSessionId: singleScope.leadSessionId,
           single: true,
           members: [member],
           enableFirst,
-          append: requestCreateOrcaMember,
+          append: request => requestCreateOrcaMember(request, 'single'),
         }, draft, onFirstCreated, { leadTitle: taskTitle || leadName });
         if (started) closeDialog();
+        return Boolean(started);
       } : undefined}
       teamProgress={teamProgress}
       appendTeam={viewing ? run?.appendTeam : undefined}
