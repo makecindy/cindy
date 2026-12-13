@@ -21,7 +21,7 @@ const input = z.strictObject({
     z.strictObject({ kind: z.literal('members'), openIds: z.array(z.string()).min(1).max(100) })]).optional().describe('默认由本轮应答人操作，提交作为原任务的普通输入。'),
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
-function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
+function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], cause?: unknown) {
   let notice: string;
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
@@ -29,6 +29,7 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':
+      if (op === 'create' && cause === 'NO_SCHEDULED_FEISHU_TARGET') return '请告诉用户：本次计划没有可用于发卡的飞书对话。请在目标飞书对话里让机器人创建计划，或在桌面编辑计划，选择「绑定已有任务」并选中该飞书对话对应的任务。';
       if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
       return '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。';
     case 'FEISHU_99991672':
@@ -53,14 +54,14 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
 
 export function registerFeishuCardTool(server: McpServer, run: (v: FeishuCardToolInput) => Promise<unknown>) {
   server.registerTool('interactive_card', {
-    description: '在当前飞书对话里发交互卡片。用于普通提问（ask_user_question）做不到的场景：一次填写多项的表单、可反复点击的按钮、会持续更新的卡片，或用户明确要求用卡片。简单的选择或确认用普通提问，普通回复直接发文字。',
+    description: '在当前飞书对话里发交互卡片，也可由绑定了飞书对话的定时计划发到该对话。用于普通提问（ask_user_question）做不到的场景：一次填写多项的表单、可反复点击的按钮、会持续更新的卡片，或用户明确要求用卡片。简单的选择或确认用普通提问，普通回复直接发文字。',
     inputSchema: input,
   }, async args => {
     try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
     catch (err) {
       const code = err instanceof Error && (/^FEISHU_\d{1,12}$/.test(err.message) || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
       const guidanceCode = err instanceof Error && err.cause === 'CARD_DELIVERY_UNKNOWN' ? 'CARD_DELIVERY_UNKNOWN' : code;
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(guidanceCode, args.op) }) }] };
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(guidanceCode, args.op, err instanceof Error ? err.cause : undefined) }) }] };
     }
   });
 }

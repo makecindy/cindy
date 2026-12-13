@@ -9,7 +9,7 @@ import {
   captureCindyGroupPlanOwner,
   resolveActiveCompanionBotIdForSession,
 } from '../scheduler-host/cindyGroupDelivery.js';
-import { runFeishuCard } from '../im/feishu/personalCards.js';
+import { hasScheduledCardDelivery, runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
 import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon.desktop.js';
@@ -800,6 +800,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     feishuBot: {
       readReplyFileScope: (session) => readFeishuReplyFileScope(session),
       interactiveCard: runFeishuCard,
+      hasScheduledCardDelivery: (session) => Boolean(
+        session.sessionId &&
+        deps.isCurrentLocalSessionInstance?.(session.sessionId, session.sessionInstanceId) &&
+        hasScheduledCardDelivery(session)
+      ),
       readLaneScope: (session) => {
         const scope = readFeishuTurnScope(session);
         if (!scope) return null;
