@@ -7993,7 +7993,7 @@ function settleTerminalChildTaskFailure(sessionId: string): void {
   if (deferred) {
     const coordinator = agentInputCoordinatorHolder;
     const isExecutionCurrent = () => coordinator === agentInputCoordinatorHolder &&
-      coordinator?.isUsageLimitRecoveryLeaseCurrent(sessionId, deferred.recoveryLease) === true;
+      coordinator?.isRecoveryLeaseCurrent(sessionId, deferred.recoveryLease) === true;
     if (deferred.db === getCurrentDbClientSnapshot() && isExecutionCurrent()) {
       dispatchChildTaskTurnFailure(sessionId, deferred.owner, deferred.failureKind, deferred.db, isExecutionCurrent);
       return;
@@ -8026,8 +8026,7 @@ const interruptProductTurn = createProductTurnFailureFinalizer({
     if (!owner || !failureKind) return;
     const db = getCurrentDbClientSnapshot();
     if (!db || isAppSessionBoundaryPending() || !isCurrentProductTurnFailureOwner(owner)) return;
-    const coordinator = agentInputCoordinatorHolder;
-    const recoveryLease = coordinator?.hasUsageLimitRecovery(sessionId) ? coordinator.leaseUsageLimitRecovery(sessionId) : null;
+    const recoveryLease = agentInputCoordinatorHolder?.leaseTerminalFailureRecovery(sessionId);
     if (recoveryLease) {
       deferredChildTaskFailures.defer(sessionId, { owner, failureKind, db, recoveryLease });
       return;
@@ -13743,7 +13742,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       interruptedTurnAutoResumeGuard.releaseExternalAutomaticRecovery(sessionId);
     },
     isLeaseCurrent: (sessionId, lease) =>
-      agentInputCoordinatorHolder?.isUsageLimitRecoveryLeaseCurrent(sessionId, lease) ?? false,
+      agentInputCoordinatorHolder?.isRecoveryLeaseCurrent(sessionId, lease) ?? false,
     rearmContinue: (sessionId, lease, resumeAt) =>
       agentInputCoordinatorHolder?.rearmUsageLimitWait(sessionId, lease, resumeAt) ?? null,
     cancelContinue: (sessionId, token) => {

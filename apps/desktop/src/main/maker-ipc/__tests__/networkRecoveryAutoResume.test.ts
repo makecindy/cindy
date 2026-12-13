@@ -1033,12 +1033,20 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
-  it('settles an undispatched model failure once when its offline recovery expires', async () => {
+  it.each(['undispatched', 'runtime'] as const)('settles a %s model failure once when offline recovery expires', async stage => {
     const sessionId = 'offline-child';
     const item = makeQueuedItem('failed-input');
-    const error = '[MODEL_SELECTION_UNAVAILABLE] Model unavailable';
-    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
-    const settle = vi.fn(() => coordinator.getRecoveryClientIdForFailureFallback(sessionId));
+    const error = stage === 'runtime' ? 'model_not_found' : '[MODEL_SELECTION_UNAVAILABLE] Model unavailable';
+    const onDispatched = vi.fn();
+    const onUsageLimitedTurnError = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      getAgentKind: () => 'acp',
+      onDispatchedUserTurn: onDispatched,
+      onUsageLimitedTurnError,
+    }));
+    let lease: object | null = null;
+    const settle = vi.fn(() => lease && coordinator.isRecoveryLeaseCurrent(sessionId, lease)
+      ? lease : coordinator.getRecoveryClientIdForFailureFallback(sessionId));
     const wiring = loadNetworkRecoverySettingsWiring({
       agentInputCoordinatorHolder: coordinator,
       savedNetworkRecoveryWaits: new Map(),
@@ -1051,7 +1059,21 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     });
     const now = h.getNow();
     const expiresAt = now + NETWORK_RECOVERY_MAX_WAIT_MS;
-    const token = coordinator.restoreNetworkRecovery(sessionId, { kind: 'queue-head', item, error }, 0)!;
+    let token: number;
+    if (stage === 'runtime') {
+      item.createOpts.agentKind = 'acp';
+      await coordinator.enqueue(sessionId, item);
+      await vi.waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
+      coordinator.onTurnEvent(sessionId, 'error', error, { reason: 'acp-request-failed' });
+      const candidate = onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
+      token = coordinator.promoteUsageLimitCandidateToNetworkRecovery(sessionId, candidate)!;
+      expect(token).toEqual(expect.any(Number));
+      lease = coordinator.leaseTerminalFailureRecovery(sessionId);
+      expect(lease).not.toBeNull();
+      expect(coordinator.getRecoveryClientIdForFailureFallback(sessionId)).toBeUndefined();
+    } else {
+      token = coordinator.restoreNetworkRecovery(sessionId, { kind: 'queue-head', item, error }, 0)!;
+    }
     expect(coordinator.armNetworkRecoveryWait(sessionId, token, expiresAt, 'network')).toBe(true);
     expect(h.service.restore(sessionId, token, {
       reason: 'network', firstFailedAt: now, expiresAt, onlineAttempts: 0, agentDeviceId: null,
@@ -1060,7 +1082,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
     wiring.cancel(sessionId, token);
     expect(settle).toHaveBeenCalledExactlyOnceWith(sessionId);
-    expect(settle).toHaveReturnedWith(item.clientId);
+    expect(settle).toHaveReturnedWith(stage === 'runtime' ? lease : item.clientId);
+    expect(coordinator.leaseTerminalFailureRecovery(sessionId)).toBeNull();
     expect(coordinator.getProjection(sessionId)).toMatchObject({ error, networkRecoveryWait: null });
     h.service.dispose();
   });

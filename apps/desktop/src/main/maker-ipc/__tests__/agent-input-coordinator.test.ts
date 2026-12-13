@@ -22981,7 +22981,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
       });
       onAutoResumeDispatchFailed.mockImplementation(id => {
         expect(h.coordinator.hasUsageLimitRecovery(id)).toBe(false);
-        expect(h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease)).toBe(true);
+        expect(h.coordinator.isRecoveryLeaseCurrent(id, lease)).toBe(true);
       });
       if (outcome !== 'accepted') {
         h.sendToAgent.mockImplementationOnce(async (id, _message, _opts, sendOpts) => {
@@ -22993,7 +22993,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
       await flush();
       if (outcome === 'accepted') {
         expect(onAutoResumeDispatchFailed).not.toHaveBeenCalled();
-        expect(h.coordinator.isUsageLimitRecoveryLeaseCurrent(sid, lease)).toBe(false);
+        expect(h.coordinator.isRecoveryLeaseCurrent(sid, lease)).toBe(false);
       } else {
         expect(onAutoResumeDispatchFailed).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({
           autoResumeInfo: expect.objectContaining({ reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON }),
@@ -23391,7 +23391,7 @@ describe('provider group computer switch hold', () => {
       },
       isFailoverEligible: eligibility.providerGroup,
       leaseRecovery: (id: string, token: number) => h.coordinator.leaseUsageLimitRecovery(id, token),
-      isLeaseCurrent: (id: string, lease: object) => h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease),
+      isLeaseCurrent: (id: string, lease: object) => h.coordinator.isRecoveryLeaseCurrent(id, lease),
       rearmContinue: (id: string, lease: object, at: number | null) => h.coordinator.rearmUsageLimitWait(id, lease, at),
       cancelContinue: (id: string, token: number) => h.coordinator.cancelUsageLimitWait(id, token),
       continueSession: async (id: string, token: number, info: Parameters<AgentInputCoordinator['continueAfterProviderGroupRecovery']>[2]) => {
@@ -23598,7 +23598,7 @@ describe('provider group computer switch hold', () => {
       }),
       isFailoverEligible: eligibility.providerGroup,
       leaseRecovery: (id, token) => h.coordinator.leaseUsageLimitRecovery(id, token),
-      isLeaseCurrent: (id, lease) => h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease),
+      isLeaseCurrent: (id, lease) => h.coordinator.isRecoveryLeaseCurrent(id, lease),
       rearmContinue: (id, lease, at) => h.coordinator.rearmUsageLimitWait(id, lease, at),
       cancelContinue: (id, token) => h.coordinator.cancelUsageLimitWait(id, token),
       continueSession: async (id, token, info) => {

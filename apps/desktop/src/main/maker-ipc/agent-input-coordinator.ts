@@ -1481,7 +1481,7 @@ export class AgentInputCoordinator {
     let item: AgentInputQueuedMessage | null | undefined;
     if (context.kind === 'failure') {
       const current = isUsageLimitCandidateCurrent(state, context.token)
-        || (context.lease != null && this.isUsageLimitRecoveryLeaseCurrent(sessionId, context.lease));
+        || (context.lease != null && this.isRecoveryLeaseCurrent(sessionId, context.lease));
       if (state.activeTurn || state.autoResumePending || !current) return false;
       const recovery = state.recovery;
       item = recovery?.kind === 'active-turn' ? recovery.item
@@ -8446,7 +8446,7 @@ export class AgentInputCoordinator {
     if (signals) {
       this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(sessionId, signals.message, signals.code, signals.reason);
     }
-    if (recovery && this.isUsageLimitRecoveryLeaseCurrent(sessionId, recovery)) {
+    if (recovery && this.isRecoveryLeaseCurrent(sessionId, recovery)) {
       this.deps.onAutoResumeDispatchFailed?.(sessionId, item);
     }
   }
@@ -9623,13 +9623,19 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  leaseUsageLimitRecovery(sessionId: string, token?: number): object | null {
+  leaseUsageLimitRecovery(sessionId: string, token: number): object | null {
     const state = this.states.get(sessionId);
     if (!state || state.activeTurn !== null || !isUsageLimitCandidateCurrent(state, token)) return null;
     return state.recovery;
   }
 
-  isUsageLimitRecoveryLeaseCurrent(sessionId: string, lease: object): boolean {
+  leaseTerminalFailureRecovery(sessionId: string): object | null {
+    const state = this.states.get(sessionId);
+    if (!state || state.activeTurn !== null) return null;
+    return this.hasUsageLimitRecovery(sessionId) || isNetworkRecoveryCandidateCurrent(state) ? state.recovery : null;
+  }
+
+  isRecoveryLeaseCurrent(sessionId: string, lease: object): boolean {
     const state = this.states.get(sessionId);
     return Boolean(
       state &&
@@ -9643,7 +9649,7 @@ export class AgentInputCoordinator {
 
   rearmUsageLimitWait(sessionId: string, lease: object, resumeAt: number | null): number | null {
     const state = this.states.get(sessionId);
-    if (!state || !state.recovery || !this.isUsageLimitRecoveryLeaseCurrent(sessionId, lease)) return null;
+    if (!state || !state.recovery || !this.isRecoveryLeaseCurrent(sessionId, lease)) return null;
     const token = ++this.usageLimitWaitSeq;
     state.usageLimitWait = { resumeAt, token, recovery: state.recovery };
     this.emit(sessionId);
