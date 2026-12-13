@@ -34,6 +34,8 @@ import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
   REVIEW_LIVE_DELIVERY,
+  ASYNC_QUESTION_ANSWER,
+  MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -4066,7 +4068,7 @@ assertRouteCurrent();
         yieldContinuationIdleWaiters.push(resolve);
       });
     };
-    const emitCancelledYieldProductDone = (): void => {
+    const emitCancelledProductDone = (): void => {
       eventQueue.push({
         type: 'done',
         data: {
@@ -4385,7 +4387,7 @@ assertRouteCurrent();
       attempt: number;
       automaticRecoveryAttempted: boolean;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
       isCancelled: () => boolean;
       launchedPermissionMode: PermissionMode;
@@ -11299,7 +11301,7 @@ assertRouteCurrent();
     const cancelOverloadRetry = (reason: string): void => {
       const state = overloadRetry;
       if (!state?.timer) return;
-      clearTimeout(state.timer);
+      clearTimeout(state.timer.handle);
       state.timer = null;
       log.info('codex overload retry cancelled', { reason, threadId });
     };
@@ -11457,6 +11459,18 @@ assertRouteCurrent();
       logMessage: 'codex overload retry stopped — settling logical turn',
     });
 
+    const yieldCapacityBackoffToDesktopSteer = (sendOpts?: SendOptions): void => {
+      const state = overloadRetry;
+      if (state?.timer?.kind !== 'capacity' || state.sendGen !== sendGeneration || state.isCancelled()) return;
+      if (state.inFlight || isTurnInFlight || currentTurnId || isTurnStartPending) return;
+      if (interactionContinuation || yieldContinuationInFlight || activeYieldContinuationClaim()) return;
+      const input = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
+      if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
+      discardOverloadRetry('desktop steer during capacity backoff');
+      emitCancelledProductDone();
+    };
+
     const scheduleTurnReplayRetry = (
       deadTurnId: string | null,
       policy: TurnReplayRetryPolicy = CAPACITY_RETRY_POLICY,
@@ -11562,7 +11576,7 @@ assertRouteCurrent();
           threadId,
         });
       }
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         state.timer = null;
         if (closed || overloadRetry !== state) return;
         const continueHistory = continueSummaryHistory
@@ -11592,6 +11606,7 @@ assertRouteCurrent();
           });
         });
       }, delayMs);
+      state.timer = { kind: policy.kind, handle: timer };
       return { attempt, maxAttempts: policy.maxAttempts };
     };
 
@@ -13524,6 +13539,7 @@ assertRouteCurrent();
         }
         const steeredTurnId = currentTurnId;
         if (!isTurnInFlight || !steeredTurnId) {
+          yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
         const input = await toTurnInput(message.content);
@@ -13753,7 +13769,7 @@ assertRouteCurrent();
         const cancelledYield = cancelActiveYieldContinuation('aborted');
         if ((cancelledYield && isTurnStartPending) ||
           (cancelledInteraction && (!currentTurnId || isTurnStartPending))) {
-          emitCancelledYieldProductDone();
+          emitCancelledProductDone();
         }
         clearReconnectStall();
         const retryState = overloadRetry;

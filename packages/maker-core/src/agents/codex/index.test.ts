@@ -26,6 +26,8 @@ import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
+  ASYNC_QUESTION_ANSWER,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
   LOCAL_AGENT_CLIENT,
@@ -14584,6 +14586,90 @@ describe('CodexAgent MCP thread context hooks', () => {
         await handle.close();
       } finally {
         vi.useRealTimers();
+      }
+    });
+
+    const desktopInsert = {
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: 'next input' },
+    } as const;
+
+    it.each(['backoff', 'exhausted'] as const)('allows a desktop insert to fall back to the selected model after a capacity rejection (%s)', async phase => {
+      vi.useFakeTimers();
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const id = 'capacity-insert';
+      const handle = await agent.startSession({ sessionId: id, model: 'gpt-5.4', workingDir: '/repo' });
+      const session = new Session({ id, agentKind: 'codex', workDir: '/repo',
+        handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+      const events: CoreAgentEvent[] = [];
+      session.onEvent(event => { events.push(event); });
+      try {
+        await session.send('first input');
+        const handlers = host.getThreadHandlers();
+        if (!handlers?.error) throw new Error('expected error handler');
+        if (phase === 'exhausted') {
+          for (let i = 0; i < 4; ++i) await rejectCurrentTurnForCapacity(handle, handlers);
+        }
+        const attempts = turnStartCount(host);
+        handlers.error({
+          threadId: 'start-thread-id',
+          turnId: handle.getCurrentTurnId?.() ?? '',
+          willRetry: false,
+          error: { message: CAPACITY_MESSAGE },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(handle.getCurrentTurnId?.()).toBeNull();
+        expect(session.isTurnRunning()).toBe(phase === 'backoff');
+        await session.setModel('gpt-5.5');
+        expect(session.isTurnRunning()).toBe(phase === 'backoff');
+        await expect(session.steer('next input', desktopInsert)).rejects.toThrow(/no active .*turn/i);
+        expect(session.isTurnRunning()).toBe(false);
+        await vi.advanceTimersByTimeAsync(0);
+        if (phase === 'backoff') {
+          expect(events.filter(event => event.type === 'done')).toMatchObject([{ data: { cancelled: true } }]);
+        }
+        await expect(session.send('next input')).resolves.toEqual({ accepted: true });
+        await vi.advanceTimersByTimeAsync(40_000);
+        const starts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(starts).toHaveLength(attempts + 1);
+        expect(starts.at(-1)?.[1]).toMatchObject({ model: 'gpt-5.5', input: [{ type: 'text', text: 'next input' }] });
+        expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt || method === Method.TurnSteer)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        await session.close();
+      }
+    });
+
+    it.each([
+      ['unattributed steer', undefined],
+      ['question reply', { ...desktopInsert, [ASYNC_QUESTION_ANSWER]: true }],
+      ['delegated continuation', { ...desktopInsert, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }],
+      ['rate limit', desktopInsert],
+    ] as const)('keeps the scheduled replay for %s', async (kind, options) => {
+      vi.useFakeTimers();
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const handle = await agent.startSession({ sessionId: 'keep-retry', model: 'gpt-5.4', workingDir: '/repo' });
+      try {
+        await handle.send({ type: 'user', content: 'first input' });
+        const handlers = host.getThreadHandlers();
+        if (!handlers?.error) throw new Error('expected error handler');
+        handlers.error({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: kind === 'rate limit'
+            ? { message: TERMINAL_RATE_LIMIT_MESSAGE, codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } }
+            : { message: CAPACITY_MESSAGE },
+        });
+        await expect(handle.steer({ type: 'user', content: 'next input' }, options)).rejects.toThrow(/no active .*turn/i);
+        expect(handle.isTurnRunning?.()).toBe(true);
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(turnStartCount(host)).toBe(2);
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      } finally {
+        vi.useRealTimers();
+        await handle.close();
       }
     });
 
