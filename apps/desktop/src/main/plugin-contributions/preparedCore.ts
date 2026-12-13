@@ -72,6 +72,20 @@ async function removeArtifact(directory: string, identity: string | undefined) {
 
 export function createPreparedContributionStore(ports: PreparedContributionPorts) {
   const entries = new Map<string, PreparedEntry>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const inFlight = new Set<Promise<unknown>>();
+  let disposed = false;
+
+  function assertActive(): void {
+    if (disposed) throwIpcError('PRECONDITION_FAILED', 'Prepared contribution store disposed');
+  }
+
+  function clearTimer(preparedId: string): void {
+    const timer = timers.get(preparedId);
+    if (!timer) return;
+    clearTimeout(timer);
+    timers.delete(preparedId);
+  }
 
   function contributionAccountKey(): string {
     const state = ports.authState();
@@ -124,6 +138,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
     for (const [id, entry] of entries) {
       if (entry.pinned || (assertCurrent && entry.owner !== owner) || (entry.owner === owner && entry.expiresAt > Date.now())) continue;
       assertCurrent?.();
+      clearTimer(id);
       entries.delete(id);
       await removeArtifact(entry.directory, entry.directoryIdentity).catch(() => undefined);
     }
@@ -136,8 +151,15 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
     assertCurrent?: () => void,
   ): Promise<PreparedPluginContribution> {
     void _source;
+    assertActive();
     const owner = contributionOwnerKey();
-    return prepare(owner, instanceId, expected, assertCurrent);
+    const pending = prepare(owner, instanceId, expected, assertCurrent);
+    inFlight.add(pending);
+    try {
+      return await pending;
+    } finally {
+      inFlight.delete(pending);
+    }
   }
 
   async function prepare(
@@ -146,8 +168,10 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
     expected?: ContributionInstallationBinding,
     assertCurrent?: () => void,
   ): Promise<PreparedPluginContribution> {
+    assertActive();
     assertCurrent?.();
     await prune(assertCurrent);
+    assertActive();
     assertCurrent?.();
     assertContributionOwner(owner);
     if ([...entries.values()].filter((entry) => entry.owner === owner && !entry.pinned).length >= 8)
@@ -158,22 +182,27 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
     const snapshot = await snapshotInstalledGhostPackage(instanceId, {
       listInstalled: () => [ghost],
     });
+    assertActive();
     assertContributionOwner(owner);
     if (snapshot.status !== 'prepared')
       throwIpcError('PRECONDITION_FAILED', 'Plugin package could not be prepared');
     assertCurrent?.();
     const temp = await fs.realpath(ports.tempDir());
+    assertActive();
     assertCurrent?.();
     const directory = await fs.mkdtemp(path.join(temp, 'cindy-contribution-'));
     const identity = directoryIdentity(directory);
     const filePath = path.join(directory, 'plugin.cindy');
     try {
+      assertActive();
       assertCurrent?.();
       assertDirectory(directory, identity);
       await fs.writeFile(filePath, snapshot.bytes, { flag: 'wx', mode: 0o600 });
+      assertActive();
       assertCurrent?.();
       assertDirectory(directory, identity);
       const inspected = await manager.inspect(filePath);
+      assertActive();
       assertCurrent?.();
       assertContributionOwner(owner);
       if ('rejection' in inspected)
@@ -213,6 +242,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
       };
       if ([...entries.values()].filter((entry) => entry.owner === owner && !entry.pinned).length >= 8)
         throwIpcError('PRECONDITION_FAILED', 'Too many prepared contributions');
+      assertActive();
       assertDirectory(directory, identity);
       entries.set(preparedId, {
         owner,
@@ -229,12 +259,14 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
         expiresAt,
       });
       const timer = setTimeout(() => {
+        timers.delete(preparedId);
         const entry = entries.get(preparedId);
         if (!entry || entry.pinned) return;
         entries.delete(preparedId);
         void removeArtifact(entry.directory, entry.directoryIdentity).catch(() => undefined);
       }, TTL_MS);
       timer.unref();
+      timers.set(preparedId, timer);
       return summary;
     } catch (error) {
       await removeArtifact(directory, identity).catch(() => undefined);
@@ -243,6 +275,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
   }
 
   function getPreparedContribution(preparedId: string): PreparedEntry {
+    assertActive();
     const entry = entries.get(preparedId);
     if (!entry || entry.expiresAt <= Date.now())
       throwIpcError('PRECONDITION_FAILED', 'Prepared contribution expired');
@@ -252,6 +285,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
   }
 
   function assertPreparedInstallation(entry: PreparedEntry): void {
+    assertActive();
     assertContributionOwner(entry.owner);
     if (entry.directoryIdentity) assertDirectory(entry.directory, entry.directoryIdentity);
     const current = readContributionInstallation(entry.summary.instanceId).ghost;
@@ -286,6 +320,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
   }
 
   async function releasePreparedContribution(preparedId: string): Promise<void> {
+    clearTimer(preparedId);
     const entry = entries.get(preparedId);
     if (!entry) return;
     entries.delete(preparedId);
@@ -294,6 +329,12 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
 
   async function releaseAllPreparedContributions(): Promise<void> {
     await Promise.all([...entries.keys()].map(releasePreparedContribution));
+  }
+
+  async function dispose(): Promise<void> {
+    disposed = true;
+    await Promise.allSettled([...inFlight]);
+    await releaseAllPreparedContributions();
   }
 
   return {
@@ -307,6 +348,7 @@ export function createPreparedContributionStore(ports: PreparedContributionPorts
     assertPreparedContent,
     releasePreparedContribution,
     releaseAllPreparedContributions,
+    dispose,
   };
 }
 

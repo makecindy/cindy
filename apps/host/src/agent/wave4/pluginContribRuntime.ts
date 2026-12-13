@@ -183,7 +183,8 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   async function dispose(): Promise<void> {
     for (const handler of quitHandlers.splice(0)) handler();
-    await prepared.releaseAllPreparedContributions();
+    await prepared.dispose();
+    for (const handler of quitHandlers.splice(0)) handler();
   }
 
   return { api, prepared, reviews, contributions, publisher, dispose };

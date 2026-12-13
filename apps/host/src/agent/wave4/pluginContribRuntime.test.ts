@@ -135,7 +135,14 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
     manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: 'main.js' },
   } as InstalledGhost;
   const instanceId = installedGhostStoragePart(ghost);
-  const state = { user: member('member-1', kind), held: false, revoked: false, document: 1, onList: undefined as undefined | (() => void) };
+  const state = {
+    user: member('member-1', kind),
+    held: false,
+    revoked: false,
+    document: 1,
+    onList: undefined as undefined | (() => void),
+    onInspect: undefined as undefined | (() => Promise<void> | void),
+  };
   const listeners: Array<() => void> = [];
   const broadcasts: unknown[] = [];
   const runtime = createHostPluginContribRuntime({
@@ -163,6 +170,7 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
     manager: () => ({
       list() { state.onList?.(); return [ghost]; },
       async inspect(filePath: string) {
+        await state.onInspect?.();
         const bytes = fs.readFileSync(filePath);
         return { canonicalManifest: ghost.manifest, packageSha256: crypto.createHash('sha256').update(bytes).digest('hex') } as never;
       },
@@ -427,6 +435,57 @@ test('a document change after start-installed stops every later request and uplo
   assert.deepEqual(f.server.uploads, []);
   assert.deepEqual(target.sent, []);
   assert.ok(['failed', 'cancelled'].includes(orchestrator.snapshot(started.transferId)?.stage ?? ''));
+});
+
+test('dispose waits for an in-flight prepare, removes its temp package, and rejects new prepares', async t => {
+  const f = await fixture(t);
+  let inspectStarted!: () => void;
+  let releaseInspect!: () => void;
+  const started = new Promise<void>(resolve => { inspectStarted = resolve; });
+  const gate = new Promise<void>(resolve => { releaseInspect = resolve; });
+  f.state.onInspect = () => {
+    inspectStarted();
+    return gate;
+  };
+  const preparing = f.runtime.prepared.prepareInstalledContribution(f.instanceId, 'manual', undefined, f.scope.assertCurrent);
+  await started;
+  assert.equal(f.tempEntries().length, 1);
+  let disposedDone = false;
+  const disposing = f.runtime.dispose().then(() => { disposedDone = true; });
+  await Promise.resolve();
+  assert.equal(disposedDone, false);
+  await assert.rejects(
+    f.runtime.prepared.prepareInstalledContribution(f.instanceId, 'manual', undefined, f.scope.assertCurrent),
+    /disposed/,
+  );
+  assert.equal(f.writes.mkdtemp, 1);
+  releaseInspect();
+  await assert.rejects(preparing, /disposed/);
+  await disposing;
+  assert.equal(disposedDone, true);
+  assert.deepEqual(f.tempEntries(), []);
+  await assert.rejects(
+    f.runtime.prepared.prepareInstalledContribution(f.instanceId, 'manual', undefined, f.scope.assertCurrent),
+    /disposed/,
+  );
+  assert.equal(f.writes.mkdtemp, 1);
+  await f.runtime.dispose();
+});
+
+test('dispose during snapshotting prevents temp dir creation and file writes', async t => {
+  const f = await fixture(t);
+  let disposing: Promise<void> | undefined;
+  f.state.onList = () => {
+    if (!disposing) disposing = f.runtime.dispose();
+  };
+  await assert.rejects(
+    f.runtime.prepared.prepareInstalledContribution(f.instanceId, 'manual', undefined, f.scope.assertCurrent),
+    /disposed/,
+  );
+  assert.ok(disposing);
+  await disposing;
+  assert.deepEqual(f.writes, { mkdtemp: 0, writeFile: 0, onMkdtemp: undefined });
+  assert.deepEqual(f.tempEntries(), []);
 });
 
 test('every extracted core and the Host entry load with zero electron and zero original-fs in a child process', () => {
