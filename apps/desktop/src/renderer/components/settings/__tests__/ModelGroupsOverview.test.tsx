@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -74,6 +74,68 @@ const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
 let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
 const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
+
+describe('ModelGroupsOverview list visibility and aliases', () => {
+  it('refreshes a received share after returning to the list and retains the reading while the list is hidden', async ({ onTestFinished }) => {
+    const shareId = '718a8782-c7c4-4f03-b453-c0cf01cc685f';
+    const routed: ModelGroupsConfig = { routes: [{
+      id: 'shared-route', name: 'Shared', strategy: 'order', candidates: [{ ...SOL, agentDeviceId: `share:${shareId}` }],
+    }] };
+    const reading = (remainingPercent: number) => ({
+      status: { quota: 'ready' },
+      quota: { group: false, accounts: [{ usage: { plugin: { windows: [{ remainingPercent }] } } }] },
+    });
+    const command = vi.fn().mockResolvedValue(reading(71));
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    onTestFinished(() => clock.mockRestore());
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare: { command },
+    } });
+    const { result, rerender } = renderHook(({ visible }) => useModelGroupsOverviewData(routed, undefined, visible),
+      { initialProps: { visible: true } });
+    const readQuota = () => result.current.graph.shareQuota.get(shareId)?.accounts;
+    await waitFor(() => expect(readQuota()).toEqual(reading(71).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: false });
+    clock.mockReturnValue(started + 31_000);
+    command.mockResolvedValue(reading(43));
+    expect(readQuota()).toEqual(reading(71).quota.accounts);
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: true });
+    await waitFor(() => expect(readQuota()).toEqual(reading(43).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses each automatic route family for both parent and expanded model IDs after sources are reordered', () => {
+    const antigravity = { providerId: 'acp-plugin:antigravity:agy' };
+    const anthropic = { providerId: 'anthropic' };
+    const routed: ModelGroupsConfig = {
+      routes: [{ id: 'expanded-opus', name: 'Opus', strategy: 'order', candidates: [],
+        parent: { id: 'auto:anthropic', name: 'Anthropic · demo@example.com' } }],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic · demo@example.com', auto: true, strategy: 'order',
+          sources: [{ ...antigravity, sameModelsOnly: true }, anthropic] },
+        { id: 'auto:antigravity', name: 'Antigravity · demo@example.com', auto: true, strategy: 'order', sources: [antigravity] },
+      ],
+    };
+    const options = [{
+      key: antigravity.providerId, providerId: antigravity.providerId, label: 'Antigravity', usable: true,
+      pluginEngine: {
+        key: 'antigravity:agy', providerId: antigravity.providerId, ghostId: 'antigravity', harnessId: 'agy',
+        name: 'Antigravity', availability: { state: 'available' as const }, models: [], permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+    }];
+    const { result } = renderHook(() => useRoutingAliases(true, options, routed, new Map(), new Map()));
+    expect(result.current?.route('auto:anthropic')).toBe('Anthropic');
+    expect(result.current?.route('expanded-opus')).toBe('Anthropic');
+    expect(result.current?.route('auto:antigravity')).toBe('Antigravity');
+  });
+});
 
 describe('ModelGroupsOverview source quota', () => {
   it('shows the current quota on every source, including ones never picked before', async () => {

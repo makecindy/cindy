@@ -575,13 +575,13 @@ export interface StandaloneSharedPluginEngine extends StandaloneProvider {
   pluginEngine?: PluginEngineView;
 }
 
-export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): StandaloneSharedPluginEngine[] {
+export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig, active = true): StandaloneSharedPluginEngine[] {
   const target = useModelGroupsTarget();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
   const { received: receivedShares } = useRouteReceivedShares();
   const shareDeviceIds = useMemo(
-    () => (target ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
-    [target, sharedPluginEngineDevices],
+    () => (target || !active ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
+    [target, active, sharedPluginEngineDevices],
   );
   const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
   useEffect(() => {

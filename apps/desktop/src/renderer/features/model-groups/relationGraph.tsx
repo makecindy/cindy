@@ -1783,7 +1783,7 @@ const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 export function useRelationGraphData(
   config: ModelGroupsConfig,
   decisions: readonly ModelGroupDecision[] = NO_DECISIONS,
-  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false }: {
+  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false, quotaActive = true }: {
     enabled?: boolean;
     refreshKey?: unknown;
     onlyProviders?: readonly string[];
@@ -1791,6 +1791,7 @@ export function useRelationGraphData(
     sharedLive?: LiveSourceQuota;
     extraStandalone?: readonly StandaloneProvider[];
     passiveQuota?: boolean;
+    quotaActive?: boolean;
   } = {},
 ) {
   const userRoutes = useMemo(() => config.routes.filter((route) => !route.parent), [config]);
@@ -1840,7 +1841,7 @@ export function useRelationGraphData(
     }
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
-  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null);
+  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null, quotaActive);
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;
@@ -1867,14 +1868,14 @@ export function useRelationGraphData(
     }
     return out;
   }, [enabled, onlyKey, config, userRoutes, providerRoutes, namesOf, localUsable, providerGroups]);
-  const remotePools = useRemoteProviderAccountPools(remoteTargets);
+  const remotePools = useRemoteProviderAccountPools(remoteTargets, quotaActive);
   const shareIds = useMemo(() => (enabled ? [
     ...[...userRoutes, ...providerRoutes.flatMap((item) => item.children)]
       .flatMap((route) => route.candidates)
       .flatMap((candidate) => providerShareIdOfAgentDeviceId(candidate.agentDeviceId) ?? []),
     ...(extraStandalone ?? []).flatMap((item) => providerShareIdOfAgentDeviceId(item.agentDeviceId) ?? []),
   ] : []), [enabled, userRoutes, providerRoutes, extraStandalone]);
-  const shareQuota = useShareQuotaAccounts(shareIds);
+  const shareQuota = useShareQuotaAccounts(shareIds, quotaActive);
   const standalone = useMemo((): StandaloneProvider[] => {
     const inRoute = new Set((config.sourceRoutes ?? []).filter((route) => !route.hidden)
       .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));

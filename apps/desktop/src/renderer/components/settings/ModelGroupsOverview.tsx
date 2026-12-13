@@ -628,8 +628,8 @@ export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive
   const pageApi = useProvidersPageApi();
   const remoteTarget = useModelGroupsTarget();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
-  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
-  const graph = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config, listVisible);
+  const graph = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive, quotaActive: listVisible });
 
   useEffect(() => {
     if (remoteTarget || !listVisible) return undefined;

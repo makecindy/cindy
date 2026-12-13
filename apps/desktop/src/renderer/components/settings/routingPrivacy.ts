@@ -2,9 +2,16 @@ import { createContext, useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ANTIGRAVITY_HARNESS_NAME, isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
-import type { ModelGroupSource, ModelGroupsConfig } from '../../../shared/modelGroups';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS } from '@cindy/model-providers/branding';
+import { MODEL_GROUP_AUTO_PREFIX, type ModelGroupSource, type ModelGroupsConfig } from '../../../shared/modelGroups';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import type { SourceOption } from './ModelGroupsAutoRoutes';
+
+const autoRouteBrand = new Map<string, string>([
+  ...CONNECTION_BRAND_OPTIONS.map(({ value, label }): [string, string] => [CONNECTION_BRANDS[value], label]),
+  ...BUNDLED_CATALOG.providers.map(({ id, name }): [string, string] => [id, name]),
+  ['antigravity', ANTIGRAVITY_HARNESS_NAME],
+]);
 
 function numbering() {
   const numbers = new Map<string, number>();
@@ -54,9 +61,10 @@ export function useRoutingAliases(
     const route = (id: string) => {
       const ownerId = config.routes.find(item => item.id === id)?.parent?.id ?? id;
       const auto = config.sourceRoutes?.find(item => item.id === ownerId && item.auto);
-      const first = auto?.sources[0];
-      return first ? source({ providerId: first.providerId, agentDeviceId: first.agentDeviceId })
-        : t('modelGroups.privateRoute', { index: numbers.route(ownerId) });
+      const brand = auto && ownerId.startsWith(MODEL_GROUP_AUTO_PREFIX)
+        ? autoRouteBrand.get(ownerId.slice(MODEL_GROUP_AUTO_PREFIX.length))
+        : undefined;
+      return brand ?? t('modelGroups.privateRoute', { index: numbers.route(ownerId) });
     };
     const model = (name: string) => name.replace(/[^\s·<>@]+@[^\s·<>@]+/gu, '•••');
     return { account, source, route, model };
