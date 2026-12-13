@@ -113,7 +113,7 @@ export interface TurnStartMetadata {
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
 const TURN_DISPATCH_INTENT_BUDGET_MS = 15_000;
 const TIMEOUT_BACKOFF_BASE_MS = 60_000;
-const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
+const TIMEOUT_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_TIMEOUT_BACKOFF_REPOS = 256;
 
 interface RepoTimeoutBackoff {

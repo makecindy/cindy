@@ -22,7 +22,7 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
-    'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
+    'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -190,12 +190,20 @@ export default {
       return;
     }
     if (ui.case === 'mixed-tier') {
-      const control = page.locator('[data-source-route-provider="mixed-kimi"] [data-model-group-source-tier]');
+      const source = page.locator('[data-source-route-provider="mixed-kimi"]');
+      const control = source.locator('[data-model-group-source-tier]');
       await control.getByRole('combobox').waitFor();
       await ui.capture('mixed-tier');
-      assert.equal(await control.getAttribute('data-model-group-source-tier'), 'follow');
-      await control.getByRole('combobox').click();
-      assert.equal(await page.getByRole('option').count(), 4);
+      assert.equal(await control.getAttribute('data-model-group-source-tier'), 'primary');
+      const tiers = ['primary', 'secondary', 'fallback'];
+      const labels = await Promise.all(tiers.map(tier => ui.t(`modelGroups.settings.tierOptions.${tier}`)));
+      for (const tier of ['secondary', 'fallback', 'primary']) {
+        await control.getByRole('combobox').click();
+        const options = page.getByRole('listbox').getByRole('option');
+        assert.deepEqual(await options.allTextContents(), labels);
+        await options.nth(tiers.indexOf(tier)).click();
+        await source.locator(`[data-model-group-source-tier="${tier}"]`).waitFor();
+      }
       return;
     }
     const members = [0, 1, 2, 3].map((i) => page.locator(`[data-source-route-member="${i}"]`));

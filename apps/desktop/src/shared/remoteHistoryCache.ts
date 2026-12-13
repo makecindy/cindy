@@ -135,6 +135,7 @@ export function encodeRemoteHistory<T extends HistoryMessageSource>(
     (key, value) => {
       if (key === 'isStreaming' || key === 'streaming') return false;
       if (
+        key === 'hasRunningTools' ||
         key === 'retryFiles' ||
         key === 'localSendPrecedingClientIds' ||
         key === 'isPendingPersist'

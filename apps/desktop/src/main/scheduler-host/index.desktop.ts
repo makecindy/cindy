@@ -1,5 +1,9 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import {
+  commitDesktopBoundScheduleModelGroupDecision,
+  modelGroupSessionStart,
+  resolveDesktopBoundScheduleModelGroup,
+} from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
 import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
@@ -25,6 +29,7 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
+  readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
   prepareScheduledModelPreferencesUnderLock,
   resolveScheduledBillingFallback,
@@ -73,8 +78,6 @@ import { withQuietRunArchive } from './quietRunArchive.js';
 import {
   archiveQuietScheduledTarget,
   deleteUnusedScheduledTask,
-  readScheduledTargetArchivedAt,
-  readScheduledTargetStatus,
   setInflightScheduledRunProbe,
 } from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
@@ -130,6 +133,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       replyRequest: scheduledReplyRequest,
       projectForNewTask,
       modelGroupStart: modelGroupSessionStart,
+      resolveBoundModelGroup: (request) =>
+        resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
+          readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
+      commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
@@ -224,8 +231,6 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   wrapRunner: (runner): ScheduleRunner => withQuietRunArchive(
     withTeammateHomeGuard(runner, () => companionHomes.snapshot().demotedBotIds, ownTeammateProjectState),
     {
-      targetStatus: readScheduledTargetStatus,
-      targetArchivedAt: readScheduledTargetArchivedAt,
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
       archiveIfUntouched: archiveQuietScheduledTarget,

@@ -1,4 +1,7 @@
 import { ipcMain } from 'electron';
+import { XdtHelperToolRegistry, registerListSessionsTool, registerListTeammatesTool, registerSearchChatHistoryTool, historyPayload } from '@cindy/mcps';
+import type { AccountRecordPorts } from './accountRecordActionsCore.js';
+import { capReferenceMessageRows } from './history.js';
 import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
 import { getDbClient, isDbClientNotReadyError } from '../client/current.js';
 import { listSessionsForHistory } from '../chatHistoryReader.js';
@@ -14,8 +17,8 @@ import { createHistoryQueryHandler } from './historyQueryCore.js';
 
 export { createHistoryQueryHandler };
 
-export function registerHistoryQueryIpc(): void {
-  const execute = createHistoryQueryHandler({
+function historyReaders(): Parameters<typeof createHistoryQueryHandler>[0] {
+  return {
     listTeammates: async args => ({ ok: true, page: await readTeammateDirectory({ ...args, remoteVisibleOnly: true }) }),
     listSessions: async (args) => ({
       ok: true,
@@ -62,7 +65,24 @@ export function registerHistoryQueryIpc(): void {
       ok: true,
       result: await searchChatHistoryHybrid({ ...args, remoteVisibleOnly: true }),
     }),
-  });
+  };
+}
+
+export function createAccountHistoryExecutors(): Pick<AccountRecordPorts, 'queryVisibleHistory' | 'capHistoryContext'> {
+  const registry = XdtHelperToolRegistry.forUnattributedRequests();
+  const unavailable = async (): Promise<never> => { throwIpcError('UNSUPPORTED_CAPABILITY', 'Unsupported history reader'); };
+  const deps = { history: { ...historyReaders(), listWorkdirs: unavailable, getMessages: unavailable } };
+  registerListSessionsTool(registry, deps);
+  registerListTeammatesTool(registry, deps);
+  registerSearchChatHistoryTool(registry, deps);
+  return {
+    queryVisibleHistory: async (tool, args) => historyPayload(await registry.call(tool, args)),
+    capHistoryContext: capReferenceMessageRows,
+  };
+}
+
+export function registerHistoryQueryIpc(): void {
+  const execute = createHistoryQueryHandler(historyReaders());
   ipcMain.handle(DL_HISTORY_QUERY_CHANNEL, async (_event, value: unknown) => {
     const context = getDeviceLinkInvokeContext();
     if (!context || context.sharedTask || context.channel !== DL_HISTORY_QUERY_CHANNEL) {

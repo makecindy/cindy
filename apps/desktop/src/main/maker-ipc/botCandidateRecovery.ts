@@ -280,6 +280,7 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
   locationUnavailable?: true;
   botOnly?: true;

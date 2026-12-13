@@ -144,6 +144,57 @@ function session(id: string, patch: Partial<Session> = {}): Session {
 }
 
 describe('project grouping projection', () => {
+  it('reuses untouched local and remote projects across device snapshots and reordered groups', () => {
+    const select = createProjectGroupsSelector();
+    const a = session('task', { deviceLinkDeviceId: 'A', workingDir: '/repo' });
+    const b = session('task', { deviceLinkDeviceId: 'B', workingDir: '/repo' });
+    const local = session('local');
+    const directory = {
+      workingDir: '/empty', deviceLinkDeviceId: 'B', deviceLinkDeviceName: 'Laptop',
+      deviceLinkConnectionStatus: 'connected' as const, knownAgentKinds: ['cc'], lastUsedAt: '2026-08-01',
+    };
+    const options = { persistentRemoteProjects: [directory] };
+    const before = select([a, b, local], options);
+    const previous = new Map(before.projects.map(project => [project.projectKey, project]));
+    const fresh = { ...a, userSendAt: '2026-09-01T00:00:00Z', title: 'latest' };
+    const rows = [b, local, fresh];
+    const next = select(rows, structuredClone(options));
+    const grouped = groupSessions(rows, options);
+    expect(next).toEqual(grouped);
+    expect(Object.keys(next)).toEqual(Object.keys(grouped));
+    expect(next.projects).toHaveLength(4);
+    expect(next.projects[0].sessions[0]).toBe(fresh);
+    expect(next.projects[0]).not.toBe(previous.get(next.projects[0].projectKey));
+    for (const project of next.projects.slice(1)) {
+      expect(project).toBe(previous.get(project.projectKey));
+    }
+    expect(select(rows, structuredClone(options))).toBe(next);
+    const changed = { persistentRemoteProjects: [{ ...directory, knownAgentKinds: ['pi'] }] };
+    const updated = select(rows, changed);
+    expect(updated).toEqual(groupSessions(rows, changed));
+    expect(updated.projects.find(p => p.workingDir === '/empty')?.persistentKnownAgentKinds).toEqual(['pi']);
+  });
+
+  it('keeps empty project metadata, device connectivity, and same-sized row replacements current', () => {
+    const select = createProjectGroupsSelector();
+    const row = session('one', { deviceLinkDeviceId: 'A', workingDir: '/repo' });
+    const directory = {
+      workingDir: '/empty', deviceLinkDeviceId: 'A', deviceLinkDeviceName: 'First',
+      deviceLinkConnectionStatus: 'connected' as const, knownAgentKinds: ['cc'], lastUsedAt: '2026-08-01',
+    };
+    const initial = select([row], { persistentRemoteProjects: [directory] });
+    const replacement = { ...row, id: 'two' };
+    const options = { persistentRemoteProjects: [{
+      ...directory, deviceLinkDeviceName: 'Second', deviceLinkConnectionStatus: 'disconnected' as const,
+    }] };
+    const next = select([replacement], options);
+    expect(next).toEqual(groupSessions([replacement], options));
+    expect(next.projects.find(p => p.workingDir === '/repo')?.sessions[0]).toBe(replacement);
+    expect(next.projects.find(p => p.workingDir === '/empty')).not.toBe(
+      initial.projects.find(p => p.workingDir === '/empty'),
+    );
+  });
+
   it('publishes row patches in every bucket without invalidating unrelated projects', () => {
     const rows = [session('a', { pinnedAt: '2026-08-01T00:00:00Z' }), session('b')];
     const options = { includePinnedInProjects: true };

@@ -319,6 +319,13 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
 
 export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
 
+export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent does not offer the selected model for this session.';
+
+export function isAcpModelNotOfferedStartupError(message: string): boolean {
+  const detail = /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): (.+)$/.exec(message)?.[1];
+  return detail === ACP_MODEL_NOT_OFFERED_MESSAGE || /^The agent does not offer model "[^"\r\n]+"$/.test(detail ?? '');
+}
+
 export function isAcpSignInRequiredStartupError(message: string): boolean {
   return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
 }
@@ -690,7 +697,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
-const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 
 export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
