@@ -1314,6 +1314,40 @@ describe('team favorites', () => {
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
   });
 
+  it('keeps both save actions for an edited favorite that matches another favorite', async () => {
+    const user = userEvent.setup();
+    setUpFavoriteStorage();
+    const other = await makeFavorite('Review only');
+    const reviewer = other.members[0];
+    const original = await saveOrcaTeamFavorite(ownerId, {
+      name: 'Development and review',
+      members: [{ ...reviewer, role: 'developer' }, reviewer],
+    });
+    if (!original.ok) throw new Error(original.reason);
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    await user.click(nav.getByRole('button', { name: original.value.name }));
+    removeDeveloper();
+
+    expect(footer.getByRole('button', { name: 'orca.teamView.favorites.update' })).toBeTruthy();
+    await user.click(footer.getByRole('button', { name: 'orca.teamView.favorites.saveOptions' }));
+    const menu = within(screen.getByRole('menu'));
+    expect(menu.getByRole('menuitem', { name: 'orca.teamView.favorites.saveAsNew' })).toBeTruthy();
+    const update = menu.getByRole('menuitem', { name: 'orca.teamView.favorites.updateMenu' });
+    expect(update.getAttribute('title')).toBe(original.value.name);
+    await user.click(update);
+
+    const favorites = listOrcaTeamFavorites(ownerId);
+    expect(favorites).toHaveLength(2);
+    const updated = favorites.find(({ id }) => id === original.value.id);
+    expect(updated).toMatchObject({ name: original.value.name, revision: original.value.revision + 1 });
+    expect(updated?.members).toEqual([{
+      role: 'reviewer', agent: 'codex', model: 'saved-model', providerId: 'saved-provider', followsWorkerPermissionDefault: true,
+    }]);
+    expect(favorites.find(({ id }) => id === other.id)).toEqual(other);
+  });
+
   it('offers to save a modified favorite as a new team without overwriting the original', async () => {
     const user = userEvent.setup();
     setUpFavoriteStorage();

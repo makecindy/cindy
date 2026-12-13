@@ -132,7 +132,7 @@ export function useWorkerTeamFavorites({
   const baselineSignature = selection?.signature ?? baseline?.signature;
   const hasEdits = (draft: Members) => draft.length > 0 && draftSignature(draft) !== baselineSignature;
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
-  const saved = matched && !modified ? matched : entries.find((entry) => entry.id !== activeId
+  const saved = modified ? undefined : matched ?? entries.find((entry) => entry.id !== activeId
     && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === signature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
