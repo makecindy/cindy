@@ -803,7 +803,8 @@ async function execute(
     await syncDirectory(path.dirname(source));
     if (
       !(await matchesLocation(backup, previousTarget, receipt.sourceIdentity)) ||
-      (await inspectTree(previousTarget ?? backup, logicalSource)).digest !== receipt.digest
+      (await inspectTree(previousTarget ?? backup, logicalSource, true, undefined, before.absoluteLinks))
+        .digest !== receipt.digest
     )
       throw new Error('WORKSPACE_CHANGED');
     assertCapturedProfileCurrent(ownerRoot);

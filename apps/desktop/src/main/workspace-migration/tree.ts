@@ -47,22 +47,45 @@ async function internalAbsoluteLink(
   realRoot: string,
   logicalRoot: string,
   raw: string,
+  preservedAbsoluteLinks?: ReadonlyMap<string, string>,
+  rememberAbsoluteLink?: (raw: string, relative: string) => void,
 ): Promise<string | undefined> {
   if (!path.isAbsolute(raw)) return undefined;
-  if (inside(root, raw)) return path.relative(root, raw);
-  if (inside(realRoot, raw)) return path.relative(realRoot, raw);
+  const remember = (relative: string) => {
+    rememberAbsoluteLink?.(raw, relative);
+    return relative;
+  };
+  if (inside(root, raw)) return remember(path.relative(root, raw));
+  if (inside(realRoot, raw)) return remember(path.relative(realRoot, raw));
+  const preserved = preservedAbsoluteLinks?.get(raw);
+  if (preserved !== undefined) return preserved;
   if (inside(logicalRoot, raw)) return undefined;
   const parent = await fs.realpath(path.dirname(raw)).catch(() => null);
   const physical = parent && path.join(parent, path.basename(raw));
-  return physical && inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;
+  return physical && inside(realRoot, physical)
+    ? remember(path.relative(realRoot, physical))
+    : undefined;
 }
 
 async function linkSemantic(
-  root: string, realRoot: string, logicalRoot: string, relative: string, raw: string,
+  root: string,
+  realRoot: string,
+  logicalRoot: string,
+  relative: string,
+  raw: string,
+  preservedAbsoluteLinks?: ReadonlyMap<string, string>,
+  rememberAbsoluteLink?: (raw: string, relative: string) => void,
 ): Promise<string> {
   const resolved = path.resolve(root, path.dirname(relative), raw);
   const internal = path.isAbsolute(raw)
-    ? await internalAbsoluteLink(root, realRoot, logicalRoot, raw)
+    ? await internalAbsoluteLink(
+        root,
+        realRoot,
+        logicalRoot,
+        raw,
+        preservedAbsoluteLinks,
+        rememberAbsoluteLink,
+      )
     : inside(root, resolved) ? path.relative(root, resolved) : undefined;
   const semantic = internal === undefined ? resolved : path.resolve(logicalRoot, internal);
   return process.platform === 'win32' ? path.toNamespacedPath(semantic).toLowerCase() : semantic;
@@ -121,9 +144,11 @@ export async function inspectTree(
   logicalRoot = root,
   hashContents = true,
   signal?: AbortSignal,
+  preservedAbsoluteLinks: ReadonlyMap<string, string> = new Map(),
 ) {
   const realRoot = await fs.realpath(root);
   const hash = createHash('sha256');
+  const absoluteLinks = new Map<string, string>();
   let bytes = 0n;
   let files = 0;
   let links = 0;
@@ -134,7 +159,15 @@ export async function inspectTree(
     if (!info) throw new Error('WORKSPACE_CHANGED');
     const mode = Number(info.mode & 0o777n);
     if (info.isSymbolicLink()) {
-      const link = await linkSemantic(root, realRoot, logicalRoot, relative, await fs.readlink(file));
+      const link = await linkSemantic(
+        root,
+        realRoot,
+        logicalRoot,
+        relative,
+        await fs.readlink(file),
+        preservedAbsoluteLinks,
+        (raw, internal) => absoluteLinks.set(raw, internal),
+      );
       hash.update(JSON.stringify([relative, 'link', link]));
       links += 1;
     } else if (info.isDirectory()) {
@@ -157,7 +190,13 @@ export async function inspectTree(
     }
   };
   await visit('');
-  return { digest: hash.digest('hex'), bytes: bytes.toString(), files, links };
+  return {
+    digest: hash.digest('hex'),
+    bytes: bytes.toString(),
+    files,
+    links,
+    absoluteLinks,
+  };
 }
 
 export async function copyTree(

@@ -129,6 +129,31 @@ describe('offline workspace relocation', () => {
     }
   });
 
+  it('preserves absolute links into the captured profile while verifying the backup digest', async () => {
+    const profile = path.dirname(path.dirname(owner));
+    const originalProfile = path.join(temporary, 'original-profile');
+    await fs.rename(profile, originalProfile);
+    await fs.symlink(originalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const originalWorkspace = path.join(originalProfile, path.relative(profile, source));
+    const assets = path.join(originalWorkspace, 'assets');
+    await fs.mkdir(assets, { recursive: true });
+    await fs.writeFile(path.join(assets, 'payload.txt'), 'workspace-data');
+    await fs.symlink(
+      assets,
+      path.join(originalWorkspace, 'absolute-assets'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.realpath(path.join(target, 'absolute-assets'))).toBe(
+      await fs.realpath(path.join(source, 'assets')),
+    );
+  });
+
   it('keeps a profile junction retargeted during backup inspection from receiving the workspace link', async () => {
     await requestWorkspaceMove(owner, bot, target, current);
     await previousProcess();
