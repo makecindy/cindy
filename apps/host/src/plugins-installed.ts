@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createTrustedBundledIdMatcher, isTrustedBuiltinSeedSource, readBuiltinSeededIds, recordBuiltinTombstone, clearBuiltinTombstone } from '../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 
@@ -13,6 +14,20 @@ export interface HostGhostManagerOptions {
   readonly onChanged?: (ghosts: InstalledGhost[]) => void;
   readonly onUninstallSourceState?: GhostManagerOptions['onUninstallSourceState'];
   readonly log?: GhostManagerOptions['log'];
+}
+
+type EvidenceReader = NonNullable<GhostManagerOptions['readUnconfirmedConfirmationEvidence']>;
+const evidence = new AsyncLocalStorage<{ manager: GhostManager; read: EvidenceReader }>();
+const trustedSeedRoots = new WeakMap<GhostManager, readonly string[]>();
+
+export function marketSeedRoots(manager: GhostManager): readonly string[] {
+  return trustedSeedRoots.get(manager) ?? [];
+}
+
+export async function confirmHostMarketInstance(manager: GhostManager, ghost: InstalledGhost, read: EvidenceReader) {
+  const scope = { manager, read };
+  try { return await evidence.run(scope, () => manager.confirmUpdatedInstanceNamespace(ghost)); }
+  finally { scope.read = () => null; }
 }
 
 let cached: { key: string; manager: GhostManager } | null = null;
@@ -34,7 +49,11 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
   const layout = hostRuntimeLayout();
   const roots = [...(options.trustedSeedRoots ?? ['official', 'xd'].map(tier => path.join(layout.builtinGhostsDir, tier)))];
   const seeds = createTrustedBundledIdMatcher({ getSeedRootDirs: () => roots, isPackaged: () => layout.packaged });
-  const manager = new GhostManager({
+  const manager: GhostManager = new GhostManager({
+    readUnconfirmedConfirmationEvidence: record => {
+      const scope = evidence.getStore();
+      return scope?.manager === manager ? scope.read(record) : null;
+    },
     isTrustedBundledId: seeds.isTrusted,
     prepareTrustedBundledIds: seeds.createScanMatcher,
     isTrustedBundledSource: (id, dir) => isTrustedBuiltinSeedSource(roots, id, dir),
@@ -51,6 +70,7 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
     ...(options.log ? { log: options.log } : {}),
     ...(options.onChanged ? { onChanged: options.onChanged } : {}),
   });
+  trustedSeedRoots.set(manager, roots);
   return manager;
 }
 

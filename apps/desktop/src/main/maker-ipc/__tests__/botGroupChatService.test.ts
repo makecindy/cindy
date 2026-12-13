@@ -261,7 +261,7 @@ describe('botGroupChatService', () => {
       return handle;
     };
     h.sqlite = open();
-    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    h.sqlite.transaction(runMigrationReplay).immediate(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
     for (const id of ['mimi', 'xiaoman', 'abu']) {
       h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
       h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
