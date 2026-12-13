@@ -22,6 +22,7 @@ import { sessions, botProfiles, botSessionLinks, hookGroupMessages } from '../..
 import { bindImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.ts';
 import { pluginEngineProviderId } from '../../../desktop/src/shared/pluginEngines.ts';
 import { IM_DEFAULT_SETTINGS } from '../../../desktop/src/shared/imDefaultSettings.ts';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { setControlProjectCatalogSource } from '../../../desktop/src/main/im/shared/controlProjects.ts';
 import { addBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../assembly/im-personal.ts';
@@ -145,7 +146,8 @@ test('Host personal project survives post-commit hold and refuses a stale projec
     rename(from, to);
     if (to === ownerScopedUserDataPath('im-personal-channels.json')) physicalHold.held = true;
   });
-  assert.equal((await f.call('imPersonalChannel:set-project', project)).projectDir, f.root);
+  const expectedDir = normalizeWorkingDirForStorage(f.root);
+  assert.equal((await f.call('imPersonalChannel:set-project', project)).projectDir, expectedDir);
   assert.equal(physicalHold.held, true);
   assert.equal(syncs, 0);
   let reads = 0;
@@ -157,7 +159,7 @@ test('Host personal project survives post-commit hold and refuses a stale projec
   await assert.rejects(async () => f.call('imPersonalChannel:set-project', { ...project, projectDir: null }));
   assert.deepEqual(fs.readFileSync(persisted), bytes);
   physicalHold.held = false;
-  assert.equal((await f.call('imPersonalChannel:get', project)).projectDir, f.root);
+  assert.equal((await f.call('imPersonalChannel:get', project)).projectDir, expectedDir);
   const file = ownerScopedUserDataPath('im-personal-channels.json');
   const before = fs.readFileSync(file);
   for (const cut of ['hold', 'owner']) {
