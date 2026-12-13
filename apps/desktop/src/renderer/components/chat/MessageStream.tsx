@@ -4766,6 +4766,10 @@ export function MessageStream({
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
+    if (contentRef.current?.style.minHeight) {
+      contentRef.current.style.minHeight = '';
+      if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
+    }
     if (isNearBottomRef.current) return;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
@@ -4776,7 +4780,6 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);

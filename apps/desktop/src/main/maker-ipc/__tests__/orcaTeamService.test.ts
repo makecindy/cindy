@@ -2080,6 +2080,8 @@ describe('OrcaTeamService', () => {
       finalText: '实现完成',
     });
     expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(false);
+    expect(service.hasPendingWorkerReport('worker-session-2')).toBe(true);
     expect(onLeadWorkerReportsSettled).not.toHaveBeenCalled();
 
     await service.handleWorkerTerminalTurn({
@@ -2088,6 +2090,7 @@ describe('OrcaTeamService', () => {
       finalText: '复核完成',
     });
     expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+    expect(service.hasPendingWorkerReport('worker-session-2')).toBe(false);
     expect(onLeadWorkerReportsSettled).toHaveBeenCalledTimes(1);
     expect(onLeadWorkerReportsSettled).toHaveBeenCalledWith('lead-1');
   });

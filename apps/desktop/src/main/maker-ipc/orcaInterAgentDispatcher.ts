@@ -74,6 +74,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
+  followUpEvent?: { agentText: string };
+  verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   delivery?: 'queue' | 'steer';
   silent?: boolean;
@@ -213,7 +215,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     meta: TSessionMeta,
     inheritTargetPlanMode?: boolean,
   ) => Promise<AgentInputCreateOpts>;
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
+  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean, verifyNotice?: () => Promise<boolean>) => void | Promise<void>;
   reserveNextQueuedMessage: (
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -342,17 +344,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
     const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
     const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
-    const buildAgentMessageText = async (): Promise<string> => params.hostContinuation
-      ? params.rawContent
-      : formatOrcaAgentText({
-          source: params.source,
-          rawContent: params.rawContent,
-          reportId: clientId,
-          workerId: params.workerId,
-          workerRole: await resolveRole(),
-          summary: reportSummary,
-          outcome: reportOutcome,
-        });
+    const buildAgentMessageText = async (): Promise<string> => params.followUpEvent
+      ? params.followUpEvent.agentText
+      : params.hostContinuation
+        ? params.rawContent
+        : formatOrcaAgentText({
+            source: params.source,
+            rawContent: params.rawContent,
+            reportId: clientId,
+            workerId: params.workerId,
+            workerRole: await resolveRole(),
+            summary: reportSummary,
+            outcome: reportOutcome,
+          });
     const persistedContent = params.hostContinuation
       ? params.rawContent
       : formatOrcaCommunicationMessage(params.source, params.rawContent);
@@ -473,7 +477,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         : null,
     };
     const resolveSenderLabel = async (): Promise<string> =>
-      (await resolveRole()) ?? params.senderLabel;
+      params.followUpEvent ? params.senderLabel : (await resolveRole()) ?? params.senderLabel;
     const resolveOrigin = async (): Promise<NonNullable<AgentInputQueuedMessage['origin']>> => {
       const [senderLabel, senderSessionId] = await Promise.all([
         resolveSenderLabel(),
@@ -489,6 +493,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(senderSessionId ? { senderSessionId } : {}),
         ...(senderMessageClientId ? { senderMessageClientId } : {}),
         ...(params.autoBridge ? { autoBridge: true } : {}),
+        ...(params.followUpEvent ? { followUpEvent: true } : {}),
         ...(params.source === 'worker' && reportSummary ? { reportSummary } : {}),
         ...(params.source === 'worker' && reportOutcome ? { reportOutcome } : {}),
       };
@@ -509,7 +514,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(imageFiles.length ? { files: imageFiles } : {}),
         ...(params.silent === true ? { silent: true } : {}),
       });
-      if (params.source === 'worker' && params.workerId) {
+      if (params.followUpEvent) {
+        queued.durableDelivery = true;
+        queued.toolsDisabled = true;
+      } else if (params.source === 'worker' && params.workerId) {
         queued.orcaReportDelivery = { workerId: params.workerId };
         queued.durableDelivery = true;
       }
@@ -523,6 +531,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         if (params.hostContinuation) {
           if (!params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
           onQueueOwned();
+        } else if (params.verifyQueueNotice) {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent, params.verifyQueueNotice);
         } else if (params.queueNoticeIfCurrent) {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
         } else {

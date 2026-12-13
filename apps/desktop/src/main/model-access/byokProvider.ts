@@ -46,6 +46,7 @@ export function byokProviderPresentation(provider: ByokConnection['provider']) {
         modalities: model.modalities,
         currency: model.currency,
         cost: effectiveGatewayModelCost(model),
+        costDiscount: model.costDiscount,
         ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess } : {}),
       }] : []),
     } : {}),

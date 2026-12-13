@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { createHostMaintenanceImportStage5 } from './maintenance-import-stage5.ts';
+import { createHostMaintenanceImportStage5, createMaintenanceScope, createMaintenanceScan, createMaintenanceResultReader,
+  createWorkspaceProgressReader, createWorkspaceStatusReader } from './maintenance-import-stage5.ts';
 import { readDbSlimmingRequest, readDbSlimmingResult, writeDbSlimmingResult } from '../../../desktop/src/main/localDb/maintenanceStore.ts';
 import { beginDbSlimmingStartupProgress } from '../../../desktop/src/main/localDb/dbSlimmingStartupState.ts';
 import { beginWorkspaceMigrationStartupProgress } from '../../../desktop/src/main/workspace-migration/startupState.ts';
@@ -305,4 +306,41 @@ test('redirected workspace journals never receive a lock or receipt', async t =>
   await symlink(foreign, path.join(root, 'workspace-migrations'), 'junction');
   await assert.rejects(ws.schedule({ botId: bot, grantId: selection.preview.grantId, restartNow: false }));
   assert.deepEqual(await readdir(foreign), []);
+});
+
+test('individual read ports retain the maintenance result and require no dialogs, relauncher or installers', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'maintenance-reader-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const record = { id: randomUUID(), ownerId: 'one', status: 'completed', finishedAt: 123, archiveAgeMonths: 1,
+    deletedTaskCount: 0, archivedTaskCount: 1, messageCount: 1, beforeBytes: 100, afterBytes: 50,
+    reclaimedBytes: 50, backupCreated: false };
+  writeDbSlimmingResult(root, record);
+  const scope = createMaintenanceScope({ assertCurrent() {} });
+  assert.equal(createMaintenanceScan(scope, null), null);
+  const peek = createMaintenanceResultReader(scope, 'one', root);
+  assert.equal((await peek()).id, record.id);
+  assert.equal(await createMaintenanceResultReader(scope, 'two', root)(), null);
+  assert.deepEqual(readDbSlimmingResult(root), record);
+  const primary = path.join(root, 'db-slimming-result.json');
+  await rename(primary, primary + '.bak');
+  assert.equal((await peek()).id, record.id);
+  assert.deepEqual(await readdir(root), ['db-slimming-result.json.bak']);
+  assert.equal(await createWorkspaceProgressReader(scope, root)(), null);
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const owner = { ownerRoot: root, ownerId: 'one', scopeKey: 'one-1' };
+  const ports = { captureOwner: () => owner, isOwnerCurrent: o => o === owner, canSchedule: () => false };
+  const read = createWorkspaceStatusReader(scope, { ...ports, async assertLocalBuddy() {} });
+  assert.equal((await read('bot')).phase, 'none');
+  const status = createWorkspaceStatusReader(scope, { ...ports, async assertLocalBuddy() { entered(); await gate; } });
+  const reading = status('bot');
+  await started;
+  const draining = scope.drain();
+  finish();
+  await assert.rejects(reading, /retired/);
+  await draining;
+  await assert.rejects(peek(), /retired/);
+  assert.deepEqual(readDbSlimmingResult(root), record);
 });

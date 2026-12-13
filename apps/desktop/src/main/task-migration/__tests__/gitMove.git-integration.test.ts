@@ -160,7 +160,7 @@ describe('moving only the changes of a repository', () => {
     expect(await git(source, 'status', '--porcelain', '--ignored')).toBe(before);
   });
 
-  it('restores into a new worktree of the existing repository, fetching what it lacks', async () => {
+  it('restores into a new worktree, deferring auto-maintenance only for the restore fetches', async () => {
     const existing = path.join(state.root, 'target-clone');
     await git(state.root, 'clone', URL, existing);
     await workInProgress();
@@ -172,6 +172,9 @@ describe('moving only the changes of a repository', () => {
       () => {},
     );
     expect(found).toEqual({ root: existing, remote: 'origin' });
+    await git(existing, 'config', 'maintenance.autoDetach', 'false');
+    await git(existing, 'config', 'maintenance.commit-graph.enabled', 'true');
+    await git(existing, 'config', 'maintenance.commit-graph.auto', '1');
     const worktree = await restoreIntoRepository(snapshot!, artifacts, found!, async (base, name, head) => {
       const dir = path.join(base, '.cindy-worktrees', name);
       await fs.appendFile(path.join(base, '.git', 'info', 'exclude'), '/.cindy-worktrees/\n');
@@ -185,6 +188,10 @@ describe('moving only the changes of a repository', () => {
     );
     expect(await git(existing, 'for-each-ref', 'refs/cindy')).toBe('');
     expect(await git(existing, 'status', '--porcelain')).toBe('');
+    const commitGraphChain = path.join(existing, '.git', 'objects', 'info', 'commit-graphs', 'commit-graph-chain');
+    await expect(fs.access(commitGraphChain)).rejects.toMatchObject({ code: 'ENOENT' });
+    await git(existing, 'fetch', '--no-tags', 'origin');
+    await expect(fs.access(commitGraphChain)).resolves.toBeUndefined();
   });
 
   it('clones the repository when this computer has none', async () => {

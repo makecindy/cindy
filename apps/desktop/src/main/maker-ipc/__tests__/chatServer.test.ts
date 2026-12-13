@@ -125,7 +125,7 @@ vi.mock('ws', async () => {
     terminate = vi.fn(() => { this.emit('close'); });
   } };
 });
-import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAGE_LIMIT, splitChatMessageText, withChatServer } from '../chatServer.js';
+import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAGE_LIMIT, splitChatMessageText, withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
@@ -3471,18 +3471,58 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.abortLane).not.toHaveBeenCalled();
     });
 
-    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
-      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+    it.each([
+      ['main', 'LANE_UNAVAILABLE', 'RUNTIME_ERROR', true],
+      ['topic', 'LANE_UNAVAILABLE', 'RUNTIME_ERROR', true],
+      ['main', 'MODEL_UNAVAILABLE', 'MODEL_UNAVAILABLE', false],
+      ['topic', 'MODEL_UNAVAILABLE', 'MODEL_UNAVAILABLE', false],
+    ] as const)('keeps safe task start diagnostics local for the %s group assistant (%s → %s)', async (scope, errorCode, code, unsupportedEffort) => {
+      const endpoint = 'https://fb0420-private.example.invalid/v1';
+      const privatePath = '/Volumes/fb0420-private/project';
+      const token = 'fb0420-synthetic-test-token';
+      const reason = unsupportedEffort ? 'effort "low" not supported by model "synthetic-pi". valid: none' : 'Private model startup details';
+      const summary = unsupportedEffort ? 'The selected reasoning effort is not supported by this model.' : code;
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode,
+        message: `${reason} via ${endpoint} in ${privatePath} Authorization: Bearer ${token}` }));
       const root = message(1, peerId, 'Topic');
-      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
-      queue.push(request(5));
+      const source = message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null });
+      const claimed = request(5);
+      history.push(root, source);
+      queue.push(claimed);
+      const handle = fixture.handle.getMockImplementation()!;
+      let failed = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (body?.action === 'fail') failed = true;
+        if (route.includes('/execution-failures?')) {
+          return { body: failed ? [{ ...claimed, status: 'failed', failure_code: code }] : [] };
+        }
+        if (scope === 'topic' && route.includes(`/messages?threadRootId=${root.id}`) && !route.includes('before=')) {
+          return { body: [source] };
+        }
+        return handle(route, method, body);
+      });
       await vi.advanceTimersByTimeAsync(12_000);
       expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
       expect(deps.dispatch).not.toHaveBeenCalled();
       const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
       expect(failures).toHaveLength(1);
-      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
-      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
+      expect(failures[0]![2]).toMatchObject({ detail: `cindy-runtime-error:${code}` });
+      expect(deliveries()).toHaveLength(0);
+      const authority = { assertReadable: () => {}, assertWritable: () => {} };
+      const group = scope === 'main' ? await withChatRoomAuthority(authority, roomId,
+        () => service.getGroup(roomId, { sourceMessageIds: [source.id] })) : null;
+      const thread = scope === 'topic' ? await withChatRoomAuthority(authority, roomId,
+        () => service.chatServer!.thread({ groupId: roomId, rootId: root.id })) : null;
+      const localFailures = group?.ok ? group.group.executionFailures : thread?.ok ? thread.executionFailures : undefined;
+      const outbound = JSON.stringify(fixture.handle.mock.calls);
+      for (const detail of ['synthetic-pi', 'Private model startup details', endpoint, privatePath, token, 'localDiagnostic',
+        ...(unsupportedEffort ? [summary] : [])]) {
+        expect(outbound).not.toContain(detail);
+      }
+      expect(localFailures).toEqual([expect.objectContaining({ executionId: claimed.id, code,
+        localDiagnostic: expect.objectContaining({ stage: 'dispatch', summary }),
+      })]);
+      if (!unsupportedEffort) expect(localFailures?.[0]?.localDiagnostic?.errorCode).toBeUndefined();
     });
 
     it('names the substitute model even when the task settles before dispatch returns', async () => {

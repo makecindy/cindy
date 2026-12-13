@@ -21,7 +21,7 @@ export function useSilentEncryptedRetry(): {
 
   useEffect(() => {
     let cancelled = false;
-    void window.electronAPI.maker.silentEncryptedRetryGet()
+    void window.electronAPI.maker.silentEncryptedRetryGet?.()
       .then((settings) => {
         if (cancelled) return;
         setSilentEncryptedRetryEnabled(settings.enabled);
