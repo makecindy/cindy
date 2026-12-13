@@ -10,3 +10,12 @@ schema 不变；`GoalStatusPayload` additive 追加 `waitingSince: number|null`�
 手机端 `MobileGoalStatus` 不变，`MobileGoalStatusPayload` 追加可选 `waitingSince?`：旧手机端
 忽略未知字段按 active 显示，旧 Host 不发该字段时新手机端按 undefined 处理）。无新 channel、
 无 allowlist 变化、无 SQLite migration。
+
+waiting 是 controller 内存态，不落库，因此**每条投递路径都必须满足两个条件**，否则目标会
+退化成只能等 30 分钟安全网：
+
+- 把「新输入被接受」（用户消息 / 自动入队 / steer）发成 `publishUiSessionIntervention`，
+  并让该宿主的 `GoalController` 以 `onIntervention` 订阅它。desktop 的 goal-host 与 Host 的
+  `createHostGoalRuntime` 各接一次。
+- 对外状态（含 Host 的 `maker:goal:get-status`）在拼 payload 时经
+  `GoalController.waitingSince()` 取等待标记；只读 `session_goals` 会把它丢成 null。
