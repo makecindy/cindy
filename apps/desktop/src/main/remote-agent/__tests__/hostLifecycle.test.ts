@@ -1942,3 +1942,485 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     }
   });
 });
+
+describe('hosted MCP session teardown during run close', () => {
+  type StreamRow = Record<string, unknown>;
+
+  function liveHandle(
+    input: HostedStartInput,
+    onClose?: () => Promise<void>,
+  ): { handle: AgentSessionHandle; endEvents: () => void } {
+    const ended = whenStarted();
+    const handle: AgentSessionHandle = {
+      ...idleHandle(input),
+      async close() {
+        ended.resolve();
+        await onClose?.();
+      },
+      events: () => ({
+        async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
+          await ended.promise;
+        },
+      }),
+    };
+    return { handle, endEvents: ended.resolve };
+  }
+
+  async function waitUntilStarted(
+    host: ReturnType<typeof createRemoteAgentHost>,
+    runId: string,
+  ): Promise<number> {
+    let cursor = 0;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const polled = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId, cursor }],
+        waitMs: 500,
+      }) as { runs: Array<{ cursor: number; data?: string }> };
+      const entry = polled.runs[0];
+      if (!entry) break;
+      cursor = entry.cursor;
+      const text = entry.data ? Buffer.from(entry.data, 'base64').toString('utf8') : '';
+      for (const line of text.split('\n')) {
+        if (!line) continue;
+        const row = JSON.parse(line) as StreamRow;
+        if (row.t === 'started') return cursor;
+      }
+    }
+    throw new Error(`run ${runId} did not emit started`);
+  }
+
+  async function readRequestsUntil(
+    host: ReturnType<typeof createRemoteAgentHost>,
+    runId: string,
+    count: number,
+    startCursor = 0,
+  ): Promise<Array<{ requestId: string; request: { type: string; method: string; path: string } }>> {
+    let cursor = startCursor;
+    const requests: Array<{ requestId: string; request: { type: string; method: string; path: string } }> = [];
+    for (let attempt = 0; attempt < 20 && requests.length < count; attempt += 1) {
+      const polled = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId, cursor }],
+        waitMs: 500,
+      }) as { runs: Array<{ cursor: number; data?: string }> };
+      const entry = polled.runs[0];
+      if (!entry) break;
+      cursor = entry.cursor;
+      const text = entry.data ? Buffer.from(entry.data, 'base64').toString('utf8') : '';
+      for (const line of text.split('\n')) {
+        if (!line) continue;
+        const row = JSON.parse(line) as StreamRow;
+        if (row.t === 'request' && typeof row.requestId === 'string' && row.request && typeof row.request === 'object') {
+          requests.push({
+            requestId: row.requestId,
+            request: row.request as { type: string; method: string; path: string },
+          });
+        }
+      }
+    }
+    return requests;
+  }
+
+  it('answers closing MCP DELETE requests with 204 while preserving 502 for other methods/paths and 401 without auth', async () => {
+    const closeEntered = whenStarted();
+    const releaseClose = whenStarted();
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: { url: string; token: string } | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
+        const live = liveHandle(input, async () => {
+          closeEntered.resolve();
+          await releaseClose.promise;
+        });
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    let closeCall: Promise<unknown> | undefined;
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: { json: { ...openPayload('task-mcp-close'), mcpServers: ['cindy_helper', 'cindy_exec'] } },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+      const auth = { authorization: `Bearer ${token}` };
+
+      closeCall = host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      await closeEntered.promise;
+
+      const codexDelete = await fetch(`${url}/t/${encodeURIComponent(token)}/mcp/cindy_helper`, {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': 'sess-1' },
+      });
+      expect(codexDelete.status).toBe(204);
+      expect(await codexDelete.text()).toBe('');
+
+      const bearerDelete = await fetch(`${url}/mcp/cindy_exec`, { method: 'DELETE', headers: auth });
+      expect(bearerDelete.status).toBe(204);
+
+      const queryDelete = await fetch(`${url}/mcp/cindy_helper?session=1`, { method: 'DELETE', headers: auth });
+      expect(queryDelete.status).toBe(204);
+
+      const mcpPost = await fetch(`${url}/mcp/cindy_helper`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(mcpPost.status).toBe(502);
+
+      const mcpGet = await fetch(`${url}/mcp/cindy_helper`, { method: 'GET', headers: auth });
+      expect(mcpGet.status).toBe(502);
+
+      const execPost = await fetch(`${url}/exec/fs.read`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(execPost.status).toBe(502);
+
+      const execDelete = await fetch(`${url}/exec/fs.read`, { method: 'DELETE', headers: auth });
+      expect(execDelete.status).toBe(502);
+
+      const nestedMcpDelete = await fetch(`${url}/mcp/cindy_helper/extra`, { method: 'DELETE', headers: auth });
+      expect(nestedMcpDelete.status).toBe(502);
+
+      const unauthorizedDelete = await fetch(`${url}/mcp/cindy_helper`, { method: 'DELETE' });
+      expect(unauthorizedDelete.status).toBe(401);
+
+      releaseClose.resolve();
+      await closeCall;
+    } finally {
+      endEvents?.();
+      releaseClose.resolve();
+      await closeCall?.catch(() => undefined);
+      await host.dispose();
+    }
+  });
+
+  it('settles in-flight MCP DELETE as 204 when finishRun rejects pending requests, while in-flight POST still gets 502', async () => {
+    const closeEntered = whenStarted();
+    const releaseClose = whenStarted();
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: { url: string; token: string } | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
+        const live = liveHandle(input, async () => {
+          closeEntered.resolve();
+          await releaseClose.promise;
+        });
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    let closeCall: Promise<unknown> | undefined;
+    let inFlightDelete: Promise<Response> | undefined;
+    let inFlightPost: Promise<Response> | undefined;
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: { json: { ...openPayload('task-mcp-inflight'), mcpServers: ['cindy_helper'] } },
+      });
+      const startedCursor = await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+
+      inFlightDelete = fetch(`${url}/t/${encodeURIComponent(token)}/mcp/cindy_helper`, {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': 'sess-inflight' },
+      });
+      void inFlightDelete.catch(() => undefined);
+      inFlightPost = fetch(`${url}/mcp/cindy_helper`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      void inFlightPost.catch(() => undefined);
+
+      const pendingRequests = await readRequestsUntil(host, RUN_1, 2, startedCursor);
+      expect(pendingRequests.map((item) => `${item.request.method} ${item.request.path}`).sort()).toEqual([
+        'DELETE /mcp/cindy_helper',
+        'POST /mcp/cindy_helper',
+      ]);
+
+      closeCall = host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      await closeEntered.promise;
+
+      expect((await inFlightDelete).status).toBe(204);
+      expect((await inFlightPost).status).toBe(502);
+
+      releaseClose.resolve();
+      await closeCall;
+    } finally {
+      endEvents?.();
+      releaseClose.resolve();
+      await closeCall?.catch(() => undefined);
+      await host.dispose();
+      await inFlightDelete?.catch(() => undefined);
+      await inFlightPost?.catch(() => undefined);
+    }
+  });
+
+  it('keeps active-run MCP DELETE tunnel errors as 502', async () => {
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: { url: string; token: string } | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
+        const live = liveHandle(input);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    let activeDelete: Promise<Response> | undefined;
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: { json: { ...openPayload('task-mcp-active-error'), mcpServers: ['cindy_helper'] } },
+      });
+      const startedCursor = await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+
+      activeDelete = fetch(`${url}/t/${encodeURIComponent(token)}/mcp/cindy_helper`, {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': 'sess-active' },
+      });
+      void activeDelete.catch(() => undefined);
+      const [pending] = await readRequestsUntil(host, RUN_1, 1, startedCursor);
+      expect(pending.request).toMatchObject({ type: 'http', method: 'DELETE', path: '/mcp/cindy_helper' });
+
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: pending.requestId,
+        payload: { json: { type: 'error', error: { code: 'CONTROLLER_ERROR', message: 'bridge failed' } } },
+      });
+
+      const response = await activeDelete;
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: { code: 'CONTROLLER_ERROR', message: 'bridge failed' } });
+    } finally {
+      endEvents?.();
+      await host.dispose();
+      await activeDelete?.catch(() => undefined);
+    }
+  });
+
+  it('settles closing MCP DELETE as 204 when the controller replies with error after close begins', async () => {
+    const closeEntered = whenStarted();
+    const releaseClose = whenStarted();
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: { url: string; token: string } | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
+        const live = liveHandle(input, async () => {
+          closeEntered.resolve();
+          await releaseClose.promise;
+        });
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    let closeCall: Promise<unknown> | undefined;
+    let inFlightDelete: Promise<Response> | undefined;
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: { json: { ...openPayload('task-mcp-closing-error-reply'), mcpServers: ['cindy_helper'] } },
+      });
+      const startedCursor = await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+
+      inFlightDelete = fetch(`${url}/t/${encodeURIComponent(token)}/mcp/cindy_helper`, {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': 'sess-closing-reply' },
+      });
+      void inFlightDelete.catch(() => undefined);
+      const [pending] = await readRequestsUntil(host, RUN_1, 1, startedCursor);
+
+      const replyCall = host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: pending.requestId,
+        payload: { json: { type: 'error', error: { code: 'CONTROLLER_ERROR', message: 'bridge already closed' } } },
+      });
+      closeCall = host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      await Promise.all([replyCall, closeEntered.promise]);
+
+      expect((await inFlightDelete).status).toBe(204);
+
+      releaseClose.resolve();
+      await closeCall;
+    } finally {
+      endEvents?.();
+      releaseClose.resolve();
+      await closeCall?.catch(() => undefined);
+      await host.dispose();
+      await inFlightDelete?.catch(() => undefined);
+    }
+  });
+
+  it('cancels an aborted in-flight MCP DELETE cleanly without stalling tunnel activity', async () => {
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: HostedStartInput['tunnel'] | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        tunnelInfo = input.tunnel;
+        const live = liveHandle(input);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    const abort = new AbortController();
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: { json: { ...openPayload('task-mcp-aborted-delete'), mcpServers: ['cindy_helper'] } },
+      });
+      const startedCursor = await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+
+      const abortedDelete = fetch(`${url}/t/${encodeURIComponent(token)}/mcp/cindy_helper`, {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': 'sess-aborted' },
+        signal: abort.signal,
+      });
+      const [pending] = await readRequestsUntil(host, RUN_1, 1, startedCursor);
+      expect(pending.request).toMatchObject({ type: 'http', method: 'DELETE', path: '/mcp/cindy_helper' });
+
+      abort.abort();
+      await expect(abortedDelete).rejects.toThrow();
+      await vi.waitFor(() => expect(tunnelInfo!.linkActivity?.().httpInFlight).toBe(0));
+    } finally {
+      abort.abort();
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+
+  it('still blocks unauthorized MCP servers with 403 during localApplication close while allowing its own DELETE with 204', async () => {
+    const closeEntered = whenStarted();
+    const releaseClose = whenStarted();
+    let endEvents: (() => void) | undefined;
+    let tunnelInfo: { url: string; token: string } | undefined;
+    const storageKey = 'a'.repeat(64);
+    const providerId = 'acp-plugin:_root__app-engine:app';
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => idleHandle(input),
+      pluginEngines: {
+        isOffered: (id: string) => id === providerId,
+        supportsHostToolsOnly: (id: string) => id === providerId,
+        start: async (input) => {
+          tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
+          const handshake = await fetch(`${input.tunnel.url}/mcp/app_tools`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+          });
+          expect(handshake.status).toBe(200);
+          const live = liveHandle({ ...input, kind: 'pi' }, async () => {
+            closeEntered.resolve();
+            await releaseClose.promise;
+          });
+          endEvents = live.endEvents;
+          return { ...live.handle, agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    let closeCall: Promise<unknown> | undefined;
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            ...openPayload('task-local-app-close'),
+            virtualWorkspace: true,
+            mcpServers: ['app_tools'],
+            options: {
+              model: 'default',
+              providerId,
+              localApplication: { mcpName: 'app_tools', hostToolsOnly: true, storageKey },
+            },
+          },
+        },
+      });
+      const [initRequest] = await readRequestsUntil(host, RUN_1, 1);
+      expect(initRequest.request).toMatchObject({ type: 'http', method: 'POST', path: '/mcp/app_tools' });
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: initRequest.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 200,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-11-25' } })).toString('base64'),
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const { url, token } = tunnelInfo!;
+      const auth = { authorization: `Bearer ${token}` };
+
+      closeCall = host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      await closeEntered.promise;
+
+      expect((await fetch(`${url}/mcp/other_server`, { method: 'DELETE', headers: auth })).status).toBe(403);
+      expect((await fetch(`${url}/mcp/app_tools`, { method: 'DELETE', headers: auth })).status).toBe(204);
+
+      releaseClose.resolve();
+      await closeCall;
+    } finally {
+      endEvents?.();
+      releaseClose.resolve();
+      await closeCall?.catch(() => undefined);
+      await host.dispose();
+    }
+  });
+});

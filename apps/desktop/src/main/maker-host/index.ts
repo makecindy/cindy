@@ -1830,11 +1830,13 @@ export function getMaker(): Maker {
 
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
         peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
         resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
         resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
@@ -2129,6 +2131,7 @@ export function getMaker(): Maker {
     });
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+      readProviderGroupBinding: id => readProviderGroupBinding(id),
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
       routedAccount: readModelGroupRoutedAccount,
     });
@@ -2642,6 +2645,7 @@ export function getMaker(): Maker {
       const next = buildPiAgentForDesktop();
       if (!next) return false;
       const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
         routedAccount: readModelGroupRoutedAccount,
       }));

@@ -1,3 +1,4 @@
+import { canManuallyMergePair } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
@@ -34,8 +35,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
-  useId,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -198,6 +199,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { requestNewWorkerWhenPanelVisible } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
@@ -1476,7 +1479,7 @@ function CCAgentSessionContent({
     }
   }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
-  const { confirm: confirmRebalance } = useConfirmDialog();
+  const { confirm: confirmSessionAction } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
 
   useEffect(() => {
@@ -2706,6 +2709,24 @@ function CCAgentSessionContent({
     () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
     [pendingQueue],
   );
+  const mergeableRunLengths = useMemo(() => {
+    const lengths = new Map<string, number>();
+    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return lengths;
+    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds, activeQueueComposerEdit?.clientId]);
+    let previous: QueuedMessage | undefined;
+    let count = 0;
+    for (const item of pendingQueue) {
+      if (locked.has(item.clientId) || !canManuallyMergePair(item, item)) {
+        previous = undefined;
+        count = 0;
+        continue;
+      }
+      count = previous && canManuallyMergePair(previous, item) ? count + 1 : 1;
+      lengths.set(item.clientId, count);
+      previous = item;
+    }
+    return lengths;
+  }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
     isRunning: agentStatus.isRunning,
@@ -3469,7 +3490,7 @@ function CCAgentSessionContent({
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
   const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'single'>(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
   const leadAgentKind = normalizeOrcaDisplayAgentKind(session?.agentKind);
@@ -3778,10 +3799,10 @@ function CCAgentSessionContent({
     }
   }, [canNavigateSession, collabSessionId, paneFocused, teamEnableRun, teamProgressViewId, viewVisible]);
 
-  const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
-    allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
-  );
+  const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
+    && session?.status === 'active' && session.id === collabSessionId;
+  const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
+    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -4441,6 +4462,14 @@ function CCAgentSessionContent({
           slashDispatch.message,
         );
         const updated = await updateQueueItemContent(clientId, {
+          confirmAttachmentEdit: async associations => (await confirmSessionAction({
+            title: t('newChat.pendingQueue.confirmAttachmentEdit'),
+            description: associations.length
+              ? [t('newChat.pendingQueue.checkAttachmentGroups'), ...associations].join('\n\n')
+              : t('newChat.pendingQueue.attachToWholeEdit'),
+            confirmText: t('common.save'),
+            textClassName: 'whitespace-pre-wrap break-words',
+          })) && isCurrentQueueComposerEdit(edit),
           content: contentForSave,
           files,
           ...(hasComposerVoiceDictation(edit.draftKey) ? { voiceDictation: true } : {}),
@@ -4481,6 +4510,8 @@ function CCAgentSessionContent({
       }
     },
     [
+      confirmSessionAction,
+      t,
       activeQueueComposerEdit,
       attachmentState,
       cancelQueueComposerEdit,
@@ -5195,7 +5226,7 @@ function CCAgentSessionContent({
         recordRebalance = await offerSessionRebalance({
           sessionId,
           ...(remoteDeviceId ? { hostDeviceId: remoteDeviceId } : {}),
-          confirm: confirmRebalance,
+          confirm: confirmSessionAction,
           t,
         });
       }
@@ -5279,7 +5310,7 @@ function CCAgentSessionContent({
       displayAgentKind,
       agentSwitchIntent,
       pluginEngineSwitchIntent,
-      confirmRebalance,
+      confirmSessionAction,
       remoteDeviceId,
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
@@ -6471,7 +6502,13 @@ function CCAgentSessionContent({
     const hideRetryDelivery = retained?.retryBlockedByByokBinding === true
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
         && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
+    const mergeCount = mergeableRunLengths.get(message.clientId) ?? 0;
     return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+      mergeCount={retained ? 0 : mergeCount} onMerge={all => {
+        const ids = visiblePendingQueue.slice(visibleIndex + 1 - (all ? mergeCount : 2), visibleIndex + 1).map(item => item.clientId);
+        if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
+          .catch(() => toast.error(t('newChat.pendingQueue.mergeUnavailable')));
+      }}
       stopIndex={queueStopIndex} onHold={setQueueHold} onReleaseHold={() => setQueueHold(null)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
@@ -7771,7 +7808,21 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
-        leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
+        leadName={botChatIdentity?.name || leadPaneLabel}
+        taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
+        onSwitchToSingle={(activeLeadId) => {
+          if (!activeLeadId) {
+            if (collabEnableEligible && collabPolicy.enabled && !collabPolicy.loading) {
+              setCreateWorkerOpen('single');
+            }
+            return;
+          }
+          const owner = getDataOwnerGeneration();
+          const isCurrent = () => mountedTeamLead.current === collabSessionId && isDataOwnerGenerationCurrent(owner);
+          void revealOrcaWorkersTab(activeLeadId).then(route => {
+            if (route === 'attached' && isCurrent()) return requestNewWorkerWhenPanelVisible(activeLeadId, isCurrent);
+          }).catch(error => log.warn('Could not open the single Worker form', error));
+        }}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
@@ -7781,7 +7832,8 @@ function CCAgentSessionContent({
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
           leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
         } : undefined}
-        open={createWorkerOpen}
+        open={Boolean(createWorkerOpen)}
+        openInSingleMode={createWorkerOpen === 'single'}
         onClose={() => setCreateWorkerOpen(false)}
         onCreate={form => {
           if (!collabSessionId) return;

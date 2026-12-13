@@ -6128,6 +6128,42 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(dismiss).not.toHaveBeenCalled();
   });
 
+  it('行尾强度标:支持按住左右拖动调节,关闭旧配置浮层、实时预览、松手提交并关闭小菜单且不选中行', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const row = rowFor('Opus 5');
+    await openRowFlyout('Opus 5');
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).not.toBeNull();
+
+    const trigger = row.querySelector('[data-row-quick-config]') as HTMLElement;
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 120, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      Object.defineProperty(event, 'isPrimary', { value: true });
+      return event;
+    };
+
+    fireEvent(trigger, pointer('pointerdown', 200));
+    fireEvent(document, pointer('pointermove', 200 + 8 + 48));
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).toBeNull();
+    expect(trigger.getAttribute('data-scrubbing')).toBe('true');
+    const menu = document.querySelector('[data-row-quick-menu]') as HTMLElement | null;
+    expect(menu).not.toBeNull();
+    expect(menu!.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('high');
+    expect(trigger.textContent).toContain('高');
+
+    await act(async () => {
+      fireEvent(document, pointer('pointerup', 200 + 8 + 48));
+      fireEvent.click(row, { detail: 1 });
+    });
+
+    await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
+    expect(select).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
   it('行尾强度标:速度档写实时 Fast,面板不收', async () => {
     const onFastModeChange = vi.fn();
     const dismiss = vi.fn();

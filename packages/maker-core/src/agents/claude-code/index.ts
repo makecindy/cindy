@@ -509,7 +509,7 @@ function isLoopbackEndpoint(value: string | undefined): boolean {
 
 function clampEffortForClaude(e: Effort): ClaudeSdkEffort {
   if (e === 'minimal') return 'low';
-  if (e === 'ultra') return 'max';
+  if (e === 'ultra' || e === 'persistent') return 'max';
   return e;
 }
 
@@ -7049,6 +7049,10 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       getEffort() {
         return mutableEffort;
+      },
+
+      getEffectiveEffort() {
+        return mutableEffort ? clampEffortForClaude(mutableEffort) : null;
       },
 
       getFastMode() {

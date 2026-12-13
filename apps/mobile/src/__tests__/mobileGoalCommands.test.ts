@@ -235,6 +235,31 @@ describe('new task /goal page callback', () => {
     expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
     expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
   });
+  it('hard-stops mobile Goal creation instead of falling back when smart route hits belowReserve', async () => {
+    const resolveModelGroup = vi.fn().mockResolvedValueOnce({
+      outcome: 'unavailable',
+      groupName: 'Daily',
+      trace: [{
+        agentKind: 'cc',
+        providerId: 'claude',
+        model: 'claude-opus-4-6',
+        modelName: 'Claude Opus',
+        sourceName: 'Main',
+        state: 'skipped',
+        why: 'limited',
+        pickWhy: 'belowReserve',
+        reservePercent: 10,
+        quota: null,
+      }],
+    });
+    const harness = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
+      Object.assign(bindings.maker as object, { resolveModelGroup });
+    });
+    await harness.run();
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.setGoalError).toHaveBeenLastCalledWith('models.modelGroups.picker.switchUnavailableWhy');
+  });
   it('opens the existing panel for bare /goal without creating a task', async () => {
     const h = newHarness('/goal'); await h.run();
     expect(h.bindings.setContextSheetView).toHaveBeenCalledWith('goal');

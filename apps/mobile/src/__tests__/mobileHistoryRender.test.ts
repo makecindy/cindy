@@ -943,3 +943,50 @@ it('does not close a running root turn when expanding subagent user details', as
     view.setActive(false);
   }
 });
+
+it('propagates hasRunningTools and host workLines onto reopened folded work groups before details load', async () => {
+  const bgTool = {
+    ...row(1, 'tool_use', { toolUseId: 'bg-1', toolName: 'Bash', input: { command: 'grep -rn timeout .' } }),
+    toolUseId: 'bg-1',
+  };
+  const answer = row(2, 'assistant', '我已经先给出结论。');
+  const rows: RemoteMessage[] = [row(0, 'user', 'check'), bgTool, answer];
+  const projected = projectHistoryView(rows, true);
+  const work = projected[1];
+  if (work?.type !== 'work') throw new Error('Expected work item');
+  work.summary.lines = [{
+    kind: 'tool',
+    key: 'm1',
+    toolName: 'Bash',
+    descriptor: { kind: 'command', toolName: 'Bash', command: 'grep -rn timeout .' },
+    status: 'running',
+  }];
+
+  const details = vi.fn(async () => ({ version: 1 as const, messages: [], nextCursor: null, hasMore: false }));
+  const view = new HistoryViewController<RemoteMessage>({
+    page: async () => ({ version: 1, items: projected, nextCursor: null, hasMore: false }),
+    details,
+    expanded: async () => {},
+  });
+  view.setActive(true);
+  try {
+    await view.refresh();
+    const items = buildMobileHistoryRenderItems({
+      view,
+      snapshot: view.getSnapshot(),
+      messages: [],
+      streaming: true,
+      sessionId: 's1',
+    });
+    const group = items[1];
+    expect(group?.type).toBe('work_group');
+    if (group?.type !== 'work_group') throw new Error('Expected work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+    expect(group.deferred?.hasRunningTools).toBe(true);
+    expect(group.deferred?.lines?.map((line) => line.key)).toEqual(['m1']);
+    expect(details).not.toHaveBeenCalled();
+  } finally {
+    view.setActive(false);
+  }
+});

@@ -4794,6 +4794,7 @@
           "menu": "API 가격 추정치 편집",
           "title": "{{model}} API 가격 추정치",
           "description": "내 API 또는 구독 경로의 사용량을 추정할 때만 사용되며 제공자의 실제 청구 금액은 변경하지 않습니다.",
+          "subscriptionEstimateHint": "구독 · 공식 API 가격 기준 추정",
           "currency": "통화",
           "input": "입력",
           "output": "출력",
@@ -15732,6 +15733,7 @@
     }
   },
   "common": {
+    "save": "저장",
     "dismiss": "닫기"
   },
   "commonUi": {
@@ -17537,6 +17539,13 @@
       "editCancelAria": "편집 취소 (Esc)",
       "syntheticContinueLabel": "미완료 작업 계속(시스템 지시)",
       "syntheticTriggerLabel": "시스템 지시",
+      "mergePrevious": "이전 메시지와 병합",
+      "mergedMentionEdit": "파일이나 폴더 참조는 별도 메시지로 보내세요. 편집 중인 내용은 그대로 유지됩니다.",
+      "confirmAttachmentEdit": "첨부 위치 확인",
+      "checkAttachmentGroups": "표시된 문단에 첨부 파일을 연결해 저장할까요?",
+      "attachToWholeEdit": "편집한 내용에서 원래 첨부 위치를 찾을 수 없습니다. 남은 파일을 메시지 전체에 첨부해 저장할까요? 취소하면 계속 편집할 수 있습니다.",
+      "mergePreviousGroup": "연속 메시지 {{count}}개 병합",
+      "mergeUnavailable": "현재 이 메시지를 병합할 수 없습니다.",
       "holdAction": "전송 일시 정지",
       "releaseHoldAction": "전송 다시 시작",
       "heldRowLabel": "이 메시지부터 일시 정지",
@@ -20038,7 +20047,10 @@
       "waitingWorkflowProgress": "Workflow 대기 중 · {{done}}/{{total}} Agent",
       "turnStart": "{{name}}님, 처리 중이에요…",
       "issueTip": "{{name}}님, /issue로 피드백이나 제안을 보내 주세요",
-      "runningTool": "{{tool}} 실행 중…"
+      "runningTool": "{{tool}} 실행 중…",
+      "waitingBackgroundTool": "백그라운드 도구 대기 중: {{tool}}",
+      "waitingBackgroundTools": "백그라운드 도구 {{count}}개 대기 중: {{tool}}",
+      "waitingBackgroundToolGeneric": "백그라운드 도구 대기 중…"
     },
     "remoteSession": {
       "reconnecting": "원격 기기와 연결이 끊겼습니다. 다시 연결 중…",
@@ -21542,7 +21554,8 @@
     "high": "높음",
     "xhigh": "초고",
     "max": "최고",
-    "ultra": "극한"
+    "ultra": "극한",
+    "persistent": "지속"
   },
   "scheduler": {
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
@@ -24017,9 +24030,11 @@
       "label": "협업 모드",
       "single": "개별",
       "team": "팀",
-      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치"
+      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치",
+      "creatingHint": "멤버를 만드는 중입니다. 완료되면 전환할 수 있습니다."
     },
     "newTaskTeam": {
+      "plannerTitle": "새 작업 · 팀 구성",
       "lead": "Lead",
       "writeToLead": "Lead에게 메시지 쓰기",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
@@ -24028,11 +24043,15 @@
       "teamCount_other": "팀 · {{count}}명",
       "members": "팀 멤버: {{names}}",
       "sendAndEnable": "보내고 협업 시작",
-      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다"
+      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다."
     },
     "teamProgress": {
-      "title": "팀 생성 진행 상황",
-      "summary": "{{total}}명 중 {{created}}명 생성됨",
+      "title": "생성 진행 상황",
+      "summary": "{{created}} / {{total}} 준비됨",
+      "headingCreating": "생성 중 {{created}} / {{total}}",
+      "creatingTeam": "생성 중",
+      "batching": "컴퓨터 한 대마다 최대 두 명씩 만들며, 여러 컴퓨터에서 동시에 진행할 수 있습니다.",
+      "backgroundHint": "닫아도 백그라운드에서 계속됩니다. 완료되면 대화에 요약이 표시됩니다.",
       "initialInstructionNotSent": "첫 작업을 보내지 못했습니다",
       "initialInstructionUnconfirmed": "첫 작업을 보냈는지 확인할 수 없습니다",
       "rosterCandidate": "목록에서 같은 이름을 찾았습니다: {{name}}",
@@ -24042,6 +24061,7 @@
       "edit": "팀 편집",
       "background": "백그라운드에서 계속",
       "done": "완료",
+      "checkingTeam": "팀 확인 중…",
       "softLimitExceeded": "팀 인원이 권장 한도를 초과했습니다.",
       "rosterUnavailable": "멤버 목록을 확인할 수 없습니다.",
       "noCandidates": "같은 이름의 멤버를 찾지 못했습니다.",
@@ -24097,37 +24117,37 @@
       "closeAddMember": "멤버 추가 닫기",
       "addMemberHint": "역할을 선택하여 멤버를 추가하고 오른쪽에서 설정을 조정하세요.",
       "favorites": {
-        "title": "즐겨찾기",
-        "navigation": "즐겨찾기 및 템플릿",
-        "new": "새 즐겨찾기",
-        "saveNew": "새 즐겨찾기로 저장",
-        "empty": "아직 즐겨찾기가 없어요.",
-        "unavailable": "이 컴퓨터에서는 팀 즐겨찾기를 저장할 수 없어요.",
+        "title": "저장한 팀",
+        "navigation": "저장한 팀 및 템플릿",
+        "new": "새 저장 팀",
+        "saveNew": "새 팀으로 저장",
+        "empty": "아직 저장한 팀이 없어요.",
+        "unavailable": "이 컴퓨터에서는 팀을 저장할 수 없어요.",
         "customized": "맞춤 설정됨",
-        "save": "팀을 즐겨찾기에 저장",
-        "saved": "즐겨찾기에 저장됨",
-        "remove": "팀을 즐겨찾기에서 삭제",
-        "removeNamed": "즐겨찾기에서 {{name}} 삭제",
+        "save": "팀 저장",
+        "saved": "팀 저장됨",
+        "remove": "저장한 팀에서 제거",
+        "removeNamed": "저장한 팀에서 {{name}} 제거",
         "rename": "이름 변경",
         "renameNamed": "{{name}} 이름 변경",
-        "name": "즐겨찾기 이름",
-        "limit": "즐겨찾기는 최대 50개까지 저장할 수 있어요. 새로 저장하려면 하나를 삭제하세요.",
+        "name": "저장한 팀 이름",
+        "limit": "팀은 최대 50개까지 저장할 수 있어요. 새로 저장하려면 하나를 제거하세요.",
         "invalid": "확인이 필요한 설정이 있어요.",
         "conflict": "이 저장된 팀이 다른 곳에서 업데이트되었습니다.",
-        "writeFailed": "즐겨찾기 변경 사항을 저장하지 못했어요.",
+        "writeFailed": "팀 변경 사항을 저장하지 못했어요.",
         "fix": {
           "executionDevice": "이 멤버가 실행되는 컴퓨터를 확인하세요.",
           "companion": "선택한 동반자를 확인하세요.",
           "model": "모델과 권한을 확인하세요.",
           "project": "사용할 수 있는 프로젝트 디렉터리를 선택하세요.",
-          "directoryUnchecked": "아직 폴더를 확인하지 않았습니다. 컴퓨터가 온라인 상태가 되면 즐겨찾기를 다시 적용하세요.",
+          "directoryUnchecked": "아직 폴더를 확인하지 않았어요. 컴퓨터가 온라인 상태가 되면 저장한 팀을 다시 적용하세요.",
           "worktree": "사용할 수 있는 작업 트리 브랜치를 선택하세요."
         },
         "blank": "빈 구성",
-        "modified": "수정됨",
-        "saveChanges": "변경 사항 저장",
-        "restore": "즐겨찾기 원본으로 복원",
-        "removeModifiedWarning": "이 즐겨찾기에 저장하지 않은 변경 사항이 있습니다. 즐겨찾기를 해제하면 변경 사항도 사라집니다.",
+        "modified": "미저장",
+        "saveChanges": "팀 변경 사항 저장",
+        "restore": "저장한 팀으로 복원",
+        "removeModifiedWarning": "이 팀에 저장하지 않은 변경 사항이 있어요. 저장한 팀에서 제거하면 그 변경 사항도 사라져요.",
         "keepFavorite": "그대로 두기"
       },
       "templates": "공통 템플릿",
@@ -27317,6 +27337,8 @@
       "unavailable": "연결되지 않았거나 지금 이 모델을 선택할 수 없음",
       "limited": "할당량을 다 씀",
       "limitedUntil": "할당량을 다 씀, {{reset}}에 회복",
+      "belowReserve": "최소 할당량 보존선에 도달했습니다",
+      "belowReservePercent": "최소 할당량 보존선({{percent}}%)에 도달했습니다",
       "tight": "5시간 할당량이 거의 차서 지금은 쓰지 않음",
       "cheapest": "표시 가격이 가장 낮음",
       "cheapestFree": "구독 할당량이 남아 추가 비용 없음",
@@ -27347,6 +27369,14 @@
       "autoSwitch": {
         "title": "문제가 생기면 소스 자동 전환",
         "hint": "이 라우트에서 사용 중인 소스에 문제가 생기면 다음 사용 가능한 소스로 자동 전환하고 해당 턴 아래에 기록합니다. 끄면 오류가 났을 때 전환만 제안합니다."
+      },
+      "reservePercent": {
+        "title": "최소 할당량 보존",
+        "hint": "종량제 소스에는 적용되지 않습니다",
+        "off": "보존 안 함 (0%)",
+        "option": "{{percent}}% 보존",
+        "optionRecommended": "{{percent}}% 보존 (권장)",
+        "summary": "보존 ≥{{percent}}%"
       },
       "newRoute": "라우트 만들기",
       "newRouteName": "새 라우트",

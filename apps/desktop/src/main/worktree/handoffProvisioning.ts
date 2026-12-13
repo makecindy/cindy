@@ -78,6 +78,7 @@ export interface HandoffProvisioningPorts {
   isQueueBusy: (baseRepo: string) => Promise<boolean>;
   onChanged?: (sessionId: string, snapshot: WorktreeProvisioningSnapshot | null) => void;
   onWorktreeBound?: (sessionId: string, meta: WorktreeMeta) => void;
+  requiresAdmissionLease?: boolean;
   fastWaitMs?: number;
   now?: () => number;
 }
@@ -107,6 +108,43 @@ interface ActiveAttempt {
 
 function optionalAdmission(check?: () => void): [] | [() => void] {
   return check ? [check] : [];
+}
+
+function normalizeRepoPath(repoPath: string): string {
+  const resolved = path.resolve(repoPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getRegisteredWorktreeRejection(
+  meta: WorktreeMeta | null | undefined,
+  expectedBaseRepo?: string,
+  expectedOwnerScope?: string | null,
+): string | null {
+  if (!meta || !meta.path || meta.backgroundCheckoutPending || meta.quarantinePath) {
+    return '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。';
+  }
+  if (
+    expectedBaseRepo &&
+    (!meta.baseRepo || normalizeRepoPath(meta.baseRepo) !== normalizeRepoPath(expectedBaseRepo))
+  ) {
+    return '该任务的已登记 worktree 与当前项目不匹配，无法自动复用。';
+  }
+  if (
+    expectedOwnerScope &&
+    meta.ownerStamp &&
+    meta.ownerStamp.dataOwnerId !== expectedOwnerScope
+  ) {
+    return '该任务的已登记 worktree 不属于当前账号，无法自动复用。';
+  }
+  return null;
+}
+
+function isUsableRegisteredWorktree(
+  meta: WorktreeMeta | null | undefined,
+  expectedBaseRepo?: string,
+  expectedOwnerScope?: string | null,
+): meta is WorktreeMeta {
+  return getRegisteredWorktreeRejection(meta, expectedBaseRepo, expectedOwnerScope) === null;
 }
 
 function isSameProgress(
@@ -168,6 +206,7 @@ function isEntryOwnedByCurrent(
 
 export function createHandoffProvisioningService(ports: HandoffProvisioningPorts) {
   const now = () => ports.now?.() ?? Date.now();
+  const trackAdmissionFence = ports.requiresAdmissionLease !== false;
   const entries = new Map<string, PersistedProvisioningEntry>();
   const activeAttempts = new Map<string, ActiveAttempt>();
   const foreignEntries = new Map<string, PersistedProvisioningEntry>();
@@ -402,6 +441,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     entry: PersistedProvisioningEntry,
     handedOffInitially: boolean,
     assertCurrent?: () => void,
+    swallowGuardRejection = false,
   ): ActiveAttempt {
     const controller = new AbortController();
     const ownerToken = ports.captureOwnerToken();
@@ -477,7 +517,31 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         attempt.fastOutcome = result;
         return;
       }
-      await settleBackgroundAttempt(entry.sessionId, attempt, result);
+      try {
+        await settleBackgroundAttempt(entry.sessionId, attempt, result);
+      } catch (error) {
+        if (!swallowGuardRejection) throw error;
+        if (activeAttempts.get(entry.sessionId) === attempt) {
+          if (!ports.isOwnerTokenCurrent(attempt.ownerToken)) {
+            yieldActiveAttempts();
+          } else if (attempt.assertCurrent) {
+            activeAttempts.delete(entry.sessionId);
+            entries.delete(entry.sessionId);
+            foreignEntries.set(entry.sessionId, entry);
+            if (trackAdmissionFence) needsAdmission.add(entry);
+            if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
+          } else {
+            activeAttempts.delete(entry.sessionId);
+            entry.status = 'failed';
+            delete entry.stage;
+            entry.error = sanitizeProvisioningError(
+              error instanceof Error ? error.message : String(error),
+            );
+            persistToDisk();
+            emitChange(entry.sessionId, toSnapshot(entry));
+          }
+        }
+      }
     })();
 
     return attempt;
@@ -489,7 +553,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     for (const [sessionId, attempt] of activeAttempts) {
       if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
       const entry = entries.get(sessionId);
-      if (entry && attempt.assertCurrent) needsAdmission.add(entry);
+      if (entry && attempt.assertCurrent && trackAdmissionFence) needsAdmission.add(entry);
       attempt.cancelled = true;
       attempt.yieldedToOtherOwner = true;
       attempt.controller.abort(new Error('Account owner changed during worktree provisioning'));
@@ -512,9 +576,90 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       agentKind?: string;
       sparseProfile?: string;
       fastWaitMs?: number;
+      assertCurrent?: () => void;
+      shouldAbortBeforeLock?: () => boolean;
+      reconcileExistingRegistration?: boolean;
     }): Promise<BeginProvisioningOutcome> {
       ensureLoadedFromDisk();
+      input.assertCurrent?.();
       const queueBusy = await ports.isQueueBusy(input.baseRepo).catch(() => false);
+      input.assertCurrent?.();
+      if (input.shouldAbortBeforeLock?.()) {
+        return { state: 'failed', message: 'Worktree provisioning aborted before lock' };
+      }
+      if (input.reconcileExistingRegistration) {
+        const candidate = ports.getRegisteredWorktree?.(input.sessionId) ?? null;
+        if (candidate) {
+          const rejection = getRegisteredWorktreeRejection(
+            candidate,
+            input.baseRepo,
+            ports.getOwnerScopeKey(),
+          );
+          if (rejection) {
+            return {
+              state: 'failed',
+              message: rejection,
+            };
+          }
+          const ownerToken = ports.captureOwnerToken();
+          ports.setProvisioningLock(input.sessionId, true);
+          let bindError: unknown = null;
+          let bindFailed = false;
+          let keepBlockedLock = false;
+          try {
+            try {
+              await ports.bindWorktreeToSession(
+                input.sessionId,
+                candidate,
+                ...optionalAdmission(input.assertCurrent),
+              );
+            } catch (err) {
+              input.assertCurrent?.();
+              bindError = err;
+              bindFailed = true;
+              const failedOwnerScopeKey = ports.getOwnerScopeKey();
+              if (
+                failedOwnerScopeKey &&
+                (!ownerToken || ports.isOwnerTokenCurrent(ownerToken)) &&
+                !entries.has(input.sessionId)
+              ) {
+                const failedEntry: PersistedProvisioningEntry = {
+                  sessionId: input.sessionId,
+                  baseRepo: input.baseRepo,
+                  workingDir: input.workingDir,
+                  ...(input.dispatcherSessionId ? { dispatcherSessionId: input.dispatcherSessionId } : {}),
+                  ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+                  ...(candidate.name ? { name: candidate.name } : {}),
+                  status: 'failed',
+                  startedAt: now(),
+                  error: sanitizeProvisioningError(
+                    err instanceof Error ? err.message : String(err),
+                  ),
+                  ownerScopeKey: failedOwnerScopeKey,
+                };
+                entries.set(input.sessionId, failedEntry);
+                foreignEntries.delete(input.sessionId);
+                persistToDisk();
+                emitChange(input.sessionId, toSnapshot(failedEntry));
+                keepBlockedLock = true;
+              }
+            }
+            if (!bindFailed) {
+              input.assertCurrent?.();
+              ports.updateQueuedWorkingDir?.(input.sessionId, candidate.path);
+            }
+          } finally {
+            if (!keepBlockedLock && (!ownerToken || ports.isOwnerTokenCurrent(ownerToken))) {
+              ports.setProvisioningLock(input.sessionId, false);
+            }
+          }
+          if (bindFailed) {
+            throw bindError;
+          }
+          ports.onWorktreeBound?.(input.sessionId, candidate);
+          return { state: 'ready', meta: candidate };
+        }
+      }
       const waitMs = queueBusy ? 0 : Math.max(0, input.fastWaitMs ?? ports.fastWaitMs ?? DEFAULT_FAST_WAIT_MS);
       const ownerScopeKey = ports.getOwnerScopeKey();
       if (!ownerScopeKey) {
@@ -539,7 +684,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       persistToDisk();
       ports.setProvisioningLock(input.sessionId, true);
 
-      const attempt = launchAttempt(entry, false);
+      const attempt = launchAttempt(entry, false, input.assertCurrent, true);
 
       if (waitMs > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -558,6 +703,22 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
       if (attempt.fastOutcome) {
         const outcome = attempt.fastOutcome;
+        try {
+          input.assertCurrent?.();
+        } catch (error) {
+          if (activeAttempts.get(input.sessionId) === attempt) {
+            activeAttempts.delete(input.sessionId);
+            if (!ports.isOwnerTokenCurrent(attempt.ownerToken)) {
+              yieldActiveAttempts();
+            } else {
+              entries.delete(input.sessionId);
+              foreignEntries.set(input.sessionId, entry);
+              if (trackAdmissionFence) needsAdmission.add(entry);
+              if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
+            }
+          }
+          throw error;
+        }
         if (
           activeAttempts.get(input.sessionId) !== attempt ||
           attempt.cancelled ||
@@ -566,7 +727,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           if (activeAttempts.get(input.sessionId) === attempt) yieldActiveAttempts();
           if (!entries.has(input.sessionId) && !foreignEntries.has(input.sessionId)) {
             if (outcome.ok && !attempt.yieldedToOtherOwner) {
-              await ports.discardOrphanWorktree(input.sessionId, outcome.meta.path).catch(() => undefined);
+              await ports.discardOrphanWorktree(input.sessionId, outcome.meta.path, ...optionalAdmission(input.assertCurrent)).catch(() => undefined);
             }
             return { state: 'failed', message: 'Task ended during worktree provisioning' };
           }
@@ -583,15 +744,17 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         }
 
         try {
-          await ports.bindWorktreeToSession(input.sessionId, outcome.meta);
+          await ports.bindWorktreeToSession(input.sessionId, outcome.meta, ...optionalAdmission(input.assertCurrent));
         } catch (err) {
-          await ports.discardOrphanWorktree(input.sessionId, outcome.meta.path).catch(() => undefined);
+          input.assertCurrent?.();
+          await ports.discardOrphanWorktree(input.sessionId, outcome.meta.path, ...optionalAdmission(input.assertCurrent)).catch(() => undefined);
           ports.setProvisioningLock(input.sessionId, false);
           return {
             state: 'failed',
             message: err instanceof Error ? err.message : String(err),
           };
         }
+        input.assertCurrent?.();
         ports.updateQueuedWorkingDir?.(input.sessionId, outcome.meta.path);
         ports.setProvisioningLock(input.sessionId, false);
         return {
@@ -607,7 +770,11 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return { state: 'provisioning', snapshot };
     },
 
-    async retryProvisioning(sessionId: string, assertCurrent?: () => void): Promise<RetryProvisioningResult> {
+    async retryProvisioning(
+      sessionId: string,
+      assertCurrent?: () => void,
+      options?: { waitForCompletion?: boolean },
+    ): Promise<RetryProvisioningResult> {
       ensureLoadedFromDisk();
       const revoked = readOwnedEntry(sessionId);
       if (revoked && assertCurrent && needsAdmission.has(revoked) && !activeAttempts.has(sessionId)) {
@@ -655,6 +822,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       if (!ownerToken) {
         return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '当前账号尚未就绪。' };
       }
+      assertCurrent?.();
       entry.status = 'provisioning';
       const stillCurrent = () => {
         try { assertCurrent?.(); }
@@ -690,7 +858,25 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
       let registered: WorktreeMeta | null = null;
       try {
-        registered = ports.getRegisteredWorktree?.(sessionId) ?? null;
+        const candidate = ports.getRegisteredWorktree?.(sessionId) ?? null;
+        if (candidate) {
+          const rejection = getRegisteredWorktreeRejection(
+            candidate,
+            entry.baseRepo,
+            entry.ownerScopeKey ?? ports.getOwnerScopeKey(),
+          );
+          if (rejection) {
+            if (stillCurrent()) {
+              entry.status = 'failed';
+              delete entry.stage;
+              entry.error = rejection;
+              persistToDisk();
+              emitChange(sessionId, toSnapshot(entry));
+            }
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: rejection };
+          }
+        }
+        registered = candidate;
         if (registered) {
           await ports.bindWorktreeToSession(sessionId, registered, ...optionalAdmission(assertCurrent));
           if (!stillCurrent()) {
@@ -731,17 +917,18 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       persistToDisk();
       ports.setProvisioningLock(sessionId, true);
 
-      const attempt = launchAttempt(entry, true, assertCurrent);
+      const waitForCompletion = Boolean(assertCurrent && options?.waitForCompletion !== false);
+      const attempt = launchAttempt(entry, true, assertCurrent, !waitForCompletion);
       const snapshot = toSnapshot(entry);
       emitChange(sessionId, snapshot);
-      if (assertCurrent) {
+      if (waitForCompletion) {
         try { await attempt.promise; }
         catch (error) {
           if (activeAttempts.get(sessionId) === attempt) {
             activeAttempts.delete(sessionId);
             entries.delete(sessionId);
             foreignEntries.set(sessionId, entry);
-            needsAdmission.add(entry);
+            if (trackAdmissionFence) needsAdmission.add(entry);
             reconciledOwners.delete(ownerToken);
           }
           throw error;
@@ -867,7 +1054,14 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
           let registered: WorktreeMeta | null = null;
           try {
-            registered = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
+            const candidate = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
+            registered = isUsableRegisteredWorktree(
+              candidate,
+              entry.baseRepo,
+              entry.ownerScopeKey ?? ownerScope,
+            )
+              ? candidate
+              : null;
           } catch (err) {
             log.warn('reconcile worktree lookup failed', {
               sessionId: entry.sessionId,
