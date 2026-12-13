@@ -15,7 +15,6 @@ export interface WorkerTeamCreationProgress {
   draft: WorkerTeamDraft;
   canvas?: WorkerTeamCanvas;
   leadTitle: string;
-  headingStatus: string;
   running: boolean;
   activeCreationDeviceIds: ReadonlySet<string | null>;
   memberStatus: ReadonlyMap<string, ReactNode>;
@@ -95,7 +94,6 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const counts = { created: createdCount, total: members.length };
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
-  const headingStatus = running ? t('orca.teamProgress.headingCreating', counts) : summary;
   const details = <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
@@ -204,5 +202,5 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;
-  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
+  return { draft, canvas, leadTitle: title, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
 }
