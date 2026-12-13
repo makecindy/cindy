@@ -70,7 +70,6 @@ const SEGMENT_LEVEL_IDS = new Set([
   0x1941a469,
   0x1043a770,
   0x1254c367,
-  0xec,
 ]);
 
 interface VintResult {
@@ -372,12 +371,75 @@ function normalizeInitialTimestamp(videoPackets: WebmPacket[], audioPackets: Web
   for (const packet of audioPackets) packet.timestampUs -= minTs;
 }
 
+function opusPacketDurationUs(frame: Uint8Array): number {
+  if (frame.byteLength < 1) return 0;
+  const toc = frame[0];
+  const config = toc >> 3;
+  let frameUs: number;
+  if (config < 12) {
+    frameUs = [10_000, 20_000, 40_000, 60_000][config & 3];
+  } else if (config < 16) {
+    frameUs = [10_000, 20_000][config & 1];
+  } else {
+    frameUs = [2_500, 5_000, 10_000, 20_000][config & 3];
+  }
+  const code = toc & 0x03;
+  let count = 1;
+  if (code === 1) {
+    if ((frame.byteLength - 1) % 2 !== 0) return 0;
+    count = 2;
+  } else if (code === 2) {
+    if (frame.byteLength < 2) return 0;
+    count = 2;
+  } else if (code === 3) {
+    if (frame.byteLength < 2) return 0;
+    const header = frame[1];
+    count = header & 0x3f;
+    if (count === 0) return 0;
+    const isVbr = (header & 0x80) !== 0;
+    const hasPadding = (header & 0x40) !== 0;
+    if (!isVbr && !hasPadding && (frame.byteLength - 2) % count !== 0) return 0;
+  }
+  const totalUs = frameUs * count;
+  return totalUs <= 120_000 ? totalUs : 0;
+}
+
+function codecAudioFrameDurationUs(track: WebmAudioTrack, frame: Uint8Array): number {
+  if (track.codecId === 'A_OPUS') return opusPacketDurationUs(frame);
+  if (track.codecId === 'A_AAC' && track.sampleRate > 0) {
+    return Math.max(1, Math.round((1024 * 1_000_000) / track.sampleRate));
+  }
+  return 0;
+}
+
 function finalizeTrackPackets(packets: WebmPacket[], defaultDurationUs: number): void {
   if (!packets.length) return;
-  for (let i = 0; i < packets.length; i += 1) {
-    if (packets[i].durationUs > 0) continue;
-    const nextDelta = i + 1 < packets.length ? packets[i + 1].timestampUs - packets[i].timestampUs : 0;
-    packets[i].durationUs = nextDelta > 0 ? nextDelta : defaultDurationUs;
+  let lastFrameDurationUs = 0;
+  let i = 0;
+  while (i < packets.length) {
+    if (packets[i].durationUs > 0) {
+      lastFrameDurationUs = packets[i].durationUs;
+      i += 1;
+      continue;
+    }
+    const baseTs = packets[i].timestampUs;
+    let j = i + 1;
+    while (j < packets.length && packets[j].durationUs === 0 && packets[j].timestampUs === baseTs) {
+      j += 1;
+    }
+    const count = j - i;
+    const nextDelta = j < packets.length ? packets[j].timestampUs - baseTs : 0;
+    const fallbackFrameUs = lastFrameDurationUs > 0 ? lastFrameDurationUs : defaultDurationUs;
+    const groupSpanUs = nextDelta > 0 ? nextDelta : fallbackFrameUs * count;
+    for (let m = 0; m < count; m += 1) {
+      const startOffset = Math.round((m * groupSpanUs) / count);
+      const endOffset = Math.round(((m + 1) * groupSpanUs) / count);
+      const dur = Math.max(1, endOffset - startOffset);
+      packets[i + m].timestampUs = baseTs + startOffset;
+      packets[i + m].durationUs = dur;
+      lastFrameDurationUs = dur;
+    }
+    i = j;
   }
 }
 
@@ -432,16 +494,56 @@ export function demuxWebm(bytes: Uint8Array): DemuxedWebm {
     const defaultUs = isVideo
       ? Math.round((videoTrack!.defaultDurationNs ?? 0) / 1000)
       : Math.round((audioTrack!.defaultDurationNs ?? 0) / 1000);
-    const frameDurationUs =
-      totalDurationUs > 0
-        ? Math.max(1, Math.round(totalDurationUs / block.frames.length))
-        : defaultUs;
     const target = isVideo ? videoPackets : audioPackets;
-    for (let i = 0; i < block.frames.length; i += 1) {
+    const frameCount = block.frames.length;
+    if (totalDurationUs > 0) {
+      for (let i = 0; i < frameCount; i += 1) {
+        const startOffset = Math.round((i * totalDurationUs) / frameCount);
+        const endOffset = Math.round(((i + 1) * totalDurationUs) / frameCount);
+        target.push({
+          trackNumber: block.trackNumber,
+          timestampUs: baseTsUs + startOffset,
+          durationUs: Math.max(1, endOffset - startOffset),
+          isKey: i === 0 && isKey,
+          data: block.frames[i],
+        });
+      }
+      return;
+    }
+    if (defaultUs > 0) {
+      for (let i = 0; i < frameCount; i += 1) {
+        target.push({
+          trackNumber: block.trackNumber,
+          timestampUs: baseTsUs + i * defaultUs,
+          durationUs: defaultUs,
+          isKey: i === 0 && isKey,
+          data: block.frames[i],
+        });
+      }
+      return;
+    }
+    if (isAudio && audioTrack) {
+      const codecDurations = block.frames.map((frame) => codecAudioFrameDurationUs(audioTrack!, frame));
+      if (codecDurations.every((dur) => dur > 0)) {
+        let offsetUs = 0;
+        for (let i = 0; i < frameCount; i += 1) {
+          target.push({
+            trackNumber: block.trackNumber,
+            timestampUs: baseTsUs + offsetUs,
+            durationUs: codecDurations[i],
+            isKey: i === 0 && isKey,
+            data: block.frames[i],
+          });
+          offsetUs += codecDurations[i];
+        }
+        return;
+      }
+    }
+    for (let i = 0; i < frameCount; i += 1) {
       target.push({
         trackNumber: block.trackNumber,
-        timestampUs: baseTsUs + (frameDurationUs > 0 ? i * frameDurationUs : 0),
-        durationUs: frameDurationUs,
+        timestampUs: baseTsUs,
+        durationUs: 0,
         isKey: i === 0 && isKey,
         data: block.frames[i],
       });

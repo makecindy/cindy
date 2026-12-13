@@ -64,7 +64,7 @@ function simpleBlockPayload(
   return concat(header, body);
 }
 
-function buildSyntheticWebm(unknownSegmentAndCluster: boolean): Uint8Array {
+function buildSyntheticWebm(unknownSegmentAndCluster: boolean, withClusterVoid = false): Uint8Array {
   const ebmlHeader = ebmlEl(
     [0x1a, 0x45, 0xdf, 0xa3],
     ebmlEl([0x42, 0x82], asciiBytes('webm')),
@@ -114,13 +114,13 @@ function buildSyntheticWebm(unknownSegmentAndCluster: boolean): Uint8Array {
     2,
     0,
     0x04,
-    concat(Uint8Array.of(1), Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)),
+    concat(Uint8Array.of(1), Uint8Array.of(0xf8, 2, 3), Uint8Array.of(0xf8, 5, 6)),
   );
   const xiphLacedAudio = simpleBlockPayload(
     2,
     40,
     0x02,
-    concat(Uint8Array.of(1, 2), Uint8Array.of(7, 8), Uint8Array.of(9, 10, 11)),
+    concat(Uint8Array.of(1, 2), Uint8Array.of(0xf8, 8), Uint8Array.of(0xf8, 10, 11)),
   );
   const blockGroup = ebmlEl(
     [0xa0],
@@ -135,6 +135,7 @@ function buildSyntheticWebm(unknownSegmentAndCluster: boolean): Uint8Array {
     concat(
       ebmlEl([0xe7], uintBytes(0, 1)),
       ebmlEl([0xa3], simpleBlockPayload(1, 0, 0x80, Uint8Array.of(0x10, 0x20))),
+      ...(withClusterVoid ? [ebmlEl([0xec], Uint8Array.of(0x00, 0x00, 0x00, 0x00))] : []),
       ebmlEl([0xa3], simpleBlockPayload(1, 40, 0x00, Uint8Array.of(0x30, 0x40))),
       blockGroup,
       ebmlEl([0xa3], fixedLacedAudio),
@@ -297,16 +298,96 @@ describe('webmDemuxCore', () => {
         { ts: 80_000, dur: 50_000, key: false, bytes: [0xaa, 0xbb, 0xcc] },
         { ts: 130_000, dur: 40_000, key: true, bytes: [0x50, 0x60] },
       ]);
-      expect(parsed.audioPackets.map((p) => [...p.data])).toEqual([
-        [1, 2, 3],
-        [4, 5, 6],
-        [7, 8],
-        [9, 10, 11],
+      expect(parsed.audioPackets.map((p) => ({
+        ts: p.timestampUs,
+        dur: p.durationUs,
+        bytes: [...p.data],
+      }))).toEqual([
+        { ts: 0, dur: 20_000, bytes: [0xf8, 2, 3] },
+        { ts: 20_000, dur: 20_000, bytes: [0xf8, 5, 6] },
+        { ts: 40_000, dur: 20_000, bytes: [0xf8, 8] },
+        { ts: 60_000, dur: 20_000, bytes: [0xf8, 10, 11] },
       ]);
       expect(parsed.durationUs).toBe(200_000);
       expect(parsed.hasUnsupportedAudioTrack).toBe(false);
     },
   );
+
+  it('skips Void padding elements inside unknown-sized clusters without dropping remaining blocks', () => {
+    const parsed = demuxWebm(buildSyntheticWebm(true, true));
+    expect(parsed.videoPackets).toHaveLength(4);
+    expect(parsed.audioPackets).toHaveLength(4);
+    expect(parsed.audioPackets.map((p) => p.timestampUs)).toEqual([0, 20_000, 40_000, 60_000]);
+  });
+
+  it('resolves per-frame timestamps for both Opus variable-duration laces and Vorbis laces without BlockDuration', () => {
+    const ebmlHeader = ebmlEl(
+      [0x1a, 0x45, 0xdf, 0xa3],
+      ebmlEl([0x42, 0x82], asciiBytes('webm')),
+    );
+    const info = ebmlEl(
+      [0x15, 0x49, 0xa9, 0x66],
+      ebmlEl([0x2a, 0xd7, 0xb1], uintBytes(1_000_000, 4)),
+    );
+    const videoEntry = ebmlEl(
+      [0xae],
+      concat(
+        ebmlEl([0xd7], uintBytes(1, 1)),
+        ebmlEl([0x83], uintBytes(1, 1)),
+        ebmlEl([0x86], asciiBytes('V_VP8')),
+        ebmlEl([0xe0], concat(ebmlEl([0xb0], uintBytes(320, 2)), ebmlEl([0xba], uintBytes(240, 2)))),
+      ),
+    );
+    const buildWithAudio = (codecId: string, block1: Uint8Array, block2: Uint8Array) => {
+      const audioEntry = ebmlEl(
+        [0xae],
+        concat(
+          ebmlEl([0xd7], uintBytes(2, 1)),
+          ebmlEl([0x83], uintBytes(2, 1)),
+          ebmlEl([0x86], asciiBytes(codecId)),
+          ebmlEl([0xe1], concat(ebmlEl([0xb5], float32Bytes(48_000)), ebmlEl([0x9f], uintBytes(2, 1)))),
+        ),
+      );
+      const tracks = ebmlEl([0x16, 0x54, 0xae, 0x6b], concat(videoEntry, audioEntry));
+      const cluster = ebmlEl(
+        [0x1f, 0x43, 0xb6, 0x75],
+        concat(
+          ebmlEl([0xe7], uintBytes(0, 1)),
+          ebmlEl([0xa3], simpleBlockPayload(1, 0, 0x80, Uint8Array.of(0x10, 0x20))),
+          ebmlEl([0xa3], block1),
+          ebmlEl([0xa3], block2),
+        ),
+      );
+      return concat(ebmlHeader, ebmlEl([0x18, 0x53, 0x80, 0x67], concat(info, tracks, cluster)));
+    };
+
+    const opusParsed = demuxWebm(
+      buildWithAudio(
+        'A_OPUS',
+        simpleBlockPayload(2, 0, 0x04, concat(Uint8Array.of(1), Uint8Array.of(0xf0, 1), Uint8Array.of(0xf8, 2))),
+        simpleBlockPayload(2, 30, 0x00, Uint8Array.of(0xf8, 3)),
+      ),
+    );
+    expect(opusParsed.audioPackets.map((p) => ({ ts: p.timestampUs, dur: p.durationUs }))).toEqual([
+      { ts: 0, dur: 10_000 },
+      { ts: 10_000, dur: 20_000 },
+      { ts: 30_000, dur: 20_000 },
+    ]);
+
+    const vorbisParsed = demuxWebm(
+      buildWithAudio(
+        'A_VORBIS',
+        simpleBlockPayload(2, 0, 0x04, concat(Uint8Array.of(1), Uint8Array.of(1, 2), Uint8Array.of(3, 4))),
+        simpleBlockPayload(2, 40, 0x04, concat(Uint8Array.of(1), Uint8Array.of(5, 6), Uint8Array.of(7, 8))),
+      ),
+    );
+    expect(vorbisParsed.audioPackets.map((p) => ({ ts: p.timestampUs, dur: p.durationUs }))).toEqual([
+      { ts: 0, dur: 20_000 },
+      { ts: 20_000, dur: 20_000 },
+      { ts: 40_000, dur: 20_000 },
+      { ts: 60_000, dur: 20_000 },
+    ]);
+  });
 
   it('flags unsupported audio codecs without treating them as silent video', () => {
     const unsupported = demuxWebm(buildCustomWebm({ audioCodecId: 'A_FLAC' }));
