@@ -44,7 +44,8 @@ export function providerTaskModels(
   session: Session, modelName: string, nextTurn: ProviderTaskNextTurn | undefined,
 ): Pick<ProviderTaskRow, 'currentModel' | 'nextTurn' | 'filterModel'> {
   const binding = session.modelGroupBinding;
-  const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+  const selection = session.modelGroupCurrentBinding?.currentSelection
+    ?? (binding?.pendingSwitch ? undefined : binding?.selection);
   const currentModel: ProviderTaskModel = {
     modelName,
     ...(selection ? { routing: { routeId: selection.deviceId ? undefined : selection.id } } : {}),
@@ -253,7 +254,7 @@ export function resolveProviderTaskNextTurn(
     const currentProviderId = current.providerId ?? sessionProviderSource(current, currentCatalog);
     const sourceChanged = currentDeviceId !== pending.deviceId || currentProviderId !== providerId || !!alignmentTarget?.accountId;
     const sameModel = unifiedModelKeyId(pending.model) === unifiedModelKeyId(current.model);
-    const source = sameModel && sourceChanged
+    const source = (sameModel || (intent?.agentDeviceId === null && pending.deviceId === null)) && sourceChanged
       ? share?.providerLabel ?? provider ?? engine?.name ?? providerId ?? undefined
       : undefined;
     return { kind: 'pendingSwitch', modelName, ...(source ? { source } : {}) };

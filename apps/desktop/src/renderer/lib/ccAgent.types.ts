@@ -3,7 +3,7 @@ import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { SessionSource } from '../../shared/sessionSource';
-import type { ModelGroupSessionBindingView } from '../../shared/modelGroups';
+import type { ModelGroupSessionBindingView, ModelGroupSessionListBindingView } from '../../shared/modelGroups';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { AutoResumeInfo, RecoveryCheckpoint } from '../../shared/agentInputQueue';
@@ -266,6 +266,7 @@ export interface Session {
   runtimeBaselineRecoveryPending?: boolean;
   runtimePluginsSelected?: boolean;
   modelGroupBinding?: ModelGroupSessionBindingView | null;
+  modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;

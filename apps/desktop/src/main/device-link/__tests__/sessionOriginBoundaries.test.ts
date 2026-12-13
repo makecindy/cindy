@@ -195,6 +195,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
         routeName: 'Private Pool',
         autoSwitch: true,
       },
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       runtimeLastRouteChange: {
         at: '2026-11-28T10:00:00.000Z',
         by: 'model-group',
@@ -210,13 +211,15 @@ describe('session-level origin persistence and privacy boundaries', () => {
       orcaRemoteLead: null,
     });
     expect(redactedRow).not.toHaveProperty('modelGroupBinding');
+    expect(redactedRow).not.toHaveProperty('modelGroupCurrentBinding');
     expect(redactedRow).not.toHaveProperty('runtimeLastRouteChange');
     expect(redactSharedGuestPush('local-db:sessions:created', { session: row })).toEqual({
       session: { id: 'shared-1', title: 'Shared task', createdBySession: null, orcaRemoteLead: null },
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 

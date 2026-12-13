@@ -1908,7 +1908,7 @@ import {
 } from './sessionRuntimeProjection.js';
 import { createResolvePendingRuntimeAxisPatch } from './pendingRuntimeAxisPatch.js';
 import { createAgentDeviceRuntimeSelection } from './agentDeviceRuntimeSelection.js';
-import { assertModelRouteUsableWith } from './modelRouteAdmission.js';
+import { assertModelRouteUsableWith, assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import {
   clearPendingCredentialSwitchWith,
   getPendingCredentialSwitchTargetWith,
@@ -8430,11 +8430,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) => {
     if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
-    if (saved?.kind === 'manual' || (saved?.kind === 'applied' && !saved.binding)) return null;
+    const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
+    const localManual = saved?.kind === 'manual' && saved.intent.targetAgentDeviceId === null;
+    if ((saved?.kind === 'manual' && !localManual) || (saved?.kind === 'applied' && !saved.binding)) return empty;
     const entry = saved?.kind === 'applied' && saved.binding
       ? { ...saved.binding, at: 0 } : peekModelGroupSessionBinding(sessionId);
     try {
-      return projectModelGroupSessionBinding({
+      const binding = projectModelGroupSessionBinding({
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
@@ -8442,10 +8444,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         config: readModelGroupsConfigForSelected(),
         current: target,
         readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
-        pending: readPendingModelGroupTarget?.(sessionId) ?? null,
+        pending: localManual ? null : readPendingModelGroupTarget?.(sessionId) ?? null,
+        ...(localManual ? { includeAlignment: false } : {}),
       });
+      return localManual && binding
+        ? { ...empty, modelGroupCurrentBinding: { currentSelection: binding.selection, parentId: binding.parentId } }
+        : { ...empty, modelGroupBinding: binding };
     } catch {
-      return null;
+      return empty;
     }
   };
   const { broadcastSessionRuntimeProjection, projectScheduledPreferences } =
@@ -8462,7 +8468,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingWorkerQuestion: id => isKnownOrcaWorkerSession(id) ? hasPendingWorkerQuestion(id) : undefined,
     projectModelGroupBinding: (sessionId, target) => {
       const projected = projectTaskModelGroupBinding(sessionId, target);
-      return projected ?? undefined;
+      return projected?.modelGroupBinding || projected?.modelGroupCurrentBinding ? projected : undefined;
     },
   }));
   const broadcastWorktreeProvisioningChanged = (
@@ -13188,6 +13194,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : sessionId ? await readSessionAgentDeviceId(sessionId) : null;
       return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId, remoteHostId);
     },
+    assertStoredLocalModelAvailable: async (agent, model, providerId) => assertStoredLocalModelAvailable(
+      await getDesktopProviderService().listProviders({ allowSideEffects: false, catalog: getActiveCatalog() }),
+      agent, model, providerId,
+    ),
     assertAgentDeviceRouteUsable,
     describeAgentDevice,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),

@@ -68,6 +68,11 @@ export interface ModelGroupSessionBindingView {
   deferredFastMode?: boolean | 'ultrafast';
 }
 
+export interface ModelGroupSessionListBindingView {
+  modelGroupBinding: ModelGroupSessionBindingView | null;
+  modelGroupCurrentBinding?: { currentSelection: ModelGroupSelection; parentId?: string } | null;
+}
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
