@@ -459,6 +459,48 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
+  it.each([8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      const put = (id: string, role: string, content: unknown, at: number, sessionId = 's1') =>
+        add.run(id, id, sessionId, role, typeof content === 'string' ? content : JSON.stringify(content), at);
+      put('normal-user', 'user', 'Keep the completed diagnosis.', 1);
+      put('normal-answer', 'assistant', 'Completed diagnosis.', 2);
+      put('a', 'user', 'Original request.', 3);
+      put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
+      put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
+      put('b', 'user', 'Retry original request.', 6);
+      put('partial-b', 'assistant', 'Suppressed B partial output.', 7);
+      put('switch-b', 'agent_switch', { fromAgentKind: 'codex', toAgentKind: 'pi', refusedTurnClientId: 'b' }, 8);
+      put('c', 'user', 'Continue the request.', 9);
+      put('normal-c', 'assistant', 'Successful C response.', 10);
+      put('thinking', 'thinking', 'Private reasoning.', 10);
+      put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      expect(page.complete).toBe(limit !== 8);
+      const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
+      if (page.complete) expect(text).toContain('Completed diagnosis.');
+      expect(text).toContain('Original request.');
+      expect(text).toContain('Retry original request.');
+      expect(text).toContain('Continue the request.');
+      expect(text).toContain('Successful C response.');
+      expect(text).not.toMatch(/Suppressed [AB] partial output|Private reasoning|foreign-switch/);
+      expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a', 'switch-b']);
+      expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
+        .toEqual(['normal-user', 'a', 'b', 'c']);
+      sqlite.prepare("UPDATE messages SET rewind_at = 20 WHERE id = 'switch-b'").run();
+      expect((await read()).messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a']);
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', 5)").run();
+      expect((await read()).messages.some(row => row.role === 'agent_switch')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
     const sqlite = createDb();
     try {
@@ -2000,7 +2042,8 @@ describe('findParkedEngineSession context rebuild boundary', () => {
       limit: 2000, role: 'replay', after: { createdAt: reparked!.watermarkCreatedAt, rowid: reparked!.watermarkRowid },
     });
     expect(delta.messages.map(message => message.clientId)).toEqual(consumed
-      ? ['latest-request'] : ['first-request', 'latest-request']);
+      ? ['latest-request']
+      : ['first-request', 'first-resume', 'second-leave', 'second-resume', 'third-leave', 'latest-request']);
     insert.run('rebuild', 'rebuild', sessionId, 'context_rebuild', '{}', 1500);
     if (consumed) {
       await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toMatchObject({ watermarkRowid: latestRowid });
