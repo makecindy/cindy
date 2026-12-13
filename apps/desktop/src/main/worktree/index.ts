@@ -34,7 +34,7 @@ configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
-import { generateModelWorktreeName } from './modelName';
+import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
@@ -281,17 +281,11 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:generate-name', async (event, req: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:generate-name is local only');
-    assertTrustedAppRendererEvent(event);
-    const taskText = (req as { taskText?: unknown } | null)?.taskText;
-    if (typeof taskText !== 'string') return { name: null };
-    const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
-    const name = await generateModelWorktreeName(taskText, (args) => requestAuxiliaryText({
-      ...args,
-      agentKind: 'claude-code',
-      sessionAgentFallback: false,
-    }));
-    if (!name) log.info('model worktree name unavailable; keeping the generated name');
-    return { name };
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    return generateDocumentWorktreeName(document, req, async () => {
+      const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
+      return args => requestAuxiliaryText({ ...args, agentKind: 'claude-code', sessionAgentFallback: false });
+    });
   });
 
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {

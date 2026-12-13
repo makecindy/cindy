@@ -23,9 +23,164 @@ import {
   MACHINE_LOCAL,
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 
 const seededLocalHostOwners = new Set<string>();
+const REMOTE_PROJECT_ORDER_REUSE_MS = 30_000;
+
+type RemoteOrderFetchResult =
+  | { kind: 'ok'; snapshot: SyncedProjectOrderSnapshot }
+  | { kind: 'unavailable' }
+  | { kind: 'transient' };
+
+interface CachedRemoteOrder {
+  snapshot: SyncedProjectOrderSnapshot;
+  fetchedAt: number;
+}
+
+const remoteOrderCacheByLink = new WeakMap<object, Map<string, CachedRemoteOrder>>();
+const remoteOrderInFlightByLink = new WeakMap<object, Map<string, Promise<RemoteOrderFetchResult>>>();
+const remoteOrderEpochByLink = new WeakMap<object, Map<string, number>>();
+const remoteOrderGlobalEpochByLink = new WeakMap<object, number>();
+
+function remoteOrderCacheKey(deviceId: string): string {
+  const owner = getDataOwnerGeneration();
+  return `${owner.dataOwnerId ?? ''}\u0000${owner.generation}\u0000${deviceId}`;
+}
+
+function getRemoteOrderCache(): Map<string, CachedRemoteOrder> | null {
+  const link = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!link) return null;
+  let cache = remoteOrderCacheByLink.get(link);
+  if (!cache) {
+    cache = new Map();
+    remoteOrderCacheByLink.set(link, cache);
+  }
+  return cache;
+}
+
+function getRemoteOrderInFlight(): Map<string, Promise<RemoteOrderFetchResult>> | null {
+  const link = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!link) return null;
+  let pending = remoteOrderInFlightByLink.get(link);
+  if (!pending) {
+    pending = new Map();
+    remoteOrderInFlightByLink.set(link, pending);
+  }
+  return pending;
+}
+
+function readCachedRemoteOrders(ids: readonly string[]): Map<string, SyncedProjectOrderSnapshot> {
+  const cache = getRemoteOrderCache();
+  const initial = new Map<string, SyncedProjectOrderSnapshot>();
+  if (!cache) return initial;
+  for (const deviceId of ids) {
+    const entry = cache.get(remoteOrderCacheKey(deviceId));
+    if (entry) initial.set(deviceId, entry.snapshot);
+  }
+  return initial;
+}
+
+function writeCachedRemoteOrder(deviceId: string, snapshot: SyncedProjectOrderSnapshot): void {
+  const cache = getRemoteOrderCache();
+  if (!cache) return;
+  cache.set(remoteOrderCacheKey(deviceId), { snapshot, fetchedAt: Date.now() });
+}
+
+function recordLiveRemoteOrder(deviceId: string, snapshot: SyncedProjectOrderSnapshot): void {
+  const key = remoteOrderCacheKey(deviceId);
+  const inFlight = getRemoteOrderInFlight();
+  const epochs = getRemoteOrderEpochs();
+  inFlight?.delete(key);
+  if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
+  writeCachedRemoteOrder(deviceId, snapshot);
+}
+
+function getRemoteOrderEpochs(): Map<string, number> | null {
+  const link = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!link) return null;
+  let epochs = remoteOrderEpochByLink.get(link);
+  if (!epochs) {
+    epochs = new Map();
+    remoteOrderEpochByLink.set(link, epochs);
+  }
+  return epochs;
+}
+
+function getRemoteOrderGlobalEpoch(): number {
+  const link = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!link) return 0;
+  return remoteOrderGlobalEpochByLink.get(link) ?? 0;
+}
+
+function bumpRemoteOrderGlobalEpoch(): void {
+  const link = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!link) return;
+  remoteOrderGlobalEpochByLink.set(link, (remoteOrderGlobalEpochByLink.get(link) ?? 0) + 1);
+}
+
+function invalidateCachedRemoteOrders(deviceId: string | null): void {
+  const cache = getRemoteOrderCache();
+  const inFlight = getRemoteOrderInFlight();
+  const epochs = getRemoteOrderEpochs();
+  if (deviceId === null) {
+    cache?.clear();
+    inFlight?.clear();
+    bumpRemoteOrderGlobalEpoch();
+    return;
+  }
+  const key = remoteOrderCacheKey(deviceId);
+  cache?.delete(key);
+  inFlight?.delete(key);
+  if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
+}
+
+function fetchRemoteOrderShared(deviceId: string, allowReuse: boolean): Promise<RemoteOrderFetchResult> {
+  const key = remoteOrderCacheKey(deviceId);
+  const cache = getRemoteOrderCache();
+  if (allowReuse && cache) {
+    const cached = cache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < REMOTE_PROJECT_ORDER_REUSE_MS) {
+      return Promise.resolve({ kind: 'ok', snapshot: cached.snapshot });
+    }
+  }
+  const inFlight = getRemoteOrderInFlight();
+  const existing = inFlight?.get(key);
+  if (existing) return existing;
+  const owner = getDataOwnerGeneration();
+  const epochs = getRemoteOrderEpochs();
+  const epochAtStart = epochs?.get(key) ?? 0;
+  const globalEpochAtStart = getRemoteOrderGlobalEpoch();
+  const isCurrentRead = () =>
+    isDataOwnerGenerationCurrent(owner)
+    && (epochs?.get(key) ?? 0) === epochAtStart
+    && getRemoteOrderGlobalEpoch() === globalEpochAtStart;
+  const promise: Promise<RemoteOrderFetchResult> = window.electronAPI.deviceLink
+    .invoke(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, [])
+    .then((raw) => {
+      const snapshot = parseSyncedProjectOrderSnapshot(raw);
+      if (isCurrentRead()) writeCachedRemoteOrder(deviceId, snapshot);
+      return { kind: 'ok' as const, snapshot };
+    })
+    .catch((error) => {
+      if (isHostProjectOrderChannelMissing(error)) {
+        if (isCurrentRead()) {
+          writeCachedRemoteOrder(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
+        }
+        return { kind: 'unavailable' as const };
+      }
+      return { kind: 'transient' as const };
+    })
+    .finally(() => {
+      if (inFlight?.get(key) === promise) inFlight.delete(key);
+    });
+  inFlight?.set(key, promise);
+  return promise;
+}
 
 const PENDING_LOCAL_SNAPSHOT: SyncedProjectOrderSnapshot = {
   authoritative: false,
@@ -161,7 +316,9 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     () => selectedRemoteIds(selectedMachineId).join('\0'),
     [selectedMachineId],
   );
-  const [orders, setOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() => new Map());
+  const [orders, setOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() =>
+    readCachedRemoteOrders(remoteIds ? remoteIds.split('\0') : []),
+  );
   const fetchFenceRef = useRef(createProjectOrderFetchFence());
 
   useEffect(() => {
@@ -170,6 +327,14 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       setOrders(new Map());
       return undefined;
     }
+    const seeded = readCachedRemoteOrders(ids);
+    if (seeded.size > 0) {
+      setOrders((current) => {
+        const copy = new Map(current);
+        for (const [deviceId, snapshot] of seeded) copy.set(deviceId, snapshot);
+        return copy;
+      });
+    }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const fence = createProjectOrderFetchFence();
@@ -177,21 +342,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     const load = async (attempt: number) => {
       const tokens = new Map(ids.map((deviceId) => [deviceId, fence.begin(deviceId)]));
       const entries = await Promise.all(
-        ids.map(async (deviceId) => {
-          try {
-            const raw = await window.electronAPI.deviceLink.invoke(
-              deviceId,
-              SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
-              [],
-            );
-            return [deviceId, { kind: 'ok' as const, snapshot: parseSyncedProjectOrderSnapshot(raw) }] as const;
-          } catch (error) {
-            if (isHostProjectOrderChannelMissing(error)) {
-              return [deviceId, { kind: 'unavailable' as const }] as const;
-            }
-            return [deviceId, { kind: 'transient' as const }] as const;
-          }
-        }),
+        ids.map(async (deviceId) => [deviceId, await fetchRemoteOrderShared(deviceId, attempt === 1)] as const),
       );
       if (cancelled) return;
       setOrders((current) => {
@@ -215,6 +366,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       if (!ids.includes(push.deviceId)) return;
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
       const next = parseSyncedProjectOrderSnapshot(push.payload);
+      recordLiveRemoteOrder(push.deviceId, next);
       fence.noteLiveUpdate(push.deviceId);
       setOrders((current) => {
         const copy = new Map(current);
@@ -222,10 +374,33 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
         return copy;
       });
     });
+    const offReset = window.electronAPI.deviceLink.onPeerLinkReset?.((event) => {
+      if (cancelled || !ids.includes(event.deviceId)) return;
+      fence.noteLiveUpdate(event.deviceId);
+      invalidateCachedRemoteOrders(event.deviceId);
+      void load(1);
+    });
+    const offReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.((event) => {
+      if (cancelled || !ids.includes(event.deviceId)) return;
+      fence.noteLiveUpdate(event.deviceId);
+      invalidateCachedRemoteOrders(event.deviceId);
+      void load(1);
+    });
+    const offStatus = window.electronAPI.deviceLink.onStatusChanged?.(({ status }) => {
+      if (cancelled) return;
+      invalidateCachedRemoteOrders(null);
+      if (status === 'online') {
+        for (const deviceId of ids) fence.noteLiveUpdate(deviceId);
+        void load(1);
+      }
+    });
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
       offPush();
+      offReset?.();
+      offReopened?.();
+      offStatus?.();
     };
   }, [remoteIds]);
 
@@ -233,6 +408,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     deviceId: string,
     request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
+    const owner = getDataOwnerGeneration();
     try {
       const ownerStamp = orders.get(deviceId)?.ownerStamp;
       if (!ownerStamp) return { kind: 'transient' };
@@ -249,7 +425,9 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
           projectOrder: request.projectOrder,
         }],
       );
+      if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'transient' };
       const next = parseSyncedProjectOrderSnapshot(raw);
+      recordLiveRemoteOrder(deviceId, next);
       fetchFenceRef.current.noteLiveUpdate(deviceId);
       setOrders((current) => {
         const copy = new Map(current);
@@ -258,7 +436,9 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       });
       return { kind: 'ok', snapshot: next };
     } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'transient' };
       if (isHostProjectOrderChannelMissing(error)) {
+        recordLiveRemoteOrder(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
         setOrders((current) => {
           const copy = new Map(current);
           copy.set(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);

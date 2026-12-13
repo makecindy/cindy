@@ -63,7 +63,7 @@ export type UserContentBlock =
       mimeType?: string;
       pathOrigin?: 'desktop-host';
     }
-  | { type: 'file'; path: string; mimeType?: string }
+  | { type: 'file'; path: string; mimeType?: string; manualMergeAttachment?: true }
   | { type: 'mention'; name: string; path: string; kind?: 'file' | 'dir' | 'agent' };
 
 export interface UserMessage {

@@ -102,7 +102,7 @@ vi.mock("lucide-react-native", async () => {
     (name: string) =>
     ({ color }: { color: string }) =>
       createElement("i", { "data-testid": name, "data-color": color });
-  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x"), Info: icon("info-icon") };
+  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
 });
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -184,6 +184,7 @@ describe("composer attachment tray overlay foreground", () => {
       render(false);
       const pendingChips = host.querySelectorAll('[data-testid="t.attachmentPendingChip"]');
       expect(pendingChips).toHaveLength(files.length);
+      expect(host.querySelector('[data-testid="t.attachmentTray"]')?.children).toHaveLength(files.length);
       const pendingLayouts = Array.from(pendingChips, chip => JSON.parse(chip.getAttribute("data-layout")!));
       for (const layout of pendingLayouts) {
         expect(layout.minHeight).toBe(44);
@@ -454,12 +455,12 @@ describe("composer attachment tray overlay foreground", () => {
   );
 
   it.each(["light", "dark"])(
-    "shows the stay-in-place hint only while an upload is in flight in %s mode",
-    async (mode) => {
+    "keeps progress and actions on the thumbnail without a separate row in %s mode",
+    (mode) => {
       theme.mode = mode;
-      const { darkColors, lightColors } = await import("@/theme/tokens");
-      const colors = mode === "light" ? lightColors : darkColors;
-      const render = (pendingUploads: PendingLocalAttachmentUpload[]) =>
+      const remove = vi.fn();
+      const retry = vi.fn();
+      const render = (failed: boolean) =>
         act(() =>
           root.render(
             <ComposerAttachmentTray
@@ -468,39 +469,31 @@ describe("composer attachment tray overlay foreground", () => {
               onRemove={() => {}}
               onPreview={() => {}}
               onPreviewPending={() => {}}
-              pendingUploads={pendingUploads}
+              onRemovePending={remove}
+              onRetryPending={retry}
+              pendingUploads={[pending("photo", failed)]}
               testIDPrefix="t"
             />,
           ),
         );
 
-      render([pending("uploading")]);
-      const hint = host.querySelector('[data-testid="t.attachmentUploadHint"]')!;
-      expect(hint).not.toBeNull();
-      expect(JSON.parse(hint.getAttribute("data-layout")!).width).toBe("100%");
-      const hintText = [...host.querySelectorAll("span")].find(
-        (node) =>
-          node.textContent ===
-          i18n.t("composer.attachments.uploadInProgressHint"),
-      )!;
-      expect(hintText.textContent).toBe(
-        i18n.t("composer.attachments.uploadInProgressHint"),
-      );
-      expect(hintText.getAttribute("data-color")).toBe(colors.textSecondary);
-      const textLayout = JSON.parse(hintText.getAttribute("data-layout")!);
-      expect(textLayout.flexShrink).toBe(1);
-      expect(textLayout.width).toBeUndefined();
-      expect(colorOf('[data-testid="info-icon"]')).toBe(colors.textSecondary);
-      render([pending("failed", true)]);
-      expect(
-        host.querySelector('[data-testid="t.attachmentUploadHint"]'),
-      ).toBeNull();
-      expect(
-        host.querySelector('[data-testid="t.attachmentPendingRetryButton"]'),
-      ).not.toBeNull();
-      expect(
-        host.querySelector('[data-testid="t.attachmentPendingRemoveButton"]'),
-      ).not.toBeNull();
+      render(false);
+      const tray = host.querySelector('[data-testid="t.attachmentTray"]')!;
+      expect(tray.children).toHaveLength(1);
+      const thumb = tray.querySelector('[data-testid="t.attachmentPendingThumb"]')!;
+      expect(thumb.querySelector('[data-testid="spinner"]')).not.toBeNull();
+      const removeButton = () =>
+        tray.querySelector<HTMLButtonElement>('[data-testid="t.attachmentPendingRemoveButton"]')!;
+      act(() => removeButton().click());
+      expect(remove).toHaveBeenCalledWith("photo");
+
+      render(true);
+      expect(tray.children).toHaveLength(1);
+      expect(tray.querySelector('[data-testid="spinner"]')).toBeNull();
+      act(() => tray.querySelector<HTMLButtonElement>('[data-testid="t.attachmentPendingRetryButton"]')!.click());
+      expect(retry).toHaveBeenCalledWith("photo");
+      act(() => removeButton().click());
+      expect(remove).toHaveBeenCalledTimes(2);
     },
   );
 });

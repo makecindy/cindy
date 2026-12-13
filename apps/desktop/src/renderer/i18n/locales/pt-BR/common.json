@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
+    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+  },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
     "note": "Escaneie o código QR ou abra a página do Google. A tarefa continuará quando o Antigravity confirmar o acesso.",
@@ -2584,6 +2591,19 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Natal branco"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir configurações de aparência"
+        }
+      },
       "appIcon": {
         "label": "Ícone do Dock",
         "description": "Escolha o ícone que o app usa no Dock",
@@ -11157,10 +11177,12 @@
         "stars_other": "{{count}} estrelas",
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
+        "howWasIt": "Como foi a experiência?",
+        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
-        "action": "Avaliar",
+        "action": "Escrever avaliação",
         "distribution": "Distribuição das notas",
         "open": "Avaliar plugin",
         "collapse": "Fechar avaliação",
@@ -14128,6 +14150,7 @@
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {
+          "mentionedYou": "Mencionaram você",
           "title": "Menções a mim",
           "me": "Eu",
           "markAll": "Marcar todas como lidas",
@@ -15954,6 +15977,7 @@
     }
   },
   "common": {
+    "save": "Salvar",
     "dismiss": "Fechar"
   },
   "commonUi": {
@@ -17786,6 +17810,13 @@
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
       "showMore_many": "mais {{count}}",
+      "mergePrevious": "Mesclar com a mensagem anterior",
+      "mergedMentionEdit": "Envie as referências a arquivos ou pastas em uma mensagem separada. A edição continua aberta.",
+      "confirmAttachmentEdit": "Revisar a posição dos anexos",
+      "checkAttachmentGroups": "Salvar os anexos junto aos trechos indicados?",
+      "attachToWholeEdit": "Não foi possível identificar os grupos originais. Salvar os anexos restantes para a mensagem editada inteira? Cancele para continuar editando.",
+      "mergePreviousGroup": "Mesclar {{count}} mensagens consecutivas",
+      "mergeUnavailable": "Não é mais possível mesclar estas mensagens.",
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",
@@ -18828,6 +18859,7 @@
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
+      "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
@@ -20359,7 +20391,10 @@
       "waitingWorkflowProgress": "Aguardando Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Processando, {{name}}…",
       "issueTip": "{{name}}, experimente /issue para nos enviar comentários ou sugestões",
-      "runningTool": "{{tool}} em execução…"
+      "runningTool": "{{tool}} em execução…",
+      "waitingBackgroundTool": "Aguardando ferramenta em segundo plano: {{tool}}",
+      "waitingBackgroundTools": "Aguardando {{count}} ferramentas em segundo plano: {{tool}}",
+      "waitingBackgroundToolGeneric": "Aguardando ferramenta em segundo plano…"
     },
     "remoteSession": {
       "reconnecting": "A conexão com o dispositivo remoto foi perdida — reconectando…",
@@ -20985,6 +21020,7 @@
         "delete": "Excluir",
         "pin": "Fixar",
         "unpin": "Desafixar",
+        "markAsUnread": "Marcar como não lida",
         "muteNotifications": "Silenciar notificações",
         "unmuteNotifications": "Permitir notificações",
         "archived": "Arquivadas",
@@ -24499,7 +24535,8 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
       "localComputerDescription": "Local · Este computador",
@@ -24516,37 +24553,37 @@
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolha uma função para adicionar um membro e ajuste as configurações à direita.",
       "favorites": {
-        "title": "Favoritos",
-        "navigation": "Favoritos e modelos",
-        "new": "Novo favorito",
-        "saveNew": "Salvar como novo favorito",
-        "empty": "Ainda não há favoritos.",
-        "unavailable": "Este computador não pode salvar favoritos de equipe.",
+        "title": "Equipes salvas",
+        "navigation": "Equipes salvas e modelos",
+        "new": "Nova equipe salva",
+        "saveNew": "Salvar como nova equipe",
+        "empty": "Ainda não há equipes salvas.",
+        "unavailable": "Este computador não pode salvar equipes.",
         "customized": "Personalizado",
-        "save": "Salvar equipe nos favoritos",
-        "saved": "Salvo nos favoritos",
-        "remove": "Remover equipe dos favoritos",
-        "removeNamed": "Remover {{name}} dos favoritos",
+        "save": "Salvar equipe",
+        "saved": "Equipe salva",
+        "remove": "Remover das equipes salvas",
+        "removeNamed": "Remover {{name}} das equipes salvas",
         "rename": "Renomear",
         "renameNamed": "Renomear {{name}}",
-        "name": "Nome do favorito",
-        "limit": "Você pode salvar até 50 favoritos. Remova um para salvar outro.",
+        "name": "Nome da equipe salva",
+        "limit": "Você pode salvar até 50 equipes. Remova uma para salvar outra.",
         "invalid": "Algumas configurações precisam de atenção.",
         "conflict": "Esta equipe salva foi atualizada em outro lugar.",
-        "writeFailed": "Não foi possível salvar as alterações nos favoritos.",
+        "writeFailed": "Não foi possível salvar as alterações na equipe.",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",
           "companion": "Verifique o amigo selecionado.",
           "model": "Verifique o modelo e as permissões.",
           "project": "Escolha uma pasta de projeto disponível.",
-          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique o favorito novamente quando o computador estiver online.",
+          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique a equipe salva novamente quando o computador estiver online.",
           "worktree": "Escolha uma branch de worktree disponível."
         },
         "blank": "Configuração em branco",
-        "modified": "Modificado",
-        "saveChanges": "Salvar alterações",
-        "restore": "Restaurar versão salva",
-        "removeModifiedWarning": "Este favorito tem alterações não salvas. Removê-lo também descartará as alterações.",
+        "modified": "Não salvo",
+        "saveChanges": "Salvar alterações na equipe",
+        "restore": "Restaurar equipe salva",
+        "removeModifiedWarning": "Esta equipe tem alterações não salvas. Removê-la das equipes salvas também descartará essas alterações.",
         "keepFavorite": "Manter"
       },
       "templates": "Modelos de equipe",

@@ -107,6 +107,7 @@ import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { TemplateGallery } from './TemplateGallery';
 import { TemplateParamForm } from './TemplateParamForm';
 import {
@@ -243,10 +244,10 @@ export function ScheduleFormDialog({
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
-    () => (isBound ? [form.targetSessionId] : []),
-    [isBound, form.targetSessionId],
+    () => (open && isBound ? [form.targetSessionId] : []),
+    [open, isBound, form.targetSessionId],
   );
-  const boundSessionReferences = useSessionReferences(boundSessionIds, activeTargetDeviceId);
+  const boundSessionReferences = useSessionReferences(boundSessionIds, open ? activeTargetDeviceId : null);
   const boundSessionReference = isBound
     ? boundSessionReferences.get(form.targetSessionId)
     : undefined;
@@ -254,12 +255,13 @@ export function ScheduleFormDialog({
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const catalogDeviceId = isRemoteHost ? activeTargetDeviceId : selectedAgentDeviceId;
-  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(catalogDeviceId);
+  const catalogDeviceId = modelCatalogKey(selectedAgentDeviceId ?? activeTargetDeviceId ?? undefined, activeTargetDeviceId ?? undefined);
+  const activeCatalogDeviceId = open ? catalogDeviceId : null;
+  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(activeCatalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
-  const caps = useAgentCapabilities(form.agentKind, catalogDeviceId ?? undefined);
+  const caps = useAgentCapabilities(open ? form.agentKind : null, activeCatalogDeviceId ?? undefined);
   const localProviders = useProviders();
-  const deviceProviders = useDeviceProviders(catalogDeviceId ?? undefined);
+  const deviceProviders = useDeviceProviders(activeCatalogDeviceId ?? undefined);
   const { providers, loading: providersLoading } = catalogDeviceId ? deviceProviders : localProviders;
   const legacyRemoteCatalog = !!catalogDeviceId && deviceProviders.unsupported;
   const modelCatalogReady = (!isBound || form.modelAgentDeviceId !== undefined || !!boundSessionReference) && !caps.loading && !providersLoading;
@@ -393,13 +395,13 @@ export function ScheduleFormDialog({
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: null,
-    leadAgentDeviceId: pluginEngineChoice?.deviceId ?? selectedAgentDeviceId,
+    leadAgentDeviceId: open ? (pluginEngineChoice?.deviceId ?? selectedAgentDeviceId) : null,
   });
   const rememberedPluginEngineDeviceId = pluginEngineChoice?.deviceId ?? null;
   const {
     pluginEngineDevices: sharedPluginEngineDevices,
     nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
+  } = useProviderShareAgentDevices(open && pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
     if (!open || !pluginEnginesAllowed || form.primaryHostKey || isRemoteHost) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
@@ -1431,7 +1433,7 @@ export function ScheduleFormDialog({
                                       setField('followTeammateModel', true);
                                     },
                                   } : undefined}
-                                  hostOnly={isRemoteHost || !!form.primaryHostKey}
+                                  hostOnly={!!form.primaryHostKey}
                                   hostDeviceId={activeTargetDeviceId}
                                   onSelect={({
                                     engine,
@@ -1447,7 +1449,7 @@ export function ScheduleFormDialog({
                                       providerId,
                                       effort: (effort ?? '') as typeof form.effort,
                                       fastMode: fast,
-                                      modelAgentDeviceId: isRemoteHost ? '' : (agentDevice?.deviceId ?? ''),
+                                      modelAgentDeviceId: agentDevice?.deviceId ?? '',
                                     })
                                   }
                                   onFollowSession={() =>
@@ -1461,7 +1463,7 @@ export function ScheduleFormDialog({
                                     )
                                   }
                                   agentKind={form.agentKind}
-                                  agentDeviceId={isRemoteHost ? undefined : (selectedAgentDeviceId ?? undefined)}
+                                  agentDeviceId={selectedAgentDeviceId ?? undefined}
                                   modelValue={form.model}
                                   onChangeModel={(v) => { setField('model', v); setField('followTeammateModel', false); setField('modelGroup', undefined); }}
                                   effortValue={form.effort}

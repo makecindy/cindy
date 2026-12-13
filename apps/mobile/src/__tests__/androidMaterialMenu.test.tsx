@@ -96,6 +96,7 @@ vi.mock("@/theme", () => ({
   }),
 }));
 import { AnchoredPullDownMenu } from "@/platform/chrome/AnchoredPullDownMenu.android";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -324,4 +325,44 @@ it("keeps the content interactive when the caller controls opening", () => {
   click("Reply");
   expect(choose).toHaveBeenCalledWith("reply");
   expect(openChange).toHaveBeenLastCalledWith(false);
+});
+
+it("tracks a controlled native popup through keepPresented, dismiss and unmount", () => {
+  const choose = vi.fn();
+  const openChange = vi.fn();
+  const render = (open: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu
+      trackPresentation
+      open={open}
+      onOpenChange={openChange}
+      onAction={choose}
+      actions={[
+        { id: "keep", title: "Keep open", keepPresented: true },
+        { id: "close", title: "Close popup" },
+      ]}
+    >
+      <span>Message</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(false);
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  expect(container.querySelector("section")).not.toBeNull();
+  expect(hasActiveNativeModal()).toBe(true);
+  click("Keep open");
+  expect(choose).toHaveBeenLastCalledWith("keep");
+  expect(openChange).not.toHaveBeenCalled();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => native.dismiss());
+  expect(openChange).toHaveBeenLastCalledWith(false);
+  expect(hasActiveNativeModal()).toBe(true);
+  render(false);
+  expect(container.querySelector("section")).toBeNull();
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  click("Close popup");
+  expect(choose).toHaveBeenLastCalledWith("close");
+  expect(openChange).toHaveBeenCalledTimes(2);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
 });
