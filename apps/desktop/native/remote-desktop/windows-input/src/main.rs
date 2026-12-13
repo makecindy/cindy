@@ -226,7 +226,9 @@ fn main() {
             Ok(text) => {
                 let _ = write_line(&serde_json::json!({"text":text}).to_string());
             }
-            Err(_) => std::process::exit(2),
+            Err(selection::SelectionError::Protected) => std::process::exit(3),
+            Err(selection::SelectionError::TooLong) => std::process::exit(4),
+            Err(selection::SelectionError::Unavailable) => std::process::exit(2),
         }
         return;
     }
