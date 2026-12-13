@@ -49,10 +49,13 @@ export function createWorktreeMaintenanceSources(
         }
         return [...paths];
       };
+      const guard = () => {
+        try { check(); return true; } catch { return false; }
+      };
       check();
       const result = await withWorktreeGitAdmission(check, () => cleanupIdleWorktrees(args, {
         readRunningSessionPaths: runningPaths, assertWriteAllowed: check,
-        withLegacyGuard: run => run(() => { check(); return true; }),
+        withLegacyGuard: run => run(guard),
       }));
       if (!result.removedCount) check();
       if (!original()) throwIpcError('PRECONDITION_FAILED', 'Worktree service changed');

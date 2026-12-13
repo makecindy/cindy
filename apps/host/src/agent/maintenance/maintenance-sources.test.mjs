@@ -119,3 +119,42 @@ test('worktree cleanup removes one original idle checkout and preserves a busy o
   assert.equal(done.removedCount, 1, JSON.stringify(done.results));
   await assert.rejects(fs.access(tree), { code: 'ENOENT' });
 });
+
+test('batch worktree cleanup stops after same-account hold and preserves completed results', async t => {
+  const { root, db, state, args } = await fixture(t);
+  const repo = path.join(root, 'repo');
+  const first = path.join(repo, '.cindy-worktrees', 'first');
+  const second = path.join(repo, '.cindy-worktrees', 'second');
+  const third = path.join(repo, '.cindy-worktrees', 'third');
+  await fs.mkdir(repo);
+  await fs.mkdir(path.join(root, '.dev-instances'));
+  const git = (...cmd) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false',
+    '-c', 'user.name=Maintenance', '-c', 'user.email=maintenance@example.invalid', '-C', repo, ...cmd], { stdio: 'pipe' });
+  git('init', '-q'); git('commit', '--allow-empty', '-qm', 'start');
+  git('worktree', 'add', '--detach', first);
+  git('worktree', 'add', '--detach', second);
+  git('worktree', 'add', '--detach', third);
+  db.prepare('INSERT INTO sessions(id,status,working_dir,project_dir) VALUES (?,?,?,?)').run('s1', 'archived', first, repo);
+  db.prepare('INSERT INTO sessions(id,status,working_dir,project_dir) VALUES (?,?,?,?)').run('s2', 'archived', second, repo);
+  db.prepare('INSERT INTO sessions(id,status,working_dir,project_dir) VALUES (?,?,?,?)').run('s3', 'archived', third, repo);
+  const maker = new Maker({ agents: {}, storage: new OwnerSessionStorage({ db: getDbClient }), logger: { info() {} } });
+  const resources = () => createWorktreeMaintenanceSources(captureMaintenanceRequest(...args), () => maker, () => false);
+  state.beforeWrite = () => { if (!existsSync(first)) state.hold = 1; };
+  const done = await resources().cleanupIdle({
+    baseRepo: repo, paths: [first, second], force: true, allowUnpushed: true, deleteMergedBranches: false,
+  });
+  assert.equal(done.removedCount, 1, JSON.stringify(done.results));
+  assert.equal(done.results.length, 2, JSON.stringify(done.results));
+  assert.equal(done.results[0].ok, true);
+  assert.equal(done.results[1].ok, false);
+  assert.equal(done.results[1].skippedReason, 'failed');
+  await assert.rejects(fs.access(first), { code: 'ENOENT' });
+  await fs.access(second);
+  state.hold = 0;
+  state.beforeWrite = () => { if (!existsSync(second)) state.generation = 2; };
+  await assert.rejects(resources().cleanupIdle({
+    baseRepo: repo, paths: [second, third], force: true, allowUnpushed: true, deleteMergedBranches: false,
+  }));
+  await assert.rejects(fs.access(second), { code: 'ENOENT' });
+  await fs.access(third);
+});
