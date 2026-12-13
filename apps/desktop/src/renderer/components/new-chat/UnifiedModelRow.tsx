@@ -59,6 +59,7 @@ export function UnifiedModelRow({
   isFavoriteRow,
   justFavorited,
   interactionDisabled,
+  selectionUnavailable = false,
   effortLabelOf,
   compactEffortLabelOf,
   providers,
@@ -98,6 +99,7 @@ export function UnifiedModelRow({
   isFavoriteRow: boolean;
   justFavorited: boolean;
   interactionDisabled: boolean;
+  selectionUnavailable?: boolean;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
@@ -173,7 +175,7 @@ export function UnifiedModelRow({
   const rowRootProps = measurementOnly ? {} : {
     role: 'option' as const,
     'aria-selected': selected,
-    'aria-disabled': interactionDisabled ? true : undefined,
+    'aria-disabled': interactionDisabled || selectionUnavailable ? true : undefined,
     'aria-label': paymentRequiredActionLabel,
     'aria-keyshortcuts': paymentRequired || !customizable ? undefined : 'ArrowLeft',
     tabIndex: interactionDisabled ? -1 : tabIndex,
@@ -189,7 +191,7 @@ export function UnifiedModelRow({
       openConfig(event.currentTarget);
     },
     onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (interactionDisabled) return;
+      if (interactionDisabled || selectionUnavailable) return;
       if (paymentRequired) onPaymentRequired?.();
       else onSelect(event.currentTarget);
     },
@@ -210,7 +212,7 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      onSelect(event.currentTarget);
+      if (!selectionUnavailable) onSelect(event.currentTarget);
     },
   };
 
@@ -397,6 +399,7 @@ export function UnifiedModelRow({
         'min-w-0',
         selected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
         (interactionDisabled || paymentRequired) && 'cursor-not-allowed opacity-50',
+        selectionUnavailable && 'cursor-not-allowed',
       )}
     >
       <div className="flex min-w-0 items-center gap-2">

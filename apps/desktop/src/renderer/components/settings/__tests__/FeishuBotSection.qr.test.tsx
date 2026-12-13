@@ -98,7 +98,7 @@ describe('Feishu bot authorization', () => {
     api.getState.mockResolvedValueOnce({
       service: 'feishu',
       status: 'connected',
-      appId: 'cli_test_authorized',
+      appId: 'cli_0123456789abcdef',
       appSecret: null,
       hasSecret: true,
       ownerOpenId: 'ou_test_owner',
@@ -108,13 +108,21 @@ describe('Feishu bot authorization', () => {
       emit({
         status: 'success',
         runId: 7,
-        appId: 'cli_test_authorized',
+        appId: 'cli_0123456789abcdef',
         ownerOpenId: 'ou_test_owner',
         verdict: 'connected',
       });
     });
     expect(screen.getByText('settings.feishuBot.connected.heading')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.feishuBot.qr.openLink' })).toBeNull();
+    for (const [key, suffix] of [
+      ['permission', 'auth?q=cardkit%3Acard%3Awrite&op_from=openapi&token_type=tenant'],
+      ['callback', 'event?tab=callback'],
+      ['version', 'version'],
+    ]) {
+      fireEvent.click(screen.getByRole('button', { name: `settings.feishuBot.cardSetup.${key}` }));
+      expect(openExternal).toHaveBeenLastCalledWith(`https://open.feishu.cn/app/cli_0123456789abcdef/${suffix}`);
+    }
     expect(api.registrationCancel).not.toHaveBeenCalled();
   });
 

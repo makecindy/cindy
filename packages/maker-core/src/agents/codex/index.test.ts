@@ -12860,6 +12860,69 @@ describe('CodexAgent MCP thread context hooks', () => {
     await second.close();
   });
 
+  it('returns the resumed handle without cold-resuming when the caller cancels startup during the scheduler check', async () => {
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const { logger, warn } = createLoggerSpy();
+    const agent = new CodexAgent(createDeps({}, { logger }));
+    const startup = new AbortController();
+    const pendingStatus = deferred<{ data: never[]; nextCursor: null }>();
+    let resumeCount = 0;
+    let statusChecks = 0;
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadResume) {
+        resumeCount++;
+        return { thread: { id: threadId }, model: 'gpt-5.4', modelProvider: 'openai' };
+      }
+      if (method === Method.McpServerStatusList) {
+        statusChecks++;
+        startup.abort(new Error('[REMOTE_AGENT_EXPIRED] the task has ended'));
+        return pendingStatus.promise;
+      }
+      return undefined;
+    }, {
+      buildSessionMcpConfig: () => ({ 'mcp_servers.cindy_scheduler.url': 'http://127.0.0.1:47100/mcp/cindy_scheduler' }),
+    });
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'scheduler-cancelled', resumeSessionId: threadId,
+        model: 'gpt-5.4', workingDir: '/repo', startupSignal: startup.signal,
+      });
+      expect(statusChecks).toBe(1);
+      expect(resumeCount).toBe(1);
+      expect(host.subscribeThread).toHaveBeenCalledOnce();
+      expect(host.request.mock.calls.at(-1)?.[0]).toBe(Method.McpServerStatusList);
+      expect(warn.mock.calls.map(([message]) => message)).not.toContain('expected scheduler MCP is missing from Codex thread; cold-resuming');
+      await handle.close();
+    } finally {
+      pendingStatus.resolve({ data: [], nextCursor: null });
+      await agent.dispose();
+    }
+  });
+
+  it('stops as an unsubmitted startup when the caller cancels before thread/resume is dispatched', async () => {
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const agent = new CodexAgent(createDeps());
+    const startup = new AbortController();
+    const host = installFakeHost(agent);
+    host.ensureStartedWithTimeout.mockImplementationOnce(async () => {
+      startup.abort(new Error('[REMOTE_AGENT_EXPIRED] the task has ended'));
+      return host.ensureStarted();
+    });
+    try {
+      await expect(agent.startSession({
+        sessionId: 'cancelled-before-dispatch', resumeSessionId: threadId,
+        model: 'gpt-5.4', workingDir: '/repo', startupSignal: startup.signal,
+      })).rejects.toMatchObject({
+        name: 'AgentStartupStoppedError',
+        message: '[REMOTE_AGENT_EXPIRED] the task has ended',
+      });
+      expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+      expect(host.subscribeThread).not.toHaveBeenCalled();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
   it('bounds scheduler MCP status pagination when Codex repeats a cursor', async () => {
     const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const agent = new CodexAgent(createDeps());

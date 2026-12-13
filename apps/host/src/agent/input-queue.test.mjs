@@ -7418,11 +7418,11 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   }
 });
 
-test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
+test('auto-resume Antigravity stale model catalog with model-group routing: Host recovers fresh first beat, caps consecutive rebuilds at 2, and rebuilds on manual retry', async t => {
   const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const AGY_STALE_CATALOG = {
     reason: 'acp-request-failed',
-    message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
     isTerminal: true,
   };
   const agyOverrides = {
@@ -7453,14 +7453,39 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
     return r.h.maker.sessions.get('r');
   };
 
-  const fresh = await resumeHarness(t, agyOverrides);
+  const emitStaleCatalog = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_STALE_CATALOG,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, { ...agyOverrides, hasAssistantProgressAfter: async () => false });
   try {
-    fresh.session.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const firstSession = fresh.session;
+    emitStaleCatalog(firstSession);
     await settle();
-    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat stale catalog must fail fast');
-    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
-    assert.equal(fresh.errorRows().length, 1);
-    assert.equal(fresh.session.sent.length, 1);
+    assert.equal(fresh.response.writableEnded, false, 'fresh first-beat stale catalog must auto-rebuild');
+    const pending = fresh.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const secondSession = await waitForRebuild(fresh, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'fresh first-beat stale agy process must be closed and rebuilt');
+    assert.equal(String(secondSession.sent.at(-1)), 'long job', 'fresh first-beat rebuild without prior progress must replay the original prompt');
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(fresh, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second fresh first-beat stale catalog must rebuild once more');
+    assert.equal(String(thirdSession.sent.at(-1)), 'long job', 'second fresh first-beat rebuild with zero progress must still replay the original prompt');
+    thirdSession.emit({ type: 'text', data: { text: 'first-beat recovered', isFinal: true } });
+    thirdSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true);
+    assert.deepEqual(fresh.errorRows(), []);
   } finally {
     t.mock.timers.reset();
     await fresh.h.queue.dispose();
@@ -7513,22 +7538,35 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
   try {
     const firstSession = repeated.session;
     firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
-    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    emitStaleCatalog(firstSession);
     await settle();
-    const rebuiltSession = await waitForRebuild(repeated, firstSession);
-    assert.ok(rebuiltSession && rebuiltSession !== firstSession);
-    rebuiltSession.resumedFromNativeSession = true;
-    rebuiltSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession);
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
     await settle();
-    for (let i = 0; i < 20; i += 1) {
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive stale catalog must rebuild once more');
+    thirdSession.resumedFromNativeSession = true;
+    emitStaleCatalog(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
       t.mock.timers.tick(500);
       await settle();
     }
-    assert.equal(repeated.h.maker.sessions.get('r'), rebuiltSession, 'a second stale catalog in a row must not rebuild again');
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third stale catalog in a row must not auto-rebuild again');
     assert.equal(repeated.response.writableEnded, true);
     const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
     assert.equal(last.autoResumePending, undefined);
     assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
   } finally {
     t.mock.timers.reset();
     await repeated.h.queue.dispose();
