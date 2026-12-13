@@ -27732,6 +27732,7 @@
   },
   "modelGroups": {
     "hideAccounts": "Masquer les infos du compte",
+    "hiddenAccountsHint": "Les infos du compte sont masquées. Désactivez cette option pour modifier les routes.",
     "privateRoute": "Route {{index}}",
     "privateSource": "Source {{index}}",
     "title": "Routage intelligent",

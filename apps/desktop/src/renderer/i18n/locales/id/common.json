@@ -27372,6 +27372,7 @@
   },
   "modelGroups": {
     "hideAccounts": "Sembunyikan info akun",
+    "hiddenAccountsHint": "Info akun disembunyikan. Nonaktifkan opsi ini untuk mengedit rute.",
     "privateRoute": "Rute {{index}}",
     "privateSource": "Sumber {{index}}",
     "title": "Grup model",

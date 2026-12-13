@@ -3750,7 +3750,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
-          description={t('settings.providers.subtitle')}
+          description={privateRouting ? t('modelGroups.hiddenAccountsHint') : t('settings.providers.subtitle')}
           action={effectiveRouting ? (
             <div className="flex flex-wrap items-center justify-end gap-3">
               <label className="flex min-h-8 cursor-pointer items-center gap-2 text-13 text-[var(--text-primary)]">

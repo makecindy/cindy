@@ -27411,6 +27411,7 @@
   },
   "modelGroups": {
     "hideAccounts": "Kontodaten ausblenden",
+    "hiddenAccountsHint": "Kontodaten sind ausgeblendet. Schalte die Option aus, um Routen zu bearbeiten.",
     "privateRoute": "Route {{index}}",
     "privateSource": "Quelle {{index}}",
     "title": "Smartes Routing",

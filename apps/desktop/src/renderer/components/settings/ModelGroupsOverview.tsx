@@ -633,6 +633,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
 }) {
   const pageApi = useProvidersPageApi();
   const remoteTarget = useModelGroupsTarget();
+  const privacy = useRoutingPrivacy();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
@@ -671,7 +672,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
 
   if (userRoutes.length === 0 && providerRoutes.length === 0 && !standaloneShown) return null;
   return (
-    <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
+    <SettingsSection title={t('modelGroups.overview.mapTitle')} description={privacy ? undefined : t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
         <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}

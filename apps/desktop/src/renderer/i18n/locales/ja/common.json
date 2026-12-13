@@ -27255,6 +27255,7 @@
   },
   "modelGroups": {
     "hideAccounts": "アカウント情報を隠す",
+    "hiddenAccountsHint": "アカウント情報を非表示にしています。スイッチをオフにするとルートを編集できます。",
     "privateRoute": "ルート {{index}}",
     "privateSource": "ソース {{index}}",
     "title": "スマートルーティング",

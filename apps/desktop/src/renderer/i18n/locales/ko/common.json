@@ -27255,6 +27255,7 @@
   },
   "modelGroups": {
     "hideAccounts": "계정 정보 숨기기",
+    "hiddenAccountsHint": "계정 정보가 숨겨져 있습니다. 경로를 수정하려면 스위치를 끄세요.",
     "privateRoute": "경로 {{index}}",
     "privateSource": "소스 {{index}}",
     "title": "스마트 라우팅",

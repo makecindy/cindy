@@ -27255,6 +27255,7 @@
   },
   "modelGroups": {
     "hideAccounts": "隱藏帳號資訊",
+    "hiddenAccountsHint": "帳號資訊已隱藏。關閉開關後即可編輯路由。",
     "privateRoute": "路由 {{index}}",
     "privateSource": "來源 {{index}}",
     "title": "智慧路由",

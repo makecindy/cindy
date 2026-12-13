@@ -27732,6 +27732,7 @@
   },
   "modelGroups": {
     "hideAccounts": "Ocultar datos de la cuenta",
+    "hiddenAccountsHint": "Los datos de la cuenta están ocultos. Desactiva la opción para editar las rutas.",
     "privateRoute": "Ruta {{index}}",
     "privateSource": "Fuente {{index}}",
     "title": "Enrutamiento inteligente",

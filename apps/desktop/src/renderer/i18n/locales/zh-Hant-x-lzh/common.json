@@ -27255,6 +27255,7 @@
   },
   "modelGroups": {
     "hideAccounts": "隱名籍",
+    "hiddenAccountsHint": "名籍已隱，復顯可改徑。",
     "privateRoute": "徑 {{index}}",
     "privateSource": "源 {{index}}",
     "title": "智慧路由",

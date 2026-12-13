@@ -27255,6 +27255,7 @@
   },
   "modelGroups": {
     "hideAccounts": "隐藏账号信息",
+    "hiddenAccountsHint": "账号信息已隐藏。关闭开关后可编辑路由。",
     "privateRoute": "路由 {{index}}",
     "privateSource": "来源 {{index}}",
     "title": "智能路由",

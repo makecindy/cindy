@@ -27409,6 +27409,7 @@
   },
   "modelGroups": {
     "hideAccounts": "Hide account info",
+    "hiddenAccountsHint": "Account info is hidden. Turn off the switch to edit routes.",
     "privateRoute": "Route {{index}}",
     "privateSource": "Source {{index}}",
     "title": "Smart routing",
