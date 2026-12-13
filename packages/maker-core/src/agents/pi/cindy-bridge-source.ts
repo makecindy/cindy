@@ -5278,11 +5278,6 @@ export default async function cindyBridge(piApi: any) {
     if (!localHostToolsOnly) registerCindyPlanTool(pi);
   }
 
-  // pi#12150：Pi 本地校验失败后仍把畸形调用留在历史里，下一次请求按原生 tool-use
-  // 块重放，provider 回 400 且之后每次请求都失败（会话被锁死）。只丢弃 Pi 亲口
-  // 拒绝过的那几个调用对，正常历史不动；不重写会话文件，改的是出站 payload。
-  // 判据见 dropRejectedToolCalls 注释：ID 只是候选过滤，真正的判据是配对结果
-  // 带校验失败证据文本——同 ID 的后续合法轮次保留(greptile P1)。
   const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
   const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
   const rejectedToolCallIds = new Set<string>();
@@ -5291,10 +5286,6 @@ export default async function cindyBridge(piApi: any) {
     .map((block: any) => block.text)
     .join('\n')
     .trim();
-  // Wire identities are projections of Pi's native id. Chat, Responses and Google
-  // each truncate, sanitize or hash the same native id before this hook sees it.
-  // Keep every projection derived from one native id in one place so matching does
-  // not grow a provider-specific special case for each serializer.
   function shortToolCallHash(value: string): string {
     let h1 = 0xdeadbeef;
     let h2 = 0x41c6ce57;
@@ -5341,9 +5332,6 @@ export default async function cindyBridge(piApi: any) {
     }
     return [...variants];
   };
-  // A rejected call/result is removed so the provider accepts the retry, but the
-  // validator output is the only corrective signal. Project it back as plain text
-  // in the current user turn, never as a native call/result block.
   const rejectedToolCallRecoveryText = (name: unknown, detail?: string): string => {
     const label = typeof name === 'string' && name ? 'The previous ' + name + ' call' : 'A previous tool call';
     const raw = typeof detail === 'string' ? detail.trim() : '';
@@ -5389,15 +5377,6 @@ export default async function cindyBridge(piApi: any) {
     }
     return { ...payload, [key]: [...list, { role: 'user', content: note }] };
   };
-  // 记账前的来源判定：pi 的 schema 拒收文本是一处固定模板(pi-ai validation.js)——
-  // 「Validation failed for tool <toolName>: + errors + Received arguments + args JSON」。
-  // 只看前缀会把「工具自己返回 isError 且文案恰好引用该前缀」的自定义/MCP 工具错误
-  // 当成拒收(codex review)，误记后下一请求整对被删，模型看不到工具的真实失败。
-  // 判据取完整结构：自己的工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。
-  // 执行来源信号不存在：pi 对每个调用(含拒收)都先发 tool_execution_start
-  // (agent-loop 顺序/并行两路都在 prepareToolCall 之前)，历史消息也无合成标记
-  // (实测 details:{} 与真实工具错误相同)。残余风险只剩故意整格式伪装自身错误的
-  // 工具，属模仿 pi 内部文案，不是意外引用。
   const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
     if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
     if (!text.startsWith('Validation failed for tool "' + toolName + '":')) return false;
@@ -5412,19 +5391,8 @@ export default async function cindyBridge(piApi: any) {
   };
   const rememberRejectedToolCall = (id: unknown): void => {
     if (typeof id !== 'string' || !id) return;
-    // 不设上限(codex review P2)：淘汰任何一条证据，它对应的调用对就会重新上线，
-    // pi#12150 的 400 锁死原样复发——bridge 只改出站 payload、历史原样在盘，
-    // 证据必须覆盖分支里每一个被拒调用对。内存上界=分支内畸形调用数（异常
-    // 路径，每条只是 ID 短字符串），resume 重放路径本来也无上限，无界是安全的。
-    // 记账只保留 Pi 的原生 ID；过滤端再展开成各 provider 的线上投影。派生出的
-    // 40 字符别名不能反过来当作独立证据，否则另一个共享前缀的长 ID 会被误判。
     rejectedToolCallIds.add(id);
   };
-  // A restarted Pi process loads a fresh bridge: replay the rejection evidence
-  // persisted in the native branch so the first request after resume is clean too.
-  // Branch navigation reuses the process, so the branch switch command replays
-  // again after ctx.navigateTree (codex P2). getBranch is best-effort; a
-  // missing/older session manager must not break start or navigation.
   const replayRejectedToolCalls = (ctx: any): void => {
     let entries: any;
     try { entries = ctx?.sessionManager?.getBranch?.(); } catch { return; }
@@ -5444,33 +5412,16 @@ export default async function cindyBridge(piApi: any) {
     joinTextBlocks: (content: any) => string,
   ): any {
     if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
-    // Google 生成式 API 的载荷用 contents；漏掉它等于拒收过滤对 google-generative-ai
-    // 会话不生效，重复 400 与会话锁死原样留下(codex review)。
     const key = Array.isArray(payload.messages) ? 'messages'
       : Array.isArray(payload.input) ? 'input'
       : Array.isArray(payload.contents) ? 'contents' : null;
     if (!key) return payload;
     const rejectedAliases = new Set<string>();
     for (const id of rejectedIds) for (const alias of rejectedToolCallIdVariants(id)) rejectedAliases.add(alias);
-    // 拒收证据 = 配对结果自带的校验失败文本。工具调用 ID 会跨轮甚至批内复用
-    // (glm/deepseek 重复发 ID，completeChatToolHistory 因此按出现次序配对)，
-    // 按裸 ID 永久拉黑会误删同 ID 后续合法轮次(greptile P1)。只有「ID 命中
-    // 拒收集 + 结果带校验失败证据」的那一对才删；调用块按出现次序 FIFO 与
-    // 结果配对(pi 按调用次序记录结果)，保证删的是被拒的那一次。
-    // 证据判据与记账侧同源(isValidatorRejectionText)：完整校验器结构——自己的
-    // 工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。只看前缀会把「复用
-    // ID 的后续合法结果恰好以校验文案开头(引用日志/文档首行)」当成证据整对误删
-    // (codex review)；尾锚+JSON 要求引用者复刻整段结构才可能误判，意外引用被
-    // 排除。调用名缺失时按不构成证据处理(completeChatToolHistory 本就会把无名
-    // 调用剔出 wire，留着无害)。
     const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
       if (typeof entry?.content === 'string') return { text: entry.content };
       if (typeof entry?.output === 'string') return { text: entry.output };
       if (Array.isArray(entry?.output)) {
-        // openai-responses 的 output 数组形态(convertToolResultOutput 的带图分支
-        // 产出 input_text/input_image parts)只可能来自真实工具结果：校验器错误
-        // 是纯文本、恒走上面的 string 分支。按成功字段处理(永不构成证据)，避免
-        // 复用 ID 的带图成功结果因形态未分类被按锁死侧整对误删(codex review)。
         const text = entry.output
           .filter((part: any) => typeof part?.text === 'string')
           .map((part: any) => part.text)
@@ -5480,18 +5431,12 @@ export default async function cindyBridge(piApi: any) {
       const response = entry?.functionResponse?.response;
       if (typeof response === 'string') return { text: response };
       if (response && typeof response === 'object') {
-        // google-shared 转换器只产两种形态：成功放 output、错误放 error("Use
-        // \"output\" key for success, \"error\" key for errors")。证据只在 error
-        // 字段里找——成功结果即使逐字引用校验文案也不构成证据，整段 JSON 子串
-        // 搜索会把这类合法结果连同调用一起误删(greptile P1)。
         if (typeof response.error === 'string') return { text: response.error, evidenceField: true };
         if (typeof response.output === 'string') return { text: response.output, evidenceField: false };
         return undefined;
       }
       return Array.isArray(entry?.content) ? { text: joinTextBlocks(entry.content) } : undefined;
     };
-    // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
-    // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
     const pendingCalls = new Map<string, Array<{
       array: any[]; index: number; drop: boolean; name?: unknown; topIndex: number; batchKey: number;
     }>>();
@@ -5504,10 +5449,6 @@ export default async function cindyBridge(piApi: any) {
       if (!set) removals.set(array, set = new Set());
       set.add(index);
     };
-    // A recovery note belongs to one assistant tool batch, not to a raw wire
-    // item or whatever user turn happens to be last. The batch keeps its first
-    // call and last removed result so the caller can tell whether later content
-    // has already resolved it.
     const noteRecovery = (batchKey: number, callIndex: number, removalIndex: number, note: string): void => {
       let batch = recoveryBatches.get(batchKey);
       if (!batch) {
@@ -5544,10 +5485,8 @@ export default async function cindyBridge(piApi: any) {
       if (!matchesRejectedId(id)) return false;
       const queue = pendingCalls.get(id);
       const front = queue && queue.length ? queue.shift() : undefined;
-      if (!front) return true; // 孤立结果：沿用旧行为按拒收 ID 删除。
+      if (!front) return true;
       const info = resultText(entry);
-      // 文本形态未知(未知编码)时沿用旧行为按拒收删(锁死安全侧)；明确标记为
-      // 成功字段(output)的结果永不构成证据，直接保留。
       front.drop = info === undefined
         || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
       if (front.drop) {
@@ -5575,9 +5514,6 @@ export default async function cindyBridge(piApi: any) {
           responsesBatchOpen = false;
         }
       }
-      // Google contents：调用与结果分别在 model/user 轮的 parts 里；只有需要工具调用
-      // ID 的模型(claude-*/gpt-oss-*/Gemini 3+)才把原生 id 带上线，有 id 才能按原 ID
-      // 配对剔除，两边成对删除避免孤立引用。无 id 的 parts 无法识别，原样保留。
       if (Array.isArray(message.parts)) {
         for (let i = 0; i < message.parts.length; i++) {
           const part = message.parts[i];
@@ -5591,7 +5527,6 @@ export default async function cindyBridge(piApi: any) {
         }
         continue;
       }
-      // 配对的调用被删后，孤立的工具结果同样会让 provider 拒绝。
       if (typeof message.tool_call_id === 'string' && consumeResult(message.tool_call_id, message, j)) {
         markRemoval(payload[key], j);
         continue;
@@ -5601,8 +5536,6 @@ export default async function cindyBridge(piApi: any) {
         markRemoval(payload[key], j);
         continue;
       }
-      // Responses 的调用是 input 里的顶层 function_call/custom_tool_call，
-      // 不删它等于只删了结果。
       if ((message.type === 'function_call' || message.type === 'custom_tool_call')
         && typeof message.call_id === 'string') {
         pushCall(message.call_id, payload[key], j, j, batchKey, message.name);
@@ -5664,9 +5597,6 @@ export default async function cindyBridge(piApi: any) {
       const kept = keptEntries(message.parts);
       return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
     };
-    // Later assistant output or a new user turn resolves the batch. Successful
-    // siblings in the same result turn do not: a read result cannot stand in for
-    // the codemode call that never ran.
     const hasResolvingContentAfter = (index: number): boolean => {
       for (let j = index + 1; j < payload[key].length; j++) {
         if (topLevel?.has(j)) continue;
@@ -5715,8 +5645,6 @@ export default async function cindyBridge(piApi: any) {
           ? message.content.trim().length > 0
           : Array.isArray(message.content) && message.content.length > 0;
         if (!keptCalls.length) {
-          // OpenAI 拒绝空 tool_calls 数组；与 completeChatToolHistory 同口径：
-          // 调用全被剔除时移除该键，消息只剩文本（无文本则整条剔除）。
           if (!hasContent) continue;
           message = { ...message };
           delete message.tool_calls;
@@ -5756,10 +5684,6 @@ export default async function cindyBridge(piApi: any) {
       if (lostToolCallTurn) droppedToolTurns.add(messages.length);
       messages.push(message);
     }
-    // Anthropic 消息必须 user/assistant 交替且以 user 结尾。被拒调用的结果轮被
-    // 整条剔除后，保留同一 assistant 轮里的 thinking/text 会让下一跳以 assistant
-    // 结尾（开启 extended thinking 时是禁止的 prefill），或与后续 assistant 轮
-    // 相邻。该轮已没有线下可执行的调用，整轮丢弃，等同于让模型重试这一步。
     const keptMessages = droppedToolTurns.size
       ? messages.filter((entry, index) => {
         if (!droppedToolTurns.has(index)) return true;
@@ -5767,9 +5691,6 @@ export default async function cindyBridge(piApi: any) {
         return Boolean(next) && next.role !== 'assistant';
       })
       : messages;
-    // Responses 的 reasoning 项要求后面紧跟它产出的 assistant 输出项；剔除被拒调用
-    // 后若同一轮已无 message/function_call/custom_tool_call，孤立的 reasoning 会被
-    // OpenAI 以「provided without its required following item」回 400(codex P1)。
     const dropOrphanedReasoning = (entries: any[], source: any[]): any[] => {
       const orphaned = new Set<any>();
       const isAssistantOutput = (entry: any): boolean => entry?.type === 'reasoning'
@@ -5805,9 +5726,6 @@ export default async function cindyBridge(piApi: any) {
         : nextPayload;
     };
     if (key === 'contents') {
-      // Gemini 多轮要求 user/model 严格交替；整轮剔除后可能留下连续同角色轮
-      // （如携带被拒 functionResponse 的 user 轮被删，前后两个 model 轮相邻）。
-      // 沿用 google-shared 转换器自己的手法：合并相邻同角色轮，parts 顺序拼接。
       const merged: any[] = [];
       for (const entry of finalMessages) {
         const last = merged[merged.length - 1];
@@ -5839,8 +5757,6 @@ export default async function cindyBridge(piApi: any) {
       }
     }
     next = completeChatToolHistory(next, model);
-    // 按原生 ID 剔除被拒调用对（证据判据见函数注释），再交给只看线上形态的哈希：
-    // boundedChatToolIds 缩短 Chat 线的长 ID 后，原 ID 就认不出了。
     next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
@@ -5861,12 +5777,6 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
-  // 记账挂在 tool_execution_end：无效参数的调用被 pi 跳过 tool_call 与 tool_result
-  // （extensions.md：invalid arguments skip tool_call；blocked or aborted call skips
-  // execution and tool_result），只有 tool_execution_end 连拒收也会带错误结果发出。
-  // 实测 1.5.2 拒收载荷：isError=true、toolCallId、toolName、result.content 为
-  // 校验失败文本的 text 块；result 形状未知时从顶层或 content 兼容提取。真实执行
-  // 错误同样走本事件，同一套校验条件守门，不会把工具自报错误记成拒收。
   pi.on('tool_execution_end', (evt: any) => {
     if (!evt || evt.isError !== true) return;
     const result = evt.result;
