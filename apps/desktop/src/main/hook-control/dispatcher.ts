@@ -1958,6 +1958,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       let sealed = false;
       try { sealed = await task.durable.sealClaim?.() === true; } catch { log.warn('hook inbox terminal reservation unavailable'); }
       if (!sealed) {
+        let requeued = false;
+        if (!providerAccepted) {
+          try { requeued = await task.durable.requeueUnstarted?.() === true; } catch { log.warn('hook inbox unstarted claim requeue unavailable'); }
+        }
+        if (requeued) log.info(`hook inbox claim requeued after unstarted failure: requestId=${task.requestId}`);
         turnCarrier?.close();
         await notices?.drain();
         running.delete(sessionId);

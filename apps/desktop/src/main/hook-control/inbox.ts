@@ -16,6 +16,7 @@ export interface HookInboxTicket {
   readonly inputClientId?: string;
   assertCurrent?(): void;
   sealClaim?(): Promise<boolean>;
+  requeueUnstarted?(): Promise<boolean>;
   readonly needsSeal?: boolean;
   bindTarget(sessionId: string, isNew: boolean): Promise<boolean>;
   claim(): Promise<boolean>;
@@ -77,6 +78,14 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       const sealed = await inbox.updateClaim(row, payload, assertAuthorized);
       if (sealed) { row = { ...row, payload }; reservation = nextReservation; sealedByTicket = true; }
       return sealed;
+    },
+    async requeueUnstarted() {
+      if (!reservation || reservation.sealed || !input) return false;
+      const { reservation: _reservation, ...pending } = input;
+      const payload = JSON.stringify(pending);
+      const requeued = await inbox.requeueClaim(row, payload);
+      if (requeued) { row = { ...row, phase: 'pending', payload }; reservation = undefined; }
+      return requeued;
     },
     settle: () => inbox.settleRecord(row),
   };

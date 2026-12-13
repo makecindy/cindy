@@ -7147,6 +7147,25 @@ describe('durable Hook input', () => {
     } finally { d.dispose(); }
   });
 
+  it('requeues an unstarted claim when the terminal seal loses authorization', async () => {
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const, inputClientId: 'durable-client',
+      bindTarget: vi.fn(async () => true), claim: vi.fn(async () => true), settle: vi.fn(async () => true),
+      needsSeal: true, sealClaim: vi.fn(async () => false), requeueUnstarted: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'unstarted-requeue' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(fr.calls).toHaveLength(1);
+      fr.finish({ status: 'error', errorMessage: 'provider startup failed' });
+      await tick(40);
+      expect(ticket.requeueUnstarted).toHaveBeenCalledOnce();
+      expect(ticket.settle).not.toHaveBeenCalled();
+    } finally { d.dispose(); }
+  });
+
   it('does not redirect a recovered message when its task binding changed', async () => {
     const { d, fr, bindings } = makeDispatcher();
     const payload = dispatch({ requestId: 'old-target', sessionId: 'old-task' });

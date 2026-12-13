@@ -297,7 +297,7 @@ export class TaskInboxIngress {
     return row.phase === 'claimed' ? this.transition(row, 'claimed', payload, assertAuthorized) : Promise.resolve(false);
   }
 
-  requeueClaim(row: InboxIngressRecord, payload: string, assertAuthorized: () => void): Promise<boolean> {
+  requeueClaim(row: InboxIngressRecord, payload: string, assertAuthorized?: () => void): Promise<boolean> {
     return row.phase === 'claimed' ? this.transition(row, 'pending', payload, assertAuthorized) : Promise.resolve(false);
   }
 
