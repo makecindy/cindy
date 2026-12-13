@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 
 const guidance = {
+  WRITER_RESTART_REQUIRED: '检测到未退场的旧版后台进程，请先完全退出旧版或重启电脑后重试。',
   WRITER_UPGRADE_REQUIRED: '请升级 Cindy 后重新启动。',
   HOST_PROFILE_ADOPTED: '此资料已切换到本机 Host，请关闭旧版桌面并使用客户端模式。',
   WRITER_STILL_RUNNING: '请关闭仍在使用此资料的 Cindy 进程，再重新启动。',
@@ -35,6 +36,8 @@ export interface HandoverGate {
   assertWritable?(): void;
   verifyRetirement(profile: string): Promise<void>;
   fenceDatabases(profile: string): Promise<void>;
+  prepareProfile?(profile: string): Promise<void>;
+  sealRetirement?(): void;
 }
 
 function openLedger(profile: string) {
@@ -125,7 +128,7 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
     db.exec('ROLLBACK');
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE');
     const state = readLedger(db, root);
-    if (state === 'pending' && !firstHandover) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (!firstHandover && state !== 'host') throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (!state) assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
     await gate.verifyRetirement(root);
     checkIdentity();
@@ -134,10 +137,12 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
       db.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(root);
     }
     db.exec('COMMIT');
+    if (state !== 'host') await gate.prepareProfile?.(root);
     await gate.fenceDatabases(root);
     await gate.verifyRetirement(root);
     checkIdentity();
-    if (state !== 'host') db.exec("BEGIN EXCLUSIVE; UPDATE handover SET state='host'; COMMIT");
+    gate.sealRetirement?.();
+    db.exec("UPDATE handover SET state='host' WHERE state='pending'");
     const admission = lease(root, db, () => { checkIdentity(); gate.assertWritable?.(); });
     return { admission, release: admission.release };
   } catch (error) {

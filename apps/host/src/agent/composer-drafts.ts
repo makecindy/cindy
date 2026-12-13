@@ -1,3 +1,4 @@
+import { cleanupDraftStagedFile } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -17,9 +18,11 @@ import {
   createComposerDraftStore,
   type ComposerDraftMutationContext,
 } from '../../../desktop/src/main/maker-host/composerDraftsCore.js';
-import { isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { activeDataOwnerId, hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { hostChatAttachments } from '../media-store.js';
+import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 
 export type HostDraftAttachmentDownloader = (
   ossKey: string,
@@ -28,6 +31,25 @@ export type HostDraftAttachmentDownloader = (
 ) => Promise<void>;
 
 const listeners = new Set<(event: ComposerDraftChangedEvent) => void>();
+const writes = new Set<Promise<unknown>>();
+let captureWriteAdmission: (() => () => void) | undefined;
+
+export function configureHostComposerDraftWrites(capture: () => () => void): void {
+  captureWriteAdmission = capture;
+}
+
+async function trackDraftOperation<T>(run: () => Promise<T>): Promise<T> {
+  const pending = run();
+  writes.add(pending);
+  try { return await pending; }
+  finally { writes.delete(pending); }
+}
+
+export async function drainHostComposerDrafts(): Promise<void> {
+  await Promise.allSettled([...writes]);
+  store.resetCache();
+}
+
 let attachmentDownloader: HostDraftAttachmentDownloader | null = null;
 
 function sanitizeFileSegment(name: string): string {
@@ -36,15 +58,6 @@ function sanitizeFileSegment(name: string): string {
   return (trimmed || 'attachment').slice(0, 120);
 }
 
-function isOwnerDraftAttachmentsPath(candidate: string): boolean {
-  try {
-    const root = path.resolve(path.join(ownerScopedPath('chat-attachments'), 'drafts'));
-    const resolved = path.resolve(candidate);
-    return resolved.startsWith(`${root}${path.sep}`);
-  } catch {
-    return false;
-  }
-}
 
 export function configureHostComposerDraftAttachmentDownloader(
   downloader: HostDraftAttachmentDownloader | null,
@@ -53,8 +66,17 @@ export function configureHostComposerDraftAttachmentDownloader(
 }
 
 const store = createComposerDraftStore({
+  withMediaLock: createMediaPublicationLock(getUserDataDir).withMediaLock,
+  assertMediaAvailable: url => {
+    const ref = hostBlobStore.parseBlobUrl(url);
+    if (ref && !hostBlobStore.hasContainedBlobSync(ref.hash, ref.ext)) {
+      throwIpcError('NOT_FOUND', 'Draft attachment is unavailable');
+    }
+  },
   resolveOwnerScope: activeOwnerScopeKey,
+  resolveProfileRoot: getUserDataDir,
   resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
+  hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
   isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
   materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
@@ -121,9 +143,7 @@ const store = createComposerDraftStore({
     }
   },
   cleanupMaterializedAttachment: async (attachment) => {
-    if (attachment.stagedPath && isOwnerDraftAttachmentsPath(attachment.stagedPath)) {
-      await fs.unlink(attachment.stagedPath).catch(() => undefined);
-    }
+    cleanupDraftStagedFile(attachment.stagedPath, path.dirname(ownerScopedPath('composer-drafts.json')));
   },
   log: createLogger('host-composer-drafts'),
   onChanged: (event, ownerScope) => {
@@ -152,18 +172,22 @@ export function subscribeHostComposerDraftChanges(
 }
 
 export function getHostComposerDraft(sessionKey: unknown): Promise<ComposerDraftGetResult> {
-  return store.get(sessionKey);
+  return store.get(sessionKey, true);
 }
 
 export function listHostComposerDrafts(): Promise<ComposerDraftListResult> {
-  return store.list();
+  return store.listSnapshot();
 }
 
 export function mutateHostComposerDraft(
   mutation: unknown,
   context: ComposerDraftMutationContext,
+  authorize?: () => void,
 ): Promise<ComposerDraftMutateResult> {
-  return store.mutate(mutation, context);
+  const admit = captureWriteAdmission?.();
+  const check = () => { admit?.(); authorize?.(); };
+  check();
+  return trackDraftOperation(() => store.mutate(mutation, context, check));
 }
 
 export function clearHostComposerDraftForLifecycle(
@@ -171,14 +195,18 @@ export function clearHostComposerDraftForLifecycle(
   reason: 'sent' | 'deleted',
   opts?: { baseRevision?: number; updatedAt?: number; sourceDeviceId?: string },
 ): Promise<ComposerDraftMutateResult | null> {
-  return store.clearForLifecycle(sessionKey, reason, opts);
+  const check = captureWriteAdmission?.();
+  check?.();
+  return trackDraftOperation(() => store.clearForLifecycle(sessionKey, reason, opts, check));
 }
 
-export function getHostProtectedDraftMediaUrlsSync(): string[] {
-  return store.getAllProtectedMediaUrlsSync();
+export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
+  if (activeDataOwnerId() !== ownerId) throwIpcError('OWNER_CHANGED', 'Draft media belongs to a different account');
+  return store.getAllProtectedMediaUrlsSync({ requireOwner: true });
 }
 
 export function resetHostComposerDraftsCacheForTest(): void {
   store.resetCache();
+  captureWriteAdmission = undefined;
   attachmentDownloader = null;
 }

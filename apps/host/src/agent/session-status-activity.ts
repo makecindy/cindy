@@ -839,6 +839,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
     getSessionActivitySnapshots,
 
+    isInboxTurnSilenced(sessionId: string): boolean {
+      return !disposed && (silencedRelayHolds.has(sessionId) || getInflightSilencedRunId(sessionId) !== null);
+    },
+
     getSessionActivity(sessionId: string): HostSessionActivitySummary | null {
       if (disposed || !sessionId) return null;
       return buildActivityMap().get(sessionId) ?? null;

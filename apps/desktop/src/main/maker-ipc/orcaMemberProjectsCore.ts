@@ -5,7 +5,7 @@ import { readAtResourceRootGrants } from '../projectDirectoryStore.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
 import { eq } from 'drizzle-orm';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
+import { orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { listRegisteredProjectPaths, registrationGeneration } from '../localDb/ipc/recentWorkdirsCore.js';
 import { normalizedProjectPath, readWorkerProjectContextCore } from './orcaWorkerProjectContextCore.js';
 import { detectCwd, detectCwdForHostRead } from '../worktree/detectCwd.js';
@@ -125,4 +125,46 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
     check();
     return result;
   };
+}
+
+export async function readMemberProjectLabel(owner: CurrentDbClientSnapshot, id: unknown, check: () => void,
+  deliver?: (prepare: () => Promise<() => void>) => void): Promise<{ name: string; path: string } | null> {
+  check();
+  if (typeof id !== 'string' || !id || id.length > 128) throwIpcError('INVALID_PARAMS', 'leadSessionId required');
+  const db = owner.client.drizzle;
+  const readLocal = async (sessionId: string) => {
+    const [row] = await db.select({ id: sessions.id, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind,
+      remoteHostId: sessions.remoteHostId, orcaRole: sessions.orcaRole }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    check();
+    if (!row || row.remoteHostId) throwIpcError('INVALID_PARAMS', 'Local project required');
+    return row;
+  };
+  const worker = await readLocal(id);
+  if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
+  const [team] = await db.select({ leadSessionId: orcaTeams.leadSessionId }).from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId)).where(eq(orcaWorkers.sessionId, worker.id)).limit(1);
+  check();
+  if (!team) return null;
+  await readLocal(team.leadSessionId);
+  const dir = worker.workingDir;
+  if (!dir) return null;
+  const label = (base: string) => ({ name: path.basename(base) || base, path: base });
+  let root: ProjectRootIdentity;
+  try {
+    root = await captureProjectRoot(dir);
+  } catch {
+    if (await fs.lstat(dir).then(() => false, error => error.code === 'ENOENT')) {
+      check();
+      return label(dir);
+    }
+    throwIpcError('PERMISSION_DENIED', 'Project directory changed');
+  }
+  const assertRoot = () => {
+    check();
+    try { assertProjectRootSync(root); } catch { throwIpcError('PERMISSION_DENIED', 'Project directory changed'); }
+  };
+  const project = await probeWorkerProject(root.canonical, false, assertRoot, true);
+  assertRoot();
+  deliver?.(async () => assertRoot);
+  return label(project.baseRepo ?? dir);
 }

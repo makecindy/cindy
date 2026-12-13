@@ -1,3 +1,4 @@
+import { currentDeviceOperation, runLocalRelayCommand, withDeviceOperation, withoutDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { app, ipcMain } from 'electron';
@@ -210,7 +211,9 @@ class RelayOperationExpired extends Error {}
 function captureOwner(): () => void {
   const scope = activeOwnerScopeKey();
   const epoch = ownerEpoch;
+  const check = currentDeviceOperation();
   return () => {
+    check?.();
     if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
       throw new RelayOperationExpired();
     }
@@ -600,12 +603,12 @@ async function refreshPendingRequests(): Promise<void> {
 
 function startPendingPolling(): void {
   stopPendingPolling();
-  pendingTimer = setInterval(() => {
+  pendingTimer = withoutDeviceOperation(() => setInterval(() => {
     if ((!joinLink || joinLink.expiresAt < Date.now()) && autoApprovals.every((entry) => entry.expiresAt < Date.now())) {
       if (pendingRequests.length === 0) stopPendingPolling();
     }
     void refreshPendingRequests();
-  }, PENDING_POLL_MS);
+  }, PENDING_POLL_MS));
   pendingTimer.unref?.();
 }
 
@@ -1906,7 +1909,7 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       let identityBackedUp = false;
       let vaultsBackedUp = 0;
       try {
-        identityBackedUp = await backupUnreadableOfficialAgentNetIdentity();
+        identityBackedUp = await backupUnreadableOfficialAgentNetIdentity(assertOwner);
         assertOwner();
         vaultsBackedUp = backupUnreadableAgentNetSharingVaults();
         assertOwner();
@@ -2044,21 +2047,20 @@ export function registerSelfHostedRelayIpc(): void {
     emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
-    if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Self-hosted relay settings are local only');
-    assertTrustedAppRendererEvent(event);
-    const command = parseSelfHostedRelayCommand(raw);
-    if (!command) throwIpcError('INVALID_PARAMS', 'Invalid self-hosted relay command');
-    let result: CommandResult;
+    const frame = event.senderFrame;
+    const check = () => {
+      assertTrustedAppRendererEvent(event);
+      if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
+    };
     try {
-      result = await execute(command);
+      return await runLocalRelayCommand(raw, {
+        remote: () => !!getDeviceLinkInvokeContext(), check, parse: parseSelfHostedRelayCommand,
+        execute: command => withDeviceOperation(check, () => execute(command)), changed: emitChanged,
+      });
     } catch (error) {
       if (!(error instanceof RelayOperationExpired)) throw error;
       return { state: getState(), error: 'NOT_SIGNED_IN' };
     }
-    if (command.type !== 'state' && command.type !== 'check-server' && command.type !== 'deployment-status'
-      && command.type !== 'refresh-account-relays' && command.type !== 'peer-agent-net'
-      && command.type !== 'peer-app-update' && command.type !== 'self-app-update') emitChanged();
-    return result;
   });
 
   let lastKey: string | null = null;

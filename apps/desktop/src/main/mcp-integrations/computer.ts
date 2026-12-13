@@ -225,6 +225,7 @@ export interface ComputerRuntimePorts {
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
+  prepareIdleSample?(options?: { ifExpired?: boolean }): Promise<void> | void;
   getPath(name: 'home' | 'temp'): string;
   powerMonitor: {
     getSystemIdleTime(): number;
@@ -2625,15 +2626,17 @@ async function callCuaMcpToolWithTypeTextChunks(
   args: Record<string, unknown>,
   timeoutMs: number,
   signal?: AbortSignal,
-  assertActive: () => void = () => {},
+  assertActive: () => void | Promise<void> = () => {},
   settleFailedInput: () => Promise<void> = async () => {},
   onDispatch: () => void = () => {},
 ): Promise<unknown> {
   signal?.throwIfAborted();
-  assertActive();
+  const initialActive = assertActive();
+  if (initialActive) await initialActive;
   const dispatch = async (input: Record<string, unknown>) => {
     signal?.throwIfAborted();
-    assertActive();
+    const dispatchActive = assertActive();
+    if (dispatchActive) await dispatchActive;
     onDispatch();
     try {
       return await callCuaMcpTool(entry, name, input, timeoutMs, signal);
@@ -2665,7 +2668,8 @@ async function callCuaMcpToolWithTypeTextChunks(
     let attempted = false;
     try {
       signal?.throwIfAborted();
-      assertActive();
+      const chunkActive = assertActive();
+      if (chunkActive) await chunkActive;
       attempted = true;
       lastResult = await dispatch({ ...args, text: chunk });
     } catch (error) {
@@ -2721,7 +2725,7 @@ async function initializeDefaultCursorStyle(
   session: string,
   sessionCloseVersion: number,
   signal?: AbortSignal,
-  assertActive: () => void = () => {},
+  assertActive: () => void | Promise<void> = () => {},
 ): Promise<void> {
   if (!CURSOR_STYLED_TOOL_NAMES.has(name)) return;
 
@@ -2766,7 +2770,8 @@ async function initializeDefaultCursorStyle(
   ];
 
   for (const call of calls) {
-    assertActive();
+    const beforeCallActive = assertActive();
+    if (beforeCallActive) await beforeCallActive;
     signal?.throwIfAborted();
     if (entry.cursorSetup[call.stateKey] !== 'pending') continue;
     const driverArgs = selectAdvertisedComputerDriverArgs(call.tool, call.args, entry.toolSchemas);
@@ -2784,7 +2789,8 @@ async function initializeDefaultCursorStyle(
       );
       entry.cursorSetup[call.stateKey] = 'applied';
     } catch (err) {
-      assertActive();
+      const afterErrorActive = assertActive();
+      if (afterErrorActive) await afterErrorActive;
       signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
       if (isCursorSetupUnavailableError(message)
@@ -3128,7 +3134,7 @@ function isStableCuaDriverVersion(value: string): boolean {
 }
 
 function normalizeCuaDriverMachineArch(machineArch: string): 'x64' | 'arm64' | null {
-  const normalized = machineArch.toLowerCase();
+  const normalized = machineArch.trim().toLowerCase();
   if (normalized === 'x64' || normalized === 'x86_64' || normalized === 'amd64') return 'x64';
   if (normalized === 'arm64' || normalized === 'aarch64') return 'arm64';
   return null;
@@ -3146,6 +3152,8 @@ function resolveCuaDriverHostArch(
   if (machineUsable) return null;
   if (platform === 'win32') {
     const env = options?.env ?? process.env;
+    const fromWow64 = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITEW6432 ?? ''));
+    if (fromWow64) return fromWow64;
     const fromEnv = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITECTURE ?? ''));
     if (fromEnv) return fromEnv;
   }
@@ -4043,8 +4051,17 @@ async function callComputerDriverTool(
       }
     }
   };
+  const prepareIdleSample = (ifExpired: boolean): Promise<void> | void => {
+    if (
+      physicalInputShielded()
+      || (name !== 'bring_to_front' && args.delivery_mode !== 'foreground' && !desktop)
+    ) return undefined;
+    return ports.prepareIdleSample?.(ifExpired ? { ifExpired: true } : undefined);
+  };
+  const prepared = prepareIdleSample(false);
+  if (prepared) await prepared;
   assertCurrent();
-  return callComputerDriverToolImpl(name, args, context, assertCurrent);
+  return callComputerDriverToolImpl(name, args, context, assertCurrent, () => prepareIdleSample(true));
 }
 
 async function callComputerDriverToolImpl(
@@ -4052,6 +4069,7 @@ async function callComputerDriverToolImpl(
   args: Record<string, unknown>,
   context?: ComputerMcpCallContext,
   assertInputCurrent: () => void = () => {},
+  prepareIdleIfExpired?: () => Promise<void> | void,
 ): Promise<unknown> {
   const signal = context?.signal;
   signal?.throwIfAborted();
@@ -4061,15 +4079,25 @@ async function callComputerDriverToolImpl(
     throw new ComputerDriverError(`Computer Use tool calls require an active ${BRAND_NAME} session.`);
   }
   const sessionCloseVersion = getCuaMcpSessionCloseVersion(sessionId);
-  const assertActive = () => {
+  const assertActiveSync = () => {
+    signal?.throwIfAborted();
     context?.assertCurrent?.();
     if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
     assertInputCurrent();
-    signal?.throwIfAborted();
     assertComputerDriverToolDispatchAvailable();
     if (getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion) {
       throw new ComputerDriverError('Computer Use session closed; no further action was dispatched.', 'REQUEST_CANCELLED');
     }
+  };
+  const assertActive = (): void | Promise<void> => {
+    signal?.throwIfAborted();
+    const prepared = prepareIdleIfExpired?.();
+    if (prepared) {
+      return prepared.then(() => {
+        assertActiveSync();
+      });
+    }
+    assertActiveSync();
   };
   const rawArgs = args ?? {};
   const { session_goal: sessionGoal, ...operationArgs } = rawArgs;
@@ -4107,7 +4135,11 @@ async function callComputerDriverToolImpl(
   const timeoutMs = getCuaMcpToolTimeoutMs(name);
   let inputDispatched = false;
   try {
+    const activeAfterSession = assertActive();
+    if (activeAfterSession) await activeAfterSession;
     await initializeDefaultCursorStyle(name, driverArgs, entry, entry.driverSessionId, sessionCloseVersion, signal, assertActive);
+    const activeBeforeDispatch = assertActive();
+    if (activeBeforeDispatch) await activeBeforeDispatch;
     const invoke = () => callCuaMcpToolWithTypeTextChunks(entry, name, driverArgs, timeoutMs, signal, assertActive,
       () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; });
     const result = getComputerTool(name)?.readOnly === true ? await invoke()
@@ -4177,7 +4209,8 @@ async function callComputerDriverToolImpl(
       if (shouldRetryWithFreshCuaSession(name, err)) {
         await cleanup.catch(() => undefined);
         try {
-          assertActive();
+          const activeBeforeRetrySession = assertActive();
+          if (activeBeforeRetrySession) await activeBeforeRetrySession;
         } catch (activeErr) {
           cleanupManagedWindowScreenshot();
           throw activeErr;
@@ -4195,10 +4228,13 @@ async function callComputerDriverToolImpl(
         }
         let retryResult: unknown;
         try {
-          assertActive();
+          const activeAfterFreshSession = assertActive();
+          if (activeAfterFreshSession) await activeAfterFreshSession;
           const freshArgs = applyDriverSessionArgs(name, normalizedArgs, freshEntry.driverSessionId, freshEntry.toolSchemas);
           await initializeDefaultCursorStyle(name, freshArgs, freshEntry, freshEntry.driverSessionId,
             sessionCloseVersion, signal, assertActive);
+          const activeBeforeRetryDispatch = assertActive();
+          if (activeBeforeRetryDispatch) await activeBeforeRetryDispatch;
           retryResult = await callCuaMcpToolWithTypeTextChunks(freshEntry, name, freshArgs, timeoutMs, signal, assertActive);
         } catch (retryErr) {
           cleanupManagedWindowScreenshot();

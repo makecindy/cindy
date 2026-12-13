@@ -1,5 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  atomicWriteFileSync,
+  readAtomicFileSync,
+  renameSyncWithRetry,
+  stageExclusiveFileSync,
+} from './utils/atomicWriteFile.js';
 
 export const GPU_RENDERING_POLICY_FILE = 'gpu-rendering-policy.json';
 export const GPU_CRASH_LOOP_THRESHOLD = 3;
@@ -73,7 +79,8 @@ export function readPersistedGpuRenderingPolicy(
   if (!userDataDir) return null;
   const filePath = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = readAtomicFileSync(filePath);
+    if (raw === null) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
     if (typeof parsed.disableHardwareAcceleration !== 'boolean') return null;
@@ -105,7 +112,6 @@ export function recordGpuCrashLoopFallback(options: {
     return false;
   }
   const filePath = path.join(options.userDataDir, GPU_RENDERING_POLICY_FILE);
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
   const payload: PersistedGpuRenderingPolicy = {
     version: 1,
     disableHardwareAcceleration: true,
@@ -114,16 +120,29 @@ export function recordGpuCrashLoopFallback(options: {
     crashCount: options.crashCount,
     updatedAt: (options.now ?? new Date()).toISOString(),
   };
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   try {
-    fs.mkdirSync(options.userDataDir, { recursive: true });
-    fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmpPath, filePath);
-    return true;
-  } catch {
-    try {
-      fs.rmSync(tmpPath, { force: true });
-    } catch {
+    if (fs.existsSync(filePath)) {
+      atomicWriteFileSync(filePath, serialized, { durable: true });
+      return true;
     }
+    fs.mkdirSync(options.userDataDir, { recursive: true });
+    const tmpPath = stageExclusiveFileSync(filePath, serialized, 0o600);
+    try {
+      renameSyncWithRetry(tmpPath, filePath, true);
+      return true;
+    } catch (error) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+      }
+      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        atomicWriteFileSync(filePath, serialized, { durable: true });
+        return true;
+      }
+      throw error;
+    }
+  } catch {
     return false;
   }
 }

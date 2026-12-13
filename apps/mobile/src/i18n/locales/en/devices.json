@@ -222,6 +222,19 @@
         "handheld": "Handheld"
       },
       "defaultDetectedHint": "Default · Detected {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Enable Agent-Net on this computer",
+      "enableDescription": "{{name}} is still using legacy Device Link. Turn on Agent-Net for faster, encrypted connections.",
+      "enableManualDescription": "{{name}} is still using legacy Device Link. Open Settings → Remote Control on that computer to turn on Agent-Net.",
+      "updateTitle": "Update Cindy for Agent-Net",
+      "updateDescription": "{{name}} is on an older version using legacy Device Link. Update Cindy on that computer to enable Agent-Net.",
+      "openSettings": "Open Agent-Net settings on computer",
+      "openSettingsShort": "Enable",
+      "opening": "Opening…",
+      "openedOnComputer": "Opened Remote Control settings on {{name}}.",
+      "openFailed": "Could not open settings on this computer. Open Settings → Remote Control on the computer.",
+      "dismiss": "Dismiss"
     }
   },
   "common": {

@@ -595,4 +595,36 @@ describe("refine request limit", () => {
     expect(h.submitted.mock.calls[0][1].basedOnText ?? h.submitted.mock.calls[0][0]).toBe(raw);
     expect(h.applied).toHaveBeenCalledWith(expect.anything(), h.requests[0].text.replace("超长", "长") + tail);
   });
+
+  it("keeps partial and stable draft sources after a pause refinement preview is active", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.finish(0, "第一句话。");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。",
+      expect.objectContaining({ basedOnText: "第一句。" }),
+      "refinement",
+    );
+
+    h.say("第一句。第二", "partial");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二",
+      expect.objectContaining({ basedOnText: "第一句。第二" }),
+      "partial",
+    );
+    h.say("第一句。第二句。", "stable");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二句。",
+      expect.objectContaining({ basedOnText: "第一句。第二句。" }),
+      "stable",
+    );
+
+    const draftEvents = h.events.filter((e) => e.type === "draft_changed");
+    expect(draftEvents.filter((e) => e.source === "refinement")).toHaveLength(1);
+    expect(draftEvents.at(-2)).toMatchObject({ source: "partial", reason: "asr_partial" });
+    expect(draftEvents.at(-1)).toMatchObject({ source: "stable", reason: "asr_stable" });
+    await h.controller.cancel();
+  });
 });

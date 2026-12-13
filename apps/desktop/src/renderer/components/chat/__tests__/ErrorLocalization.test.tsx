@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -62,6 +63,31 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
     <ErrorMessageCard message={message} reason={reason} />
   </I18nextProvider>);
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+it.each([false, true])('only offers model selection for a confirmed binding removal on the %s history surface', async (past) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (reason: string) => <I18nextProvider i18n={i18n}>
+    {past ? <ErrorTailErrorBanner errorText={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+      onContinue={retry} onDismiss={vi.fn()} onReselectFailedModel={choose} />
+      : <ErrorBanner error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+          retryText="original" onRetry={retry} onReselectFailedModel={choose} />}
+  </I18nextProvider>;
+  const { rerender } = render(banner(ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokPluginBindingRemoved)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.retry })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+
+  rerender(banner(ACP_BYOK_MODEL_RELAY_REVOKED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokModelRelayRevoked)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 it('offers model selection until the refused window is reselected', async () => {
@@ -176,7 +202,9 @@ it.each([
 it.each([
   ['invalid configuration: invalid transport\nin `mcp_servers.fb0124_fixture`', 'mcp_servers.fb0124_fixture'],
   ['codex app-server thread/resume error -32600: failed to load configuration: /fixture/project/.codex/config.toml:1:1: invalid transport', '.codex/config.toml:1:1: invalid transport'],
-])('reports a definite Codex MCP config failure and retries the retained input (%s)', async (cause, detail) => {
+  ['Error: codex app-server thread/resume error -32600: This chat uses model provider “custom”, which is no longer configured. Restore this provider’s configuration to continue.',
+    'This chat uses model provider “custom”, which is no longer configured. Restore this provider’s configuration to continue.'],
+])('reports a definite Codex configuration failure and retries the retained input (%s)', async (cause, detail) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const retry = vi.fn();
@@ -710,7 +738,11 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByText(/Output blocked by upstream safety policy/)).toBeTruthy();
     expect(screen.queryByText(/sk-secret-value-12345/)).toBeNull();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
     expect(screen.queryByText(zhCN.sharedTaskRecovery.choose)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(/safety_violation/)).toBeTruthy();
@@ -724,6 +756,7 @@ it.each(['live', 'tail', 'history'] as const)(
     await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
     const cyberRefusal = 'This request was flagged for possible cybersecurity risk.';
     const retry = vi.fn();
+    const switchModelAndRetry = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
         {surface === 'live' ? (
@@ -733,6 +766,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             retryText="blocked-prompt"
             onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
             modelGroupSwitch={{ label: '换到其他模型继续', onSwitch: async () => true }}
           />
         ) : surface === 'tail' ? (
@@ -742,6 +776,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             onContinue={retry}
             onDismiss={vi.fn()}
+            onSwitchModelAndRetry={switchModelAndRetry}
           />
         ) : (
           <ErrorMessageCard message={cyberRefusal} reason="turn-failed" />
@@ -750,10 +785,41 @@ it.each(['live', 'tail', 'history'] as const)(
     );
     expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
+    if (surface !== 'history') {
+      const switchButton = screen.getByText(zhCN.chat.errorBanner.switchModelAndRetry);
+      fireEvent.click(switchButton);
+      expect(switchModelAndRetry).toHaveBeenCalledOnce();
+    }
     expect(screen.queryByText(cyberRefusal)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(cyberRefusal)).toBeTruthy();
+
+    if (surface === 'live') {
+      cleanup();
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ErrorBanner
+            error={cyberRefusal}
+            errorReason="provider-safety-refusal"
+            agentKind="cc"
+            retryText="blocked-prompt"
+            onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
+            modelSwitchedSinceRefusal
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.queryByText(zhCN.chat.errorBanner.switchModelAndRetry)).toBeNull();
+      const unlockedRetry = screen.getByTitle(zhCN.chat.errorBanner.retryTitle);
+      expect(unlockedRetry).toBeTruthy();
+      fireEvent.click(unlockedRetry);
+      expect(retry).toHaveBeenCalledWith('blocked-prompt');
+    }
 
     cleanup();
     const codexOutputBlock = JSON.stringify({

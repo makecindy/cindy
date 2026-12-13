@@ -116,7 +116,10 @@ const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error('Missing #root element');
 }
-const root = createRoot(rootElement);
+const appMount = document.createElement('div');
+appMount.style.cssText = 'width:100%;height:100%;';
+rootElement.replaceChildren(appMount);
+const root = createRoot(appMount);
 
 void (async () => {
   const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,

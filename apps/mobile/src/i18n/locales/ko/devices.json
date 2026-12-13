@@ -222,6 +222,19 @@
         "handheld": "핸드헬드"
       },
       "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "이 컴퓨터에서 Agent-Net 활성화",
+      "enableDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 더 빠르고 안전한 암호화 연결을 위해 Agent-Net을 켜세요.",
+      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 제어에서 Agent-Net을 켜세요.",
+      "updateTitle": "Agent-Net 사용을 위해 Cindy 업데이트",
+      "updateDescription": "\"{{name}}\"의 버전이 낮아 기존 Device Link를 사용 중입니다. 해당 컴퓨터에서 Cindy를 업데이트한 뒤 Agent-Net을 켜세요.",
+      "openSettings": "컴퓨터에서 Agent-Net 설정 열기",
+      "openSettingsShort": "열기",
+      "opening": "여는 중…",
+      "openedOnComputer": "\"{{name}}\"에서 원격 제어 설정을 열었습니다.",
+      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 제어를 직접 열어 주세요.",
+      "dismiss": "닫기"
     }
   },
   "common": {

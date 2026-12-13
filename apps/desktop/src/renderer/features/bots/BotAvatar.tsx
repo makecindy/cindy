@@ -1,6 +1,6 @@
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import { rewriteToRemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import cindyPresetAvatar from '@/assets/bot-presets/cindy.png';
 import dashPresetAvatar from '../../../../resources/legacy-teammate-avatars/dash.png';
@@ -14,10 +14,15 @@ import {
   normalizeBotAvatarHue,
   type BotAvatarHue,
 } from '../../../shared/botAvatarHue';
-import { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel } from './botAvatarIdentity';
+import { CINDY_AVATAR_SCHEME_PREFIX, LIVE_BLACK_CAT_AVATAR, isCindyAvatarSentinel, isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { useCachedCompanionAvatar, type CompanionAvatarSource } from './companionAvatarCache';
 
-export { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel };
+import type { CompanionCatState } from './companionCatState';
+import { useReportSidebarCompanionVisibility } from './companionSidebarVisibility';
+import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import { CindyCatSdfPet, CindyCatStaticSvg } from '@/features/cc-agent/CindyCatSdfPet';
+
+export { CINDY_AVATAR_SCHEME_PREFIX, LIVE_BLACK_CAT_AVATAR, isCindyAvatarSentinel, isLiveBlackCatAvatar };
 export { BOT_AVATAR_HUES, botAvatarHueForSeed, botAvatarInitial, normalizeBotAvatarHue, type BotAvatarHue };
 
 const HUE_TOKENS: Record<BotAvatarHue, string> = {
@@ -65,13 +70,55 @@ export function botAvatarHueToken(value: string | null | undefined): string {
   return HUE_TOKENS[normalizeBotAvatarHue(value)];
 }
 
+const LIVE_CAT_SIZE_PX: Record<BotAvatarSize, number> = {
+  xs: 24,
+  sm: 30,
+  strip: 38,
+  md: 44,
+  row: 44,
+  lg: 56,
+  xl: 64,
+};
+
 export interface BotAvatarProps {
   bot: { avatarUrl?: string | null; deviceId?: string; name: string; avatar?: string | null; avatarColor?: string | null };
   size?: BotAvatarSize;
   className?: string;
+  liveState?: CompanionCatState;
+  interactive?: boolean;
+  livePriority?: 'high' | 'normal';
+  sidebarPresenceKey?: string;
 }
 
-export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
+export function BotAvatar(props: BotAvatarProps) {
+  return isLiveBlackCatAvatar(props.bot.avatar) ? <CatAvatar {...props} /> : <ProfileAvatar {...props} />;
+}
+
+function CatAvatar({ size = 'md', className, liveState, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const isDark = useIsDarkMode();
+  const visible = useReportSidebarCompanionVisibility(liveState ? sidebarPresenceKey : undefined, rootRef);
+  return (
+    <span
+      ref={rootRef}
+      aria-hidden={liveState && interactive ? undefined : true}
+      data-companion-live-cat={visible ? liveState : undefined}
+      data-companion-static-cat={liveState ? undefined : 'true'}
+      data-companion-cat-interactive={liveState && interactive ? 'true' : undefined}
+      draggable={false}
+      className={cn('inline-flex shrink-0 select-none items-center justify-center overflow-visible leading-none', SIZE_CLASSES[size], className)}
+      style={(size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : undefined}
+    >
+      {liveState && visible ? (
+        <CindyCatSdfPet companionState={liveState} size={LIVE_CAT_SIZE_PX[size]} interactive={interactive} priority={livePriority} />
+      ) : (
+        <CindyCatStaticSvg size={LIVE_CAT_SIZE_PX[size]} isDark={isDark} />
+      )}
+    </span>
+  );
+}
+
+function ProfileAvatar({ bot, size = 'md', className }: BotAvatarProps) {
   const emoji = (bot.avatar ?? '').trim();
   const bundledArtwork = BUNDLED_AVATAR_BY_SENTINEL[emoji.toLowerCase()] ?? null;
   const publicArtwork = [bot.avatarUrl, emoji].find((value) => value?.startsWith('https://')) ?? null;

@@ -48,6 +48,10 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
+    sshManagerBundles: {
+      cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
+      pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
+    },
     version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),
@@ -58,6 +62,8 @@ export function hostRuntimeLayout() {
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
+      : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
     atomicRenameSource: release ? null : path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
     nodeWorker: release ? path.join(root, 'bin', 'node-worker.cjs') : null,

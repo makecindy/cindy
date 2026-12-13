@@ -377,7 +377,7 @@ describe('WorktreeStorageChip', () => {
     resetWorktreeStorageCacheForTests();
   });
 
-  it('shows cold-loading spinner then icon-only current and reclaimable segments, opens popover with multibox badge, and cleans all safe worktrees', async () => {
+  it('shows cold-loading spinner then a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
     render(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
@@ -398,20 +398,21 @@ describe('WorktreeStorageChip', () => {
 
     const trigger = await screen.findByTestId('worktree-storage-trigger');
     expect(screen.queryByTestId('worktree-storage-loading')).toBeNull();
-    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('3.8 GB');
-    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('14.2 GB');
+    expect(trigger.textContent).toBe('可清理 14.2 GB');
+    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('可清理 14.2 GB');
+    expect(screen.queryByTestId('worktree-storage-seg-current')).toBeNull();
     expect(screen.queryByTestId('worktree-storage-seg-disk')).toBeNull();
-    expect(trigger.textContent).not.toContain('~');
-    expect(trigger.textContent).not.toContain('可清');
 
-    fireEvent.click(screen.getByTestId('worktree-storage-seg-current'));
+    fireEvent.click(trigger);
 
     const popover = await screen.findByTestId('worktree-storage-popover');
     expect(popover.textContent).toContain('flash-party-retro');
     expect(popover.textContent).toContain('23.6 GB');
     expect(screen.getByTestId('worktree-storage-multibox-badge').textContent).toBe('multibox');
-    expect(screen.getByTestId('worktree-storage-tab-inuse').getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByTestId('worktree-storage-tab-reclaimable').getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByTestId('worktree-storage-tab-reclaimable').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('worktree-storage-tab-inuse').getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.click(screen.getByTestId('worktree-storage-tab-inuse'));
     expect(popover.textContent).toContain('修复受击顿帧同步');
 
     fireEvent.click(trigger);
@@ -419,7 +420,7 @@ describe('WorktreeStorageChip', () => {
       expect(screen.queryByTestId('worktree-storage-popover')).toBeNull();
     });
 
-    fireEvent.click(screen.getByTestId('worktree-storage-seg-reclaimable'));
+    fireEvent.click(trigger);
     const reclaimPopover = await screen.findByTestId('worktree-storage-popover');
     expect(screen.getByTestId('worktree-storage-tab-reclaimable').getAttribute('aria-selected')).toBe('true');
     expect(reclaimPopover.textContent).toContain('fix-hitbox-sync');
@@ -475,7 +476,7 @@ describe('WorktreeStorageChip', () => {
     expect(banner.textContent).toContain('14.2 GB');
   });
 
-  it('shows third disk-free segment below 10% and allows confirmed cleanup of clean unpushed worktrees', async () => {
+  it('shows only the disk-free warning below 10% and allows confirmed cleanup of clean unpushed worktrees', async () => {
     const cindyResponse = makeCandidatesResponse({
       baseRepo: 'E:\\cindy',
       usesMultibox: false,
@@ -553,11 +554,12 @@ describe('WorktreeStorageChip', () => {
     vi.useRealTimers();
 
     const trigger = await screen.findByTestId('worktree-storage-trigger');
-    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('102.4 MB');
-    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('307.2 MB');
-    expect(screen.getByTestId('worktree-storage-seg-disk').textContent).toBe('16.0 GB');
+    expect(trigger.textContent).toBe('磁盘仅剩 16.0 GB');
+    expect(screen.getByTestId('worktree-storage-seg-disk').textContent).toBe('磁盘仅剩 16.0 GB');
+    expect(screen.queryByTestId('worktree-storage-seg-current')).toBeNull();
+    expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('worktree-storage-seg-reclaimable'));
+    fireEvent.click(trigger);
 
     const popover = await screen.findByTestId('worktree-storage-popover');
     expect(screen.getByTestId('worktree-storage-disk-low-note').textContent).toContain('16.0 GB');
@@ -609,6 +611,77 @@ describe('WorktreeStorageChip', () => {
         deleteMergedBranches: false,
       });
     });
+  });
+
+  it('keeps one quiet in-use segment when reclaimable space is under the highlight threshold and opens on the in-use tab', async () => {
+    const quietResponse = makeCandidatesResponse({
+      baseRepo: 'E:\\cindy',
+      usesMultibox: false,
+      totalIdleBytes: Math.round(0.3 * GB),
+      safeReclaimableBytes: Math.round(0.3 * GB),
+      diskFreeBytes: 120 * GB,
+      diskTotalBytes: 200 * GB,
+      items: [
+        {
+          path: 'E:\\cindy\\.cindy-worktrees\\calm-turing',
+          name: 'calm-turing',
+          branch: 'cindy/calm-turing',
+          managed: true,
+          category: 'protected',
+          protectedReason: 'running-session',
+          sizeBytes: Math.round(2.5 * GB),
+          dirtyFiles: 0,
+          unpushedCommits: 0,
+          merged: false,
+          hasKeepSentinel: false,
+          failedRecycle: false,
+          idleDays: 0,
+        },
+        {
+          path: 'E:\\cindy\\.cindy-worktrees\\old-merged',
+          name: 'old-merged',
+          branch: 'cindy/old-merged',
+          managed: true,
+          category: 'safe',
+          sizeBytes: Math.round(0.3 * GB),
+          dirtyFiles: 0,
+          unpushedCommits: 0,
+          merged: true,
+          hasKeepSentinel: false,
+          failedRecycle: false,
+          idleDays: 20,
+        },
+      ],
+    });
+    mockSessions.current = [];
+    candidatesMock.mockResolvedValue(quietResponse);
+
+    render(
+      <WorktreeStorageChip
+        baseRepo={'E:\\cindy'}
+        isWorktreeSession={false}
+        currentWorktreePath={null}
+        currentSessionId="sess-main"
+        isRunning={false}
+        onArchiveSession={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    vi.useRealTimers();
+
+    const trigger = await screen.findByTestId('worktree-storage-trigger');
+    expect(trigger.textContent).toBe('2.5 GB');
+    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('2.5 GB');
+    expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
+    expect(screen.queryByTestId('worktree-storage-seg-disk')).toBeNull();
+
+    fireEvent.click(trigger);
+    await screen.findByTestId('worktree-storage-popover');
+    expect(screen.getByTestId('worktree-storage-tab-inuse').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('worktree-storage-tab-reclaimable').textContent).toContain('可清理 (1)');
   });
 
   it('shows running notice without force-delete button when clicking lock on a running task', async () => {
@@ -847,7 +920,7 @@ describe('WorktreeStorageChip', () => {
     vi.useRealTimers();
 
     const trigger = await screen.findByTestId('worktree-storage-trigger');
-    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('14.2 GB');
+    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('可清理 14.2 GB');
 
     fireEvent.click(screen.getByTestId('worktree-storage-seg-reclaimable'));
     await screen.findByTestId('worktree-storage-popover');
@@ -858,6 +931,8 @@ describe('WorktreeStorageChip', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
 
     expect(await screen.findByTestId('worktree-storage-trigger-cleaning')).toBeTruthy();
+    expect(trigger.textContent).toBe('正在清理…');
+    expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
     expect(screen.getByTestId('worktree-storage-cleaning-overlay')).toBeTruthy();
 
     act(() => {
@@ -1051,7 +1126,7 @@ describe('WorktreeStorageChip', () => {
 
     const trigger = await screen.findByTestId('worktree-storage-trigger');
     expect(screen.queryByTestId('worktree-storage-seg-current')).toBeNull();
-    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('972.8 MB');
+    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('可清理 972.8 MB');
 
     fireEvent.click(trigger);
     const popover = await screen.findByTestId('worktree-storage-popover');

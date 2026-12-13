@@ -55,29 +55,34 @@ if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-co
   let root = AXUIElementCreateApplication(app.processIdentifier)
   var focused: CFTypeRef?
   guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(2) }
+    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+    guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
+      !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false) else { exit(2) }
+    print("{\"text\":\"\"}"); exit(0)
+  }
   let element = focused as! AXUIElement
   var subrole: CFTypeRef?
   _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-  guard subrole as? String != "AXSecureTextField" else { exit(2) }
+  guard subrole as? String != "AXSecureTextField" else { exit(3) }
   var raw: CFTypeRef?
   let selectionResult = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &raw)
-  var role: CFTypeRef?
-  _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-  let nonText = CommandLine.arguments[1] == "--clipboard-content-selection"
-    && selectionResult == .attributeUnsupported
-    && ["AXImage", "AXButton", "AXGroup", "AXScrollArea", "AXList", "AXTable", "AXOutline", "AXRow", "AXCell"].contains(role as? String ?? "")
-  guard selectionResult == .success || selectionResult == .noValue || nonText else { exit(2) }
-  let selectionText: String? = (selectionResult == .noValue || nonText) ? "" : raw as? String
-  guard let text = selectionText, text.utf16.count <= 16384,
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
-    let json = String(data: data, encoding: .utf8) else { exit(2) }
-  var current: CFTypeRef?
+  let text: String
+  if selectionResult == .success, let value = raw as? String {
+    text = value
+  } else {
+    text = ""
+  }
+  guard text.utf16.count <= 16384 else { exit(4) }
   guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
     !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false),
-    AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
-    let current = current, CFEqual(current, element) else { exit(2) }
+    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
+    let json = String(data: data, encoding: .utf8) else { exit(2) }
+  if !text.isEmpty {
+    var current: CFTypeRef?
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+      AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+      let current = current, CFEqual(current, element) else { exit(2) }
+  }
   print(json); exit(0)
 }
 
@@ -411,6 +416,102 @@ func isPhysicalPrivacyEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
   let raw = type.rawValue
   if PrivacyExtraEvent.isGesture(raw) || raw == PrivacyExtraEvent.systemDefined { return true }
   return event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+}
+
+struct ExternalRemoteDesktopMatcher {
+  static let cacheTTL = 5.0
+  static let maxEntries = 32
+  static let pathPrefixes = [
+    "/System/Library/CoreServices/RemoteManagement/",
+  ]
+  static let bundleIdentifiers: Set<String> = [
+    "com.apple.screensharing.agent",
+    "com.apple.screensharing.daemon",
+    "com.apple.ScreensharingAgent",
+    "com.apple.screensharingd",
+    "com.apple.AppleVNCServer",
+    "com.apple.RemoteDesktopAgent",
+    "com.carriez.rustdesk",
+    "com.philandro.anydesk",
+    "com.teamviewer.TeamViewer",
+    "com.teamviewer.TeamViewerHost",
+    "tv.parsec.www",
+    "com.p5sys.jump.mac.viewer",
+    "com.p5sys.jump.connect",
+    "com.youqu.todesk.mac",
+    "com.youqu.todesk.mac.service",
+    "com.oray.sunlogin.macclient",
+    "com.splashtop.Splashtop-Streamer",
+    "org.chromium.chromoting",
+    "com.nomachine.nxdock",
+    "com.nomachine.nxnode",
+    "dev.lizardbyte.app.Sunshine",
+    "com.zuler.deskin",
+    "com.edovia.screens.connect",
+    "com.netease.uuremote",
+    "com.netease.uuremote.server",
+    "com.netease.uuremote.agent",
+    "com.netease.uuremote.daemon",
+    "com.netease.uuremote.helper",
+  ]
+  static let executableNames: Set<String> = [
+    "ScreensharingAgent",
+    "screensharingd",
+    "AppleVNCServer",
+    "ARDAgent",
+    "rustdesk",
+    "AnyDesk",
+    "TeamViewer",
+    "TeamViewer_Service",
+    "parsecd",
+    "JumpConnect",
+    "ToDesk",
+    "ToDesk_Service",
+    "SunloginClient",
+    "SRStreamer",
+    "remoting_me2me_host",
+    "nxnode",
+    "sunshine",
+    "DeskIn",
+    "UURemote",
+    "UURemoteServer",
+  ]
+  private var cache: [Int32: (matched: Bool, checkedAt: Double)] = [:]
+
+  static func matches(path: String?, bundleId: String?) -> Bool {
+    if let bundleId = bundleId,
+      bundleIdentifiers.contains(bundleId) || bundleId.hasPrefix("com.netease.uuremote.") {
+      return true
+    }
+    guard let path = path, !path.isEmpty else { return false }
+    if pathPrefixes.contains(where: { path.hasPrefix($0) }) { return true }
+    if path.contains("/UURemote.app/Contents/") || path.contains("/UU远程.app/Contents/") { return true }
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    return executableNames.contains(name)
+  }
+
+  static func processPath(_ pid: pid_t) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+    guard length > 0 else { return nil }
+    return String(cString: buffer)
+  }
+
+  mutating func isMatch(
+    pid: Int32,
+    now: Double,
+    resolve: (Int32) -> (path: String?, bundleId: String?) = { pid in
+      (Self.processPath(pid), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+    }
+  ) -> Bool {
+    guard pid > 0 else { return false }
+    if let entry = cache[pid], now - entry.checkedAt < Self.cacheTTL { return entry.matched }
+    if cache.count >= Self.maxEntries { cache.removeAll(keepingCapacity: true) }
+    let info = resolve(pid)
+    let matched = Self.matches(path: info.path, bundleId: info.bundleId)
+    cache[pid] = (matched, now)
+    return matched
+  }
 }
 
 struct PrivacyInputGate {
@@ -1339,6 +1440,7 @@ final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
   var pointer = PointerNotice()
+  var remoteMatcher = ExternalRemoteDesktopMatcher()
   private(set) var ended = false
   private let lockSession: () -> SessionLockFailure?
   init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
@@ -1379,8 +1481,13 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
         away.finish(lock: true, reason: "tap-disabled")
         return Unmanaged.passUnretained(event)
       }
+      let now = ProcessInfo.processInfo.systemUptime
       let physical = isPhysicalPrivacyEvent(type, event)
-      if !physical { return Unmanaged.passUnretained(event) }
+      let externalRemote = !physical && away.remoteMatcher.isMatch(
+        pid: pid_t(event.getIntegerValueField(.eventSourceUnixProcessID)),
+        now: now
+      )
+      if !physical && !externalRemote { return Unmanaged.passUnretained(event) }
       let rawType = type.rawValue
       if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
         let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
@@ -1394,17 +1501,20 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
         )
         guard swallow else { return Unmanaged.passUnretained(event) }
         if trigger {
-          away.finish(lock: true, reason: rawType == PrivacyExtraEvent.systemDefined ? "key" : "gesture")
+          away.finish(
+            lock: true,
+            reason: externalRemote ? "remote-input" : (rawType == PrivacyExtraEvent.systemDefined ? "key" : "gesture")
+          )
         }
         return nil
       }
       let scroll = Double(abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
         + abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
-      let now = ProcessInfo.processInfo.systemUptime
       if PointerNotice.isMove(type) && away.pointer.due(now) { print("pointer"); fflush(stdout) }
       let autorepeat = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
       if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: now, autorepeat: autorepeat) {
-        let reason = type == .scrollWheel ? "scroll" : type == .flagsChanged ? "modifier"
+        let reason = externalRemote ? "remote-input"
+          : type == .scrollWheel ? "scroll" : type == .flagsChanged ? "modifier"
           : type == .keyDown ? "key" : "click"
         away.finish(lock: true, reason: reason)
       }

@@ -22,7 +22,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from '@cindy/device-link';
-import { toolAutoReviewAction } from '@cindy/maker-core';
+import { Maker, toolAutoReviewAction } from '@cindy/maker-core';
 import { HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createOrcaMcpServer } from '@cindy/mcps';
 
@@ -42,7 +42,8 @@ import {
   agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
   recentWorkdirs, scheduleRuns, schedules, scheduleSessionLatestRuns, sessions,
 } from '../../../desktop/src/main/localDb/schema.ts';
-import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { addOrUpdateWorker, bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { getModelGroupStartBridge, registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { hasAssistantProgressAfterMessage } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -176,14 +177,7 @@ async function fromAgent(mcp, id, name, args) {
   }
 }
 
-test('controllers share the authoritative Orca team, permission decisions and persisted report delivery', async t => {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-'));
-  configureAppDataDir(profile);
-  configureUserDataDir(profile);
-  commitVolatileAppSession('cloud', ownerId, true);
-  const sql = new Database(path.join(profile, 'orca.sqlite'));
-  sql.pragma('journal_mode = WAL');
-  sql.pragma('synchronous = NORMAL');
+function orcaDatabase(sql) {
   for (const table of [recentWorkdirs, sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens,
     agentInputQueueSnapshots, botSessionLinks, botProfiles, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
     const name = getTableName(table);
@@ -195,7 +189,18 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
     CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
     CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
-  const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
+  return createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
+}
+
+test('controllers share the authoritative Orca team, permission decisions and persisted report delivery', async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-')));
+  configureAppDataDir(profile);
+  configureUserDataDir(profile);
+  commitVolatileAppSession('cloud', ownerId, true);
+  const sql = new Database(path.join(profile, 'orca.sqlite'));
+  sql.pragma('journal_mode = WAL');
+  sql.pragma('synchronous = NORMAL');
+  const db = orcaDatabase(sql);
   setCurrentDbClient(db, ownerId);
   setSessionOpeningModelAdmission(async body => ({ ...body, model: body.model ?? model.id,
     providerId: body.providerId ?? provider.id }));
@@ -1496,14 +1501,14 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     for (const latch of publishLatches) latch.mock.restore();
     assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
 
-    const readFile = fs.readFile;
+    const open = fs.open;
     let reload = null;
-    const readLatch = t.mock.method(fs, 'readFile', async (file, ...rest) => {
+    const readLatch = t.mock.method(fs, 'open', async (file, ...rest) => {
       if (file === preferencePath && reload) {
         reload.reached.resolve();
         await reload.gate.promise;
       }
-      return readFile(file, ...rest);
+      return open(file, ...rest);
     });
     const attempt = async round => {
       reload = { reached: Promise.withResolvers(), gate: Promise.withResolvers() };
@@ -2042,7 +2047,226 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   }
   assert.equal((await creation).ok, false);
   await drained;
-  assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').get(interruptedId).status, 'archived');
+  assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').get(interruptedId).status, 'active');
   assert.equal(sql.prepare('SELECT count(*) AS count FROM orca_workers WHERE session_id = ?').get(interruptedId).count, 0);
   assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'orca-worker-creation.json'), 'utf8')), 'auto');
+});
+
+test('Worker storage uses the original operation lease at startup, upsert and role writes', async t => {
+  for (const stage of ['prepare', 'storage.get', 'startup team lookup', 'authorized startup', 'getTeamById', 'after upsert', 'authorized store']) {
+    await t.test(stage, async t => {
+      const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-lease-'));
+      configureAppDataDir(profile);
+      configureUserDataDir(profile);
+      commitVolatileAppSession('cloud', ownerId, true);
+      let revoked = false;
+      let armed = false;
+      let starts = 0;
+      let closes = 0;
+      const check = () => { if (revoked) throw new Error('Worker operation lease expired'); };
+      const sql = new Database(':memory:', { verbose(query) {
+        if (!armed) return;
+        if ((stage === 'storage.get' && starts && /from "sessions"/i.test(query)) ||
+            ((stage === 'getTeamById' || (stage === 'startup team lookup' && starts)) && /from "orca_teams" where "orca_teams"\."id"/i.test(query)) ||
+            (stage === 'after upsert' && /insert into orca_workers/i.test(query))) {
+          armed = false;
+          queueMicrotask(() => { revoked = true; });
+        }
+      } });
+      const db = orcaDatabase(sql);
+      setCurrentDbClient(db, ownerId);
+      t.after(async () => {
+        clearCurrentDbClient(db);
+        sql.close();
+        commitVolatileAppSession('signed-out', null, true);
+        await fs.rm(profile, { recursive: true, force: true });
+      });
+      const storage = new OwnerSessionStorage({ db: () => db });
+      const seed = id => storage.create({ id, title: id, workDir: profile, workspaceKind: 'project',
+        agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto' });
+      await seed('lead');
+      await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
+        createdAt: 1, updatedAt: 1 });
+      const directStore = ['getTeamById', 'after upsert', 'authorized store'].includes(stage);
+      if (directStore) await seed('worker');
+      sql.exec(`CREATE TABLE writes(kind TEXT);
+        CREATE TRIGGER new_session AFTER INSERT ON sessions BEGIN INSERT INTO writes VALUES ('session'); END;
+        CREATE TRIGGER new_worker AFTER INSERT ON orca_workers BEGIN INSERT INTO writes VALUES ('worker'); END;
+        CREATE TRIGGER worker_role AFTER UPDATE OF orca_role ON sessions WHEN NEW.orca_role IS 'worker'
+          AND OLD.orca_role IS NOT 'worker' BEGIN INSERT INTO writes VALUES ('role'); END;`);
+      armed = true;
+      if (directStore) {
+        const write = addOrUpdateWorker({ id: 'w', teamId: 'team', sessionId: 'worker', label: 'worker' }, check);
+        if (stage === 'authorized store') await write;
+        else await assert.rejects(write, /operation lease expired/);
+      } else {
+        const maker = new Maker({
+          agents: { codex: { capabilities: { availableModels: [model] }, async startSession() {
+            starts++;
+            const stopped = Promise.withResolvers();
+            return { id: '<pending>', setInteractionResolver() {}, async *events() { await stopped.promise; },
+              async close() { closes++; stopped.resolve(); } };
+          } } },
+          storage, logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
+          lifecycleHooks: { async prepareStartOptions() {
+            if (stage === 'prepare') await Promise.resolve().then(() => { revoked = true; });
+          } },
+        });
+        const orca = createHostOrca({
+          profileDir: profile, ownerDir: profile, current: () => true, getMaker: () => maker,
+          input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {}, isHeldForDesktop: () => false,
+            profileRouteStartupSignal: () => undefined, startPorts: () => ({ buildCreateOptsWithStderr: opts => opts, bindSession() {} }),
+            closeRuntime: id => maker.closeSession(id), send: async () => ({ kind: 'session-dispatch', dispatched: true }) },
+          selection: { admitLocalRoute: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
+          assertProviderExecutionSupported() {}, selfDeviceId: () => 'local', readClaudeApiKey: () => null, publish() {},
+        });
+        const result = await orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
+          agent: 'codex', providerId: provider.id, model: model.id }, check);
+        assert.equal(result.ok, stage === 'authorized startup', JSON.stringify(result));
+        if (!result.ok) assert.match(result.message, /operation lease expired/);
+        assert.equal(starts, stage === 'prepare' ? 0 : 1);
+        assert.equal(closes, stage === 'storage.get' || stage === 'startup team lookup' ? 1 : 0);
+        if (result.ok) await maker.closeSession(result.workerSessionId);
+      }
+      const authorized = stage.startsWith('authorized');
+      assert.equal(revoked, !authorized);
+      const counts = ['session', 'worker', 'role'].map(kind => sql.prepare('SELECT count(*) FROM writes WHERE kind=?').pluck().get(kind));
+      assert.deepEqual(counts, [Number(stage === 'authorized startup' || stage === 'startup team lookup'), Number(authorized || stage === 'after upsert'), Number(authorized)]);
+    });
+  }
+});
+
+test('a failed Worker ready turn rolls back only under the original operation lease', async t => {
+  for (const outcome of ['lease held', 'lease lost', 'session taken over']) {
+    await t.test(outcome, async t => {
+      const leaseLost = outcome !== 'lease held';
+      const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-rollback-lease-'));
+      configureAppDataDir(profile);
+      configureUserDataDir(profile);
+      commitVolatileAppSession('cloud', ownerId, true);
+      let revoked = false;
+      let closes = 0;
+      let takeoverCloses = 0;
+      const closedById = [];
+      const check = () => { if (revoked) throw new Error('Worker operation lease expired'); };
+      const sql = new Database(':memory:');
+      const db = orcaDatabase(sql);
+      setCurrentDbClient(db, ownerId);
+      t.after(async () => {
+        clearCurrentDbClient(db);
+        sql.close();
+        commitVolatileAppSession('signed-out', null, true);
+        await fs.rm(profile, { recursive: true, force: true });
+      });
+      const storage = new OwnerSessionStorage({ db: () => db });
+      await storage.create({ id: 'lead', title: 'lead', workDir: profile, workspaceKind: 'project',
+        agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto' });
+      await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
+        createdAt: 1, updatedAt: 1 });
+      const maker = new Maker({
+        agents: { codex: { capabilities: { availableModels: [model] }, async startSession() {
+          const stopped = Promise.withResolvers();
+          return { id: '<pending>', setInteractionResolver() {}, async *events() { await stopped.promise; },
+            async close() { closes++; stopped.resolve(); } };
+        } } },
+        storage, logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
+      });
+      const orca = createHostOrca({
+        profileDir: profile, ownerDir: profile, current: () => true, getMaker: () => maker,
+        input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {}, isHeldForDesktop: () => false,
+          profileRouteStartupSignal: () => undefined, startPorts: () => ({ buildCreateOptsWithStderr: opts => opts, bindSession() {} }),
+          closeRuntime: id => { closedById.push(id); return maker.closeSession(id); },
+          send: async id => {
+            revoked = leaseLost;
+            if (outcome === 'session taken over') {
+              maker.activeSessions.set(id, { id, async close() { takeoverCloses++; }, hasStartedClosing: () => false });
+            }
+            return { kind: 'session-dispatch', dispatched: false };
+          } },
+        selection: { admitLocalRoute: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
+        assertProviderExecutionSupported() {}, selfDeviceId: () => 'local', readClaudeApiKey: () => null, publish() {},
+      });
+      const created = orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
+        agent: 'codex', providerId: provider.id, model: model.id }, check);
+      if (leaseLost) await assert.rejects(created, /operation lease expired/);
+      else assert.match((await created).message, /Worker ready turn was not accepted/);
+      const workerSessionId = sql.prepare("SELECT id FROM sessions WHERE id <> 'lead'").pluck().get();
+      const takenOver = outcome === 'session taken over';
+      assert.equal(closes, takenOver ? 0 : 1);
+      assert.equal(takeoverCloses, 0);
+      assert.deepEqual(closedById, takenOver ? [] : [workerSessionId]);
+      assert.equal(sql.prepare('SELECT count(*) FROM orca_workers').pluck().get(), leaseLost ? 1 : 0);
+      if (takenOver) maker.activeSessions.delete(workerSessionId);
+    });
+  }
+});
+
+test('a failed Worker bootstrap leaves shared state alone after the original operation lease is lost', async t => {
+  for (const outcome of ['lease held', 'lease lost', 'session taken over']) {
+    await t.test(outcome, async t => {
+      const leaseLost = outcome !== 'lease held';
+      const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-bootstrap-lease-'));
+      configureAppDataDir(profile);
+      configureUserDataDir(profile);
+      commitVolatileAppSession('cloud', ownerId, true);
+      let revoked = false;
+      let closes = 0;
+      let takeoverCloses = 0;
+      const closedById = [];
+      const check = () => { if (revoked) throw new Error('Worker operation lease expired'); };
+      const sql = new Database(':memory:');
+      const db = orcaDatabase(sql);
+      setCurrentDbClient(db, ownerId);
+      t.after(async () => {
+        clearCurrentDbClient(db);
+        sql.close();
+        commitVolatileAppSession('signed-out', null, true);
+        await fs.rm(profile, { recursive: true, force: true });
+      });
+      const storage = new OwnerSessionStorage({ db: () => db });
+      await storage.create({ id: 'lead', title: 'lead', workDir: profile, workspaceKind: 'project',
+        agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto' });
+      await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
+        createdAt: 1, updatedAt: 1 });
+      const maker = new Maker({
+        agents: { codex: { capabilities: { availableModels: [model] }, async startSession() {
+          const stopped = Promise.withResolvers();
+          return { id: '<pending>', setInteractionResolver() {}, async *events() { await stopped.promise; },
+            async close() { closes++; stopped.resolve(); } };
+        } } },
+        storage, logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
+      });
+      const orca = createHostOrca({
+        profileDir: profile, ownerDir: profile, current: () => true, getMaker: () => maker,
+        input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {}, isHeldForDesktop: () => false,
+          profileRouteStartupSignal: () => undefined,
+          startPorts: () => ({ buildCreateOptsWithStderr: opts => opts, bindSession(id) {
+            revoked = leaseLost;
+            if (outcome === 'session taken over') {
+              maker.activeSessions.set(id, { id, async close() { takeoverCloses++; }, hasStartedClosing: () => false });
+            }
+            throw new Error('Worker runtime binding failed');
+          } }),
+          closeRuntime: id => { closedById.push(id); return maker.closeSession(id); },
+          send: async () => ({ kind: 'session-dispatch', dispatched: true }) },
+        selection: { admitLocalRoute: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
+        assertProviderExecutionSupported() {}, selfDeviceId: () => 'local', readClaudeApiKey: () => null, publish() {},
+      });
+      const outcomeOf = async promise => {
+        try { return (await promise).message; } catch (error) { return error.message; }
+      };
+      const message = await outcomeOf(orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
+        agent: 'codex', providerId: provider.id, model: model.id }, check));
+      assert.match(message, leaseLost ? /operation lease expired/ : /Worker runtime binding failed/);
+      const workerSessionId = sql.prepare("SELECT id FROM sessions WHERE id <> 'lead'").pluck().get();
+      const takenOver = outcome === 'session taken over';
+      assert.equal(closes, takenOver ? 0 : 1);
+      assert.equal(takeoverCloses, 0);
+      assert.deepEqual(closedById, []);
+      assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(workerSessionId),
+        leaseLost ? 'active' : 'archived');
+      assert.equal(sql.prepare('SELECT count(*) FROM orca_workers').pluck().get(), 0);
+      if (takenOver) maker.activeSessions.delete(workerSessionId);
+    });
+  }
 });

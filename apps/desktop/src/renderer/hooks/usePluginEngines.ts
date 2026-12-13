@@ -184,7 +184,7 @@ interface DeviceCatalogue {
   hasPrefetchSubscribers(): boolean;
   hasLoadedConsumers(): boolean;
   hasActivePushDemand(): boolean;
-  subscribe(listener: () => void, prefetchOnReconnect?: boolean, activeDemand?: boolean): () => void;
+  subscribe(listener: () => void, prefetchOnReconnect?: boolean, activeDemand?: boolean, observeOnly?: boolean): () => void;
   snapshot(): readonly PluginEngineView[] | null;
   isSettled(): boolean;
 }
@@ -395,7 +395,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     refreshRereadTimer = timer;
     activeRefreshTimers.add(timer);
   };
-  const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean }>();
+  const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean; observeOnly: boolean }>();
   const catalogue: DeviceCatalogue = {
     read() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return Promise.resolve();
@@ -595,18 +595,22 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       return false;
     },
     hasLoadedConsumers() {
-      return catalogue.hasPrefetchSubscribers() || (subscribers.size > 0 && current !== null);
+      if (catalogue.hasPrefetchSubscribers()) return true;
+      if (current === null) return false;
+      for (const meta of subscribers.values()) if (!meta.observeOnly) return true;
+      return false;
     },
     hasActivePushDemand() {
       if (pickerUsers > 0) return true;
+      let hasConsumer = false;
       for (const meta of subscribers.values()) {
         if (meta.activeDemand) return true;
+        if (!meta.observeOnly) hasConsumer = true;
       }
-      if (subscribers.size > 0 && pending !== undefined) return true;
-      return (openPickerKeys.get(deviceId) ?? 0) > 0 && subscribers.size > 0;
+      return hasConsumer && (pending !== undefined || (openPickerKeys.get(deviceId) ?? 0) > 0);
     },
-    subscribe(listener, prefetchOnReconnect = true, activeDemand = prefetchOnReconnect) {
-      subscribers.set(listener, { prefetchOnReconnect, activeDemand });
+    subscribe(listener, prefetchOnReconnect = true, activeDemand = prefetchOnReconnect, observeOnly = false) {
+      subscribers.set(listener, { prefetchOnReconnect, activeDemand, observeOnly });
       return () => { subscribers.delete(listener); };
     },
     snapshot() {
@@ -729,7 +733,7 @@ export function useRemotePluginEngines(
 export const DEVICE_PLUGIN_ENGINES_REREAD_MS = 15_000;
 const pickerReadAt = new WeakMap<DeviceCatalogue, number>();
 
-export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOnReconnect = false): {
+export function useDevicesPluginEngines(deviceIds: readonly string[], mode: boolean | 'observe' = false): {
   catalogues: ReadonlyMap<string, readonly PluginEngineView[] | null>;
   settled: ReadonlyMap<string, boolean>;
   read: (deviceId?: string) => void;
@@ -752,11 +756,11 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOn
     }
   }, [sources]);
   const subscribe = useCallback((listener: () => void) => {
-    const offs = sources.map((source) => source.catalogue.subscribe(listener, prefetchOnReconnect));
+    const offs = sources.map((source) => source.catalogue.subscribe(listener, mode === true, mode === true, mode === 'observe'));
     return () => {
       for (const off of offs) off();
     };
-  }, [sources, prefetchOnReconnect]);
+  }, [sources, mode]);
   const cache = useRef<{
     sources: typeof sources;
     parts: Array<readonly PluginEngineView[] | null>;

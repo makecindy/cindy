@@ -90,6 +90,7 @@ export interface ConnectionRemovalDeps {
   broadcastChanged(): void;
   listPayload(): BotImConnectionListPayload;
   log: { info(message: string): void; warn(message: string): void };
+  assertCurrent?(): void;
 }
 
 export async function removeConnection(deps: ConnectionRemovalDeps, id: string): Promise<BotImConnectionRemoveResult> {
@@ -108,28 +109,37 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
   }
   if (live) {
     const transport = live.transport;
-    for (const sessionId of archivedSessionIds) {
-      try {
-        await transport.orchestrator.turnRunner.disposeOneSession(sessionId);
-      } catch (err) {
-        deps.log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
+    try {
+      for (const sessionId of archivedSessionIds) {
+        deps.assertCurrent?.();
+        try {
+          await transport.orchestrator.turnRunner.disposeOneSession(sessionId);
+        } catch (err) {
+          deps.log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
+        }
       }
+      deps.assertCurrent?.();
+      try {
+        await transport.orchestrator.disposeAllSessions();
+      } catch (err) {
+        deps.log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
+      }
+      deps.assertCurrent?.();
+      try {
+        if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
+        else await transport.im.clearCredentials();
+      } catch (err) {
+        deps.log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
+      }
+    } finally {
+      await live.release();
     }
-    try {
-      await transport.orchestrator.disposeAllSessions();
-    } catch (err) {
-      deps.log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
-    }
-    try {
-      if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
-      else await transport.im.clearCredentials();
-    } catch (err) {
-      deps.log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
-    }
-    await live.release();
   }
+  deps.assertCurrent?.();
   if (deliveryDirectory) deps.clearDirectDeliveries(deliveryDirectory);
+  deps.assertCurrent?.();
   deps.purgeSecrets(record);
+  deps.assertCurrent?.();
   await deps.removeRecord(id);
   deps.log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
   deps.broadcastChanged();

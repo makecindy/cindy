@@ -283,6 +283,19 @@ describe('one original version type for Dev and installed Cindy', () => {
     });
     expect(h.spawn).not.toHaveBeenCalled();
   });
+  it('preserves the original launch request if write admission fails before claim', () => {
+    saveOriginal();
+    const request = launchRequest();
+    const file = startup.versionRequestPath(h.profile, request.id);
+    const before = fs.readFileSync(file);
+    process.argv.push('--cindy-version-profile=' + h.profile, '--cindy-version-launch=' + request.id);
+    const blocked = new Error('HOST_PROFILE_ADOPTED');
+    const beforeClaim = vi.fn(() => { throw blocked; });
+    expect(() => startup.prepareCindyVersionStartup(beforeClaim)).toThrow(blocked);
+    expect(beforeClaim).toHaveBeenCalledWith(h.profile);
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
   it('pins a validated launch to its original profile and consumes launch arguments before ordinary relaunch', async () => {
     saveOriginal();
     const request = launchRequest();

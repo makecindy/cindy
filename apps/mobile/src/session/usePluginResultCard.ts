@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
 import type { RemoteResourceBlock } from '@cindy/device-link';
-import { parseMailCard } from '@cindy/maker-shared/ghost-card-form';
+import { parseMailCard, PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import { PLUGIN_CARD_PENDING_PRIMITIVE } from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
@@ -222,7 +222,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         connectionEpoch,
         isActive: valid,
         loader: async (isStillCurrent) => {
-          const read = (next: string) => getRemoteResource(invoke, { deviceId, deviceName: deviceId }, { collectionId, kind, id: JSON.stringify([sessionId, next]) }, undefined, collectionId === 'plugin-results' ? ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', 'plugin-card-session-links', 'plugin-card-structured', PLUGIN_CARD_PENDING_PRIMITIVE] : []);
+          const read = (next: string) => getRemoteResource(invoke, { deviceId, deviceName: deviceId }, { collectionId, kind, id: JSON.stringify([sessionId, next]) }, undefined, collectionId === 'plugin-results' ? ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', 'plugin-card-session-links', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE, 'plugin-card-structured', PLUGIN_CARD_PENDING_PRIMITIVE] : []);
           let next = callId, resource = await read(next);
           if (followMailReplacement) {
             const identity = (blocks: RemoteResourceBlock[] | undefined) => {

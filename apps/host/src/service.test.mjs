@@ -116,7 +116,8 @@ const REFUSED = {
     '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set', '/api/project-info/set',
     '/api/project-info/auto-icon', '/api/project-aliases/set', '/api/project-aliases/delete', '/api/right-sidebar-tabs/upsert',
     '/api/browser-backend/set-kind', '/api/task-tags/execute', '/api/model-groups/set', '/api/model-groups/commit',
-    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note'],
+    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note',
+    '/api/model-groups/settings-save'],
   'reads that write': ['/api/browser-backend/get-health'],
   'plugins and accounts': ['/api/ghosts/set-enabled', '/api/plugin-engines/set-remote-use', '/api/plugin-engines/set-prefs',
     '/api/agents/logout', '/api/model-visibility/claim', '/api/model-access/retry'],
@@ -135,6 +136,80 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+});
+
+test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
+  });
+  for (const revision of [undefined, '', 7]) {
+    const result = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const saved = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision: 'r1' });
+  assert.equal(saved.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].expectedRevision, 'r1');
+});
+
+test('remote smart routing save rechecks profile hold, hold generation, owner stamp, and caller guard before commit', async () => {
+  let held = null;
+  let holdGeneration = 1;
+  let ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let ownerReady = true;
+  let callerAllowed = true;
+  let commitAction = null;
+
+  const invoke = createHostService({
+    profileHold: () => held,
+    profileHoldGeneration: () => holdGeneration,
+    readOwnerStamp: () => ownerStamp,
+    isOwnerReady: () => ownerReady,
+    modelGroups: {
+      saveForSettings: async (_update, options) => {
+        commitAction?.();
+        options.assertCurrent();
+        return { revision: 'r2', config: { routes: [] } };
+      },
+    },
+  });
+
+  const runSave = () => invoke(
+    '/api/model-groups/settings-save',
+    { update: { routes: [] }, revision: 'r1' },
+    {
+      assertCurrent: () => {
+        if (!callerAllowed) throw new Error('[OWNER_CHANGED] caller lost ownership');
+      },
+    },
+  );
+
+  commitAction = () => { held = HELD; };
+  await assert.rejects(runSave(), isHeldRefusal);
+
+  held = null;
+  commitAction = () => { holdGeneration += 1; };
+  await assert.rejects(runSave(), /\[PRECONDITION_FAILED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: 'owner-b', ownerGeneration: 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration + 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerReady = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  ownerReady = true;
+  commitAction = () => { callerAllowed = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  callerAllowed = true;
+  commitAction = null;
+  const ok = await runSave();
+  assert.equal(ok.status, 200);
 });
 
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {

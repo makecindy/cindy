@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "Bubarkan grup",
-    "dissolveNote": "Setelah dibubarkan, grup tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
+    "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
     "hide": "Hapus dari daftarku",
     "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
     "leave": "Keluar dari grup",
@@ -456,7 +456,9 @@
     "unavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
     "dissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
     "failed": "Tindakan belum selesai. Coba lagi.",
-    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
+    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
+    "leaveAndDissolve": "Keluar dan bubarkan grup",
+    "leaveAndDissolveNote": "Tidak ada anggota lain di grup ini. Keluar akan membubarkan grup dan menghapusnya dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian."
   },
   "thread": {
     "openFailed": "Tidak bisa membuka topik ini. Coba lagi.",
@@ -736,7 +738,14 @@
     "saveFailed": "Gagal menyimpan. Coba lagi.",
     "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
     "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
-    "yourTeammate": "Rekanmu"
+    "yourTeammate": "Rekanmu",
+    "leaveAndDissolveHint": "Tidak ada anggota lain; membubarkan dan menghapus dari daftar",
+    "transferLeaveTitle": "Alihkan kepemilikan dan keluar",
+    "transferLeaveDescription": "Pilih pemilik grup baru sebelum keluar. Rekanmu juga akan keluar dari grup ini.",
+    "transferLeaveLabel": "Pemilik grup baru",
+    "transferLeaveConfirm": "Alihkan dan keluar",
+    "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
+    "hideQuiet": "Hanya sembunyikan dari daftarku"
   },
   "invitation": {
     "join": "Bergabung ke grup",

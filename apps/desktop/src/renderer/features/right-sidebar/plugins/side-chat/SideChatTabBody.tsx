@@ -161,7 +161,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     });
     setLoadFailed(false);
     const read = async () => {
-      if (!active) return;
+      if (!active || !shellVisible) return;
       const value = await readChild(childId);
       if (!valid() || unavailable) return;
       if (!value) { dismiss(); return; }
@@ -182,7 +182,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     };
     void read().catch(() => { if (valid() && !unavailable) setLoadFailed(true); });
     return () => { disposed = true; off(); };
-  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, state.deviceId, t]);
+  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, shellVisible, state.deviceId, t]);
   const close = useCallback(() => {
     const childId = closeChildId;
     if (!childId) {

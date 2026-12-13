@@ -1,0 +1,385 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { AdmissionError } from '@cindy/maker-core/handover-gate';
+
+const run = promisify(execFile);
+const transient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
+  'DevToolsActivePort', 'host-endpoint.json', 'writer-admission.sqlite', 'handover-reboot.sqlite',
+  'cindy-host-service.lock.db', 'dev-single-instance-lock']);
+const marker = '.host-profile-import';
+
+function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
+function inside(parent: string, child: string) {
+  const part = relative(parent, child);
+  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+}
+async function identity(path: string) {
+  const s = await lstat(path, { bigint: true });
+  return { key: physicalKey(s), revision: [s.size, s.mtimeNs, s.ctimeNs].join('/'), stat: s };
+}
+async function syncDirectory(path: string) {
+  const fd = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { await fd.sync(); } finally { await fd.close(); }
+}
+async function maybeIdentity(path: string) {
+  try { return await identity(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+}
+
+type ImportEntry = { name: string; key: string; digest: string };
+type Publication = { version: 2; source: string; target: string; stage: string; stageKey: string; entries: ImportEntry[]; pendingFence?: ImportEntry };
+
+const fencePayload = '.host-import-fence-payload';
+const fenceRecord = '.host-import-fence-record';
+
+function physicalKey(stat: import('node:fs').BigIntStats) {
+  if (!stat.ino) return refuse();
+  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+}
+
+function syncDir(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+function assertSidecar(path: string, expected?: ImportEntry) {
+  if (!expected) {
+    if (lstatSync(path, { bigint: true, throwIfNoEntry: false })) return refuse();
+    return;
+  }
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || physicalKey(stat) !== expected.key) return refuse();
+    const hash = createHash('sha256').update('file:');
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (let count; (count = readSync(fd, buffer)) > 0;) hash.update(buffer.subarray(0, count));
+    if (hash.digest('hex') !== expected.digest) return refuse();
+  } finally { closeSync(fd); }
+}
+
+function replaceEntry(entries: ImportEntry[], next: ImportEntry) {
+  return [...entries.filter(entry => entry.name !== next.name), next];
+}
+
+async function snapshotEntry(source: string, destination: string | undefined, check: () => void): Promise<string> {
+  const before = await identity(source);
+  const hash = createHash('sha256');
+  check();
+  if (before.stat.isDirectory()) {
+    hash.update('directory:');
+    const handle = await open(source, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+    try {
+      const pinned = await handle.stat({ bigint: true });
+      if (pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
+      if (destination) await mkdir(destination, { mode: 0o700 });
+      const anchored = '/proc/self/fd/' + handle.fd;
+      for (const name of (await readdir(anchored)).sort()) {
+        const digest = await snapshotEntry(join(anchored, name), destination && join(destination, name), check);
+        hash.update(JSON.stringify([name, digest]));
+      }
+      if (destination) await syncDirectory(destination);
+    } finally { await handle.close(); }
+  } else if (before.stat.isFile()) {
+    hash.update('file:');
+    const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const pinned = await input.stat({ bigint: true });
+      if (!pinned.isFile() || pinned.nlink !== 1n || pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
+      const output = destination ? await open(destination, 'wx', 0o600) : undefined;
+      try {
+        const bytes = Buffer.allocUnsafe(256 * 1024);
+        for (;;) {
+          const { bytesRead } = await input.read(bytes, 0, bytes.length, null);
+          if (!bytesRead) break;
+          check();
+          hash.update(bytes.subarray(0, bytesRead));
+          let offset = 0;
+          while (output && offset < bytesRead) {
+            const written = await output.write(bytes, offset, bytesRead - offset);
+            if (!written.bytesWritten) return refuse();
+            offset += written.bytesWritten;
+          }
+        }
+        if (output) {
+          if ((await output.stat({ bigint: true })).size !== pinned.size) return refuse();
+          await output.chmod(Number(pinned.mode & 0o700n) | 0o600);
+          await output.sync();
+        }
+      } finally { await output?.close(); }
+    } finally { await input.close(); }
+  } else return refuse();
+  const after = await identity(source);
+  if (after.key !== before.key || after.revision !== before.revision) return refuse();
+  return hash.digest('hex');
+}
+
+function validName(name: unknown): name is string {
+  return typeof name === 'string' && !!name && basename(name) === name && name !== '.' && name !== '..';
+}
+function isTransient(name: string) {
+  return transient.has(name) || /^(?:writer-admission\.sqlite|handover-reboot\.sqlite|cindy-host-.*\.lock\.db)(?:-(?:shm|wal|journal))?$/.test(name);
+}
+
+const accountCompanion = /^(cindy-.+\.db)-(wal|shm)$/;
+
+function checkpointStagedAccount(path: string, walSize: number) {
+  const db = new DatabaseSync(path);
+  try {
+    const pageSize = Number(db.prepare('PRAGMA page_size').get()?.page_size);
+    const frameSize = pageSize + 24;
+    const frames = (walSize - 32) / frameSize;
+    const result = db.prepare('PRAGMA wal_checkpoint(FULL)').get();
+    const committed = Number(result?.log);
+    if (!Number.isSafeInteger(frames) || result?.busy !== 0 || !Number.isSafeInteger(committed) ||
+        committed < 1 || committed > frames || result.checkpointed !== committed) return refuse();
+    if (committed === frames) return;
+    const fd = openSync(path + '-wal', constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const salt = Buffer.alloc(8);
+      const tail = Buffer.alloc(8);
+      if (readSync(fd, salt, 0, 8, 16) !== 8 || readSync(fd, tail, 0, 8, 32 + committed * frameSize + 8) !== 8 ||
+          salt.equals(tail)) return refuse();
+    } finally { closeSync(fd); }
+  } finally { db.close(); }
+}
+
+async function copyAccount(source: string, destination: string, check: () => void) {
+  const dbFiles = ['', '-wal', '-shm'];
+  const revisions = async () => Promise.all(dbFiles.map(async suffix => {
+    const info = await maybeIdentity(source + suffix);
+    if (!info) return null;
+    if (!info.stat.isFile() || info.stat.nlink !== 1n) return refuse();
+    return info.key + ':' + info.revision;
+  }));
+  const before = await revisions();
+  let digest = await snapshotEntry(source, destination, check);
+  if (before[1]) {
+    await snapshotEntry(source + '-wal', destination + '-wal', check);
+    const walSize = (await lstat(destination + '-wal', { bigint: true })).size;
+    if (walSize > BigInt(Number.MAX_SAFE_INTEGER)) return refuse();
+    if (walSize) {
+      checkpointStagedAccount(destination, Number(walSize));
+      const main = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try { await main.sync(); } finally { await main.close(); }
+      digest = await snapshotEntry(destination, undefined, check);
+    }
+    for (const suffix of ['-wal', '-shm']) await rm(destination + suffix, { force: true });
+  }
+  const after = await revisions();
+  if (before.some((value, i) => value !== after[i])) return refuse();
+  return digest;
+}
+
+function clearFencedWal(path: string, entry: ImportEntry, check: () => void) {
+  const companions = ['-wal', '-shm'];
+  function validate() {
+    check();
+    assertSidecar(path, entry);
+    for (const suffix of companions) {
+      const stat = lstatSync(path + suffix, { bigint: true, throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1n || (suffix === '-wal' && stat.size !== 0n))) return refuse();
+    }
+  }
+  validate();
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+    if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') return refuse();
+    validate();
+    for (const suffix of companions) {
+      if (lstatSync(path + suffix, { bigint: true, throwIfNoEntry: false })) unlinkSync(path + suffix);
+    }
+  } finally { db.close(); }
+}
+
+export async function importLinuxProfileOnce(sourcePath: string, targetPath: string, check: () => void) {
+  if (process.platform !== 'linux') return refuse();
+  const source = await realpath(sourcePath);
+  const target = await realpath(targetPath);
+  if (inside(source, target) || inside(target, source)) return refuse();
+  const original = await identity(source);
+  const destination = await identity(target);
+  const recordPath = join(target, marker);
+  const assertRoots = async () => {
+    check();
+    if ((await identity(sourcePath)).key !== original.key || (await identity(targetPath)).key !== destination.key)
+      return refuse();
+  };
+  await assertRoots();
+  const recordIdentity = await maybeIdentity(recordPath);
+  let record: Publication;
+  if (recordIdentity) {
+    if (!recordIdentity.stat.isFile() || recordIdentity.stat.nlink !== 1n || recordIdentity.stat.size > 1024n * 1024n) return refuse();
+    record = JSON.parse(await readFile(recordPath, 'utf8')) as Publication;
+    if (record?.version !== 2 || record.source !== original.key || record.target !== destination.key ||
+        !validName(record.stage) || !record.stage.startsWith('.host-import-') || typeof record.stageKey !== 'string' || !Array.isArray(record.entries) ||
+        !record.entries.every(e => e && validName(e.name) && !isTransient(e.name) && e.name !== marker &&
+          !e.name.startsWith('.host-import-') && typeof e.key === 'string' && typeof e.digest === 'string' && /^[0-9a-f]{64}$/.test(e.digest))) return refuse();
+  } else {
+    const targetNames = await readdir(target);
+    if (targetNames.some(name => !isTransient(name))) return refuse();
+    const stage = await mkdtemp(join(dirname(target), '.host-import-'));
+    let recorded = false;
+    try {
+      await chmod(stage, 0o700);
+      const entries: ImportEntry[] = [];
+      const names = new Set((await readdir(source)).sort());
+      for (const name of names) {
+        if (isTransient(name)) continue;
+        if (name === marker || name.startsWith('.host-import-')) return refuse();
+        const companion = accountCompanion.exec(name);
+        if (companion) {
+          if (!names.has(companion[1])) return refuse();
+          continue;
+        }
+        const copy = /^cindy-.+\.db$/.test(name) ? copyAccount : snapshotEntry;
+        const digest = await copy(join(source, name), join(stage, name), check);
+        entries.push({ name, digest, key: (await identity(join(stage, name))).key });
+      }
+      if ((await identity(source)).revision !== original.revision) return refuse();
+      record = { version: 2, stageKey: (await identity(stage)).key, source: original.key, target: destination.key, stage: basename(stage), entries };
+      const text = JSON.stringify(record);
+      if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
+      const temporary = join(stage, '.publication');
+      const file = await open(temporary, 'wx', 0o600);
+      try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
+      await syncDirectory(stage);
+      await syncDirectory(dirname(stage));
+      await assertRoots();
+      await rename(temporary, recordPath);
+      recorded = true;
+      await syncDirectory(target);
+    } finally {
+      if (!recorded) await rm(stage, { recursive: true, force: true });
+    }
+  }
+  let stage = join(dirname(target), record.stage);
+  const checkedStage = () => {
+    const stat = lstatSync(stage, { bigint: true, throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || physicalKey(stat) !== record.stageKey)) return refuse();
+    return stat;
+  };
+  function persist(next: Publication) {
+    check();
+    if (!checkedStage() || physicalKey(lstatSync(targetPath, { bigint: true })) !== destination.key) return refuse();
+    const text = JSON.stringify(next);
+    if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
+    const temp = join(stage, fenceRecord);
+    writeFileSync(temp, text, { flag: 'wx', mode: 0o600, flush: true });
+    renameSync(temp, recordPath);
+    syncDir(target);
+    syncDir(stage);
+    record = next;
+  }
+  checkedStage();
+  const intent = record.pendingFence;
+  let entries = record.entries;
+  if (intent) {
+    if (!validName(intent.name) || !/^cindy-.+\.db\.migration-runtime\.json$/.test(intent.name) ||
+        !entries.some(e => e.name + '.migration-runtime.json' === intent.name) ||
+        typeof intent.key !== 'string' || !/^[0-9a-f]{64}$/.test(intent.digest)) return refuse();
+    const payload = join(stage, fencePayload);
+    const prepared = await maybeIdentity(payload);
+    if (!prepared) entries = replaceEntry(entries, intent);
+    else if (prepared.key !== intent.key || await snapshotEntry(payload, undefined, check) !== intent.digest) return refuse();
+  }
+  const expected = new Map(entries.map(entry => [entry.name, entry.key]));
+  if (expected.size !== entries.length) return refuse();
+  async function verifyPublication() {
+    await assertRoots();
+    const stageIdentity = await maybeIdentity(stage);
+    if (stageIdentity && (!stageIdentity.stat.isDirectory() || stageIdentity.key !== record.stageKey)) return refuse();
+    const pending = new Set(stageIdentity ? await readdir(stage) : []);
+    pending.delete(fenceRecord);
+    pending.delete(fencePayload);
+    const published = new Set((await readdir(target)).filter(name => name !== marker && !isTransient(name)));
+    const cleanup = new Set<string>();
+    for (const name of published) {
+      const companion = accountCompanion.exec(name);
+      if (!companion) continue;
+      const dbName = companion[1];
+      if (!expected.has(dbName) || !published.has(dbName) || expected.has(name)) return refuse();
+      cleanup.add(dbName);
+      published.delete(name);
+    }
+    if (pending.size + published.size !== expected.size) return refuse();
+    for (const entry of entries) {
+      if (pending.has(entry.name) === published.has(entry.name)) return refuse();
+      const path = join(published.has(entry.name) ? target : stage, entry.name);
+      if ((await identity(path)).key !== entry.key || await snapshotEntry(path, undefined, check) !== entry.digest) return refuse();
+    }
+    for (const entry of entries) {
+      if (cleanup.has(entry.name)) clearFencedWal(join(target, entry.name), entry, check);
+    }
+    return pending;
+  }
+  const pending = await verifyPublication();
+  for (const entry of entries) {
+    if (!pending.has(entry.name)) continue;
+    await assertRoots();
+    const prepared = join(stage, entry.name);
+    const final = join(target, entry.name);
+    if ((await identity(prepared)).key !== entry.key) return refuse();
+    await run('/usr/bin/mv', ['-nT', '--', prepared, final], { timeout: 15_000 });
+    if ((await identity(final)).key !== entry.key) return refuse();
+    await syncDirectory(target);
+    await syncDirectory(stage);
+  }
+  if ((await verifyPublication()).size) return refuse();
+  for (const name of [fenceRecord, fencePayload]) {
+    const path = join(stage, name);
+    const item = await maybeIdentity(path);
+    if (item && (!item.stat.isFile() || item.stat.nlink !== 1n)) return refuse();
+  }
+  async function removeScratch(name: string) {
+    await unlink(join(stage, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+  await removeScratch(fenceRecord);
+  if (intent) persist({ ...record, entries, pendingFence: undefined });
+  await removeScratch(fencePayload);
+
+  function publishManifest(dbPath: string, manifest: MigrationRuntimeManifest) {
+    const dbName = basename(dbPath);
+    if (manifest.version !== 2 || dirname(dbPath) !== target || !/^cindy-.+\.db$/.test(dbName) ||
+        expected.get(dbName) !== physicalKey(lstatSync(dbPath, { bigint: true }))) return refuse();
+    if (!checkedStage()) {
+      stage = mkdtempSync(join(dirname(target), '.host-import-'));
+      syncDir(dirname(stage));
+      record = { ...record, stage: basename(stage), stageKey: physicalKey(lstatSync(stage, { bigint: true })) };
+      persist(record);
+    }
+    const name = dbName + '.migration-runtime.json';
+    const path = join(target, name);
+    const prior = record.entries.find(e => e.name === name);
+    assertSidecar(path, prior);
+    const bytes = JSON.stringify(manifest) + '\n';
+    const payload = join(stage, fencePayload);
+    writeFileSync(payload, bytes, { flag: 'wx', mode: 0o600, flush: true });
+    syncDir(stage);
+    const next = { name, key: physicalKey(lstatSync(payload, { bigint: true })),
+      digest: createHash('sha256').update('file:').update(bytes).digest('hex') };
+    persist({ ...record, pendingFence: next });
+    check();
+    assertSidecar(path, prior);
+    assertSidecar(payload, next);
+    renameSync(payload, path);
+    syncDir(target);
+    syncDir(stage);
+    persist({ ...record, entries: replaceEntry(record.entries, next), pendingFence: undefined });
+  }
+  function finish() {
+    check();
+    for (const entry of record.entries) {
+      if (/^cindy-.+\.db\.migration-runtime\.json$/.test(entry.name)) assertSidecar(join(target, entry.name), entry);
+    }
+    if (checkedStage()) rmdirSync(stage);
+  }
+  return { files: expected, publishManifest, finish };
+}

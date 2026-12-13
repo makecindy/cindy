@@ -455,7 +455,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissolver grupo",
-    "dissolveNote": "Esta ação não pode ser desfeita. O envio de mensagens será interrompido para todos, os trabalhos ativos serão interrompidos e os convites expirarão. Os membros manterão acesso ao histórico que já podem ler.",
+    "dissolveNote": "Esta ação não pode ser desfeita. As mensagens e o trabalho em andamento serão interrompidos para todos, os convites expirarão e o grupo sairá da sua lista. O histórico continua acessível em grupos ocultos ou na busca.",
     "hide": "Remover da minha lista",
     "hideNote": "Remova esta conversa da sua lista em todos os seus dispositivos. Isso não altera a participação no grupo, não exclui o histórico, não interrompe trabalhos em andamento nem afeta outros membros.",
     "leave": "Sair do grupo",
@@ -463,7 +463,9 @@
     "unavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
     "dissolved": "Este grupo foi dissolvido. Você ainda pode ler o histórico disponível.",
     "failed": "Não foi possível concluir esta ação. Tente novamente.",
-    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+    "leaveAndDissolve": "Sair e dissolver grupo",
+    "leaveAndDissolveNote": "Não há outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua acessível em grupos ocultos ou na busca."
   },
   "thread": {
     "openFailed": "Não foi possível abrir este tópico. Tente novamente.",
@@ -746,7 +748,14 @@
     "saveFailed": "Não foi possível salvar. Tente novamente.",
     "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
     "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam sendo aplicadas. A revogação interrompe as solicitações ativas, mas não pode desfazer ações já concluídas.",
-    "yourTeammate": "Seu amigo"
+    "yourTeammate": "Seu amigo",
+    "leaveAndDissolveHint": "Não há outros membros; dissolve e remove da sua lista",
+    "transferLeaveTitle": "Transferir propriedade e sair",
+    "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Seus amigos também sairão deste grupo.",
+    "transferLeaveLabel": "Novo responsável do grupo",
+    "transferLeaveConfirm": "Transferir e sair",
+    "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
+    "hideQuiet": "Apenas ocultar da minha lista"
   },
   "invitation": {
     "join": "Entrar no grupo",

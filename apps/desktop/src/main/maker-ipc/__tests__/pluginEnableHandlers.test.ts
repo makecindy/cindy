@@ -8,10 +8,14 @@ function setup() {
   const pluginRegistry = { setEnabled: vi.fn(async () => true), clearEnabled: vi.fn(async () => true) };
   const invalidatePiEnvironment = vi.fn();
   const refreshCodexMcpEnvironment = vi.fn(async () => ({ codexMcpRefreshed: false }));
+  const syncLiveSessionsMcp = vi.fn(async () => {});
   registerPluginEnableHandlers(harness, {
-    getPluginRegistry: () => pluginRegistry, invalidatePiEnvironment, refreshCodexMcpEnvironment,
+    getPluginRegistry: () => pluginRegistry,
+    invalidatePiEnvironment,
+    refreshCodexMcpEnvironment,
+    syncLiveSessionsMcp,
   });
-  return { harness, pluginRegistry, invalidatePiEnvironment, refreshCodexMcpEnvironment };
+  return { harness, pluginRegistry, invalidatePiEnvironment, refreshCodexMcpEnvironment, syncLiveSessionsMcp };
 }
 
 const mutations = [
@@ -27,9 +31,11 @@ describe('plugin enable handlers', () => {
     const saved = state.harness.invoke(channel, ...args);
     expect(state.invalidatePiEnvironment).not.toHaveBeenCalled();
     expect(state.refreshCodexMcpEnvironment).not.toHaveBeenCalled();
+    expect(state.syncLiveSessionsMcp).not.toHaveBeenCalled();
     finish(true);
     await expect(saved).resolves.toEqual({ codexMcpRefreshed: false });
     expect(state.invalidatePiEnvironment).toHaveBeenCalledTimes(1);
+    expect(state.syncLiveSessionsMcp).toHaveBeenCalledTimes(1);
   });
 
   it.each(mutations)('%s rejects essential plugins and storage errors without refreshing', async (channel, method, args) => {
@@ -40,6 +46,7 @@ describe('plugin enable handlers', () => {
     await expect(state.harness.invoke(channel, ...args)).rejects.toThrow('storage unavailable');
     expect(state.invalidatePiEnvironment).not.toHaveBeenCalled();
     expect(state.refreshCodexMcpEnvironment).not.toHaveBeenCalled();
+    expect(state.syncLiveSessionsMcp).not.toHaveBeenCalled();
   });
 
   it('keeps ordinary defaults independent of shared MCP lifecycles', async () => {
@@ -52,6 +59,7 @@ describe('plugin enable handlers', () => {
     expect(state.pluginRegistry.clearEnabled).toHaveBeenCalledWith('docs');
     expect(state.invalidatePiEnvironment).not.toHaveBeenCalled();
     expect(state.refreshCodexMcpEnvironment).not.toHaveBeenCalled();
+    expect(state.syncLiveSessionsMcp).toHaveBeenCalledTimes(2);
   });
 
   it.each([

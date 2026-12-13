@@ -58,6 +58,12 @@ import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
+import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
+import type {
+  MobileAttachmentHandoff,
+  MobileAttachmentHandoffReleaseOptions,
+  PreparedOutboxAttachment,
+} from './mobileLocalAttachmentUpload';
 
 const CONTROL_SIZE = 34;
 const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
@@ -70,6 +76,9 @@ export interface BotGroupSendInput {
   clientId: string;
   division: boolean;
   attachments: RemoteSerializedAttachment[];
+  pendingUploads?: PreparedOutboxAttachment[];
+  attachmentOrder?: number[];
+  onUploadsCommitted?: (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void;
   alsoSendToMain?: true;
 }
 
@@ -94,7 +103,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
@@ -114,6 +123,7 @@ export function BotGroupComposer({
   stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
   attachmentsSupported: boolean;
+  supportsOutboxUploadHandoff?: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
   topicMode?: boolean;
@@ -349,28 +359,77 @@ export function BotGroupComposer({
       setTracked(draftTracked);
     };
     let release: (() => void) | null = null;
+    let handoff: MobileAttachmentHandoff | null = null;
+    let handoffCommitted = false;
     try {
-      setWaitingUploads(true);
-      const { failedCount, abandoned } = await tray.waitForPendingUploads();
-      const discarded = abandoned || await waitForLeaveDecision();
-      setWaitingUploads(false);
-      if (discarded) return;
-      const attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
-      if (failedCount > 0 || (!draftText && attachments.length === 0)) {
+      const canHandoffPendingUploads = supportsOutboxUploadHandoff
+        && attachmentsSupported
+        && typeof tray.beginOutboxAttachmentHandoff === 'function'
+        && tray.pastePlaceholderCount === 0
+        && tray.pendingUploads.length > 0
+        && !tray.pendingUploads.some((item) => item.failed);
+      let pendingUploads: PreparedOutboxAttachment[] = [];
+      let attachments: RemoteSerializedAttachment[] = [];
+      if (canHandoffPendingUploads) {
+        setWaitingUploads(true);
+        handoff = await tray.beginOutboxAttachmentHandoff();
+        pendingUploads = await handoff.prepare();
+        const discarded = await waitForLeaveDecision();
+        setWaitingUploads(false);
+        if (discarded) return;
+        attachments = [...tray.attachmentsRef.current];
+      } else {
+        setWaitingUploads(true);
+        const { failedCount, abandoned } = await tray.waitForPendingUploads();
+        const discarded = abandoned || await waitForLeaveDecision();
+        setWaitingUploads(false);
+        if (discarded) return;
+        attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
+        if (failedCount > 0 || (!draftText && attachments.length === 0)) {
+          restoreDraft();
+          return;
+        }
+      }
+      if (!draftText && attachments.length === 0 && pendingUploads.length === 0) {
         restoreDraft();
         return;
       }
       const attachmentIds = attachments.map((attachment) => attachment.id);
+      const attemptAttachmentIds = [
+        ...attachmentIds,
+        ...pendingUploads.map((item) => item.localId),
+      ];
       const mentions = resolveBotGroupMentions(draft, {
         members: mentionMembers,
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
-      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attachmentIds, mentions, quoteMessageId);
+      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId);
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
-      await onSend({ text: attempt.text, ...(normalizedTitle ? { title: normalizedTitle } : {}), mentions, clientId: attempt.clientId, division: attempt.division, attachments,
-        ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
+      const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
+        if (!handoff || handoffCommitted) return;
+        handoffCommitted = true;
+        handoff.release(true, adopt ? { adopt } : undefined);
+      };
+      await onSend({
+        text: attempt.text,
+        ...(normalizedTitle ? { title: normalizedTitle } : {}),
+        mentions,
+        clientId: attempt.clientId,
+        division: attempt.division,
+        attachments,
+        ...(pendingUploads.length > 0 ? {
+          pendingUploads,
+          attachmentOrder: incomingShareSlotOrder([
+            ...attachments.map((attachment) => tray.getUploadedSource(attachment.id)?.incomingShareOrder),
+            ...pendingUploads.map(({ source }) => source.incomingShareOrder),
+          ]),
+          onUploadsCommitted: commitHandoff,
+        } : {}),
+        ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
+      });
+      if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
@@ -382,6 +441,9 @@ export function BotGroupComposer({
     } catch {
       restoreDraft();
     } finally {
+      if (handoff && !handoffCommitted) {
+        handoff.release(false);
+      }
       setWaitingUploads(false);
       release?.();
       sendingRef.current = false;

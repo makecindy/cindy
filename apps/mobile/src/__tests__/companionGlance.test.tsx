@@ -164,8 +164,8 @@ it('hides active tasks in muted projects without treating them as archived', asy
   expect(host.textContent).not.toContain('devices.list.menu.inbox.inbox');
   expect(host.textContent).not.toContain('Default group task');
   expect(host.textContent).not.toContain('Quiet project task');
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.workingScheduled follow-up/);
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedArchived project task/);
+  expect(host.textContent).toMatch(/devices\.glance\.recentTasksScheduled follow-up/);
+  expect(host.textContent).toMatch(/devices\.list\.menu\.status\.archivedArchived project task/);
 });
 
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
@@ -191,10 +191,10 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
   const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
-  expect(taskButtons.map(b => b.textContent)).toEqual(['Task A', 'Task B']);
+  expect(taskButtons.map(b => b.textContent)).toEqual(['Task B', 'Task A']);
   expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
   expect(host.querySelector('[data-testid="mobile.taskGlyph.pendingUnread"]')).toBeTruthy();
-  await act(async () => taskButtons[1].click());
+  await act(async () => taskButtons[0].click());
   expect(onOpenTask).not.toHaveBeenCalled();
   await act(async () => h.closed?.());
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');

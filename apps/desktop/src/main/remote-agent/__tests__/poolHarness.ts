@@ -48,6 +48,7 @@ import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRunt
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
+import { remoteRunResume } from '../controller/readRecovery';
 import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
@@ -262,6 +263,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
     applyPersistedCindyMakeMarker: noop,

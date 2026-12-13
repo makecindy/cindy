@@ -16,6 +16,8 @@ import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
+import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
   useSessionNavigationMode,
@@ -75,8 +77,19 @@ export function useSessionLinkTarget(href: string) {
         if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
           if (known) throw new Error('Conflicting local session origin');
           deviceId = undefined;
-        } else if (known && known !== deviceId) {
-          throw new Error('Conflicting remote session origin');
+        } else {
+          const remoteBotTarget = !separate
+            ? remoteBotRouteForSession(readRemoteBots().filter((bot) => bot.deviceId === targetDeviceId), sessionId, true)
+            : null;
+          if (
+            remoteBotTarget
+            && (!known || known === targetDeviceId || remoteProjectsStore.canRebindCompanionSessionOrigin?.(sessionId, targetDeviceId) === true)
+          ) {
+            return remoteBotTarget.route;
+          }
+          if (known && known !== deviceId) {
+            throw new Error('Conflicting remote session origin');
+          }
         }
       }
       let localSession: Awaited<ReturnType<typeof sessionService.get>> | null = null;

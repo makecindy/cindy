@@ -49,11 +49,13 @@ vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null })
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
+  markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
   captureNativeOpacity: false,
   memoizedCells: false,
@@ -64,7 +66,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+    if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
@@ -795,6 +798,70 @@ describe("message delete entry", () => {
     }
   });
 
+  it("skips MarkdownBody documentRevision JSON.stringify for non-table and streaming messages", () => {
+    const layout = buildMessageContentLayout({ screenWidth: 390 });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const originalOS = Platform.OS;
+    const tableMarkdown = "| A | B |\n|---|---|\n| 1 | 2 |";
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const countRevisionCalls = (key: string) =>
+      stringifySpy.mock.calls.filter(
+        ([arg]) => Array.isArray(arg) && arg[0] === key,
+      ).length;
+    try {
+      Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
+      stringifySpy.mockClear();
+      for (let i = 0; i < 6; i += 1) {
+        act(() =>
+          root.render(
+            <MarkdownBody
+              layout={layout}
+              richStateKey="doc-stream"
+              text={`${tableMarkdown}\nchunk ${i}`}
+              selectable
+              androidTableSelection
+              streaming
+            />,
+          ),
+        );
+      }
+      expect(countRevisionCalls("doc-stream")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-plain"
+            text="plain paragraph without table"
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-plain")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-table"
+            text={tableMarkdown}
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-table")).toBe(1);
+    } finally {
+      stringifySpy.mockRestore();
+      Object.defineProperty(Platform, "OS", { value: originalOS, configurable: true });
+      act(() => root.unmount());
+    }
+  });
+
   it("is absent when the screen offers no delete action (shared task guest)", () => {
     const items = menus(
       render([msg("u1", "first", null)], { isSessionStreaming: false }),
@@ -1238,6 +1305,23 @@ describe("table-heavy assistant replies", () => {
   const table = (rows: number) => ["| a | b | c |", "| --- | --- | --- |",
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
   const rich = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "h", kind: "heading", props: { text: "Mid" } }) + "\n```";
+
+  it.each([400, 2801])("keeps Android table text selectable while showing native Markdown at height %i", height => {
+    const originalPlatform = Platform.OS;
+    Platform.OS = "android";
+    const h = mount([{ ...msg("android-table", `Before the table\n\n${table(4)}`, { turnCompleted: true }), role: "assistant" }]);
+    try {
+      act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 360, height } } }));
+      const body = h.host.querySelector('[data-testid="message.markdownBody"]')!;
+      const selectable = [...body.querySelectorAll('[data-selectable="true"]')].map(node => node.textContent);
+      expect(selectable).toContain('Before the table');
+      expect(selectable).toContain('甲春风乙');
+    } finally {
+      h.unmount();
+      viewportHarness.markdownBodyLayout = undefined;
+      Platform.OS = originalPlatform;
+    }
+  });
 
   it("copies every table cell while retaining local selection", async () => {
     vi.mocked(writeClipboardText).mockResolvedValue(undefined);
@@ -2200,5 +2284,125 @@ it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, group
     expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
   } finally {
     mounted.unmount();
+  }
+});
+
+it('hides the entire action bar including read-aloud more menu on sealed mid-turn replies while streaming', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const readAloud = { messageId: null, start: vi.fn(), stop: vi.fn() };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderWithStreaming = (isSessionStreaming: boolean) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: readAloud },
+          createElement(MessageRenderer, { items: assistantItems, isSessionStreaming }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderWithStreaming(true);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+
+    renderWithStreaming(false);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('stops active read-aloud for a message when its action bar hides during streaming or share selection', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read-stop', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const stop = vi.fn();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderState = (state: { messageId: string | null; isSessionStreaming: boolean; shareSelectionActive?: boolean }) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: state.isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: { messageId: state.messageId, start: vi.fn(), stop } },
+          createElement(MessageRenderer, {
+            items: assistantItems,
+            isSessionStreaming: state.isSessionStreaming,
+            shareSelectionActive: state.shareSelectionActive,
+          }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: true, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: null, isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: true });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(2);
+
+    renderState({ messageId: 'other-message', isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'other-message', isSessionStreaming: true, shareSelectionActive: true });
+    expect(stop).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

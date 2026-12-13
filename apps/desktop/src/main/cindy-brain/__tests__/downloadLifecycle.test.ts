@@ -43,7 +43,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
 it('uninstall waits for actual Node exit before removing plugin files and cache', () => {
   const start = source.indexOf('async function uninstallGhostAndCleanupLocked(');
   const body = source.slice(start, source.indexOf('\n}', start));
-  const wait = body.indexOf('await getGhostNodeRuntimeBroker().stopAndWait(storagePart)');
+  const wait = body.indexOf('await getGhostNodeRuntimeBroker().stopAndWait(storagePart,');
   expect(wait).toBeGreaterThan(0);
   expect(body.indexOf('runtime.stop(storagePart)')).toBeGreaterThan(0);
   expect(body.indexOf('runtime.stop(storagePart)')).toBeLessThan(wait);
@@ -115,7 +115,7 @@ it('quit awaits download drain and Node exit before removing captured anonymous 
 });
 
 const createUninstall = createGhostProductionCallbacks<{
-  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean },
+  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean; onNodeStopSettledLate?: () => void },
     withMarketRemoval?: (remove: (commit: () => void) => Promise<void>) => Promise<void>,
     marketTarget?: InstalledGhost): Promise<void>;
 }>({ functions: ['uninstallGhostAndCleanupLocked'] });
@@ -193,6 +193,40 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', ...(market ? ['ledger-committed'] : []), 'uninstall-reported']);
 });
 
+it('releases a timed-out uninstall and hands off only after the Node worker exits', async () => {
+  const noop = () => {};
+  const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
+  const onNodeStopSettledLate = vi.fn();
+  const remove = vi.fn();
+  const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
+  const { uninstallGhostAndCleanupLocked } = createUninstall({
+    beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
+    findGhostForInstanceId: () => ghost, captureManagedPluginOperation: noop,
+    getBotAuthorizationService: () => null,
+    getGhostManager: () => ({
+      runExclusiveMutation: (run: (mutation: unknown) => Promise<void>) => run({ uninstall: remove }),
+      withInstallApprovalLock: (_id: string, run: () => Promise<void>) => run(),
+    }),
+    pluginRetirement: { holdAdmission: () => noop, retire: async () => {} },
+    getGhostRuntime: () => ({ stop: noop }),
+    pluginDeviceSync: { beginMutation: () => noop },
+    stopPluginAppInstance: async () => {},
+    getGhostNodeRuntimeBroker: () => ({
+      stopAndWait: async (_id: string, _reason: undefined, _update: undefined, done: () => void) => {
+        void exited.then(done);
+        throw new Error('Node stop timed out');
+      },
+    }),
+  });
+  await expect(uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true, onNodeStopSettledLate })).rejects.toThrow('Node stop timed out');
+  expect(remove).not.toHaveBeenCalled();
+  expect(onNodeStopSettledLate).not.toHaveBeenCalled();
+  exit();
+  await exited;
+  expect(onNodeStopSettledLate).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+});
+
 const createDesktopUninstall = createGhostProductionCallbacks<{
   getGhostManager(): GhostManager;
   uninstall(event: unknown, id: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }>;
@@ -206,7 +240,7 @@ const createDesktopUninstall = createGhostProductionCallbacks<{
 
 const createDesktopInstall = createGhostProductionCallbacks<{
   install(event: unknown, file: string, opts: unknown): Promise<{ ghost: InstalledGhost }>;
-}>({ variables: ['installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
+}>({ variables: ['packageInspection', 'installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
 
 it.each([
   'restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked',

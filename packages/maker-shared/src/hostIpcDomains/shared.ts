@@ -1,5 +1,6 @@
 import { BILLING_IPC } from '../hostIpcEntries/billing.js';
 import { CINDY_MEDIA_IPC } from '../hostIpcEntries/cindyMedia.js';
+import { CLOUD_INSTANCE_DIRECTORY_IPC } from '../hostIpcEntries/cloudInstanceDirectory.js';
 import { COMPANION_CLOUD_IPC } from '../hostIpcEntries/companionCloud.js';
 import { COMPANION_PROFILE_IPC } from '../hostIpcEntries/companionProfile.js';
 import { DATABASE_SIZE_WARNING_IPC } from '../hostIpcEntries/databaseSizeWarning.js';
@@ -15,10 +16,12 @@ import { MEDIA_PLAN_IPC } from '../hostIpcEntries/mediaPlan.js';
 import { OWNER_LOCATION_READS_IPC } from '../hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from '../hostIpcEntries/ownerLocationResets.js';
 import { PROFILE_IPC } from '../hostIpcEntries/profile.js';
+import { SAVED_SETTINGS_IPC } from '../hostIpcEntries/savedSettings.js';
 
 export const families = {
   'billing': BILLING_IPC,
   'cindy-media': CINDY_MEDIA_IPC,
+  'cloud-instance-directory': CLOUD_INSTANCE_DIRECTORY_IPC,
   'companion-cloud': COMPANION_CLOUD_IPC,
   'companion-profile': COMPANION_PROFILE_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
@@ -34,4 +37,5 @@ export const families = {
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'profile': PROFILE_IPC,
+  'saved-settings': SAVED_SETTINGS_IPC,
 };

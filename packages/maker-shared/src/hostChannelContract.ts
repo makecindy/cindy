@@ -717,6 +717,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 
   {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+
+  {
     desktopChannel: 'plugin-market:list-installed',
     webPath: 'pluginMarket.listInstalled',
     hostPath: '/api/plugins/list',

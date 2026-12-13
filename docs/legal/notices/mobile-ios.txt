@@ -1012,7 +1012,7 @@ SECTION 2: npm packages (603 packages)
 - gensync@1.0.0-beta.2 — MIT — https://github.com/loganfsmyth/gensync
 - get-caller-file@2.0.5 — ISC — https://github.com/stefanpenner/get-caller-file
 - getenv@2.0.0 — MIT — https://github.com/ctavan/node-getenv
-- glob@13.0.6 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
+- glob@13.0.7 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
 - graceful-fs@4.2.11 — ISC — https://github.com/isaacs/node-graceful-fs
 - has-flag@3.0.0 — MIT — https://github.com/sindresorhus/has-flag
 - has-flag@4.0.0 — MIT — https://github.com/sindresorhus/has-flag
@@ -5051,7 +5051,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[111] Applies to: npm:glob@13.0.6
+[111] Applies to: npm:glob@13.0.7
 ------------------------------------------------------------------------------
 All packages under `src/` are licensed according to the terms in
 their respective `LICENSE` or `LICENSE.md` files.

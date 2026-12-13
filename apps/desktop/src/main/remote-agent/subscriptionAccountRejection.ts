@@ -1,10 +1,14 @@
 import type { RemoteAgentErrorInfo } from '@cindy/device-link';
 
+const pausedAccountMessage = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts';
+const disconnectedAccountMessage = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected';
+const blockedMemberMessage = 'the assigned provider group member is paused or no longer available';
+
 const unavailableMessages = new Set([
   '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
   '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
-  '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts',
-  '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected',
+  pausedAccountMessage,
+  disconnectedAccountMessage,
 ]);
 
 const loginMessages = new Set([
@@ -32,4 +36,15 @@ export function isClaudeSubscriptionStartupRejection(info: RemoteAgentErrorInfo)
   return info.name === 'AgentNotAuthenticatedError'
     || (info.name === 'AgentStartupStoppedError' && isKnownSubscriptionAccountError(info))
     || isRemovedClaudeSubscriptionStartupRejection(info);
+}
+
+export function claudeSubscriptionUnavailableReason(info: RemoteAgentErrorInfo) {
+  if (info.name === 'ProviderGroupMemberBlockedError' || info.message === blockedMemberMessage
+    || info.message === `[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] ${blockedMemberMessage}`) return 'member-unavailable';
+  if (isRemovedClaudeSubscriptionStartupRejection(info)
+    || (info.name === 'AgentNotAuthenticatedError' && info.message === 'Subscription account was removed')
+    || info.message === disconnectedAccountMessage) return 'removed';
+  if (info.message === pausedAccountMessage) return 'paused';
+  if (info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE') return 'account-unavailable';
+  return undefined;
 }
