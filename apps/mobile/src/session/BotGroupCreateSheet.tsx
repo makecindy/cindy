@@ -25,10 +25,13 @@ import { useHostTeammates } from './useHostTeammates';
 import { useCloudGroupCandidates } from './useBotGroupSettingsManagement';
 import { chatMemberAvatar } from '@/chat/chatServerClient';
 import { botGroupMemberAvatar } from './botGroupRemote';
+import { CompanionChoice } from './CompanionChoice';
 
 export function BotGroupCreateSheet(props: {
   visible: boolean;
   host: RemoteResourceHostTarget | null;
+  deviceOptions?: readonly RemoteResourceHostTarget[];
+  onDeviceChange?(deviceId: string): void;
   online: boolean;
   onClose(): void;
   onClosed?(): void;
@@ -38,7 +41,7 @@ export function BotGroupCreateSheet(props: {
   return <CreateSheetContent key={`${accountGeneration}:${props.host?.deviceId ?? ''}`} {...props} />;
 }
 
-function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
+function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -127,6 +130,9 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
       onPress: () => void submit(), testID: 'botGroup.create.submit' }}
     preventDismiss={dirty || busy} testID="botGroup.create">
     <View style={styles.content}>
+      {deviceOptions.length > 1 ? <CompanionChoice label={t('session.new.selectDevice')} value={host?.deviceId ?? ''}
+        options={deviceOptions.map(option => ({ value: option.deviceId, label: option.deviceName }))}
+        onChange={onDeviceChange ?? (() => {})} disabled={busy || !online || !host} testID="botGroup.create.device" /> : null}
       {!online ? <Text accessibilityRole="alert" style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
       <View style={styles.field}>
         <Text style={styles.label}>{t('groupChat.create.nameLabel')}</Text>
