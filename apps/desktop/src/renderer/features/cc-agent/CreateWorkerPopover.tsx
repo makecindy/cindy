@@ -2559,6 +2559,10 @@ function CreateWorkerPopoverForm({
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
+          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : () => {
+            handleClose();
+            navigate('/settings?section=collaboration');
+          }}
           favoritesContext={favoritesContext ?? (newLocalTeam
             ? { leadIsOnCurrentComputer: true, capabilities: newLocalTeamCapabilities }
             : undefined)}

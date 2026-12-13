@@ -5603,8 +5603,15 @@
         "begin": "Authorize bot",
         "retry": "Authorize again",
         "connecting": "Connecting your bot…",
-        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
-        "cardActionHintAction": "Open the open platform ↗"
+        "cardActionHint": "Sending cards requires card permissions. Using card buttons also requires a card callback.",
+        "cardActionHintAction": "Open the {{service}} Developer Console"
+      },
+      "cardSetup": {
+        "permission": "Enable card permissions",
+        "callback": "Configure card callbacks",
+        "version": "Manage versions",
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required.",
+        "permissionStep": "To send cards, enable the Create and Update Cards permission (cardkit:card:write)."
       }
     },
     "wechatBot": {
@@ -24371,6 +24378,7 @@
       "memberPermissionLabel": "Permission: {{mode}}",
       "removeSelectedMember": "Remove this member",
       "selectMember": "Select a member to edit",
+      "addMemberToEdit": "Add a new member to edit their settings",
       "selectMemberHint": "Edit the initial instructions, model, permissions, project, and computer here. Click an empty area on the canvas to clear the selection.",
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
@@ -24379,6 +24387,11 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
+      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
+      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "submitDeviceOffline": "{{name}} is offline",
+      "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
