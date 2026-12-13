@@ -115,7 +115,7 @@ export function createBotCommitRuntime(ports: BotCommitPorts) {
       const hold = ports.authority.profileHoldGeneration();
       let committed = false;
       const result = await binding.observeWrite(commit => async (id, next, at, assertCurrent) => {
-        if (id !== botId || next !== enabled) throwIpcError('PRECONDITION_FAILED', 'Unexpected sync target');
+        if (id !== botId || (next !== enabled && !(enabled === false && next === true))) throwIpcError('PRECONDITION_FAILED', 'Unexpected sync target');
         write();
         const before = syncState(id);
         try {
