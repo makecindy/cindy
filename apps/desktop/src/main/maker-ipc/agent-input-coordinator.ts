@@ -2317,7 +2317,8 @@ export class AgentInputCoordinator {
     const current = () => ownerIsCurrent() && this.states.get(sessionId) === state;
     if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence
       || options?.inputIsCurrent?.() === false) throw new Error('Durable input is unavailable');
-    const lock = `durable-input:${item.clientId}:${crypto.randomUUID()}`;
+    const baseLock = `durable-input:${item.clientId}`;
+    const lock = state.queueInteractionLocks.includes(baseLock) ? `${baseLock}:${crypto.randomUUID()}` : baseLock;
     this.setInteractionLock(sessionId, lock, true);
     let admitted: AgentInputQueuedMessage | undefined;
     let owned: AgentInputQueuedMessage | undefined;
