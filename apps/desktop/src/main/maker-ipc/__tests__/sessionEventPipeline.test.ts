@@ -5,6 +5,7 @@ import { providerShareGuestPeer } from '@cindy/device-link';
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
+import { getPluginHarnessRegistry } from '../../cindy-brain/pluginHarnesses.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
@@ -5304,6 +5305,43 @@ describe('Bot adapters in the shared event pipeline', () => {
       event: expect.objectContaining({ type: 'error', agentMeta: expect.objectContaining({ botPrivateReply: false }) }),
     }));
     await h.dispose();
+  });
+
+  it('attributes ACP deltas without listing turn inputs or plugin engines before completion', async () => {
+    const h = harness(undefined, 'acp');
+    const input = h.deps.agentInputCoordinatorHolder;
+    input.getActiveInputClientId.mockReturnValue('human-steer');
+    input.getActiveInputClientIds.mockReturnValue(['plugin-target:original', 'human-steer']);
+    const providerId = 'acp-plugin:demo:engine';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    const list = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([{
+      key: 'demo:engine', ghostId: 'demo', harnessId: 'engine', name: 'Demo',
+      protocol: 'acp', availability: { state: 'available' }, models: [],
+    }]);
+    const turn = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 3 };
+    try {
+      h.emit({ ...turn, type: 'thinking', data: { stage: 'delta', blockId: 'thought', text: 'A' } });
+      h.emit({ ...turn, type: 'text', data: { text: 'B', isFinal: false } });
+      expect(input.getActiveInputClientIds).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({ type: 'text', agentMeta: expect.objectContaining({ replyToClientId: 'human-steer' }) }),
+      }));
+      h.emit({ ...turn, type: 'done', data: {
+        type: 'acp/prompt_end', status: 'completed', result: 'B', usageModel: 'demo',
+        usage: { inputTokens: 12, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      } });
+      expect(input.getActiveInputClientIds).toHaveBeenCalledExactlyOnceWith('task', 3);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        providerId, engineName: 'Demo', inputTokensDelta: 12, outputTokensDelta: 2,
+      }));
+      expect(h.deps.onPluginTaskTerminal).toHaveBeenCalledExactlyOnceWith('task', {
+        instanceId: h.session.instanceId, generation: 3,
+      }, 'completed', undefined, ['plugin-target:original']);
+    } finally {
+      list.mockRestore();
+      await h.dispose();
+    }
   });
 
   it.each([false, true])('attributes plugin terminal to the original accepted input (retry=%s)', async retry => {
