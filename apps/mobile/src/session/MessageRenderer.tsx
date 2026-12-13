@@ -1,3 +1,4 @@
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -26,7 +27,7 @@ import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
-import { RichContentContext } from './richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
@@ -501,6 +502,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -537,6 +539,7 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
 function useLatestHandler<A extends unknown[], R>(
@@ -731,6 +734,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  modelProviders,
+  modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
   companion = false,
@@ -815,6 +820,8 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -867,6 +874,7 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -877,10 +885,7 @@ export function MessageRenderer({
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
-  useEffect(() => () => richContent?.clear(), [richContent]);
-  useEffect(() => {
-    if (!historyActive) richContent?.clearPending();
-  }, [historyActive, richContent]);
+  useMessageRichContentLifecycle(richContent, historyActive, companion);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
@@ -3492,6 +3497,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
@@ -3633,6 +3639,7 @@ export function MessageRenderer({
               </View>
     </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
+    </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -3875,6 +3882,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3885,11 +3893,13 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -6525,6 +6535,7 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 }
 
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
+  const directory = useContext(TurnModelProvidersContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -6543,7 +6554,7 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
@@ -6851,6 +6862,23 @@ const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   return <McpAppCard {...props} active={heavyContentVisible} />;
 });
 
+function MarkdownWebViewBlock({ children, shown, kind }: {
+  children: ReactNode;
+  shown: boolean;
+  kind: 'math' | 'mermaid';
+}) {
+  const rowActive = useContext(MessageHeavyContentVisibilityContext);
+  const { ref, onLayout, visible } = useMarkdownBlockViewport(rowActive, shown);
+  if (!ref && kind === 'math') return children;
+  return (
+    <View ref={ref} onLayout={onLayout} testID={kind === 'mermaid' ? 'message.mermaidPreviewButton' : undefined}>
+      <MessageHeavyContentVisibilityContext.Provider value={rowActive || visible}>
+        {children}
+      </MessageHeavyContentVisibilityContext.Provider>
+    </View>
+  );
+}
+
 const ViewabilityGatedMermaidDiagram = memo(function ViewabilityGatedMermaidDiagram({
   source,
   testID,
@@ -6932,6 +6960,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
   richStateKey,
@@ -6950,6 +6979,7 @@ function MarkdownBodyBase({
   svgPreview = true,
   text,
 }: {
+  richNodeVisible?: boolean;
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
@@ -7262,7 +7292,7 @@ function MarkdownBodyBase({
       : undefined;
     if (block.type === 'mermaid') {
       return (
-        <View key={block.key} testID="message.mermaidPreviewButton">
+        <MarkdownWebViewBlock key={block.key} kind="mermaid" shown={richNodeVisible}>
           <ViewabilityGatedMermaidDiagram source={block.text} testID="message.mermaidDiagram" />
           {onOpenPayload ? (
             <Pressable
@@ -7273,7 +7303,7 @@ function MarkdownBodyBase({
               testID="message.mermaidPreviewTap"
             />
           ) : null}
-        </View>
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'svg') {
@@ -7287,11 +7317,9 @@ function MarkdownBodyBase({
     }
     if (block.type === 'math') {
       return (
-        <ViewabilityGatedMathFormula
-          key={block.key}
-          source={block.text}
-          testID="message.mathFormula"
-        />
+        <MarkdownWebViewBlock key={block.key} kind="math" shown={richNodeVisible}>
+          <ViewabilityGatedMathFormula source={block.text} testID="message.mathFormula" />
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'code') {
@@ -7439,7 +7467,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, richNodeVisible, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -11188,7 +11216,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

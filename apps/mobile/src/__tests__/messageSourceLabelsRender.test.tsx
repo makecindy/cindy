@@ -4,6 +4,8 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
+import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
@@ -63,6 +65,7 @@ const viewportHarness = vi.hoisted(() => ({
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
+  onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
 }));
 
 vi.mock("react-native", async () => {
@@ -115,7 +118,14 @@ vi.mock("react-native", async () => {
     return view({ ...props, nativeRef });
   }
   return {
-    View: view,
+    View: (props: any) => {
+      React.useLayoutEffect(() => {
+        if (props.testID === 'message.mathFormula' || props.testID === 'message.mermaidDiagram') {
+          props.onLayout?.({ nativeEvent: { layout: { width: 360 } } });
+        }
+      }, [props.testID, props.onLayout]);
+      return view({ ...props, nativeRef: props.ref });
+    },
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: view,
@@ -194,6 +204,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
   },
   useRecyclingState: (initial: any) => useState(initial),
+  useViewabilityAmount: (callback: typeof viewportHarness.onAmount) => { viewportHarness.onAmount = callback; },
   useViewability: () => {},
 }));
 vi.mock("lucide-react-native", () => ({
@@ -335,8 +346,7 @@ vi.mock("@/session/ImageLightbox", () => ({
   ),
 }));
 vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
-vi.mock("@/session/mermaidWebView", () => ({ MermaidDiagram: () => null }));
-vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
+vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
@@ -451,6 +461,106 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it.each([
+  ['android', false], ['android', true], ['ios', false], ['ios', true],
+] as const)('admits only onscreen Markdown blocks beyond twenty viewports on %s (companion=%s)', (platform, companion) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = platform;
+  vi.useFakeTimers();
+  resetMobileMessageWebViewMetrics();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const text = [
+    '$$x^2$$', '', '```cindy-ui',
+    JSON.stringify({ version: 1, seq: 1, op: 'create', kind: 'details', id: 'more', props: { label: 'More' } }),
+    JSON.stringify({ seq: 2, op: 'create', kind: 'markdown', id: 'extra', parent: 'more', props: { text: '$$x^3$$' } }),
+    '```', '', '```mermaid', 'graph TD; A-->B', '```',
+  ].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('long', text, { turnCompleted: true }), role: 'assistant' }]);
+  const render = (foreground = true, active = true) => act(() => root.render(
+    <LongReplyHistoryPositioning.Provider value={foreground}>
+      <MessageHistoryActive.Provider value={active}>
+        <MessageRenderer items={items} companion={companion} />
+      </MessageHistoryActive.Provider>
+    </LongReplyHistoryPositioning.Provider>,
+  ));
+  let offset = 0;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const math = this.querySelector('[data-testid="message.mathFormula"]');
+    return new DOMRect(0, (math ? 40 : 23700) - offset, 360, math ? 60 : 220);
+  });
+  const tick = (ms = 400) => act(() => { vi.advanceTimersByTime(ms); });
+  const expectMounted = (math: number, mermaid: number, mounts: number) => {
+    expect(getMobileMessageWebViewMetrics()).toMatchObject({ mountedByKind: { math, mermaid }, mounts });
+  };
+  try {
+    render();
+    const list = viewportHarness.list;
+    expect(list.data).toHaveLength(1);
+    expect(host.querySelectorAll('[data-testid="message.mathFormula"]')).toHaveLength(2);
+    expect(list.viewabilityConfig.itemVisiblePercentThreshold).toBe(5);
+    const report = (size: number, sizeVisible: number, key = items[0]!.key) => act(() => {
+      viewportHarness.onAmount!({ key, size, sizeVisible, scrollSize: 800 });
+    });
+    const scroll = (y: number) => {
+      offset = y;
+      act(() => list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 24000 }, layoutMeasurement: { height: 800 } } }));
+    };
+    report(550, 5);
+    report(16000, 799);
+    report(24000, 0);
+    report(24000, 800, 'recycled');
+    tick();
+    expectMounted(0, 0, 0);
+    expect(rect).not.toHaveBeenCalled();
+    report(16001, 800);
+    tick();
+    expectMounted(1, 0, 1);
+    report(24000, 800);
+    rect.mockClear();
+    for (let step = 1; step <= 10; step++) {
+      scroll(step);
+      tick(5);
+    }
+    expect(rect).not.toHaveBeenCalled();
+    tick(80);
+    expect(rect).toHaveBeenCalledTimes(2);
+    tick();
+    expectMounted(1, 0, 1);
+    scroll(12000);
+    tick(80);
+    expectMounted(0, 0, 1);
+    scroll(23200);
+    tick(79);
+    expectMounted(0, 0, 1);
+    tick(1);
+    if (platform === 'android') expectMounted(0, 0, 1);
+    tick();
+    expectMounted(0, 1, 2);
+    render(false);
+    tick();
+    expectMounted(0, 0, 2);
+    render();
+    tick();
+    expectMounted(0, 1, 3);
+    render(false, false);
+    tick();
+    expectMounted(0, 0, 3);
+    report(24000, 0);
+    render();
+    tick();
+    expectMounted(0, 0, 3);
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.onAmount = undefined;
+    rect.mockRestore();
+    resetMobileMessageWebViewMetrics();
+    vi.useRealTimers();
+    Platform.OS = originalPlatform;
+  }
 });
 
 it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {

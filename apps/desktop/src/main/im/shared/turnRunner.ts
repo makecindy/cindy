@@ -3918,9 +3918,17 @@ export function createTurnRunner(
     if (t.streamingHandlePromise) return t.streamingHandlePromise;
     if (!richIm) return Promise.reject(new Error('rich output is not available'));
     t.streamingHandlePromise = (async () => {
-      const handle = await richIm.startStreamingText(state.userId, undefined, {
-        threadTs: state.scopeKey,
+      const { userId, scopeKey, makerSession } = state;
+      const handle = await richIm.startStreamingText(userId, undefined, {
+        threadTs: scopeKey,
         ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
+        ...(t.origin?.kind === 'scheduler' && isFeishuGroupTopic(userId) ? {
+          verifyGroupTopic: () => {
+            if (sessionStates.get(makerSession.id) !== state || state.makerSession !== makerSession ||
+                state.userId !== userId || state.scopeKey !== scopeKey || state.disposalIntent ||
+                !(ownsChannelOutput(state) || state.attached)) throw new Error('CARD_ROUTE_CHANGED');
+          },
+        } : {}),
       });
       t.streamingHandle = handle;
       if (sessionStates.get(state.makerSession.id) !== state) handle.close();

@@ -1,5 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
@@ -236,9 +244,7 @@ interface MakerApiShape {
   listAvailableAgents: () => Promise<readonly AgentKind[]>;
 }
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getMakerApi(): MakerApiShape | null {
   const api = (
@@ -372,6 +378,25 @@ async function fetchCapabilities(
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
+    if (canProbeModelCatalogTransport(dl, deviceId)) {
+      const startOwner = getDataOwnerGeneration();
+      const status = await probeModelCatalogTransportReady(dl, deviceId);
+      if (!isDataOwnerGenerationCurrent(startOwner)) {
+        return null;
+      }
+      const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
+      if (refreshedCache) return refreshedCache;
+      const activeInflight = inflight.get(key);
+      if (activeInflight) return activeInflight;
+      if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
+        return null;
+      }
+      if (status !== 'ready') {
+        const message = modelCatalogTransportErrorMessage(status);
+        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        throw new Error(message);
+      }
+    }
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();

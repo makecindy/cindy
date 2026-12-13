@@ -129,7 +129,7 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   const f = fixture(t);
   const appRepo = path.join(f.dir, 'app-source');
   const pluginsRepo = path.join(f.dir, 'plugins-source');
-  const state = path.join(f.dir, 'state');
+  const state = path.join(f.dir, 'state-with-p4-in-path');
   for (const dir of [appRepo, pluginsRepo, state]) fs.mkdirSync(dir, { recursive: true });
 
   const initRepo = repo => {
@@ -182,12 +182,28 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   fs.writeFileSync(externalLauncher, `#!/bin/zsh\ncd "${linkedLauncherTarget.appDir}"\n`);
   fs.symlinkSync(externalLauncher, path.join(state, 'launch-link.command'));
 
+  const listWorktreePaths = git => {
+    const result = git(['worktree', 'list', '--porcelain', '-z']);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split('\0')
+      .filter(field => field.startsWith('worktree '))
+      .map(field => path.normalize(field.slice('worktree '.length)));
+  };
+  const removedWorktrees = [
+    [gitApp, fs.realpathSync(cleanDualBuild.appDir)],
+    [gitPlugins, fs.realpathSync(cleanDualBuild.pluginsDir)],
+  ];
+  for (const [git, worktreePath] of removedWorktrees) {
+    assert.ok(listWorktreePaths(git).includes(worktreePath), worktreePath);
+  }
+
   const cfg = await retentionConfig(cfgPath);
   const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
   assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['p4']);
   assert.equal(fs.existsSync(cleanDualBuild.dir), false);
-  assert.equal(gitApp(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
-  assert.equal(gitPlugins(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+  for (const [git, worktreePath] of removedWorktrees) {
+    assert.ok(!listWorktreePaths(git).includes(worktreePath), worktreePath);
+  }
 
   for (const preserved of [linkedLauncherTarget, dirtyPluginsBuild, branchPluginsBuild, latestA, latestB]) {
     assert.equal(fs.existsSync(preserved.appDir), true, preserved.appDir);
