@@ -18,6 +18,7 @@ export function createSchedulePreRunCommands<Event>(ports: {
   logger: HookScriptGeneratorDeps['logger'];
   pluginSkillProjection(): PluginSkillProjectionRemapTarget | undefined;
   executePreRunHook: typeof executePreRunHook;
+  requestText?: HookScriptGeneratorDeps['requestText'];
 }, assertCurrent?: () => void) {
   const resolveHookWorkingDir = async (body: Record<string, unknown>): Promise<string | undefined> => {
     const explicit =
@@ -103,6 +104,7 @@ export function createSchedulePreRunCommands<Event>(ports: {
           fallbackDir: ports.fallbackDir(),
           logger: ports.logger,
           assertCurrent,
+          requestText: ports.requestText,
         },
         {
           description,

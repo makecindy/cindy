@@ -1,4 +1,4 @@
-import { canManuallyMergePair } from '../../../shared/manualQueueMerge';
+import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
@@ -2729,22 +2729,10 @@ function CCAgentSessionContent({
     [pendingQueue],
   );
   const mergeableRunLengths = useMemo(() => {
-    const lengths = new Map<string, number>();
-    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return lengths;
-    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds, activeQueueComposerEdit?.clientId]);
-    let previous: QueuedMessage | undefined;
-    let count = 0;
-    for (const item of pendingQueue) {
-      if (locked.has(item.clientId) || !canManuallyMergePair(item, item)) {
-        previous = undefined;
-        count = 0;
-        continue;
-      }
-      count = previous && canManuallyMergePair(previous, item) ? count + 1 : 1;
-      lengths.set(item.clientId, count);
-      previous = item;
-    }
-    return lengths;
+    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return new Map<string, number>();
+    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds]);
+    if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
+    return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
@@ -3957,9 +3945,11 @@ function CCAgentSessionContent({
       modelId: string,
       effort?: string,
       expectedRevision?: number,
-      options?: { taskChoice?: true },
+      options?: { taskChoice?: true; alreadyLocked?: boolean },
     ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
+      if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
+      const finish = options?.alreadyLocked ? undefined : beginAgentSwitchOperation(sessionId);
       try {
         const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
         const result = await api.setModel(
@@ -3981,6 +3971,8 @@ function CCAgentSessionContent({
         log.warn('plugin engine set-model failed', err);
         toast.error(t('newChat.pluginEngines.modelChangeFailed'));
         return false;
+      } finally {
+        finish?.();
       }
     },
     [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
@@ -4081,9 +4073,9 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision);
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { alreadyLocked: true });
       }
-      await switchTo();
+      if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
         toast.success(t('newChat.chatInput.agentSwitch.deferred', {
