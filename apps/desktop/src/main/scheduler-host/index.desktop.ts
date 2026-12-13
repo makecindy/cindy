@@ -104,10 +104,15 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   feishuIm: FeishuIM;
 }
 
-const posixScopeLauncher = app.isPackaged
-  ? path.join(process.resourcesPath, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
-  : path.join(app.getAppPath(), 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher');
-configurePreRunPosixLauncher(process.platform === 'win32' ? undefined : posixScopeLauncher);
+const posixScopeLauncher = (() => {
+  if (process.platform === 'win32') return undefined;
+  const appRoot = app.isPackaged ? process.resourcesPath : app.getAppPath();
+  if (typeof appRoot !== 'string' || appRoot.length === 0) return undefined;
+  return app.isPackaged
+    ? path.join(appRoot, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
+    : path.join(appRoot, 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher');
+})();
+configurePreRunPosixLauncher(posixScopeLauncher);
 
 const quietRunLog = createLogger('scheduler-host');
 const sleepAwareLog = createLogger('sleep-aware');

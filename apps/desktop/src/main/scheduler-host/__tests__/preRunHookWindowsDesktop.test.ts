@@ -31,6 +31,17 @@ it('does not resolve Windows addon paths on Linux', async () => {
   expect(configurePosix).toHaveBeenCalledWith(path.join('/resources', 'posix-scope-launcher', `linux-${process.arch}`, 'cindy-posix-scope-launcher'));
 });
 
+it('skips scope configuration when Electron app paths are unavailable', async () => {
+  vi.resetModules();
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  Reflect.deleteProperty(process, 'resourcesPath');
+  app.isPackaged = true;
+  app.getAppPath.mockReturnValue(undefined as never);
+  await expect(import('../pre-run-hook-windows.desktop')).resolves.toBeDefined();
+  expect(configure).not.toHaveBeenCalled();
+  expect(configurePosix).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('configures the Windows addon path (packaged=%s)', async (packaged) => {
   // reset-modules: simulate a fresh desktop process for each package mode
   vi.resetModules();
