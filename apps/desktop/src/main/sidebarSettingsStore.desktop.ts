@@ -1,4 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
+import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import {
   configureSidebarSettingsPlatform,
   claimLegacyRendererSidebarOwner,
@@ -43,6 +45,7 @@ configureSidebarSettingsPlatform({
   isLegacyOwnerNamespaceClaimedByOtherOwner: (owner) =>
     isLegacyOwnerNamespaceClaimedByOtherOwner(owner),
   refreshInputDeviceTaskSlots: () => resumeInputDeviceTaskSlots(),
+  projectVisibilityChanged: (owner) => tapWindowBroadcast(RECENT_WORKDIRS_CHANGED_CHANNEL, {}, owner),
   broadcast: (channel, value, owner, target) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!(target === 'trusted' ? isTrustedAppRendererWindow(window) : isAppContentWindow(window)))

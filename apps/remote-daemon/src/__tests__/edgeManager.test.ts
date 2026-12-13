@@ -698,4 +698,356 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(hbPayload.ok).toBe(true);
     expect(hbPayload.result.controlling).toBe(true);
   });
+
+  it('serializes concurrent applyConfig, revoke, dispose, and startup store reads without reviving stale edges', async () => {
+    relay = await createTestRelay();
+    const daemonRoot = path.join(tmpRoot, 'daemon-serial');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+
+    let stored: Awaited<ReturnType<RevocableEdgeCredentialStore['read']>> = null;
+    const gates: { read: (() => void) | null; firstWrite: (() => void) | null } = {
+      read: null,
+      firstWrite: null,
+    };
+    let writeCount = 0;
+    const store: RevocableEdgeCredentialStore = {
+      async read() {
+        await new Promise<void>((resolve) => { gates.read = resolve; });
+        return stored;
+      },
+      async write(cfg) {
+        writeCount += 1;
+        if (writeCount === 1) {
+          await new Promise<void>((resolve) => { gates.firstWrite = resolve; });
+        }
+        stored = cfg;
+      },
+      async clear() {
+        stored = null;
+      },
+    };
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const mkSelfHosted = (
+      credential: string,
+    ): Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }> => ({
+      mode: 'self-hosted-relay',
+      deviceName: 'Serial-Host',
+      relayId: 'relay-serial',
+      baseUrl: relay!.httpBase,
+      wsUrl: relay!.url,
+      deviceId: 'daemon-serial-1',
+      ownerPublicKey: '',
+      credential,
+    });
+    stored = mkSelfHosted('stale-store-cred');
+
+    const startupPromise = edgeManager.startFromEnvOrStore();
+    const firstApply = edgeManager.applyConfig(mkSelfHosted('cred-1'));
+    const secondApply = edgeManager.applyConfig(mkSelfHosted('cred-2'));
+    gates.read?.();
+    gates.firstWrite?.();
+    await Promise.all([startupPromise, firstApply, secondApply]);
+
+    expect(stored).toMatchObject({ credential: 'cred-2' });
+    expect(edgeManager.authMode).toBe('self-hosted-relay');
+
+    writeCount = 0;
+    const racingApply = edgeManager.applyConfig(mkSelfHosted('cred-3'));
+    const revokePromise = edgeManager.revoke('logout');
+    gates.firstWrite?.();
+    await Promise.all([racingApply, revokePromise]);
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stored).toBeNull();
+
+    writeCount = 0;
+    const disposeRace = edgeManager.applyConfig(mkSelfHosted('cred-4'));
+    edgeManager.dispose();
+    gates.firstWrite?.();
+    await disposeRace;
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
+
+  it('preserves 4401/4410 handling after delegated-relay hot-update and keeps self-hosted frameAuth and cert refresh alive after idempotent reapply', async () => {
+    relay = await createTestRelay();
+    const credStore = createMemoryCredentialStore();
+    const owner = createRelaySigningKey(nodeRelayAuthCrypto);
+    const device = createRelaySigningKey(nodeRelayAuthCrypto);
+    const viewer = createRelaySigningKey(nodeRelayAuthCrypto);
+    const relayId = 'relay-hot-update';
+    const deviceId = 'daemon-edge-1';
+    const viewerId = 'viewer-hot';
+    const cert = issueRelayDeviceCert(nodeRelayAuthCrypto, owner.seed, {
+      relayId,
+      deviceId,
+      publicKey: device.publicKey,
+      role: 'member',
+      issuedAt: Date.now(),
+    });
+    const peer = new RelayFrameAuthenticator({
+      crypto: nodeRelayAuthCrypto,
+      relayId,
+      deviceId: viewerId,
+      seed: viewer.seed,
+      ownerPublicKey: owner.publicKey,
+    });
+    peer.setCertificates([cert]);
+
+    let fakeNow = Date.now();
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ certs: [cert] }));
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-hot-update'),
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      fetchImpl,
+      now: () => fakeNow,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const hello1 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v1',
+      expiresAt: fakeNow + 60_000,
+    });
+    await hello1;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v2',
+      expiresAt: fakeNow + 120_000,
+    });
+    expect(relay.connections).toBe(1);
+
+    relay.closeActive(4401, 'unauthorized');
+    await vi.waitFor(() => expect(edgeManager!.issue).toBe('auth-failed'));
+    expect(daemon.getStatus().edgeIssue).toBe('auth-failed');
+
+    const hello2 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v3',
+      expiresAt: fakeNow + 180_000,
+    });
+    await hello2;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    expect(edgeManager.issue).toBeNull();
+    expect(relay.authHeaders.at(-1)).toBe('Bearer delegated-v3');
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v4',
+      expiresAt: fakeNow + 240_000,
+    });
+    expect(relay.connections).toBe(2);
+
+    relay.closeActive(4410, 'device-removed');
+    await vi.waitFor(() => expect(edgeManager!.authMode).toBeNull());
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.issue).toBe('device-removed');
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const selfHostedConfig = {
+        mode: 'self-hosted-relay',
+        deviceName: 'Mac-Hot',
+        relayId,
+        baseUrl: relay.httpBase,
+        wsUrl: relay.url,
+        deviceId,
+        ownerPublicKey: owner.publicKey,
+        credential: 'self-hosted-hot-cred',
+        signingSeed: device.seed,
+      } satisfies RemoteDaemonEdgeConfig;
+      const selfHostedHello = relay.nextFrame((e) => e.kind === 'hello');
+      await edgeManager.applyConfig(selfHostedConfig);
+      await selfHostedHello;
+      await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+      const connectionsBeforeReapply = relay.connections;
+      await edgeManager.applyConfig({ ...selfHostedConfig, wsUrl: `${selfHostedConfig.wsUrl}/` });
+      expect(relay.connections).toBe(connectionsBeforeReapply);
+
+      const outbound = relay.nextFrame((frame) => frame.dst === viewerId);
+      edgeManager.sendPush(viewerId, REMOTE_DESKTOP_CHANNEL, { event: 'after-reapply' });
+      const signedFrame = await outbound;
+      expect(signedFrame.payload).toMatchObject({ channel: RELAY_AUTH_CHANNEL });
+      expect(peer.verify({ ...signedFrame, src: deviceId })).toBe('ok');
+
+      fakeNow += 10 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+      relay.closeActive(4410, 'device-removed');
+      await vi.waitFor(() => expect(edgeManager!.authMode).toBeNull());
+      expect(edgeManager.issue).toBe('device-removed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a queued invalid agent-net config clobber a subsequent valid applyConfig', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-queued-invalid'),
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+
+    let stored: Awaited<ReturnType<RevocableEdgeCredentialStore['read']>> = null;
+    let releaseFirstWrite: (() => void) | null = null;
+    let gateNextWrite = false;
+    const store: RevocableEdgeCredentialStore = {
+      async read() {
+        return stored;
+      },
+      async write(cfg) {
+        if (gateNextWrite) {
+          gateNextWrite = false;
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve;
+          });
+        }
+        stored = structuredClone(cfg);
+      },
+      async clear() {
+        stored = null;
+      },
+    };
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const mkSelfHosted = (
+      credential: string,
+    ): Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }> => ({
+      mode: 'self-hosted-relay',
+      deviceName: 'Queued-Host',
+      relayId: 'relay-queued',
+      baseUrl: relay!.httpBase,
+      wsUrl: relay!.url,
+      deviceId: 'daemon-queued-1',
+      ownerPublicKey: '',
+      credential,
+    });
+
+    const initialHello = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig(mkSelfHosted('cred-seed'));
+    await initialHello;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    gateNextWrite = true;
+    releaseFirstWrite = null;
+    const blockingApply = edgeManager.applyConfig(mkSelfHosted('cred-middle'));
+    await vi.waitFor(() => expect(releaseFirstWrite).not.toBeNull());
+
+    const invalidAgentNet = createSignedAgentNetConfig({
+      relayUrl: relay.httpBase,
+      tamperSignature: true,
+    });
+    const invalidApply = edgeManager.applyConfig(invalidAgentNet);
+    const newestHello = relay.nextFrame((e) => e.kind === 'hello');
+    const newestApply = edgeManager.applyConfig(mkSelfHosted('cred-newest'));
+
+    releaseFirstWrite!();
+    await expect(invalidApply).rejects.toThrow('AGENT_NET_IDENTITY_INVALID');
+    await Promise.all([blockingApply, newestApply]);
+    await newestHello;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    expect(stored).toMatchObject({ credential: 'cred-newest' });
+    expect(edgeManager.authMode).toBe('self-hosted-relay');
+    expect(edgeManager.edge).not.toBeNull();
+    expect(relay.authHeaders.at(-1)).toBe('CindyRelay cred-newest');
+  });
+
+  it('stops active edge and remote desktop immediately on revoke while agent-net renewal holds config lock', async () => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    let releaseReplace: (() => void) | null = null;
+    const socket = Object.assign(new EventEmitter(), {
+      close: vi.fn(),
+      replaceClient: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseReplace = resolve;
+          }),
+      ),
+    });
+    const credStore = createMemoryCredentialStore();
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-revoke-during-renewal'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    const stopDesktopSpy = vi.spyOn(daemon.remoteDesktop, 'stop');
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      openAgentNetSocket: async () => socket as never,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    await edgeManager.applyConfig(initial);
+    const liveEdge = edgeManager.edge;
+    await vi.waitFor(() => expect(liveEdge?.getActiveAgentNetSocket()).toBe(socket));
+
+    const renewalPromise = edgeManager.applyConfig(renewed);
+    await vi.waitFor(() => expect(releaseReplace).not.toBeNull());
+
+    const revokePromise = edgeManager.revoke('logout');
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stopDesktopSpy).toHaveBeenCalledWith(undefined, undefined, 'host-stop');
+    expect(socket.close).toHaveBeenCalled();
+
+    releaseReplace!();
+    await Promise.all([renewalPromise, revokePromise]);
+    expect(credStore.stored).toBeNull();
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
 });

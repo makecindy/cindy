@@ -215,8 +215,8 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
   }
 }
 
-export async function allocateShareAvailability(shareId: string, sessionId: string, kind: AgentKind, model: string) {
-  const row = await shareAvailabilityRequest<Assignment>(shareId, 'allocate', { sessionId, kind, model }, true);
+export async function allocateShareAvailability(shareId: string, sessionId: string, kind: AgentKind, model: string, preSend?: () => void) {
+  const row = await shareAvailabilityRequest<Assignment>(shareId, 'allocate', { sessionId, kind, model }, true, preSend ? { preSend } : undefined);
   if (row.shareId !== shareId || row.sessionId !== sessionId || row.kind !== kind || row.model !== model
     || typeof row.executorDeviceId !== 'string' || !/^[0-9a-f-]{36}$/.test(row.generation)
     || !Number.isSafeInteger(row.expiresAt) || row.expiresAt <= Date.now()) throw new Error('Invalid shared executor assignment');
@@ -425,8 +425,10 @@ export async function prepareShareAvailability(
   try { await pending; } finally { if (preparations.get(key) === pending) preparations.delete(key); }
 }
 
-export async function reportShareAvailabilityStatus(shareId: string, sessionId: string, generation: string, running: boolean): Promise<void> {
-  await shareAvailabilityRequest(shareId, 'status', { sessionId, generation, running }, true);
+export async function reportShareAvailabilityStatus(
+  shareId: string, sessionId: string, generation: string, running: boolean, preSend?: () => void,
+): Promise<void> {
+  await shareAvailabilityRequest(shareId, 'status', { sessionId, generation, running }, true, { preSend });
 }
 
 export async function lookupShareAvailability(shareId: string, sessionId: string): Promise<Assignment | null> {

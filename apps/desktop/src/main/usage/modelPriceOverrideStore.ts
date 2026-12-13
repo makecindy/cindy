@@ -5,7 +5,12 @@ import path from 'node:path';
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
 import { modelCostQuote, modelPricingKey } from '../../shared/modelPriceQuote.js';
-import { accountReferencePriceQuote as providerReferencePriceQuote, providerRegistryTariffEndedAt, providerSnapshotReferencePriceQuote } from './accountReferencePrice.js';
+import {
+  accountReferencePriceQuote as providerReferencePriceQuote,
+  blocksStaticModelCostFallback,
+  providerRegistryTariffEndedAt,
+  providerSnapshotReferencePriceQuote,
+} from './accountReferencePrice.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
@@ -431,22 +436,27 @@ function readEntries(): Record<string, StoredModelPriceOverride> {
   return store.read().entries;
 }
 
-function currentConnectionReference(
+export function modelPriceOverrideReference(
   target: ModelPriceOverrideTarget,
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
+  at?: string,
 ): ModelPriceQuote | undefined {
   const { providerId, modelId, agent } = target;
   const provider = displayedProvider ?? getActiveCatalog().providers.find(candidate => candidate.id === providerId);
   const remote = provider
     ? providerSnapshotReferencePriceQuote(provider, modelId, registry, {
-      agent, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
+      agent, at, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
     })
-    : providerReferencePriceQuote(providerId, modelId, registry, { agent });
+    : providerReferencePriceQuote(providerId, modelId, registry, { agent, at });
   if (remote) return remote;
   if (providerId === 'xd' || provider?.source !== 'user') return undefined;
   const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
-  if (!model?.cost || providerRegistryTariffEndedAt(provider, providerId, modelId, registry, undefined, agent)) {
+  if (
+    !model?.cost ||
+    blocksStaticModelCostFallback(provider, model, registry, agent, at) ||
+    providerRegistryTariffEndedAt(provider, providerId, modelId, registry, at, agent)
+  ) {
     return undefined;
   }
   return modelCostQuote(providerId, model);
@@ -457,7 +467,7 @@ export function readModelPriceOverrideView(
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
 ): ModelPriceOverrideView {
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const reference = modelPriceOverrideReference(target, registry, displayedProvider);
   const record = readEntries()[overrideKey(target)];
   const merged = mergedQuote(target, reference, record?.values, record?.baseReference);
   return {
@@ -481,7 +491,7 @@ export function setModelPriceOverride(
   if (target.providerId === 'xd') {
     throw new Error('Cindy AI Gateway pricing cannot be overridden');
   }
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const reference = modelPriceOverrideReference(target, registry, displayedProvider);
   const baseReference = comparable(reference);
   const values = sparseValues(desired, baseReference);
   const entries = { ...readEntries() };
@@ -529,7 +539,7 @@ export async function commitHostModelPrices(
       const target = { providerId, agent, modelId };
       const key = overrideKey(target);
       const previous = current.value.entries[key];
-      const reference = currentConnectionReference(target, registry);
+      const reference = modelPriceOverrideReference(target, registry);
       const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference);
       const unchanged = effective && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
         .every(field => (effective[field] ?? null) === values[field]);

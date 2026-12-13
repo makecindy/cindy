@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorktreeRecycleCard } from '../WorktreeRecycleCard';
 import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
 
@@ -156,6 +157,83 @@ describe('remote pending worktrees', () => {
       expect(screen.queryByText('settings.worktreeRecycle.attentionTitle')).toBeNull();
     });
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeRecycle.remote.keepSuccess');
+  });
+
+  it('skips blocked device lookups on focus and restores names on recovery without refocusing', async () => {
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    const records: PendingRemotePrecreatedWorktree[] = [{
+      dataOwnerId: 'owner-1',
+      deviceId: 'dev-mbp-16',
+      sessionId: 'abcdef1234567890',
+      recoveryKey: 'recovery-key-123456',
+      createdAt: Date.now(),
+      phase: 'reserved',
+      lastFailureKind: 'preserved',
+      lastFailureReason: 'dirty',
+      lastFailureAt: Date.now(),
+    }];
+    const ledgerList = vi.fn(async () => ({ records, storageReadable: true }));
+    const reconnectState = Promise.withResolvers<{ linkStatus: 'connecting' }>();
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({ linkStatus: 'stopped' })
+      .mockResolvedValueOnce({ linkStatus: 'online' })
+      .mockReturnValueOnce(reconnectState.promise)
+      .mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockResolvedValue({ devices: [{ deviceId: 'dev-mbp-16', name: 'MacBook Pro 16' }] });
+
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]), control: vi.fn() },
+        remotePrecreatedWorktreeLedger: { list: ledgerList, register: vi.fn(), forget: vi.fn() },
+        deviceLink: {
+          getState,
+          listDevices,
+          onStatusChanged: (cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusChanged = cb;
+            return () => { statusChanged = undefined; };
+          },
+          invoke: vi.fn(),
+        },
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeRecycle.attentionTitle');
+    expect(listDevices).not.toHaveBeenCalled();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(2));
+    expect(listDevices).not.toHaveBeenCalled();
+
+    await act(async () => statusChanged?.({ status: 'online' }));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(4));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+    await act(async () => statusChanged?.({ status: 'connecting' }));
+    expect(getState).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      statusChanged?.({ status: 'online' });
+      statusChanged?.({ status: 'online' });
+      reconnectState.resolve({ linkStatus: 'connecting' });
+    });
+    await screen.findByText('MacBook Pro 16');
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    expect(ledgerList).toHaveBeenCalledTimes(6);
+
+    onTestFinished(() => setDataOwnerGeneration(null));
+    listDevices.mockResolvedValueOnce({ devices: [{ deviceId: 'dev-mbp-16', name: 'New device name' }] });
+    await act(async () => setDataOwnerGeneration('owner-1', 1));
+    await screen.findByText('New device name');
+    expect(listDevices).toHaveBeenCalledTimes(3);
   });
 });
 

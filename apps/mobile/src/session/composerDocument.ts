@@ -240,6 +240,7 @@ export function composerDocumentHasContent(document: ComposerDocument): boolean 
 export function reconcileComposerProjectedText(
   document: ComposerDocument,
   nextText: string,
+  plainEditor = false,
 ): ComposerDocument {
   if (!nextText) return emptyComposerDocument();
   const previousText = composerDocumentProjectedText(document);
@@ -262,11 +263,55 @@ export function reconcileComposerProjectedText(
     prefix,
     previousText.length - suffix,
     replacement ? [{ type: 'text', text: replacement }] : [],
+    undefined, plainEditor,
   );
 }
 
 export function composerDocumentQuotes(document: ComposerDocument): ChatQuote[] {
   return document.nodes.flatMap((node) => (node.type === 'quote' ? [node.quote] : []));
+}
+
+export type ComposerDraftSyncAction =
+  | { kind: 'clear'; reason: 'sent' }
+  | { kind: 'syncText'; text: string }
+  | { kind: 'none' };
+
+export function resolveComposerDraftSyncAction(
+  previousProjected: string,
+  nextDocument: ComposerDocument,
+  sendInFlight: boolean,
+): ComposerDraftSyncAction {
+  const projected = composerDocumentProjectedText(nextDocument);
+  if (
+    sendInFlight
+    && projected.trim().length === 0
+    && (previousProjected.trim().length > 0 || !composerDocumentHasContent(nextDocument))
+  ) {
+    return { kind: 'clear', reason: 'sent' };
+  }
+  if (projected !== previousProjected) {
+    return { kind: 'syncText', text: projected };
+  }
+  return { kind: 'none' };
+}
+
+export function applyRemoteSyncedDraftText(
+  document: ComposerDocument,
+  remoteText: string,
+): ComposerDocument {
+  const currentProjected = composerDocumentProjectedText(document);
+  if (currentProjected === remoteText) return document;
+  if (currentProjected.trim().length === 0) {
+    const quotes = document.nodes.filter((node): node is ComposerQuoteNode => node.type === 'quote');
+    if (quotes.length > 0) {
+      if (remoteText.trim().length === 0) return document;
+      return normalizeComposerDocument({
+        version: 1,
+        nodes: [...quotes, { type: 'text', text: remoteText }],
+      });
+    }
+  }
+  return textComposerDocument(remoteText);
 }
 
 export function reconcileComposerVoiceDraft(document: ComposerDocument, update: ComposerVoiceDraftUpdate): ComposerDocument {
@@ -310,6 +355,7 @@ export function replaceComposerTextRange(
   to: number,
   replacement: readonly ComposerNode[],
   atomRange?: { start: number; end: number },
+  plainEditor = false,
 ): ComposerDocument {
   const start = Math.max(0, Math.min(from, to));
   const end = Math.max(start, Math.max(from, to));
@@ -340,11 +386,12 @@ export function replaceComposerTextRange(
       continue;
     }
 
-    if (node.type === 'text') {
+    if (node.type === 'text' || (plainEditor && text.length)) {
+      const fragment = node.type === 'text' ? node : { type: 'text' as const };
       const localStart = Math.max(0, start - nodeStart);
       const localEnd = Math.min(text.length, end - nodeStart);
-      if (localStart > 0) before.push({ ...node, text: text.slice(0, localStart) });
-      if (localEnd < text.length) after.unshift({ ...node, text: text.slice(localEnd) });
+      if (localStart > 0) before.push({ ...fragment, text: text.slice(0, localStart) });
+      if (localEnd < text.length) after.unshift({ ...fragment, text: text.slice(localEnd) });
     } else if (node.type === 'quote') {
       spanned.push(node);
     }

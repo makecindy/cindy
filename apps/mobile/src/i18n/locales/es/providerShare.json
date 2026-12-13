@@ -69,8 +69,8 @@
       "pairingLabel": "Código de emparejamiento",
       "pairingAria": "Código de emparejamiento {{digits}}",
       "pairingHint": "Antes de aprobar, puedes preguntarle por el canal por el que le enviaste el enlace: “¿Qué código de emparejamiento ves?”. Aprueba si coincide.",
-      "callout": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias sesiones. El Agent se ejecuta en la computadora que aloja este proveedor y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
-      "calloutGroup": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias sesiones. El grupo de proveedores elige la computadora que ejecuta el Agent y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
+      "callout": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias tareas. El Agent se ejecuta en la computadora que aloja este proveedor y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
+      "calloutGroup": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias tareas. El grupo de proveedores elige la computadora que ejecuta el Agent y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
       "calloutClaudeEmail": "Mientras {{name}} lo usa, el Agent puede ver la dirección de correo electrónico con la que inicias sesión en Claude.",
       "calloutUnknown": "Si no reconoces a esta persona, rechaza la solicitud; el enlace deja de funcionar una vez rechazada.",
       "approve": "Aprobar uso compartido",
@@ -121,9 +121,9 @@
     "members": {
       "title": "Personas con las que compartes",
       "statusActive": "Activo",
-      "statusRunning_one": "Activo · {{count}} sesión en ejecución",
-      "statusRunning_many": "Activo · Sesiones {{count}} en ejecución",
-      "statusRunning_other": "Activo · {{count}} sesiones en ejecución",
+      "statusRunning_one": "Activo · {{count}} tarea en ejecución",
+      "statusRunning_many": "Activo · Tareas {{count}} en ejecución",
+      "statusRunning_other": "Activo · {{count}} tareas en ejecución",
       "statusPaused": "En pausa",
       "empty": "Aún no lo has compartido con nadie. Crea un enlace para compartir y envíalo; cuando soliciten acceso y lo apruebes, aparecerán aquí.",
       "footer": "Para pausar o eliminar un recurso compartido, o cambiar el grupo de proveedores, usa Configuración → Proveedores en una computadora."

@@ -160,7 +160,9 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   git('config', 'user.name', 'Fixture');
   git('config', 'core.fsmonitor', 'true');
   const monitor = await readOnlyGitExec(['config', '--get', 'core.fsmonitor'], repo);
-  assert.equal(monitor.stdout.trim(), 'false');
+  const builtinMonitor = await readOnlyGitExec(['config', '--get', 'core.useBuiltinFSMonitor'], repo);
+  assert.equal(monitor.stdout.trim(), '');
+  assert.equal(builtinMonitor.stdout.trim(), 'false');
   assert.equal(git('config', '--get', 'core.fsmonitor').trim(), 'true');
   git('config', '--unset', 'core.fsmonitor');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');

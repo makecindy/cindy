@@ -22,7 +22,7 @@ import type { ResolvedStatusBarStyle } from '@/theme/statusBarSync';
 
 const SPLASH_FADE_OUT_MS = 220;
 const ORG_SPLASH_MIN_DISPLAY_MS = 850;
-const nativeSplashHeroAsset = require('../../assets/login/login-hero.png');
+const nativeSplashHeroAsset = require('../../assets/login/login-hero.webp');
 
 function metricsFromSize(win: { width?: number; height?: number } | null | undefined): {
   isTablet: boolean;

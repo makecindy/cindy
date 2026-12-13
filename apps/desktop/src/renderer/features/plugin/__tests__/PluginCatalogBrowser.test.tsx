@@ -1259,3 +1259,70 @@ it('keeps usable cards on a failed source and shares its pending count across so
   expect(cache.current.counts?.all).toBe(1);
   expect(load.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
 });
+
+it('defers hidden prewarm page reads, counts, and refreshes until the idle callback runs', async () => {
+  vi.useFakeTimers();
+  const idleCallbacks = new Map<number, IdleRequestCallback>();
+  let nextIdleId = 1;
+  const requestIdle = vi.fn((callback: IdleRequestCallback) => {
+    const id = nextIdleId++;
+    idleCallbacks.set(id, callback);
+    return id;
+  });
+  const cancelIdle = vi.fn((id: number) => {
+    idleCallbacks.delete(id);
+  });
+  vi.stubGlobal('requestIdleCallback', requestIdle);
+  vi.stubGlobal('cancelIdleCallback', cancelIdle);
+
+  const load = vi.fn(async (input: PluginMarketQuery) => page(Number(input.cursor ?? 0), 1));
+  const cache = { current: emptyPluginBrowserCache() };
+  const scroll = createRef<HTMLElement | null>();
+  const renderBrowser = (visible: boolean, revision = 'rev-1') => (
+    <main ref={scroll}>
+      <PluginCatalogBrowser
+        cacheRef={cache}
+        ownerKey="owner"
+        revision={revision}
+        query=""
+        scope="all"
+        onScope={() => {}}
+        visible={visible}
+        prewarm
+        showOrganization={false}
+        scrollRef={scroll}
+        loadPage={load}
+        online
+        renderItem={entry => <article>{entry.name}</article>}
+      />
+    </main>
+  );
+
+  const mounted = render(renderBrowser(false, 'rev-1'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(requestIdle).toHaveBeenCalledTimes(1);
+  expect(load).not.toHaveBeenCalled();
+
+  mounted.rerender(renderBrowser(false, 'rev-2'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load).not.toHaveBeenCalled();
+
+  await act(async () => {
+    const callbacks = [...idleCallbacks.values()];
+    idleCallbacks.clear();
+    callbacks.forEach(callback => callback({ didTimeout: false, timeRemaining: () => 50 }));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load.mock.calls.some(([input]) => input.counts === false)).toBe(true);
+  expect(load.mock.calls.some(([input]) => input.counts === true)).toBe(true);
+
+  const afterFirstIdle = load.mock.calls.length;
+  mounted.rerender(renderBrowser(false, 'rev-3'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load).toHaveBeenCalledTimes(afterFirstIdle);
+
+  mounted.rerender(renderBrowser(true, 'rev-3'));
+  expect(cancelIdle).toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load.mock.calls.length).toBeGreaterThan(afterFirstIdle);
+});

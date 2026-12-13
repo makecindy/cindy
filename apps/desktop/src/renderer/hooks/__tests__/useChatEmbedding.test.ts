@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { toast } from '../../lib/toast';
 import { createElement } from 'react';
 import { ChatEmbeddingCell } from '../../components/settings/ChatEmbeddingCell';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,6 +54,36 @@ describe('useChatEmbedding', () => {
     expect(toggle.disabled).toBe(true);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     page.unmount();
+  });
+
+  it.each([
+    ['CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED', 'ipcError.CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED'],
+    ['INTERNAL', 'settings.defaults.restoreFailed'],
+  ])('shows the reset feedback for %s and keeps the saved switch state', async (code, key) => {
+    const errorToast = vi.spyOn(toast, 'error');
+    const stamp = { dataOwnerId: 'owner-reset', ownerGeneration: 7 };
+    setChatEmbeddingSettingsOwner(stamp.dataOwnerId, stamp.ownerGeneration, false);
+    const saved = { enabled: false, defaultEnabled: false, isCustomized: true, configuredEnabled: false, available: false };
+    const maker = {
+      chatEmbeddingGet: vi.fn().mockResolvedValue(saved),
+      chatEmbeddingReset: vi.fn().mockRejectedValue(new Error(`Error invoking remote method: Error: [${code}] reset refused`)),
+      onProvidersChanged: () => () => undefined,
+      onChatEmbeddingChanged: () => () => undefined,
+    };
+    (window as unknown as { electronAPI: { maker: typeof maker } }).electronAPI = { maker };
+    const page = render(createElement(ChatEmbeddingCell));
+    try {
+      fireEvent.click(await page.findByRole('button'));
+      await waitFor(() => expect(errorToast).toHaveBeenCalledWith(key));
+      expect(maker.chatEmbeddingReset).toHaveBeenCalledWith(stamp);
+      expect(maker.chatEmbeddingGet).toHaveBeenCalledTimes(2);
+      expect((page.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
+      expect(page.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+      expect((page.getByRole('button') as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      page.unmount();
+      errorToast.mockRestore();
+    }
   });
 
   it('subscribes before loading and ignores a stale availability snapshot', async () => {

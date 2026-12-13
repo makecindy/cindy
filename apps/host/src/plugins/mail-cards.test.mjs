@@ -184,7 +184,7 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
     credentials: { read: () => null, write() {}, remove() {} },
     getLoginEmail: () => null,
     getSession: () => undefined,
-    requestFileConfirmation: async () => false,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: (channel, payload) => pushes.push({ channel, payload }),

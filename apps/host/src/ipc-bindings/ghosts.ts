@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import type { PluginBackgroundTask } from '../../../desktop/src/shared/pluginTasks.js';
 import type { PluginUsageSummary } from '../../../desktop/src/shared/pluginUsage.js';
 import { readUsageHistory, readUsageHistorySummary, usageHistoryId, type PluginUsageHistoryItem } from '../../../desktop/src/main/plugin-usage/historyReadCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -135,14 +136,25 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:reload': {
     result: { state: 'required' },
   },
+  'ghosts:reusable-accounts': {
+    'result[]': { key: 'required', label: 'required', options: 'required', accounts: 'required' },
+    'result[].options[]': { kind: 'optional', instanceKey: 'required', secretKey: 'required', accountId: 'required',
+      pluginName: 'required', label: 'required', scopes: 'required' },
+    'result[].accounts[]': { id: 'required', label: 'required', status: 'required' },
+  },
   'ghosts:setup-status': {
     result: GHOST_SETUP_STATUS_FIELDS,
     'result.missingGroups[][]': GHOST_SETUP_STATUS_ITEM_FIELDS,
     'result.reauth[]': GHOST_SETUP_STATUS_ITEM_FIELDS,
   },
+  'ghosts:background-tasks:list': {
+    result: { items: 'required' },
+    'result.items[]': { taskId: 'required', title: 'required', status: 'required', updatedAt: 'required', running: 'required' } satisfies ResultFields<PluginBackgroundTask>,
+  },
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },
+  'ghosts:task-archive-status': { result: { status: 'required', optedOut: 'optional', hasUnmergedPr: 'optional', humanRevision: 'optional' } },
   'ghosts:usage-history-summary': {
     result: { subjectId: 'required', deviceName: 'required', until: 'required', recordingStartedAt: 'required',
       lastUsedAt: 'required', totalCalls: 'required', callsLast7Days: 'required', recentTasks: 'required' } satisfies ResultFields<PluginUsageSummary>,
@@ -193,19 +205,28 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:file-opener:get': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
     'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
-      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner),
+      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner, ctx.signal),
     'ghosts:mark-used': async ([id], ctx) =>
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>
       service().listPickerModels(ctx.uiLocale),
+    'ghosts:handoff-folder': ([id, key, identity], ctx) => {
+      if (!ctx.callerDocument) return null;
+      return service().handoffFolder(id as string, key as string, identity as string, ctx.owner, ctx.registerReplyCheck);
+    },
     'ghosts:readme': async ([id, locale]) =>
       service().readReadme(id as string, locale as string | null | undefined),
     'ghosts:reload': async ([id], ctx) =>
       service().reload(id as string, ctx.owner),
     'ghosts:session-focused': ([sessionId], ctx) =>
       service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner, ctx.signal, ctx.callerDocument, ctx.focus),
+    'ghosts:reusable-accounts': ([id], ctx) => {
+      if (!ctx.registerReplyCheck) throwIpcError('PRECONDITION_FAILED', 'Reply validation unavailable');
+      return service().reusableAccounts(id as string, ctx.uiLocale, ctx.registerReplyCheck);
+    },
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
+    'ghosts:background-tasks:list': ([id], ctx) => service().listBackgroundTasks(id, ctx),
     'ghosts:usage-history': (_args, ctx) => readUsageHistory(historyDb(ctx)),
     'ghosts:usage-history-summary': ([id], ctx) => readUsageHistorySummary(historyDb(ctx), usageHistoryId(id), hostname(), Date.now()),
     'ghosts:ui-prompts': async (_args, ctx) =>

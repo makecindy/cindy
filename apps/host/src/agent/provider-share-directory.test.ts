@@ -176,10 +176,11 @@ test('an authenticated scoped close rejects only captures taken before it; a new
   assert.deepEqual([f.invoked.length, f.opened()], [2, 2]);
   f.hosts['a@desk']!.state.behaviour = 'hold';
   const sent = f.read('a');
+  const sentRejected = assert.rejects(sent);
   await until(() => f.hosts['a@desk']!.held() === 1);
   await f.scopedClose('a', 'desk', 'peer-closed');
   f.hosts['a@desk']!.finish();
-  await assert.rejects(sent);
+  await sentRejected;
   f.hosts['a@desk']!.state.behaviour = 'catalog';
   assert.deepEqual(await f.read('a'), ok);
   assert.deepEqual(await f.read('b'), ok);

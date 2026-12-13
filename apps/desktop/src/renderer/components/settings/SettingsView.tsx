@@ -52,7 +52,7 @@ import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
-import { ImBotSection, isImBotSettingsGroup, type ImBotSettingsGroup } from './ImBotSection';
+import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
 import { TerminalShellSection } from './TerminalShellSection';
 import { LinkOpenSection } from './LinkOpenSection';
 import { TipsSection } from './TipsSection';
@@ -252,10 +252,21 @@ function SettingsViewContent() {
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
     ? activeImGroupRaw
     : null;
+  const activeImAppRaw = activeTab === 'im-bot' ? searchParams.get('imApp') : null;
+  const imBotTargetApp: ImBotSettingsApp | null = isImBotSettingsApp(activeImAppRaw)
+    ? activeImAppRaw
+    : null;
   const imBotTargetGroup: ImBotSettingsGroup | null =
     activeTab === 'im-bot'
       ? (activeImBotGroup ?? (searchParams.get('tab') === 'feishu-bot' ? 'personal' : null))
       : null;
+  const consumeImBotTarget = useCallback(() => {
+    if (!searchParams.has('imApp') && !searchParams.has('imGroup')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('imApp');
+    next.delete('imGroup');
+    startTransition(() => setSearchParams(next, { replace: true }));
+  }, [searchParams, setSearchParams]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
@@ -277,6 +288,7 @@ function SettingsViewContent() {
         next.delete('ghost');
         next.delete('panel');
         next.delete('imGroup');
+        next.delete('imApp');
         next.delete('section');
         next.delete('plugin');
         next.delete('pluginView');
@@ -284,6 +296,7 @@ function SettingsViewContent() {
         next.delete('wizard');
         next.delete('intent');
         next.delete('route');
+        next.delete('buddyDevice');
         if (tab === 'general') {
           next.delete('tab');
         } else {
@@ -328,7 +341,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -823,7 +836,11 @@ function SettingsViewContent() {
             {activeTab === 'im-bot' && (
               <div role="tabpanel" id={imBotSettings.imBot.targetId} aria-labelledby="settings-tab-im-bot">
                 <section aria-label={t(imBotSettings.imBot.sectionKey)}>
-                  <ImBotSection targetGroup={imBotTargetGroup} />
+                  <ImBotSection
+                    targetGroup={imBotTargetGroup}
+                    targetApp={imBotTargetApp}
+                    onConsumeTarget={consumeImBotTarget}
+                  />
                 </section>
               </div>
             )}

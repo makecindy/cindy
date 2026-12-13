@@ -101,7 +101,7 @@ const guest = createProviderShareGuestCore({
   },
   prefs: {
     captureRemoval: shareId => captureProviderShareGuestPrefsRemoval(shareId),
-    isCredentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
+    isCredentialConsentSkipped: (shareId, mode) => isProviderShareCredentialConsentSkipped(shareId, mode ?? 'quiet'),
     prune: (present, regions) => pruneProviderShareGuestPrefs(present, regions),
   },
   invalidateMetadata: (...args) => invalidateProviderMetadataContinuity(...args),
@@ -130,6 +130,7 @@ export const {
   startProviderShareGuest,
   stopProviderShareGuest,
   refreshReceivedShares,
+  refreshReceivedSharesAfterCurrent,
   noteProviderShareAccessFailure,
   getReceivedShares,
   isReceivedSharesReady,

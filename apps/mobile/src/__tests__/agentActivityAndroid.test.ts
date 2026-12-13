@@ -11,8 +11,9 @@ const fixture = vi.hoisted(() => ({
   availabilityListeners: new Set<() => void>(),
   chatBackgroundListeners: new Set<() => void>(),
   pushPrefListeners: new Set<() => void>(),
-  pushTokenListeners: new Set<() => void>(),
+  pushTokenListeners: new Set<(token: { type: string; data: string | null }) => void>(),
   deviceToken: 'fcm-android-token-1' as string | null,
+  echoPushTokenReads: 0,
   pushEnabled: true,
   chatBackgroundEnabled: true,
   auth: {
@@ -109,8 +110,17 @@ vi.mock('@/notifications/pushNotifications', () => ({
 }));
 vi.mock('@/notifications/nativeNotifications', () => ({
   default: {
-    getDevicePushTokenAsync: vi.fn(async () => ({ data: fixture.deviceToken })),
-    addPushTokenListener: (listener: () => void) => {
+    getDevicePushTokenAsync: vi.fn(async () => {
+      const token = { type: 'android', data: fixture.deviceToken };
+      if (fixture.echoPushTokenReads > 0) {
+        fixture.echoPushTokenReads -= 1;
+        queueMicrotask(() => {
+          for (const listener of fixture.pushTokenListeners) listener(token);
+        });
+      }
+      return token;
+    }),
+    addPushTokenListener: (listener: (token: { type: string; data: string | null }) => void) => {
       fixture.pushTokenListeners.add(listener);
       return { remove: () => fixture.pushTokenListeners.delete(listener) };
     },
@@ -118,6 +128,7 @@ vi.mock('@/notifications/nativeNotifications', () => ({
 }));
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import nativeNotifications from '@/notifications/nativeNotifications';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
@@ -197,6 +208,7 @@ describe('Android 16 Live Updates', () => {
     fixture.pushPrefListeners.clear();
     fixture.pushTokenListeners.clear();
     fixture.deviceToken = 'fcm-android-token-1';
+    fixture.echoPushTokenReads = 0;
     fixture.pushEnabled = true;
     fixture.chatBackgroundEnabled = true;
     remoteSessionStore.clear();
@@ -409,6 +421,32 @@ describe('Android 16 Live Updates', () => {
     await unregisterActivityPush('android-access-token', 'global');
     expect(fixture.native.configureAccount).toHaveBeenLastCalledWith(null, null, null);
     expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  });
+
+  it('stops re-reading the FCM token when Android echoes an unchanged token after every read', async () => {
+    const readToken = vi.mocked(nativeNotifications.getDevicePushTokenAsync);
+    fixture.echoPushTokenReads = 20;
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(createElement(AgentActivityBridge));
+    });
+    await vi.waitFor(() => {
+      expect(fixture.pushTokenListeners.size).toBe(1);
+      expect(readToken).toHaveBeenCalled();
+    });
+    for (let flush = 0; flush < 50; flush += 1) {
+      await act(async () => {});
+    }
+    const settledReads = readToken.mock.calls.length;
+    for (let flush = 0; flush < 50; flush += 1) {
+      await act(async () => {});
+    }
+
+    expect(readToken).toHaveBeenCalledTimes(settledReads);
+    expect(settledReads).toBeLessThanOrEqual(3);
   });
 
   it('wires AgentActivityBridge on Android with 3-arg configureAccount, preference sync, and ongoing-only foreground updates', async () => {

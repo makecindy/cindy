@@ -5,6 +5,7 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
+import { installHiddenAnimationGate } from '../../lib/hiddenAnimationGate';
 
 const provider = {
   id: 'deepseek',
@@ -107,6 +108,85 @@ it.each([
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
   expect(fetchUsage).toHaveBeenCalledTimes(3);
   expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: false });
+});
+
+it.each([undefined, 'claude-code'] as const)('drops the old DeepSeek balance on a provider change (engine: %s)', async (agent) => {
+  let providerChanged = () => {};
+  let finishOld!: (result: ProviderAccountUsageResult) => void;
+  let finishNew!: (result: ProviderAccountUsageResult) => void;
+  const onProvidersChanged = vi.fn((callback: () => void) => {
+    providerChanged = callback;
+    return () => { providerChanged = () => {}; };
+  });
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  fetchUsage.mockResolvedValueOnce(ready)
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+
+  const connection = { ...provider, connected: true };
+  const hook = renderHook(() => useProviderAccountUsage(connection, agent));
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual(ready);
+  act(() => hook.result.current.refresh());
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+  act(() => providerChanged());
+  expect(hook.result.current.result).toBeNull();
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: connection.id, forceRefresh: false, ...(agent ? { agent } : {}) });
+  await act(async () => finishOld(ready));
+  expect(hook.result.current.result).toBeNull();
+  expect(hook.result.current.busy).toBe(true);
+  const newResult = { status: 'unavailable', error: 'auth' } as const;
+  await act(async () => finishNew(newResult));
+  expect(hook.result.current.result).toEqual(newResult);
+  expect(hook.result.current.busy).toBe(false);
+});
+
+const zhipuReady: ProviderAccountUsageResult = {
+  status: 'ready',
+  agent: 'claude-code',
+  stale: false,
+  snapshot: {
+    kind: 'zhipu-coding-plan-quota', noPlan: false, level: null,
+    fiveHour: { usedPercent: 21, resetsAt: null }, weekly: null, fetchedAt: 1,
+  },
+};
+
+it.each([
+  { agent: 'claude-code' as const, quota: zhipuReady },
+  { agent: undefined, quota: zhipuReady },
+  { agent: undefined, quota: { status: 'unavailable', error: 'server', usageKind: 'zhipu-coding-plan-quota' } as const },
+])('keeps unrelated quota on a mixed DeepSeek connection (agent: $agent, status: $quota.status)', async ({ agent, quota }) => {
+  let providerChanged = () => {};
+  Object.assign(window.electronAPI.maker, {
+    onProvidersChanged: (callback: () => void) => {
+      providerChanged = callback;
+      return () => { providerChanged = () => {}; };
+    },
+  });
+  const mixed = { ...provider, connected: true, routing: {
+    ...provider.routing,
+    'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic' },
+  } } as ProviderView;
+  fetchUsage.mockResolvedValueOnce(quota);
+  const hook = renderHook(() => useProviderAccountUsage(mixed, agent));
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual(quota);
+  act(() => providerChanged());
+  expect(hook.result.current.result).toEqual(quota);
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+});
+
+it('does not reload a proxied DeepSeek connection on local provider changes', async () => {
+  const proxy = { ...provider, routing: { pi: { upstream: 'https://proxy.example.test/v1' } } } as ProviderView;
+  const onProvidersChanged = vi.fn();
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  const hook = renderHook(() => useProviderAccountUsage(proxy, 'pi'));
+  await act(async () => {});
+  expect(hook.result.current.supported).toBe(false);
+  expect(onProvidersChanged).not.toHaveBeenCalled();
+  expect(fetchUsage).not.toHaveBeenCalled();
 });
 
 it('supports the official Zhipu Anthropic upstream with a trailing slash and fetches usage', async () => {
@@ -269,4 +349,50 @@ it('settles live Kimi quota after StrictMode replays the observation', async () 
   await act(async () => finish(kimiReady));
   expect(fetchUsage).toHaveBeenCalledTimes(2);
   expect(hook.result.current.result).toEqual(kimiReady);
+});
+
+it.each([
+  { mode: 'default', live: false, intervalMs: 60_000, shortHideMs: 10_000 },
+  { mode: 'live', live: true, intervalMs: 15_000, shortHideMs: 5_000 },
+])('pauses $mode background polling while hidden and catches up on visibility resume', async ({ live, intervalMs, shortHideMs }) => {
+  const setVisibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  let emitHidden: ((hidden: boolean) => void) | undefined;
+  Object.assign(window.electronAPI, {
+    onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+      emitHidden = cb;
+      return () => { emitHidden = undefined; };
+    },
+  });
+  fetchUsage.mockResolvedValue(ready);
+  const disposeGate = installHiddenAnimationGate();
+  try {
+    const hook = renderHook(() => useProviderAccountUsage(provider, 'claude-code', null, { live }));
+    await act(async () => {});
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setVisibility('hidden'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(shortHideMs); });
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setVisibility('visible'); });
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(intervalMs - shortHideMs); });
+    expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => { emitHidden?.(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(intervalMs * 2); });
+    expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => { emitHidden?.(false); });
+    expect(fetchUsage).toHaveBeenCalledTimes(3);
+
+    hook.unmount();
+  } finally {
+    disposeGate();
+    setVisibility('visible');
+  }
 });

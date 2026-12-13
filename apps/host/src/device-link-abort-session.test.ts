@@ -7,10 +7,15 @@ import test, { type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
   sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
-import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { createHostSessionReader } from './agent/companion-assembly.js';
+import { listAtResourceProjectRoots } from '../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
+import { readProjectDirectories, setProjectDirectories } from '../../desktop/src/main/projectDirectoryStore.js';
+import { hasRecentWorkdir, removeRecentWorkdir, upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
   from '../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
@@ -18,6 +23,7 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
 import { createEventHub } from './events.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
@@ -101,6 +107,17 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
   });
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
+  const catalog = createHostAtContext({
+    registeredRoots: listAtResourceProjectRoots,
+    readSession: async (id, options) => id === 'worker' ? { id, agentKind: 'claude-code', status: 'active' }
+      : createHostSessionReader(() => false)(id, options),
+    liveSession: id => id === 'worker' ? contextSession : undefined,
+    restoreSession: async () => assert.fail('Unexpected session restore'),
+  });
+  const contextSession = { id: 'worker', agentKind: 'claude-code' as const, getContextUsage: async () => ({
+    categories: [], totalTokens: 7, maxTokens: 10, rawMaxTokens: 10, percentage: 70, gridRows: [],
+    model: 'test', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
+  }) };
   const profileState = { generation: 0, committed: 0 };
   const host = createHostDeviceLink({
     profileHoldGeneration: () => profileState.generation,
@@ -110,6 +127,10 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     subscribe: () => () => {},
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    atContext: (check: () => void) => ({
+      scan: (kind: unknown, request: unknown) => catalog.scan(kind, request, check),
+      usage: (id: unknown, restore: boolean) => catalog.usage(id, restore, check),
+    }),
     deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
       await access.recheck();
       access.assert();
@@ -141,7 +162,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profileState };
+  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profileState, profile, drizzle };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -236,6 +257,82 @@ test('a goal pause failure still aborts the turn and then fails the reply, as De
   assert.match(reply.error.message, /goal pause persistence failed/);
   assert.equal(live.aborted, 1);
   assert.equal(getManualInterrupt('worker')?.reason, 'abort_session');
+});
+
+test('same-account @ resources and context usage retain their wire shapes and shared-task scope', async t => {
+  const h = await harness(t);
+  assert.equal(await upsertRecentWorkdir(h.profile), true);
+  await fs.promises.writeFile(path.join(h.profile, 'fixture.txt'), '');
+  const args = ['pi', { workingDir: h.profile, cap: 1, query: 'fixture.txt' }];
+  const scan = await h.desktop.invoke('host', { channel: 'maker:scan-at-resources', args });
+  assert.deepEqual(scan, { ok: true, result: {
+    success: true, truncated: true, items: [{ type: 'file', name: 'fixture.txt', relPath: 'fixture.txt' }],
+  } });
+  const unlisted = path.join(h.profile, 'unlisted', path.basename(h.profile));
+  const workingDir = path.join(unlisted, '.worktrees', 'task');
+  await fs.promises.mkdir(workingDir, { recursive: true });
+  await h.drizzle.insert(sessions).values({ id: 'active-worktree', workingDir, createdAt: 1, updatedAt: 1 });
+  const unlistedScan = await h.desktop.invoke('host', { channel: 'maker:scan-at-resources',
+    args: ['pi', { workingDir: unlisted }] });
+  assert.equal(unlistedScan.ok, true);
+  assert.deepEqual(unlistedScan.result, { success: false, error: 'Register this project directory to scan resources',
+    items: [], truncated: false });
+  const invoke = (id: string, via = h.desktop, peer = 'host') =>
+    via.invoke(peer, { channel: 'maker:get-context-usage', args: [id] });
+  const missing = await invoke('missing');
+  assert.equal(missing.ok, false);
+  assert.match(missing.error.message, /^\[NOT_FOUND\]/);
+  const usage = await invoke('worker');
+  assert.equal(usage.ok, true, JSON.stringify(usage));
+  assert.ok(usage.result && typeof usage.result === 'object' && 'totalTokens' in usage.result);
+  assert.equal(usage.result.totalTokens, 7);
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.deepEqual(await invoke('worker', guest, TASK_HOST), usage);
+  assert.equal((await invoke('other', guest, TASK_HOST)).ok, false);
+  assert.equal((await guest.invoke(TASK_HOST, { channel: 'maker:scan-at-resources', args })).ok, false);
+});
+
+test('resource registration preserves an existing identity, reclaims it on removal and fails at quota', async t => {
+  const h = await harness(t);
+  const root = path.join(await fs.promises.realpath(h.profile), 'registered');
+  const file = ownerScopedUserDataPath('project-directories.json');
+  await fs.promises.mkdir(root);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  const stored = await fs.promises.readFile(file, 'utf8');
+  await fs.promises.rename(root, root + '-old');
+  await fs.promises.mkdir(root);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  assert.equal(await fs.promises.readFile(file, 'utf8'), stored);
+  assert.equal((await removeRecentWorkdir(root)).deleted, true);
+  assert.equal(fs.existsSync(file), false);
+  const limit = 1024 * 1024;
+  const padding = JSON.stringify({ reserved: '' });
+  await fs.promises.writeFile(file, JSON.stringify({ reserved: 'x'.repeat(limit - Buffer.byteLength(padding)) }));
+  assert.equal(await upsertRecentWorkdir(root), false);
+  assert.equal(await hasRecentWorkdir(root), false);
+});
+
+test('registering a removed project again requires a fresh grant for its additional directories', async t => {
+  const h = await harness(t);
+  const base = await fs.promises.realpath(h.profile);
+  const root = path.join(base, 'project');
+  const attachment = path.join(base, 'reference');
+  const scope = 'local:' + root;
+  const check = () => {};
+  await fs.promises.mkdir(root);
+  await fs.promises.mkdir(attachment);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  await setProjectDirectories(scope, [{ path: attachment, access: 'read' }], check);
+  assert.equal((await listAtResourceProjectRoots(attachment, check)).length, 1);
+  assert.equal((await removeRecentWorkdir(root)).deleted, true);
+  assert.equal(await hasRecentWorkdir(root), false);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  assert.equal(readProjectDirectories()[scope], undefined);
+  assert.deepEqual(await listAtResourceProjectRoots(attachment, check), []);
+  assert.equal((await listAtResourceProjectRoots(root, check)).length, 1);
 });
 
 test('when both the abort and the goal pause fail, the reply carries the abort error, as Desktop main does', async t => {

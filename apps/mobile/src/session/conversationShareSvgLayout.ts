@@ -86,6 +86,7 @@ export interface ConversationShareSvgLayout {
   avatars: ConversationShareSvgAvatar[];
   images: Array<{
     uri: string;
+    mermaidSource?: string;
     x: number;
     y: number;
     width: number;
@@ -129,11 +130,13 @@ export function buildConversationShareSvgLayout({
   colors,
   messages,
   width,
+  resolveMermaid,
 }: {
   allShareableIds: readonly string[];
   colors: ConversationShareWebViewColors;
   messages: readonly ConversationShareMessage[];
   width: number;
+  resolveMermaid?: (source: string) => ConversationShareImage | undefined;
 }): ConversationShareSvgLayout {
   const canvasWidth = Math.max(280, Math.round(width));
   const contentWidth = canvasWidth - PADDING_X * 2;
@@ -307,6 +310,7 @@ export function buildConversationShareSvgLayout({
         bubbleX + horizontalPadding,
         cursorY + paddingY,
         textWidth,
+        resolveMermaid,
       );
       const height = Math.max(minBubbleHeight, body.height + paddingY * 2);
       bubbles.push({
@@ -523,6 +527,7 @@ function markdownBlockParts(
     case "code":
     case "math":
     case "mermaid":
+    case "svg":
       return [{ text: block.text }];
   }
 }

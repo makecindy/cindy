@@ -14,12 +14,20 @@ export type SkillUsageExposureSource =
 
 export type SkillDocumentHashSource = 'transcript_skill_content' | 'transcript_file_read' | 'unavailable';
 
-export interface SkillUsageTranscriptInput {
+export interface SkillUsageTranscriptMeta {
   agentKind: SkillUsageAgentKind;
   sessionId: string;
   sdkSessionId: string;
   rawFilePath: string;
+}
+
+export interface SkillUsageTranscriptInput extends SkillUsageTranscriptMeta {
   lines: string[];
+}
+
+export interface SkillUsageTranscriptStreamAnalyzer {
+  pushLine(line: string): void;
+  finish(): SkillUsageAnalysisResult;
 }
 
 export interface SkillUsageObservation {
@@ -75,13 +83,16 @@ interface SkillContentParts {
   exposureContentForHash: string;
 }
 
-export function analyzeSkillUsageTranscript(input: SkillUsageTranscriptInput): SkillUsageAnalysisResult {
+export function createSkillUsageTranscriptAnalyzer(
+  input: SkillUsageTranscriptMeta,
+): SkillUsageTranscriptStreamAnalyzer {
   const exposures: SkillUsageExposure[] = [];
   const pendingSkillTools = new Map<string, PendingSkillTool>();
   const pendingToolCalls = new Map<string, PendingToolCall>();
   const pendingSkillReads = new Map<string, PendingSkillRead>();
   let activeExposures: SkillUsageExposure[] = [];
   let activeRepeatedToolSignatures = new Map<string, Map<string, number>>();
+  let lineNo = 0;
 
   const addExposure = (params: {
     lineNo: number;
@@ -122,36 +133,47 @@ export function analyzeSkillUsageTranscript(input: SkillUsageTranscriptInput): S
     activeRepeatedToolSignatures.set(exposure.id, new Map());
   };
 
-  for (let i = 0; i < input.lines.length; i += 1) {
-    const lineNo = i + 1;
-    const obj = parseJsonObject(input.lines[i]);
-    if (!obj) continue;
-    const timestamp = timestampFromIso(stringValue(obj.timestamp));
-    if (isUserTurnBoundary(obj, input.agentKind)) {
-      activeExposures = [];
-      activeRepeatedToolSignatures = new Map();
-    }
-    if (input.agentKind === 'claude-code') {
-      handleClaudeRecord(obj, lineNo, timestamp, {
-        addExposure,
-        activeExposures: () => activeExposures,
-        pendingSkillTools,
-        pendingToolCalls,
-        pendingSkillReads,
-        repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
-      });
-    } else if (input.agentKind === 'codex') {
-      handleCodexRecord(obj, lineNo, timestamp, {
-        addExposure,
-        activeExposures: () => activeExposures,
-        pendingToolCalls,
-        pendingSkillReads,
-        repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
-      });
-    }
-  }
+  return {
+    pushLine(line: string): void {
+      lineNo += 1;
+      const obj = parseJsonObject(line);
+      if (!obj) return;
+      const timestamp = timestampFromIso(stringValue(obj.timestamp));
+      if (isUserTurnBoundary(obj, input.agentKind)) {
+        activeExposures = [];
+        activeRepeatedToolSignatures = new Map();
+      }
+      if (input.agentKind === 'claude-code') {
+        handleClaudeRecord(obj, lineNo, timestamp, {
+          addExposure,
+          activeExposures: () => activeExposures,
+          pendingSkillTools,
+          pendingToolCalls,
+          pendingSkillReads,
+          repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
+        });
+      } else if (input.agentKind === 'codex') {
+        handleCodexRecord(obj, lineNo, timestamp, {
+          addExposure,
+          activeExposures: () => activeExposures,
+          pendingToolCalls,
+          pendingSkillReads,
+          repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
+        });
+      }
+    },
+    finish(): SkillUsageAnalysisResult {
+      return { exposures };
+    },
+  };
+}
 
-  return { exposures };
+export function analyzeSkillUsageTranscript(input: SkillUsageTranscriptInput): SkillUsageAnalysisResult {
+  const analyzer = createSkillUsageTranscriptAnalyzer(input);
+  for (let i = 0; i < input.lines.length; i += 1) {
+    analyzer.pushLine(input.lines[i]);
+  }
+  return analyzer.finish();
 }
 
 export function hashSkillContent(content: string): string {

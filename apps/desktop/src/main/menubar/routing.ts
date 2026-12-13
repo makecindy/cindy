@@ -28,6 +28,7 @@ import {
 } from '../../shared/menubarQuota.js';
 import {
   MODEL_GROUP_AUTO_PREFIX,
+  type ModelGroupAgentKind,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -43,6 +44,7 @@ export interface MenubarRouteModelRef {
 
 export interface MenubarRouteMemberInput {
   providerId: string;
+  agentKind?: ModelGroupAgentKind;
   agentDeviceId?: string;
   accountId?: string;
   name: string;
@@ -188,7 +190,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
   const modelRef = (id: string): MenubarRouteModelRef => ({ id, name: catalog.modelName(id) ?? formatModelShort(id) });
   const member = (
     source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>,
-    extra: Pick<MenubarRouteMemberInput, 'models' | 'partial'> = {},
+    extra: Pick<MenubarRouteMemberInput, 'agentKind' | 'models' | 'partial'> = {},
   ): MenubarRouteMemberInput => ({
     providerId: source.providerId,
     ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -257,7 +259,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
           model,
           name: nameOf(candidate.providerId, candidate.agentDeviceId),
           logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
-          members: [member(candidate, { models: [model] })],
+          members: [member(candidate, { agentKind: candidate.agentKind, models: [model] })],
         };
       }
       const merged = candidate.merged;
@@ -270,6 +272,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
         name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId, candidate.agentDeviceId),
         logoSvg: mergedLogos.get(merged.id) ?? autoMergedRouteLogo(merged.id) ?? logoOf(candidate.providerId, candidate.agentDeviceId),
         members: child?.candidates.filter((item) => !item.off).map((item) => member(item, {
+          agentKind: item.agentKind,
           models: [modelRef(item.model)],
           ...(isMergedRouteLendingCandidate(ownerSources, item) ? { partial: true } : {}),
         })) ?? [],
@@ -358,7 +361,7 @@ function levelOf(remaining: number): MenubarLevel {
   return level === 'crit' ? 'error' : level;
 }
 
-function poolAccountId(source: MenubarSourceInput): string | null {
+export function poolAccountId(source: MenubarSourceInput): string | null {
   if (source.kind !== 'subscription' || !source.pooled) return null;
   const local = source.device ? source.id.slice(`remote:${source.device.id}:`.length) : source.id;
   const marker = local.lastIndexOf(':account:');

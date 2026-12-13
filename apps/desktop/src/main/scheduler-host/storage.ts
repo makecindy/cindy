@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
@@ -20,6 +24,7 @@ import {
   PERSISTENT_PRECHECK_STDERR_TOKENS,
   TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
+  TRANSIENT_PRECHECK_SPAWN_ERROR_CODES,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
 
@@ -27,11 +32,12 @@ import * as schema from '../localDb/schema';
 import {
   messages,
   schedules,
+  recentWorkdirs,
   scheduleRuns,
   scheduleSessionLatestRuns,
   sessions,
 } from '../localDb/schema';
-import { readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
+import { readPrecheckContext, type PrecheckContext, readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
 import {
   scheduleToCamel,
   scheduleCreateToRow,
@@ -56,7 +62,9 @@ import {
   failureKindSql,
   failureRecoveredSql,
   latestUnresolvedFailureId,
+  mergedPrFollowEndedRunSql,
   publicSchedule,
+  quietPrecheckFailureSql,
   recentUnreadRunIds,
   unreadTerminalRunWhere,
 } from './scheduleUnread.js';
@@ -76,6 +84,9 @@ function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissi
 function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   const stderrExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.stderr'), ''))`;
+  const spawnErrorExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.spawnError'), ''))`;
+  const trimmedSpawnErrorExpr = sql`trim(${spawnErrorExpr}, ' ' || char(9) || char(10) || char(13))`;
+  const tailSpawnErrorExpr = sql`rtrim(${trimmedSpawnErrorExpr}, ' .)]')`;
   const decisiveKinds = sql.join(
     DECISIVE_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
@@ -84,6 +95,27 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
     TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
   );
+  const transientSpawnMatch = sql.join(
+    TRANSIENT_PRECHECK_SPAWN_ERROR_CODES.map((code) => {
+      const codeLen = code.length;
+      return sql`(
+        ${tailSpawnErrorExpr} = ${code}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 1}) = ${`${code}:`}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 8}) = ${`error: ${code}:`}
+        OR (
+          length(${tailSpawnErrorExpr}) > ${codeLen}
+          AND substr(${tailSpawnErrorExpr}, -${codeLen + 1}) IN (${` ${code}`}, ${`(${code}`}, ${`[${code}`}, ${`=${code}`}, ${`:${code}`})
+        )
+      )`;
+    }),
+    sql` OR `,
+  );
+  const workdirUnavailableSpawnMatch = sql`(
+    instr(${spawnErrorExpr}, 'working directory does not exist') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not a directory') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not accessible') > 0
+    OR ${spawnErrorExpr} LIKE '%cannot access %working directory%'
+  )`;
   const transientStderrMatch = sql.join(
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
@@ -102,7 +134,10 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
         AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${decisiveKinds})
       THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${transientKinds})
-      ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      ELSE (
+        (NOT (${workdirUnavailableSpawnMatch}) AND (${transientSpawnMatch}))
+        OR (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      )
     END
     ELSE 0 END
   )`;
@@ -143,6 +178,7 @@ export interface ScheduleSidebarIndexRun {
   errorMsg?: string;
   failureRecovered?: boolean;
   missingPlugin?: ScheduleMissingPlugin;
+  precheckContext?: PrecheckContext;
   prCheckDiagnosis?: PrCheckDiagnosis;
 }
 
@@ -373,10 +409,6 @@ function turnCostFromAgentMeta(agentMeta: string | null): {
   }
 }
 
-function finitePositiveNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
 function chunkArray<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -425,6 +457,13 @@ function canSwitchRunPluginEngine() {
         AND (bound.persistent_session = 1 OR COALESCE(bound.source, 'user') = 'bot')
     )
   )`.mapWith(Boolean);
+}
+
+type CommittedScheduleRead = (read: (db: SchedulerDrizzleDb) => Promise<Schedule | null>) => Promise<Schedule | null>;
+const projectInsertRead = new AsyncLocalStorage<CommittedScheduleRead>();
+
+export function withCommittedProjectScheduleRead<T>(read: CommittedScheduleRead, work: () => T): T {
+  return projectInsertRead.run(read, work);
 }
 
 export class DrizzleScheduleStorage implements ScheduleStorage {
@@ -543,7 +582,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    const db = this.getDb();
+    return this.readSchedule(this.getDb(), id);
+  }
+
+  private async readSchedule(db: SchedulerDrizzleDb, id: string): Promise<Schedule | null> {
     const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
       targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
       .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
@@ -565,9 +607,33 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
     this.admitWrite();
-    await db.insert(schedules).values(row);
+    const check = currentTemplateWrite();
+    if (check) {
+      check();
+      const client = getCurrentDbClientSnapshot()?.client;
+      if (!client?.withMemberDatabase) throw new Error('Schedule database unavailable');
+      client.withMemberDatabase(handle => {
+        const writer = drizzle(handle);
+        handle.transaction(() => {
+          check();
+          if (s.workingDir) {
+            if (!writer.select({ path: recentWorkdirs.path }).from(recentWorkdirs).where(eq(recentWorkdirs.path, s.workingDir)).get())
+              throw new Error('Schedule project registration changed');
+          }
+          if (s.targetSessionId && !writer.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, s.targetSessionId)).get())
+            throw new Error('Schedule target session changed');
+          const insert = writer.insert(schedules).values(row);
+          check();
+          insert.run();
+        }).immediate();
+      });
+    } else await db.insert(schedules).values(row);
+    assertTemplateDelivery();
     await commitReplyOrigin?.();
-    const inserted = await this.get(s.id);
+    assertTemplateDelivery();
+    const read = s.source === 'project' ? projectInsertRead.getStore() : undefined;
+    const inserted = read ? await read(db => this.readSchedule(db, s.id)) : await this.get(s.id);
+    assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
     }
@@ -578,7 +644,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
-      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
+      'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId',
+      'prTrigger', 'webhookTrigger', 'executionMode', 'scriptConfig'].some(key => Object.hasOwn(patch, key));
     const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
@@ -711,7 +779,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+  async settleInterruptedRemoteRun(runId: string, sessionId: string, finishedAt: number, error?: string): Promise<void> {
+    this.admitWrite();
+    const [settled] = await this.getDb().update(scheduleRuns).set({
+      status: error ? 'failed' : 'success', finishedAt, errorMsg: error ?? null,
+    }).where(and(
+      eq(scheduleRuns.id, runId), eq(scheduleRuns.sessionId, sessionId),
+      eq(scheduleRuns.status, 'interrupted'), eq(scheduleRuns.errorMsg, 'app restarted'),
+    )).returning({ id: scheduleRuns.id });
+    if (settled) this.bumpSidebarIndexCache();
+  }
+
+  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null> {
     this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
@@ -720,6 +799,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       JOIN schedules s ON s.id = r.schedule_id
       JOIN sessions t ON t.id = r.session_id
       WHERE r.session_id = ${sessionId}
+        ${expectedRunId === undefined ? sql`` : sql`AND r.id = ${expectedRunId}`}
         AND r.status = 'interrupted' AND r.error_msg = 'app restarted'
         AND s.status = 'active' AND s.source != 'bot'
         AND COALESCE(s.execution_mode, 'agent') = 'agent'
@@ -775,6 +855,40 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  async previousPrecheckFailures(scheduleId: string, firedAt: number): Promise<number | undefined> {
+    const limit = 32;
+    const rows = await this.getDb().select({
+      status: scheduleRuns.status,
+      hook: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+        THEN json_object(
+          'decision', json_extract(schedule_runs.pre_run_hook_result, '$.decision'),
+          'ok', json_extract(schedule_runs.pre_run_hook_result, '$.checkSucceeded'),
+          'failures', json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext.failures'),
+          'output', CASE WHEN schedule_runs.status = 'skipped'
+            AND NOT coalesce(json_extract(schedule_runs.pre_run_hook_result, '$.stdoutTruncated'), 0)
+            THEN substr(json_extract(schedule_runs.pre_run_hook_result, '$.stdout'), 1, 4096) END)
+        END`,
+    }).from(scheduleRuns).where(and(
+      eq(scheduleRuns.scheduleId, scheduleId), lt(scheduleRuns.firedAt, firedAt),
+    )).orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id)).limit(limit);
+    let count = 0;
+    for (const row of rows) {
+      if (!row.hook) return count;
+      const hook = JSON.parse(row.hook);
+      if (hook.ok) return count;
+      if (row.status === 'failed' && hook.decision === 'block') {
+        if (Number.isSafeInteger(hook.failures) && hook.failures > 0) return count + hook.failures;
+      } else if (row.status === 'skipped' && hook.decision === 'skip' && hook.output) {
+        try {
+          const report = JSON.parse(hook.output);
+          if (report?.incomplete !== true || !report.error) return count;
+        } catch { return count; }
+      } else return count;
+      count++;
+    }
+    return count === limit ? undefined : count;
+  }
+
   async getTransientPrecheckOutageState(
     scheduleId: string,
     excludeRunId: string,
@@ -796,6 +910,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       firstUnrecoveredFiredAt: typeof row?.firstUnrecoveredFiredAt === 'number' ? row.firstUnrecoveredFiredAt : null,
       lastEscalatedFiredAt: typeof row?.lastEscalatedFiredAt === 'number' ? row.lastEscalatedFiredAt : null,
     };
+  }
+
+  async ownsPersistedPersistentBackoff(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean> {
+    const [row] = await this.getDb()
+      .select({
+        persistentBackoffUntil: sql<number | null>`json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil')`,
+      })
+      .from(scheduleRuns)
+      .where(sql`
+        ${scheduleRuns.scheduleId} = ${scheduleId}
+        ${excludeRunId ? sql`AND ${scheduleRuns.id} != ${excludeRunId}` : sql``}
+        AND ${scheduleRuns.preRunHookResult} IS NOT NULL
+        AND json_valid(${scheduleRuns.preRunHookResult})
+        AND COALESCE(json_extract(${scheduleRuns.preRunHookResult}, '$.automationHost.hostOnly'), 0) != 1
+        AND (
+          json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil') IS NOT NULL
+          OR json_extract(${scheduleRuns.preRunHookResult}, '$.decision') IN ('run', 'skip')
+        )
+      `)
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
+      .limit(1);
+    return row?.persistentBackoffUntil === expectedNextFireAt;
   }
 
   async lastSuccessfulMrObservation(scheduleId: string) {
@@ -977,11 +1117,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         firedAt: scheduleRuns.firedAt,
         finishedAt: scheduleRuns.finishedAt,
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
         failureKind: failureKindSql('schedule_runs'),
         errorMsg: scheduleRuns.errorMsg,
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
             AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        precheckContext: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.precheckContext') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext') END END`,
         prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
@@ -999,6 +1143,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         readAt: scheduleRuns.readAt,
         firedAt: scheduleRuns.firedAt,
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
       };
       const activeLatestRows = await db
         .select(compactProjection)
@@ -1085,10 +1230,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           ...(row.readAt != null ? { readAt: row.readAt } : {}),
           ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
           ...(recovered ? { failureRecovered: true } : {}),
+          ...(row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
           ...(isFailure && !recovered ? {
             ...(row.finishedAt != null ? { finishedAt: row.finishedAt } : {}),
             ...(row.failureKind ? { failureKind: row.failureKind } : {}),
             ...(row.status === 'failed' ? {
+              ...(row.preRunBlocked === 1 && row.precheckContext ? { precheckContext: readPrecheckContext(JSON.parse(row.precheckContext)) } : {}),
               ...(row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
               ...(truncateCompactScheduleErrorMsg(row.errorMsg) !== undefined
                 ? { errorMsg: truncateCompactScheduleErrorMsg(row.errorMsg) }
@@ -1113,6 +1260,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           ...(row.readAt != null ? { readAt: row.readAt } : {}),
           ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
           ...(recovered ? { failureRecovered: true } : {}),
+          ...(row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
         };
       };
       const mapped: Array<ScheduleSidebarIndexRun | null> = [
@@ -1143,13 +1291,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         finishedAt: scheduleRuns.finishedAt,
         canSwitchPluginEngine: canSwitchRunPluginEngine(),
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
         failureKind: failureKindSql('schedule_runs'),
         errorMsg: scheduleRuns.errorMsg,
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
             AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
-        preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-          THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
+        precheckContext: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.precheckContext') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext') END END`,
         prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
@@ -1228,6 +1378,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           finishedAt: row.finishedAt ?? undefined,
           failureRecovered: Boolean(row.failureRecovered),
           failureKind: row.failureKind,
+          ...(row.status === 'failed' && row.preRunBlocked === 1 && row.precheckContext ? { precheckContext: readPrecheckContext(JSON.parse(row.precheckContext)) } : {}),
           ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
           ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
           errorMsg: row.errorMsg ?? undefined,
@@ -1641,8 +1792,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
           const batch = sql`
             WITH batch AS MATERIALIZED (
-              SELECT r.id, r.fired_at, CASE WHEN json_valid(r.pre_run_hook_result)
-                THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END AS healthy
+              SELECT r.id, r.fired_at, CASE WHEN (
+                (CASE WHEN json_valid(r.pre_run_hook_result)
+                  THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
+                OR ${mergedPrFollowEndedRunSql('r')}
+              ) THEN 1 ELSE 0 END AS healthy
               FROM json_each(${batchIds}) AS ids
               CROSS JOIN schedule_runs AS r ON r.id = ids.value
               WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'

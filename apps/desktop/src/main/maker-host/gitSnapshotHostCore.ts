@@ -43,7 +43,25 @@ export interface GitSnapshotCoordinatorHostDeps {
   logger?: ConstructorParameters<typeof GitSnapshotCoordinator>[0]['logger'];
 }
 
-export type MakerForGitSnapshot = Pick<Maker, 'getSessionMeta'>;
+export type MakerForGitSnapshot = Pick<Maker, 'getSessionMeta'> & {
+  getSession?: (id: string) => { workDir: string; remoteHostId: string | null } | undefined;
+};
+
+function isIneligibleSnapshotTarget(
+  workDir: string | null | undefined,
+  remoteHostId: string | null | undefined,
+): boolean {
+  if (!workDir || remoteHostId) return true;
+  const userData = getUserDataDir();
+  const samePath = (a: string, b: string) =>
+    process.platform === 'win32'
+      ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+      : path.resolve(a) === path.resolve(b);
+  return (
+    isCindyMakeManagedWorktreePath(userData, workDir) ||
+    samePath(workDir, makeSourceCheckoutPath(userData))
+  );
+}
 
 async function defaultDetectRepoRoot(workingDir: string): Promise<string | null> {
   const info = await detectCwd(workingDir);
@@ -76,18 +94,38 @@ export function createGitSnapshotCoordinator(
   const logger = deps.logger ?? log;
 
   return new GitSnapshotCoordinator({
-    recordTurnAttempt: deps.recordTurnAttempt ?? (async (sessionId) => {
+    shouldSkipDispatchIntent: (sessionId) => {
+      const live = maker.getSession?.(sessionId);
+      if (!live) return false;
+      return isIneligibleSnapshotTarget(live.workDir, live.remoteHostId);
+    },
+    recordTurnAttempt: deps.recordTurnAttempt ?? (async (sessionId, options, trace) => {
+      if (trace) trace.stage = 'owner-check';
       const owner = getActiveAppSession();
       if (!owner.dataOwnerId) throw new Error('Snapshot dispatch intent requires an active data owner');
       const store = new SnapshotAttemptStore(ownerScopedUserDataPath());
-      const message = await operationWait(getLatestUserMessage(sessionId));
+      const providedAnchor =
+        typeof options?.anchor === 'string' && options.anchor.length > 0 ? options.anchor : undefined;
+      let anchor = providedAnchor;
+      if (providedAnchor !== undefined) {
+        if (trace) trace.anchorSource = 'caller';
+      } else {
+        if (trace) {
+          trace.anchorSource = 'db';
+          trace.stage = 'anchor-lookup';
+        }
+        anchor = (await operationWait(getLatestUserMessage(sessionId)))?.clientId;
+      }
       operationCheckpoint();
       const isCurrentOwner = () => {
         const current = getActiveAppSession();
         return current.dataOwnerId === owner.dataOwnerId && current.generation === owner.generation;
       };
       if (!isCurrentOwner()) throw new Error('Snapshot dispatch owner changed');
-      const attempt = await store.record(sessionId, message?.clientId);
+      if (trace) trace.stage = 'attempt-write';
+      const attempt = await store.record(sessionId, anchor, (stage) => {
+        if (trace) trace.stage = stage;
+      });
       operationCheckpoint();
       if (!isCurrentOwner()) throw new Error('Snapshot dispatch owner changed');
       return { attemptId: attempt.id, anchor: attempt.anchor };
@@ -111,17 +149,7 @@ export function createGitSnapshotCoordinator(
         })),
     getSessionContext: async (sessionId) => {
       const meta = await maker.getSessionMeta(sessionId);
-      if (!meta?.workDir || meta.remoteHostId) return null;
-      const userData = getUserDataDir();
-      const samePath = (a: string, b: string) =>
-        process.platform === 'win32'
-          ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
-          : path.resolve(a) === path.resolve(b);
-      if (
-        isCindyMakeManagedWorktreePath(userData, meta.workDir) ||
-        samePath(meta.workDir, makeSourceCheckoutPath(userData))
-      )
-        return null;
+      if (!meta || isIneligibleSnapshotTarget(meta.workDir, meta.remoteHostId)) return null;
       return {
         workingDir: meta.workDir,
         agentKind: meta.agentKind as AgentKind,

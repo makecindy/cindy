@@ -475,19 +475,45 @@ describe('mobileHomeListCache', () => {
       await cacheHomeListSnapshot(USER_ID, [task]);
 
       let statusBeforeReceipt: RemoteSession['status'] | undefined;
-      await unarchiveSessionAfterSend(task.id, 'mac', async <T,>() => {
-        remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
-          sessionId: task.id, patch: { status: 'active' },
-        });
+      let requestedChannel: string | undefined;
+      await unarchiveSessionAfterSend(task.id, 'mac', async <T,>(_deviceId: string, channel: string) => {
+        requestedChannel = channel;
         statusBeforeReceipt = (await getCachedHomeListSnapshot(USER_ID))[0]?.sessions[0]?.status;
         if (!confirmed) throw new Error('HOST_REJECTED');
         return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) } as T;
       });
 
+      expect(requestedChannel).toBe('local-db:sessions:get');
       expect(statusBeforeReceipt).toBe('archived');
       expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(confirmed
         ? { status: 'active', archivedAt: null, updatedAt: isoAt(5) }
         : { status: 'archived', archivedAt: isoAt(4) });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each([false, true])('reconciles a cache-only outbox restore without overriding a newer archive push (%s)', async newerArchive => {
+    const task = makeSession('outbox-restore', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    remoteSessionStore.clear();
+    try {
+      await cacheHomeListSnapshot(USER_ID, [task]);
+      const invoke = vi.fn();
+      await unarchiveSessionAfterSend(task.id, 'mac', invoke, async () => {
+        if (newerArchive) {
+          remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+            sessionId: task.id, patch: { status: 'archived', archivedAt: isoAt(6), updatedAt: isoAt(6) },
+          });
+        }
+        return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) };
+      });
+
+      expect(invoke).not.toHaveBeenCalled();
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(newerArchive
+        ? { status: 'archived', archivedAt: isoAt(6), updatedAt: isoAt(6) }
+        : { status: 'active', archivedAt: null, updatedAt: isoAt(5) });
     } finally {
       remoteSessionStore.clear();
       setMobileAuthOwner(null);

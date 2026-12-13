@@ -42,8 +42,23 @@ export interface GitSnapshotSessionContext {
   savepointRewind?: boolean;
 }
 
+export interface TurnStartOptions {
+  anchor?: string;
+}
+
+export interface TurnAttemptTrace {
+  stage?: string;
+  anchorSource?: 'caller' | 'db';
+}
+
 export interface GitSnapshotCoordinatorDeps {
-  recordTurnAttempt?: (sessionId: string) => Promise<TurnStartMetadata>;
+  recordTurnAttempt?: (
+    sessionId: string,
+    options?: TurnStartOptions,
+    trace?: TurnAttemptTrace,
+  ) => Promise<TurnStartMetadata>;
+  shouldSkipDispatchIntent?: (sessionId: string) => boolean;
+  dispatchIntentTimeoutMs?: number;
   snapshotTimeoutMs?: number;
   readAutoSnapshotEnabled: () => boolean;
   readAutoInitProjectGit?: () => boolean;
@@ -79,7 +94,9 @@ interface TurnStartState {
 }
 
 interface TurnStartRecord extends Partial<TurnStartState> {
-  operation: OperationBudget;
+  operation?: OperationBudget;
+  intentOperation?: OperationBudget;
+  aborted?: boolean;
   rewindGapRecorded?: boolean;
   autoSnapshotEnabled: boolean;
   autoInitProjectGit: boolean;
@@ -94,8 +111,9 @@ export interface TurnStartMetadata {
 }
 
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
+const TURN_DISPATCH_INTENT_BUDGET_MS = 15_000;
 const TIMEOUT_BACKOFF_BASE_MS = 60_000;
-const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
+const TIMEOUT_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_TIMEOUT_BACKOFF_REPOS = 256;
 
 interface RepoTimeoutBackoff {
@@ -132,10 +150,21 @@ export class GitSnapshotCoordinator {
 
   constructor(private readonly deps: GitSnapshotCoordinatorDeps) {}
 
-  async onTurnStart(sessionId: string, signal?: AbortSignal): Promise<void> {
+  async onTurnStart(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: TurnStartOptions,
+  ): Promise<void> {
+    if (this.deps.shouldSkipDispatchIntent?.(sessionId)) {
+      return;
+    }
     const autoSnapshotEnabled = this.deps.readAutoSnapshotEnabled();
+    const snapshotTimeoutMs = this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS;
+    const intentTimeoutMs =
+      this.deps.dispatchIntentTimeoutMs ??
+      this.deps.snapshotTimeoutMs ??
+      TURN_DISPATCH_INTENT_BUDGET_MS;
     const record: TurnStartRecord = {
-      operation: new OperationBudget(this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS),
       autoSnapshotEnabled,
       autoInitProjectGit: this.deps.readAutoInitProjectGit?.() ?? autoSnapshotEnabled,
       promise: Promise.resolve(),
@@ -143,13 +172,43 @@ export class GitSnapshotCoordinator {
     };
     this.pushTurnStartRecord(sessionId, record);
     let intentRecorded = !this.deps.recordTurnAttempt;
-    record.promise = this.runOperation(sessionId, record.operation, async () => {
+    const trace: TurnAttemptTrace = {};
+    const intentStartedAtMs = performance.now();
+    record.promise = (async () => {
       if (this.deps.recordTurnAttempt) {
-        record.metadata = await operationWait(this.deps.recordTurnAttempt(sessionId));
-        intentRecorded = true;
+        const intentOperation = new OperationBudget(intentTimeoutMs);
+        record.intentOperation = intentOperation;
+        await this.runOperation(
+          sessionId,
+          intentOperation,
+          async () => {
+            record.metadata = await operationWait(
+              this.deps.recordTurnAttempt!(sessionId, options, trace),
+            );
+            intentRecorded = true;
+          },
+          signal,
+          () => !intentRecorded,
+          () => ({
+            stage: trace.stage ?? 'record-turn-attempt',
+            ...(trace.anchorSource ? { anchorSource: trace.anchorSource } : {}),
+            elapsedMs: Math.round(performance.now() - intentStartedAtMs),
+            timeoutMs: intentTimeoutMs,
+          }),
+        );
       }
-      await this.captureTurnStart(sessionId, record);
-    }, signal, () => !intentRecorded);
+      if (record.aborted || signal?.aborted) {
+        return;
+      }
+      const snapshotOperation = new OperationBudget(snapshotTimeoutMs);
+      record.operation = snapshotOperation;
+      await this.runOperation(
+        sessionId,
+        snapshotOperation,
+        () => this.captureTurnStart(sessionId, record),
+        signal,
+      );
+    })();
     try {
       await record.promise;
     } catch (error) {
@@ -271,7 +330,12 @@ export class GitSnapshotCoordinator {
   }
 
   onTurnAbort(sessionId: string): void {
-    this.shiftTurnStartRecord(sessionId)?.operation.cancel();
+    const record = this.shiftTurnStartRecord(sessionId);
+    if (record) {
+      record.aborted = true;
+      record.intentOperation?.cancel();
+      record.operation?.cancel();
+    }
     for (const operation of this.operations.get(sessionId) ?? []) operation.cancel();
   }
 
@@ -281,6 +345,9 @@ export class GitSnapshotCoordinator {
     const queue = this.turnStartQueues.get(sessionId);
     if (queue) {
       for (const record of queue) {
+        record.aborted = true;
+        record.intentOperation?.cancel();
+        record.operation?.cancel();
         if (record.repoRoot) {
           this.unregisterActiveTurn(record.repoRoot, record);
         }
@@ -552,7 +619,14 @@ export class GitSnapshotCoordinator {
     }
   }
 
-  private async runOperation(sessionId: string, operation: OperationBudget, task: () => Promise<void>, signal?: AbortSignal, mustReject?: () => boolean): Promise<void> {
+  private async runOperation(
+    sessionId: string,
+    operation: OperationBudget,
+    task: () => Promise<void>,
+    signal?: AbortSignal,
+    mustReject?: () => boolean,
+    rejectMeta?: () => Record<string, unknown>,
+  ): Promise<void> {
     const active = this.operations.get(sessionId) ?? new Set<OperationBudget>();
     active.add(operation);
     this.operations.set(sessionId, active);
@@ -561,7 +635,9 @@ export class GitSnapshotCoordinator {
     } catch (error) {
       if (mustReject?.()) {
         this.deps.logger.warn('[git-snapshot] dispatch intent unavailable; send not authorized', {
-          sessionId, error: error instanceof Error ? error.message : String(error),
+          sessionId,
+          ...(rejectMeta?.() ?? {}),
+          error: error instanceof Error ? error.message : String(error),
         });
         throw error;
       }

@@ -1,8 +1,11 @@
+import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { request as requestHttp } from 'undici';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
@@ -62,9 +65,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
+      const url = `${config.baseUrl}${path}`;
+      const init = {
+        method: 'POST' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -72,7 +75,28 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
         },
         body: JSON.stringify(body ?? null),
-      });
+      };
+      const projectSetInput =
+        path === '/api/project-info/desktop-set'
+          ? (body as { input?: unknown } | null | undefined)?.input
+          : path === '/api/project-info/set'
+            ? body
+            : undefined;
+      const isAsyncImport =
+        projectSetInput !== null &&
+        typeof projectSetInput === 'object' &&
+        (projectSetInput as { asyncImport?: unknown }).asyncImport === true;
+      const headersTimeout =
+        projectSetInput !== undefined && !isAsyncImport
+          ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [projectSetInput])
+          : undefined;
+      const response = headersTimeout
+        ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
+            status: statusCode,
+            ok: statusCode >= 200 && statusCode < 300,
+            text: () => body.text(),
+          }))
+        : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
@@ -128,6 +152,23 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       return text ? JSON.parse(text) : null;
     },
   };
+}
+
+export async function requestHostLocalMode(
+  client: HostClient, action: 'enter-local' | 'exit-local', event: IpcMainInvokeEvent,
+  captureTrustedDocument: (event: IpcMainInvokeEvent) => { id: string; signal: AbortSignal; assertCurrent(): void },
+) {
+  const document = captureTrustedDocument(event);
+  document.assertCurrent();
+  const instance = client.instanceId;
+  if (!instance) throw createIpcError('PRECONDITION_FAILED', 'Host instance is required');
+  const reply = await client.request('/api/auth/' + action, { document: document.id }, document.signal) as
+    { instance?: string; document?: string; state?: unknown } | null;
+  document.signal.throwIfAborted();
+  document.assertCurrent();
+  if (reply?.instance !== instance || reply.document !== document.id || !reply.state)
+    throw createIpcError('PRECONDITION_FAILED', 'Local mode receipt changed');
+  return reply.state;
 }
 
 export const HOST_CLIENT_CAPABILITIES = {
@@ -344,6 +385,7 @@ export interface HostDelegatedIpcDeps {
   readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly resolveLocalPluginInstallConsent?: (senderId: number, raw: unknown) => boolean;
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly deferChannels?: readonly string[];
@@ -421,8 +463,13 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         return deps.forwardProjectWrite(deps.client, event, args[0]);
       }
       if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
-        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true)
+        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
+        if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+          deps.assertTrusted(event);
+          if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
+        }
         throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      }
       if (entry.channel === 'update-relaunch:blocking-activity') {
         const isLocalBusyNow = () => {
           try {
@@ -668,6 +715,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onModelConnection?: (stream?: ModelPageConnection) => void;
   readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
@@ -687,6 +735,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   }
   let subscribedInstance: string | undefined;
   let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  let modelConnection: ModelPageConnection | undefined;
+  let modelDisconnect: AbortController | undefined;
   let gitWatchStream: Parameters<NonNullable<HostEventBridgeInput['onGitWatchStream']>>[0];
   const refreshOwner = () => {
     const owner = input.owner?.();
@@ -708,6 +758,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
+      modelDisconnect = new AbortController();
+      modelConnection = owner && instance && input.onModelConnection ? { id: randomUUID(), instance, owner,
+        signal: AbortSignal.any([signal, modelDisconnect.signal]) } : undefined;
       gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? {
         id: randomUUID(), owner, signal, client: createHostClient({ ...input, instanceId: instance }),
       } : undefined;
@@ -715,6 +768,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),
           ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
+          ...(modelConnection ? { [MODEL_CONNECTION_HEADER]: modelConnection.id } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
@@ -729,11 +783,19 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     },
     onState: state => {
       input.orcaMemberRefresh?.state(state, subscribedOwner);
+      if (state.status !== 'connected') modelDisconnect?.abort();
+      input.onModelConnection?.(state.status === 'connected' ? modelConnection : undefined);
       input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
       input.onConnectionState?.(state);
     },
     onError: input.onError,
     onEvent: payload => {
+      if ((payload?.type === 'input_projection' || payload?.type === 'message_created' || payload?.type === 'error')
+        && Object.hasOwn(payload, 'ownerStamp')) {
+        const owner = input.owner?.();
+        if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
+          || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
+      }
       if (payload?.type === 'project_search') {
         input.onProjectSearch?.(payload.streamId, payload.batch);
       } else if (payload?.type === 'orca_worker_changed') {

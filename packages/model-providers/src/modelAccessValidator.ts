@@ -504,6 +504,7 @@ function modelEntryError(
     | typeof MODEL_ACCESS_CATALOG_V2_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_SCHEMA_VERSION,
+  allowPluginOnly = false,
 ): string | null {
   if (!isPlainObject(value)) return `${path} must be an object`;
   let error = unknownFieldError(
@@ -576,7 +577,7 @@ function modelEntryError(
     (schemaVersion === MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION ||
       schemaVersion === MODEL_ACCESS_CATALOG_SCHEMA_VERSION) &&
     supportedAgents.length === 0 &&
-    !isV4StandaloneModel
+    !isV4StandaloneModel && !allowPluginOnly
   ) {
     return `${path}.agents may be empty only for a v4 Gateway standalone capability mode`;
   }
@@ -793,6 +794,7 @@ function sanitizeModelEntryAgents(
 
 export function parseListModelsResponse(
   value: unknown,
+  byokPluginOnlyIds?: ReadonlySet<string>,
 ): ModelAccessParseResult<ListModelsResponse> {
   if (!isPlainObject(value)) return fail("response must be an object");
   if (
@@ -967,6 +969,7 @@ export function parseListModelsResponse(
       model,
       `response.models[${index}]`,
       schemaVersion,
+      isPlainObject(model) && typeof model.id === "string" && byokPluginOnlyIds?.has(model.id) === true,
     );
     if (error) return fail(error);
   }
@@ -1189,6 +1192,7 @@ function registryEntryError(
               ? [
                   "modelRef",
                   "supportsImageInput",
+                  "supportsAudioInput",
                   "mode",
                   "modalities",
                   "officialDocs",
@@ -1268,6 +1272,12 @@ function registryEntryError(
     typeof value.supportsImageInput !== "boolean"
   ) {
     return `${path}.supportsImageInput must be a boolean when present`;
+  }
+  if (
+    value.supportsAudioInput !== undefined &&
+    typeof value.supportsAudioInput !== "boolean"
+  ) {
+    return `${path}.supportsAudioInput must be a boolean when present`;
   }
   for (const key of ["supportsFastMode", "defaultEnabled"] as const) {
     if (value[key] !== undefined && typeof value[key] !== "boolean") {

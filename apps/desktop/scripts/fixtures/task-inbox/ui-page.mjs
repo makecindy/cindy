@@ -11,6 +11,7 @@ export default {
     },
   },
   cases: {
+    'bound-im': { about: 'A bound IM conversation can move from Pending to Done and back without archiving' },
     'worktree-roundtrip': {
       about: 'A dismissed worktree group stays hidden after switching to the list and back',
     },
@@ -54,11 +55,36 @@ export default {
     'health-worktree-missing': {
       about: 'Paused worktree cleanup whose Git data was lost names the cause instead of asking to retry',
     },
+    'health-worktree-locked': {
+      about: 'Paused worktree cleanup blocked by a Git lock file names the cause and recovery guidance',
+    },
     'health-automation-quota': {
       about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
     },
   },
   async check(page, ui) {
+    if (ui.case === 'bound-im') {
+      const target = section => page.locator(`[data-task-inbox-section="${section}"] [data-session-id="im-task"]`);
+      const pending = target('inbox');
+      await pending.hover();
+      await ui.capture('pending');
+      await pending.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.complete'), exact: true }).click();
+      const toggle = page.locator('[data-task-inbox-section="archived"] > button').first();
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      const done = target('archived');
+      await done.hover();
+      await ui.capture('handled');
+      await done.click({ button: 'right' });
+      const footer = page.locator('[data-task-menu-footer]');
+      await footer.getByText(await ui.t('ccAgent.sidebar.sessionMenu.archived'), { exact: true }).waitFor();
+      assert.equal(await footer.getByText(await ui.t('ccAgent.sidebar.sessionMenu.unarchive'), { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      await done.hover();
+      await done.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.restore'), exact: true }).click();
+      await pending.waitFor();
+      await ui.capture('reopened');
+      return;
+    }
     if (ui.case === 'worktree-roundtrip') {
       const toggle = page.locator('[data-task-list-mode-toggle]');
       const strip = page.getByTestId('inbox-environment-health');
@@ -119,6 +145,13 @@ export default {
       await strip.waitFor();
       await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc')).waitFor();
       await ui.capture('health-worktree-missing');
+      return;
+    }
+    if (ui.case === 'health-worktree-locked') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleLockedDesc')).waitFor();
+      await ui.capture('health-worktree-locked');
       return;
     }
     if (ui.case === 'health-worktree') {

@@ -11,6 +11,7 @@ export default {
     expired: { about: 'An older balance retains its timestamp and shows the refresh error.', data: { expired: true } },
     error: { about: 'The initial read failed. No amount or timestamp is shown.', data: { error: true } },
     suspended: { about: 'A suspended provider does not offer an inactive refresh control.', data: { suspended: true } },
+    'key-change': { about: 'On a provider change the card clears the old amount and date before showing the new account.', viewport: { width: 320, height: 480 }, data: {} },
     narrow: { about: 'The balance and refresh control fit a 320px settings pane.', viewport: { width: 320, height: 480 }, data: {} },
   },
   async check(page, ui) {
@@ -35,6 +36,14 @@ export default {
     assert.equal(await card.getByRole('progressbar').count(), 0);
     if (ui.case === 'expired') {
       await error.waitFor();
+    } else if (ui.case === 'key-change') {
+      assert.equal(await page.evaluate(() => window.__uiPage.emit('maker:provider:changed', {})), 1);
+      await card.getByText(/194[.,]06/).waitFor({ state: 'detached' });
+      assert.equal(await timestamp.count(), 0);
+      assert.equal(await card.getByText(/80[.,]00/).count(), 0);
+      await page.evaluate(() => window.__uiPage.emit('deepseek-fixture-balance-ready', {}));
+      await card.getByText(/80[.,]00/).waitFor();
+      assert.ok(Date.parse(await timestamp.getAttribute('datetime')) > Date.parse(before));
     } else if (ui.case === 'default') {
       await refresh.click();
       await card.getByText(/180[.,]00/).waitFor();

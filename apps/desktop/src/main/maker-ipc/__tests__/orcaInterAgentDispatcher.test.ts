@@ -1,3 +1,4 @@
+import { createOrcaTeamRosterNotes } from '../orcaTeamRosterNote.js';
 import type { AgentSessionHandle, SendOptions, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
 import type { AgentEvent, Logger, Maker } from '@cindy/maker-core';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
@@ -90,6 +91,7 @@ function createHarness(overrides: Partial<OrcaInterAgentDispatcherDeps<TestSessi
     return { accepted: true };
   });
   const deps: OrcaInterAgentDispatcherDeps<TestSessionMeta> = {
+    planOrcaRosterNote: async () => null,
     createId: vi.fn(() => 'client-1'),
     onDirectInputDispatched: vi.fn(async () => {}),
     getSessionMeta: vi.fn(async () => meta),
@@ -225,6 +227,27 @@ describe('sender-chosen steering into an active turn', () => {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  it('queues system follow-up events durably without a Worker report receipt or envelope', async () => {
+    const h = createHarness();
+    const label = '系统转发 · 工程 Worker 的跟进';
+    const text = '[Auto-bridged: 跟进事件]\n\nPR #42 已合并';
+    const isCurrent = () => true;
+    const verify = async () => true;
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, senderLabel: label, rawContent: 'PR #42 已合并', autoBridge: true, followUpEvent: { agentText: text },
+      silent: true, delivery: 'queue', queueNoticeIfCurrent: isCurrent, verifyQueueNotice: verify,
+      reportClientId: 'hook-orca-follow-up:42',
+    });
+    expect(result).toMatchObject({ ok: true, mode: 'queued' });
+    const item = firstQueuedItem(h.queuedItems);
+    expect(item).toMatchObject({ clientId: 'hook-orca-follow-up:42', silent: true, durableDelivery: true, toolsDisabled: true,
+      text, origin: { autoBridge: true, followUpEvent: true, kind: 'orca', senderLabel: label, displayText: 'PR #42 已合并' } });
+    expect(item.orcaReportDelivery).toBeUndefined();
+    expect(JSON.parse(item.persistedContent)).toEqual({ orcaSource: 'worker', content: 'PR #42 已合并' });
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledWith('target-session', item, expect.any(Function), isCurrent, verify);
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+  });
+
   it('does not silently queue a BYOK relay startup revocation', async () => {
     const h = createHarness({
       useHostSendTransaction: true,
@@ -257,6 +280,7 @@ describe('sender-chosen steering into an active turn', () => {
     const coordinator = new AgentInputCoordinator({
       sendToAgent: async (id, _message, _createOpts, opts) => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ source: 'desktop', agentKind: 'pi', providerId: 'a', model }),
           readDeferredChoice: store.read, clearDeferredChoice: store.clear, resolveDeferredSelection: resolve,
           applySameEngineRoute: async args => {
@@ -2785,4 +2809,30 @@ describe('Orca reports in general next-turn batching', () => {
     expect(h.liveSession.send).not.toHaveBeenCalled();
     expect(onDirectInputDispatched).not.toHaveBeenCalled();
   });
+});
+
+it('adds the roster to an idle Lead’s direct report without changing the saved report or review intent', async () => {
+  const roster = createOrcaTeamRosterNotes({
+    getOwner: () => 'account',
+    readTeamId: async () => 'team',
+    readRoster: async () => ({ teamId: 'team', members: [{ workerId: 'new-worker', label: 'developer', role: 'tester' }] }),
+  });
+  const h = createHarness({ planOrcaRosterNote: roster.plan });
+  const dispatch = (reportClientId: string) => h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session', rawContent: 'Review complete', source: 'worker',
+    senderLabel: 'reviewer', workerId: 'worker-1', reportClientId, meta: { source: 'mcp-tool', context: 'report' },
+  });
+  await expect(dispatch('report-1')).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+  const [message, options] = h.liveSession.send.mock.lastCall!;
+  expect(JSON.stringify(message)).toContain('当前名单（尚未完整确认）及已确认成员的变化');
+  expect(JSON.stringify(message)).toContain('new-worker');
+  expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('');
+  expect(options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+  const saved = vi.mocked(h.deps.createDbMessage).mock.lastCall?.[1];
+  expect(saved?.content).toContain('Review complete');
+  expect(saved?.content).not.toContain('团队名单');
+  expect(saved?.agentMeta?.origin).toMatchObject({ kind: 'orca', senderLabel: 'reviewer', displayText: 'Review complete' });
+
+  await expect(dispatch('report-2')).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+  expect(JSON.stringify(h.liveSession.send.mock.lastCall?.[0])).not.toContain('团队名单');
 });
