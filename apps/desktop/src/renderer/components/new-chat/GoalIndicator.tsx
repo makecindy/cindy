@@ -447,7 +447,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         )}
       </div>
       {wakeByMessage && (
-        <div role="status" className="mt-1 px-2.5 text-12" style={{ color: 'var(--text-secondary)' }}>
+        <div
+          role="status"
+          data-goal-wake-hint
+          className="mt-1 px-2.5 text-12"
+          style={{ color: 'var(--text-secondary)' }}
+        >
           {t('goal.wakeByMessage')}
         </div>
       )}
