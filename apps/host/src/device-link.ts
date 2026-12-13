@@ -37,6 +37,8 @@ import {
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
   DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -1060,7 +1062,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         throwIpcError('PERMISSION_DENIED', 'Execution computer authorization changed or is unavailable');
     };
     assertOutbound();
-    return assertOutbound;
+    const controlGeneration = access.remoteControlAccessGeneration();
+    const connection = client.connectionFor(peer);
+    const connectionEpoch = connection.getConnectionEpoch();
+    const peerLinkGeneration = client.getPeerLinkGeneration(peer);
+    const assertDeliveryCurrent = () => {
+      assertCurrent();
+      if (!deps.canRegister() || !peer || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
+          readControlForGuardedRequest().disabledControlDeviceIds.includes(peer) ||
+          access.remoteControlAccessGeneration() !== controlGeneration ||
+          access.deviceAccessGeneration(peer) !== deviceGeneration || !access.isControllerAccessAllowed(peer) ||
+          (remoteLinkCloseEpochs.get(peer) ?? 0) !== linkCloseEpoch ||
+          client.connectionFor(peer) !== connection || connection.getConnectionEpoch() !== connectionEpoch ||
+          client.getPeerLinkGeneration(peer) !== peerLinkGeneration ||
+          client.isOutboundExplicitlyClosed(peer))
+        throwIpcError('PERMISSION_DENIED', 'Execution computer delivery is no longer authorized');
+    };
+    return Object.assign(assertOutbound, { assertDeliveryCurrent });
   }
 
   async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal, beforeDispatch?: () => void) {
@@ -2593,6 +2611,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (event.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
+        }
+        if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
+          emit(event.channel, event.payload);
         }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);

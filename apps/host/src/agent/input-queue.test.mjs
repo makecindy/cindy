@@ -2527,6 +2527,20 @@ test('panel holders retire independently and a queued compact rechecks the origi
   assert.equal(h.maker.getSession(id), null);
 });
 
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -6375,6 +6389,18 @@ test('idle release: a task still releases on schedule after a desktop hold', asy
   t.mock.timers.tick(60_000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.maker.getSession(id), null, 'the next scan releases the idle task');
+});
+
+test('idle release: the Orca Worker watcher reads no settings while Desktop holds the profile', async t => {
+  let reads = 0;
+  const h = createHarness({ readClaudeIdleMinutes: () => 30, readOrcaWorkerIdleMinutes: () => { reads += 1; return 0; } });
+  t.after(() => h.queue.dispose());
+  h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 0, 'a held profile is not read');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 1, 'the watcher resumes once the hold is released');
 });
 
 test('idle release: a Claude turn\'s start and end reach background-activity detection', async t => {

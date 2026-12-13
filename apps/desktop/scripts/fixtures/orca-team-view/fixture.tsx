@@ -238,7 +238,7 @@ function Fixture({ scenario }: { scenario: string }) {
         roles={roleChoices}
         companions={companions}
         limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: scenario === 'single-details' ? 2 : 5, hardLimit: 8 }}
-        favoritesContext={single || scenario.startsWith('favorites-')
+        favoritesContext={single || scenario === 'v5-add' || scenario.startsWith('favorites-')
           ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
           : undefined}
         submitLabel={scenario === 'single-append' ? t('orca.teamView.appendMembers', { count: draft.members.length }) : undefined}
@@ -406,7 +406,7 @@ const capabilities = {
 };
 
 function fixtureFavorites(scenario: string) {
-  if (!scenario.startsWith('favorites-') && !scenario.startsWith('single-')) return {};
+  if (scenario !== 'v5-add' && !scenario.startsWith('favorites-') && !scenario.startsWith('single-')) return {};
   let favorites: OrcaSavedTeam[] = [];
   let revision = 0;
   const snapshot = () => ({ revision, favorites, legacyImport: { importedCount: 0 } });

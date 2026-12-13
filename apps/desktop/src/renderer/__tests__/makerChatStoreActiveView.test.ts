@@ -2001,6 +2001,7 @@ describe('makerChatStore active view tracking', () => {
       .toEqual([excerpt ? 'src/generated.ts' : 'src/large.ts']);
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
+    expect(compactedRes?.content).toBe(recoverableStdout.slice(0, 512));
     expect(compactedParallel?.payloadCompacted).toBe(true);
     expect(compactedParallel?.acp).toEqual(excerpt ? { kind: 'edit', path: '/repo/src/parallel.ts' } : { kind: 'edit' });
     expect(compactedParallel?.toolInput).toEqual(!excerpt && length <= 4096 ? { path: target } : undefined);

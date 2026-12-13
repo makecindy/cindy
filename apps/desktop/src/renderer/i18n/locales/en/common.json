@@ -13884,14 +13884,20 @@
       "resume": "Resume buddy",
       "delete": "Delete permanently",
       "deleteTitle": "Permanently delete buddy",
-      "deleteDescription": "Deleting {{name}} permanently removes the buddy’s profile, memory, working directory, channel connections and automated tasks. Session history and separate worktrees are retained.",
+      "deleteDescription": "Removes {{name}}, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. This cannot be undone.",
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
-      "restarted": "Restarted. Send a message to continue."
+      "restarted": "Restarted. Send a message to continue.",
+      "deleteNamedTitle": "Delete “{{name}}”?",
+      "deleteDescriptionKeepProject": "Removes {{name}} and disconnects group chats and external IM channels, while keeping its local folder, files, and automations as a regular project.",
+      "deleteOfflineDescription": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently clear the local folder, automations, chat history, and worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently keep the local folder, files, and automations as a regular project.",
+      "keepLocalProject": "Keep local project folder and automations",
+      "deleted": "Buddy deleted"
     },
     "backToChat": "Back to chat",
     "memory": {
@@ -15389,6 +15395,13 @@
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
       "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "feishuReply": {
+        "reactions": "Emoji reactions",
+        "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "progressCard": "Progress card",
+        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "saveFailed": "Couldn’t save. Try again."
+      },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
       "sharedMemoryNote": "{{name}} uses information from here and from other conversations together. To keep memories separate, use another buddy.",
       "groups": {
@@ -16040,6 +16053,7 @@
             },
             "preparingImage": "🎨 Developing your image, one moment~",
             "preparingFile": "📦 Packing up your file, on its way~",
+            "answerBelow": "Reply below 👇",
             "fileSentOne": "🎉 Your file is here!",
             "filesSent_other": "🎉 All {{count}} files delivered~",
             "filesSent_one": "🎉 {{count}} file delivered~",
@@ -18655,6 +18669,9 @@
       "turnCost": "Cost this turn",
       "turnCostEstimated": "Token value this turn (API-price equivalent)",
       "turnCostEstimatedValue": "Worth {{cost}}",
+      "videoSettlementPending": "Video settlement pending",
+      "videoSettlementCharged": "Video charge {{cost}}",
+      "videoSettlementComplete": "Video settled",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Request details",
       "relative": {
@@ -24193,7 +24210,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Collaboration mode",
+      "label": "Member creation mode",
       "single": "Single",
       "team": "Team",
       "newHint": "New: plan multiple members across computers",
@@ -24213,6 +24230,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
+      "configurationUnavailable": "The model or member settings are no longer available. Choose them again.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24235,8 +24253,8 @@
       "status": {
         "pending": "Queued",
         "creating": "Creating",
-        "created": "Created",
-        "not-created": "Not created",
+        "created": "Ready",
+        "not-created": "Creation failed",
         "uncertain": "Uncertain",
         "not-started": "Not started"
       },
@@ -24257,10 +24275,10 @@
       "partial": "Part of the team is ready",
       "incomplete": "Team creation incomplete",
       "count": "{{ready}} / {{total}} ready",
-      "readyWaiting": "Ready · Standing by",
-      "readyWorking": "Ready · Work started",
+      "readyWaiting": "Ready · Waiting for an assignment",
+      "readyWorking": "Ready · First assignment sent",
       "readyQueued": "Ready · First instruction queued",
-      "failed": "Not created: {{reason}}",
+      "failed": "Creation failed: {{reason}}",
       "unconfirmed": "Unconfirmed: {{reason}}",
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
@@ -24268,17 +24286,27 @@
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
       "retryFailed": "Retry failed members",
-      "taskComputer": "Computer running this session"
+      "taskComputer": "Computer running this session",
+      "append": {
+        "creating": "Adding members",
+        "finished": "Members added",
+        "partial": "Some members were added",
+        "incomplete": "Adding members did not finish"
+      }
     },
     "teamView": {
+      "appendTitle": "Add team members",
+      "existingCount_one": "{{count}} on team",
+      "existingCount_other": "{{count}} on team",
+      "alreadyOnTeam": "Already on team",
+      "appendCount_one": "{{count}} to add",
+      "appendCount_other": "{{count}} to add",
+      "appendMembers_one": "Add {{count}} member",
+      "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
       "anotherComputerHint": "Choose a computer for another member",
-      "onlyThisComputer": "Only this computer is available. All members run here.",
-      "alreadyOnTeam": "Already on team",
-      "appendTitle": "Add team members",
-      "appendMembers_one": "Add {{count}} member",
-      "appendMembers_other": "Add {{count}} members",
+      "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
       "followLeadProject": "Follow Lead",
@@ -24295,7 +24323,7 @@
         "new": "New saved team",
         "saveNew": "Save as a new team",
         "empty": "No saved teams yet.",
-        "unavailable": "This computer can’t save teams.",
+        "unavailable": "Teams can’t be saved on the computer running this session.",
         "customized": "Customized",
         "save": "Save team",
         "saved": "Team saved",
@@ -24316,7 +24344,7 @@
           "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
-        "blank": "Blank setup",
+        "blank": "Blank team",
         "modified": "Unsaved",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
@@ -24344,7 +24372,6 @@
       "removeComputer": "Remove computer {{name}}",
       "anotherComputer": "Use another computer",
       "memberSettings": "Member settings",
-      "planner": "Team setup",
       "engineAndModel": "Engine and model",
       "permission": "Permissions",
       "memberPermissionLabel": "Permission: {{mode}}",
@@ -24356,12 +24383,13 @@
       "invalidMember": "Check the highlighted member’s settings.",
       "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
+      "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",
-      "close": "Close team planner"
+      "close": "Close team window"
     },
     "createWorker": {
       "title": "Create new worker",
@@ -24413,7 +24441,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
-      "leadComputer": "Lead's computer",
+      "leadComputer": "Computer running this session",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -24452,7 +24480,7 @@
       "copyIdentifier": "Copy Worker ID",
       "identifierCopied": "Worker ID copied",
       "identifierCopyFailed": "Couldn’t copy the Worker ID.",
-      "deviceLabel": "Execution device",
+      "deviceLabel": "Runs on",
       "modelLabel": "Model",
       "statusAwaiting": "Needs action",
       "status": {
@@ -27458,6 +27486,10 @@
     "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
+    "hideAccounts": "Hide account info",
+    "hiddenAccountsHint": "Account info is hidden. Turn off the switch to edit routes.",
+    "privateRoute": "Route {{index}}",
+    "privateSource": "Source {{index}}",
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",

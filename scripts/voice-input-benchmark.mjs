@@ -171,7 +171,7 @@ ASR Hints A/B options (live OpenAI batch/realtime term-recognition A/B):
   --realtime-models <ids>           Comma list. Default: gpt-4o-transcribe (pass "none" to skip)
   --cases <path>                    Optional JSON array of { id, voice, spokenText, targetTerms, dictionaryEntries, recentHistory?, language? }
   --audio-dir <path>                Directory to cache synthesized WAV fixtures (macOS say)
-  --include-history-in-prompt       Include recentHistory sentences in OpenAI prompt (off by default to prevent echo hallucinations)
+  --include-history-in-prompt       Include recentHistory sentences in Qwen/OpenAI prompt (off by default to prevent echo hallucinations)
   --timeout-ms <n>                  Default: 25000
   --out <path>                      JSON report path
   --json                            Print JSON only
@@ -799,9 +799,9 @@ function joinProxyPath(baseUrl, pathname) {
   return `${normalizedBase}${normalizedPath}`;
 }
 
-export function buildQwenSessionUpdate(sourceLanguage, sampleRate, recognitionHints) {
+export function buildQwenSessionUpdate(sourceLanguage, sampleRate, recognitionHints, options = {}) {
   const language = resolveLanguageCode(sourceLanguage);
-  const corpusText = buildQwenCorpusTextFromHints(recognitionHints);
+  const corpusText = buildQwenCorpusTextFromHints(recognitionHints, options);
   return {
     event_id: `session_update_${Date.now()}_${Math.random().toString(16).slice(2)}`,
     type: 'session.update',
@@ -971,7 +971,12 @@ async function runOpenAiCompatibleAsrIteration(spec, audio, opts, apiKey, iterat
 
     ws.send(JSON.stringify(
       spec.protocol === 'qwen-realtime'
-        ? buildQwenSessionUpdate(opts.sourceLanguage, spec.pcmSampleRate, recognitionHints)
+        ? buildQwenSessionUpdate(
+            opts.sourceLanguage,
+            spec.pcmSampleRate,
+            recognitionHints,
+            { includeRecentContext: opts.includeHistoryInPrompt },
+          )
         : buildOpenAiTranscriptionSessionUpdate(
             spec.model,
             opts.sourceLanguage,

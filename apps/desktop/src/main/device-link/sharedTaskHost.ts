@@ -109,7 +109,7 @@ export class SharedTaskHost {
         if (entry.identity[key] !== snapshot[key]) throw new Error('SharedTask scope changed');
       }
     }
-    await this.options.journal.recordAuthority(snapshot);
+    await this.trackWrite(this.options.journal.recordAuthority(snapshot));
     this.assertSessionOpen(snapshot.sessionId, generation);
     if (this.closed.has(snapshot.sharedTaskId)) return;
     const latest = (await this.options.journal.latest()).find((item) => item.sharedTaskId === snapshot.sharedTaskId);
@@ -218,6 +218,14 @@ export class SharedTaskHost {
     return false;
   }
 
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+  private trackWrite<T>(write: Promise<T>): Promise<T> {
+    this.pendingWrites.add(write);
+    const done = () => this.pendingWrites.delete(write);
+    void write.then(done, done);
+    return write;
+  }
+
   async restore(allowNetwork = true): Promise<void> {
     this.assertCurrent();
     const journal = await this.options.journal.latest();
@@ -253,7 +261,7 @@ export class SharedTaskHost {
         this.markClosed(item.sharedTaskId, item.sessionId);
         this.entries.get(item.sharedTaskId)?.access.close();
         this.options.revoke(item.sharedTaskId);
-        await this.options.journal.close(item.snapshot);
+        await this.trackWrite(this.options.journal.close(item.snapshot));
         this.assertCurrent();
       }
     }
@@ -269,7 +277,7 @@ export class SharedTaskHost {
         this.assertCurrent();
         if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
           this.revokeLocally(item.sharedTaskId, item.sessionId);
-          await this.options.journal.close(item);
+          await this.trackWrite(this.options.journal.close(item));
           this.assertCurrent();
         }
         if (this.closed.has(item.sharedTaskId)) {
@@ -480,12 +488,13 @@ export class SharedTaskHost {
   }
 
   closeLocallyForBoundary(sessionId?: string): Promise<string[]> {
+    if (this.surrendered) return Promise.reject(new Error('SharedTask host surrendered'));
     if (sessionId) {
       this.closedSessions.add(sessionId);
       this.sessionGenerations.set(sessionId, (this.sessionGenerations.get(sessionId) ?? 0) + 1);
     }
     else this.boundaryClosed = true;
-    let closing = this.persistBoundaryClosure(sessionId);
+    let closing = this.trackWrite(this.persistBoundaryClosure(sessionId));
     if (sessionId) {
       const previous = this.taskClosures.get(sessionId);
       if (previous) closing = Promise.all([previous, closing]).then((lists) => [...new Set(lists.flat())]);
@@ -526,14 +535,23 @@ export class SharedTaskHost {
     return [...identities.keys()];
   }
 
-  async dispose(): Promise<void> {
+  private surrendered = false;
+  async drainForHandoff(): Promise<void> {
+    if (!this.disposed) throw new Error('SharedTask host is still accepting work');
+    await this.dispose(true);
+  }
+
+  async dispose(retiring = false): Promise<void> {
     this.disposed = true;
+    if (retiring) this.surrendered = true;
     for (const [sharedTaskId, entry] of this.entries) {
       entry.access.close();
       this.options.revoke(sharedTaskId);
     }
     this.entries.clear();
-    const writes = await Promise.allSettled(this.closeWrites.values());
+    const persistence = Promise.allSettled([...this.pendingWrites, ...this.closeWrites.values()]);
+    if (retiring) await Promise.allSettled([...this.creating.keys(), ...this.chains.values(), ...this.taskClosures.values()]);
+    const writes = await persistence;
     for (const write of writes) if (write.status === 'rejected') throw write.reason;
   }
 }
