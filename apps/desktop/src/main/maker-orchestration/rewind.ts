@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
@@ -573,6 +574,12 @@ async function previewCodexFileRewindPlan(plan: CodexRewindPlan): Promise<Rewind
   return { canRewind: true, filesChanged: [...files], insertions, deletions };
 }
 
+const isolatedPreview = new AsyncLocalStorage<boolean>();
+
+export function withIsolatedRewindPreview<T>(run: () => Promise<T>): Promise<T> {
+  return isolatedPreview.run(true, run);
+}
+
 async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<RewindFilesResult> {
   return enqueueGitRepoWrite(plan.repoRoot, async () => {
     const affectedPaths = await collectRestoreAffectedPaths(plan);
@@ -593,20 +600,21 @@ async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<
       };
     }
     const affectedPathspecs = affectedPaths.map((p) => `:(literal)${p}`);
-    const worktreeTree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
-    const files = new Set<string>(); let insertions = 0; let deletions = 0;
-    for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
-      const { stdout } = await gitExec(
-        ['diff', '--numstat', '--no-renames', '-z', worktreeTree, plan.baselineCommit, '--', ...chunk],
-        plan.repoRoot,
-      );
-      for (const record of stdout.split('\0')) {
-        const [added, deleted, file] = record.split('\t');
-        if (!file) continue;
-        files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+    const inspect = async (tree: string, diff: (args: string[]) => Promise<string>) => {
+      const files = new Set<string>(); let insertions = 0; let deletions = 0;
+      for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
+        const stdout = await diff(['--numstat', '--no-renames', '-z', tree, plan.baselineCommit, '--', ...chunk]);
+        for (const record of stdout.split('\0')) {
+          const [added, deleted, file] = record.split('\t');
+          if (!file) continue;
+          files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+        }
       }
-    }
-    return { canRewind: true, filesChanged: [...files], insertions, deletions };
+      return { canRewind: true, filesChanged: [...files], insertions, deletions };
+    };
+    if (isolatedPreview.getStore()) return writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths, inspect);
+    const tree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
+    return inspect(tree, async args => (await gitExec(['diff', ...args], plan.repoRoot)).stdout);
   });
 }
 

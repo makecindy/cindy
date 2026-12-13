@@ -200,6 +200,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private lastAuthFailureReason = "";
   private generation = 0;
   private registrationRunId = 0;
+  private pendingRegistration?: AbortController;
   private registrationLease?: WecomRuntimeLease;
   private accountToken: unknown = NO_ACCOUNT_SCOPE;
 
@@ -303,6 +304,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const attemptGeneration = this.generation + 1;
     const canRollback = () => isSameAccount() && (!lease || this.generation === attemptGeneration);
     const assertSaveCurrent = () => {
+      registrationLease?.assertCurrent();
       lease?.assertCurrent();
       if (lease && !canRollback()) throw new Error("WECOM_CONNECTION_REPLACED");
     };
@@ -329,8 +331,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     let saved = false;
     try {
       if (lease) {
-        const opened = await this.openForSave(botId, secret, lease);
-        registrationLease?.assertCurrent();
+        const opened = await this.openForSave(botId, secret, lease, registrationLease?.signal);
         assertSaveCurrent();
         if (this.client !== opened) throw new Error("WECOM_CONNECTION_REPLACED");
       }
@@ -455,13 +456,15 @@ export class WecomIM extends BaseIM implements RichChannelIM {
 
   private cancelRegistrationInternal(): void {
     this.registrationRunId += 1;
+    this.pendingRegistration?.abort();
+    this.pendingRegistration = undefined;
   }
 
   private cancelAppRegistration(requestedRunId?: number): void {
     if (!this.leaseCurrent(this.registrationLease)) return;
     const currentRunId = this.registrationRunId;
     if (requestedRunId !== undefined && requestedRunId !== currentRunId) return;
-    this.registrationRunId += 1;
+    this.cancelRegistrationInternal();
     if (this.options.ipc !== false) {
       this.host.ipc.broadcast("wecomBot:registration-status", {
         status: "cancelled",
@@ -481,7 +484,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   }> {
     const lease = this.options.captureOwnership?.(this.botId);
     lease?.assertCurrent();
-    this.registrationRunId += 1;
+    this.cancelRegistrationInternal();
     const runId = this.registrationRunId;
     this.registrationLease = lease;
     const accountScope = this.host.accountScope;
@@ -579,11 +582,19 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       }
       if (poll.status === "success") {
         try {
+          const pending = new AbortController();
+          this.pendingRegistration = pending;
+          const registration = {
+            signal: lease ? AbortSignal.any([pending.signal, lease.signal]) : pending.signal,
+            assertCurrent() {
+              if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
+            },
+          };
           const apply = () =>
             this.setConfig({
               botId: poll.result.botId,
               secret: poll.result.secret,
-            }, lease);
+            }, registration);
           const state = accountScope
             ? await accountScope.run(accountToken, apply)
             : await apply();
@@ -1187,12 +1198,14 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  private openForSave(botId: string, secret: string, lease: WecomRuntimeLease): Promise<WSClient> {
+  private openForSave(botId: string, secret: string, lease: WecomRuntimeLease, cancellation?: AbortSignal): Promise<WSClient> {
+    const signal = cancellation ? AbortSignal.any([lease.signal, cancellation]) : lease.signal;
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       let client: WSClient | undefined;
       const finish = (error?: Error) => {
         clearTimeout(timeout);
-        lease.signal.removeEventListener("abort", revoked);
+        signal.removeEventListener("abort", revoked);
         client?.off("connected", connected);
         client?.off("error", failed);
         if (error || !client) reject(error ?? new Error("WECOM_CONNECTION_REPLACED"));
@@ -1203,7 +1216,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       const revoked = () => finish(new Error("WECOM_OWNERSHIP_CHANGED"));
       const timeout = setTimeout(failed, 15_000);
       timeout.unref();
-      lease.signal.addEventListener("abort", revoked, { once: true });
+      signal.addEventListener("abort", revoked, { once: true });
       try {
         this.connect(botId, secret, { announceOnline: false }, lease, candidate => {
           client = candidate;

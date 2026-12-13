@@ -38,6 +38,8 @@ import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconcile
 import {
   bindSessionSubscriptionAccount,
   clearSessionSubscriptionAccount,
+  resetRoutedTaskSubscriptionAccount,
+  validateRoutedSubscriptionAccount,
   readSessionBoundSubscriptionAccount,
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
@@ -118,7 +120,7 @@ import {
   queryVisibleOpenSessionTarget,
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
-import { getAuthState, getDeviceId } from '../authManager.js';
+import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
@@ -502,6 +504,7 @@ import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
   activeOwnerScopeKey,
+  onAppSessionCommitted,
   onAppSessionInvalidated,
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
@@ -945,9 +948,9 @@ import { getCodexProxyAuthInjectionState } from '../maker-host/codex-proxy-host.
 import {
   readCollaborationSettings,
   readCollaborationSettingsState,
-  resetCollaborationSettings,
-  writeCollaborationSetting,
+  getCollaborationSettingsStore,
 } from '../maker-host/collaboration-settings-store.js';
+import { createCollaborationSettingsCommands } from './collaborationSettingsCore.js';
 import {
   readAgentResourceSettingsState,
   resetAgentResourceSettings,
@@ -961,7 +964,8 @@ import {
 import { createBotGroupChatService, settleBotGroupLaneTerminal, type BotGroupChatService, type BotGroupChatServiceDeps, type BotGroupLaneTerminal } from './botGroupChatService.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from './botGroupRuntimeFailure.js';
-import { isRetiredGroupWelcomeInput, withChatServer } from './chatServer.js';
+import { applyProviderMemoryCommand } from './providerCredentialCommandsCore.js';
+import { isRetiredGroupWelcomeInput, withChatRoomAuthority, withChatServer } from './chatServer.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
 import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled, dismissSessionInteractionNotifications } from '../notificationService.js';
@@ -4282,51 +4286,25 @@ function fireSilentStopSettled(
   }
 }
 
-const COLLABORATION_SETTING_KEYS = [
-  'workerSoftLimit',
-  'workerHardLimit',
-  'workerIdleReleaseMinutes',
-] as const;
-type CollaborationSettingKey = (typeof COLLABORATION_SETTING_KEYS)[number];
-const COLLABORATION_WORKER_LIMIT_MAX = 20;
-const COLLABORATION_IDLE_RELEASE_MAX_MINUTES = 120;
-
-function isCollaborationSettingKey(key: unknown): key is CollaborationSettingKey {
-  return typeof key === 'string' && (COLLABORATION_SETTING_KEYS as readonly string[]).includes(key);
-}
-
-function requireInteger(value: unknown, key: CollaborationSettingKey): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
-    throwIpcError('INVALID_PARAMS', `${key} must be an integer`);
-  }
-  return value;
-}
-
-function validateCollaborationSettingValue(key: CollaborationSettingKey, value: unknown): number {
-  const next = requireInteger(value, key);
-  const current = readCollaborationSettings();
-  if (key === 'workerIdleReleaseMinutes') {
-    if (next < 0) throwIpcError('INVALID_PARAMS', `${key} must be >= 0`);
-    if (next > COLLABORATION_IDLE_RELEASE_MAX_MINUTES) {
-      throwIpcError(
-        'INVALID_PARAMS',
-        `${key} must be <= ${COLLABORATION_IDLE_RELEASE_MAX_MINUTES}`,
-      );
-    }
-    return next;
-  }
-
-  if (next < 1) throwIpcError('INVALID_PARAMS', `${key} must be >= 1`);
-  if (next > COLLABORATION_WORKER_LIMIT_MAX) {
-    throwIpcError('INVALID_PARAMS', `${key} must be <= ${COLLABORATION_WORKER_LIMIT_MAX}`);
-  }
-  if (key === 'workerSoftLimit' && next > current.workerHardLimit) {
-    throwIpcError('INVALID_PARAMS', 'workerSoftLimit must be <= workerHardLimit');
-  }
-  if (key === 'workerHardLimit' && next < current.workerSoftLimit) {
-    throwIpcError('INVALID_PARAMS', 'workerHardLimit must be >= workerSoftLimit');
-  }
-  return next;
+export function registerCollaborationSettingsWrites(documents: Pick<ReturnType<typeof registerMakerDocuments>, 'capture'>) {
+  const write = async (event: IpcMainInvokeEvent, command: 'set' | 'reset', args: unknown[]) => {
+    const { assertCurrent } = documents.capture(event, true);
+    const profile = app.getPath('userData');
+    let invalidated = false;
+    const unsubscribe = onAppSessionInvalidated(() => { invalidated = true; });
+    const assertWritable = () => {
+      if (invalidated || isPassiveSharedUserDataInstance() || !getActiveDataOwnerPushStamp().dataOwnerId ||
+        app.getPath('userData') !== profile) throwIpcError('PRECONDITION_FAILED', 'Collaboration settings writer changed');
+    };
+    try {
+      return await createCollaborationSettingsCommands(profile, log)(command, args, assertCurrent, assertWritable, () => {
+        if (app.getPath('userData') === profile) getCollaborationSettingsStore().invalidateIfChanged();
+        assertCurrent();
+      });
+    } finally { unsubscribe(); }
+  };
+  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_SET, (event, ...args) => write(event, 'set', args));
+  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_RESET, (event, ...args) => write(event, 'reset', args));
 }
 
 function collaborationSettingsWire() {
@@ -5217,9 +5195,9 @@ const orcaWorkerPermissionConfirmBridge = new OrcaWorkerPermissionConfirmBridge(
 setSessionActivityWorkerPermissionLookup(id => orcaWorkerPermissionConfirmBridge.hasPendingForSession(id));
 
 export async function confirmTaskAction(
-  sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation,
+  sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation, signal?: AbortSignal,
 ): Promise<boolean> {
-  return createTaskActionConfirmation({ getSession: id => getMakerIfReady()?.getSession(id), t })(sessionId, tool, args, context);
+  return createTaskActionConfirmation({ getSession: id => getMakerIfReady()?.getSession(id), t })(sessionId, tool, args, context, signal);
 }
 
 const ghostGrantConfirmBridge = initGhostGrantConfirmBridge({
@@ -6931,10 +6909,23 @@ function routedLocalAccountStep(
 ) {
   const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
+  const subscription = !pluginEngineKeyFromProviderId(providerId);
   return {
     changes: moves,
+    ...(subscription && accountId ? { validate: () => {
+      if (!validateRoutedSubscriptionAccount(providerId, accountId)) {
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected subscription account is unavailable');
+      }
+    } } : {}),
+    ...(subscription && moves ? {
+      prepare: () => resetRoutedTaskSubscriptionAccount(sessionId, providerId, accountId),
+    } : {}),
     commit: async () => {
-      await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
+      if (subscription && moves) {
+        await releaseRoutedLocalProviderGroup(sessionId, providerId);
+      } else {
+        await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
+      }
       commitRoute?.();
     },
   };
@@ -8465,6 +8456,138 @@ export function registerComposerDraftSyncIpc(): void {
   registerComposerDraftIpc({ broadcastToAllWindows });
 }
 
+export function registerMakerDocuments(writeMemory: typeof setProviderModelMemoryCache, notify: () => void) {
+  type Event = Electron.IpcMainEvent | IpcMainInvokeEvent;
+  const account = () => JSON.stringify([activeOwnerScopeKey(), getActiveAuthRealm()]);
+  const documents = new WeakMap<Electron.WebContents, { win: BrowserWindow; frame: Electron.WebFrameMain; generation: number; account: string }>();
+  const events = new WeakMap<Event, number>();
+  let generation = 0;
+  function watch(win: BrowserWindow) {
+    const sender = win.webContents;
+    if (sender.isDestroyed()) return;
+    let originalAccount = account();
+    const bind = () => {
+      if (!sender.isDestroyed()) documents.set(sender, { win, frame: sender.mainFrame, generation: ++generation, account: originalAccount });
+    };
+    sender.on('did-start-navigation', (details, _url, same, main) => {
+      if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? same)) documents.delete(sender);
+    });
+    sender.on('render-process-gone', () => documents.delete(sender));
+    sender.on('did-navigate', () => { originalAccount = account(); bind(); });
+    sender.once('destroyed', onAppSessionCommitted(() => {
+      originalAccount = account();
+      const current = documents.get(sender);
+      if (current) documents.set(sender, { ...current, account: originalAccount, generation: ++generation });
+    }));
+    sender.on('did-stop-loading', () => {
+      if (!documents.has(sender) && !sender.isDestroyed() && !sender.isCrashed()) bind();
+    });
+    if (!sender.isLoadingMainFrame()) bind();
+  }
+  app.on('browser-window-created', (_event, win) => watch(win));
+  for (const win of BrowserWindow.getAllWindows()) watch(win);
+  function capture(event: Event, boundAccount = false) {
+    const { sender, senderFrame } = event;
+    const document = documents.get(sender);
+    const win = document?.win;
+    const owner = account();
+    const db = getCurrentDbClientSnapshot();
+    if (!document || !win || (boundAccount && document.account !== owner) ||
+      (events.has(event) && events.get(event) !== document.generation)) throwIpcError('PERMISSION_DENIED', 'Document changed');
+    events.set(event, document.generation);
+    const assertCurrent = () => {
+      if (sender.isDestroyed() || win.isDestroyed() || win.webContents !== sender || documents.get(sender) !== document ||
+        senderFrame !== document.frame || sender.mainFrame !== senderFrame || isAppSessionBoundaryPending() ||
+        owner !== account() || db !== getCurrentDbClientSnapshot()) throwIpcError('PERMISSION_DENIED', 'Document changed');
+      assertTrustedAppRendererEvent(event);
+    };
+    assertCurrent();
+    return { key: JSON.stringify([owner, document.generation, db?.clientEpoch]), assertCurrent };
+  }
+  ipcMain.on(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, (event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || !guardTrustedAppRendererIpcOnEvent(event, MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY)) return;
+    try {
+      const { assertCurrent } = capture(event, true);
+      applyProviderMemoryCommand(payload as ProviderModelMemorySnapshot, assertCurrent, writeMemory);
+    } catch { return; }
+    notify();
+  });
+  function room<T>(event: IpcMainInvokeEvent, groupId: unknown, execute: (chat: BotGroupChatService['chatServer']) => Promise<T>) {
+    const { assertCurrent } = capture(event);
+    return withChatRoomAuthority({ assertReadable: assertCurrent, assertWritable: assertCurrent },
+      typeof groupId === 'string' ? groupId : undefined, () => execute(botGroupChatServiceHolder?.chatServer));
+  }
+  function taskWindow(event: IpcMainInvokeEvent) {
+    const { assertCurrent } = capture(event);
+    const prompt = getDeepLinkMainWindow();
+    const target = prompt && documents.get(prompt.webContents);
+    return () => {
+      assertCurrent();
+      if (!target || !prompt || prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
+        throwIpcError('PERMISSION_DENIED', 'Task window changed');
+    };
+  }
+  return { capture, room, taskWindow };
+}
+
+type RecoveryGuard = (() => void) & { verifyReceipt?: (revision: number) => Promise<void> };
+
+export function registerTaskWriteRecovery(
+  documents: ReturnType<typeof registerMakerDocuments>, pluginWriteAccessGate: PluginWriteAccessGate,
+  pluginWriteAccessIdentity: (id: string) => string, pluginTaskServiceForCurrentOwner: () => Pick<PluginTaskService, 'get'>,
+  handlePluginTask: (plugin: string, request: PluginTaskRequest, explicit: boolean, check: RecoveryGuard) => Promise<unknown>,
+) {
+  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean, checkWindow?: () => void) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
+    assertTrustedAppRendererEvent(event);
+    if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
+    const frame = event.senderFrame;
+    const assertCallerCurrent = () => {
+      checkWindow?.();
+      if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
+      assertTrustedAppRendererEvent(event);
+    };
+    assertCallerCurrent();
+    const store = createPluginTaskStore(owner.client);
+    const receipt = await store.get(taskId);
+    assertCallerCurrent();
+    if (!receipt || receipt.operation !== 'create') return { granted: false, available: false };
+    try {
+      const identity = pluginWriteAccessIdentity(receipt.pluginId);
+      const original = { ...receipt };
+      const check = () => {
+        assertCallerCurrent();
+        if (identity !== pluginWriteAccessIdentity(receipt.pluginId)) throwIpcError('PERMISSION_DENIED', 'Plugin installation changed');
+      };
+      const task = await pluginTaskServiceForCurrentOwner().get(receipt.pluginId, taskId);
+      check();
+      const verifyReceipt = async (revision: number) => {
+        check();
+        const latest = await store.get(taskId);
+        check();
+        if (revision !== task.revision || !latest || latest.id !== original.id || latest.pluginId !== original.pluginId ||
+          latest.operation !== original.operation || latest.revision !== original.revision || latest.fingerprint !== original.fingerprint ||
+          latest.createdAt !== original.createdAt || latest.payload !== original.payload || latest.requestKey !== original.requestKey ||
+          latest.targetId !== original.targetId) throwIpcError('PERMISSION_DENIED', 'Task changed');
+      };
+      await verifyReceipt(task.revision);
+      check();
+      const mode = pluginWriteAccessGate.recoverable(JSON.stringify([receipt.pluginId, taskId]), identity);
+      if (!retry || !mode) return { granted: false, available: !!mode };
+      const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
+        true, Object.assign(check, { verifyReceipt })) as {granted: boolean};
+      check();
+      return { granted: result.granted, available: !result.granted, mode };
+    } catch {
+      throwIpcError('PERMISSION_DENIED', 'Plugin write permission could not be confirmed');
+    }
+  };
+  ipcMain.handle('maker:get-plugin-write-access-recovery', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, false, documents.taskWindow(event)));
+  ipcMain.handle('maker:retry-plugin-write-access', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, true, documents.taskWindow(event)));
+}
+
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
   configureCodexCatalogBinary(() => getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath);
   unsubscribeReadyBinaryHotReload?.();
@@ -8686,7 +8809,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         locked ? { preserveOnStop: true } : undefined,
       );
     },
-    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected }) =>
       prepareHandoffWorktree(
         {
           getForSession: worktreeManager.getForSession,
@@ -8703,6 +8826,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workingDir,
         {
           ...(sourceRef ? { sourceRef } : {}),
+          ...(onDemand ? { onDemand: true, agentKind } : {}),
+          ...(sparseProfile ? { sparseProfile } : {}),
           signal,
           onStageChange,
           onProgress,
@@ -8816,11 +8941,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
 
-  ipcMain.on(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, (_e, payload: unknown) => {
-    if (!payload || typeof payload !== 'object') return;
-    setProviderModelMemoryCache(payload as ProviderModelMemorySnapshot);
-    broadcastNewMakerDraftChanged();
-  });
+  const documents = registerMakerDocuments(setProviderModelMemoryCache, broadcastNewMakerDraftChanged);
 
   ipcMain.handle(MAKER_INVOKE.LIST_AVAILABLE_AGENTS, () => {
     return maker.listAvailableAgents();
@@ -14908,6 +15029,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
 
     if (!targetSessionId) {
+      const creationSource = origin?.kind === 'scheduler' ? 'scheduler' : undefined;
       const silentCreateArchive: QuietTurnArchiveInput | undefined =
         params.silent === true
           ? (params.quietArchiveOnSilentComplete ?? {
@@ -15165,6 +15287,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await assertTaskActionCurrent();
             const { row: openedRow } = await openSession({
               id: provisionedSessionId,
+              source: creationSource,
               deferGitInit: true,
               body: {
                 title: newTitle,
@@ -15395,6 +15518,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
+          creationSource,
           ...(handoffWorktree ? { id: handoffWorktree.sessionId } : {}),
           ...(preparedModelGroup ? { modelGroupStart: preparedModelGroup.token } : {}),
           agentKind: inherited.agentKind,
@@ -17104,6 +17228,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionSnoozePatchedListener((sessionId) => scheduleBotRemoteResourceChangedForSession(sessionId));
   registerBotLifecycleHandlers({
     maker,
+    async withTaskInputSuspended(ids, work) {
+      const coordinator = agentInputCoordinatorHolder;
+      if (!coordinator) throw new Error('Agent input coordinator is not initialized');
+      const lock = `companion-delete:${randomUUID()}`;
+      for (const id of ids) coordinator.setInteractionLock(id, lock, true, { preserveOnStop: true });
+      try {
+        return await work();
+      } finally {
+        if (agentInputCoordinatorHolder === coordinator) {
+          for (const id of ids) coordinator.setInteractionLock(id, lock, false);
+        }
+      }
+    },
+    async migrateProjectSchedules(from, to, assertCurrent) {
+      const { getProjectAutomationLoader } = await import('../scheduler-host/index.desktop.js');
+      return getProjectAutomationLoader().migrateProjectSchedules(from, to, assertCurrent);
+    },
     restartRuntime: restartBotCanonicalRuntime,
     onBeforeDelete: async (botId) => {
       const ownerKey = activeOwnerScopeKey();
@@ -17113,19 +17254,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clearOfficialCompanionAssignments(botId);
       await prepareCompanionImportDeletion(botId);
     },
-    onDeleted: async (botId, assertOwner) => {
+    onDeleted: async (botId, assertOwner, context) => {
       assertOwner();
       settleCompanionOwner();
-      void activeCompanionCloud()?.retire(botId).catch((error: unknown) => {
-        log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
-      });
+      const keepLocalProject = context?.keepLocalProject === true;
+      if (!context?.skipCloudRetire) {
+        void activeCompanionCloud()?.retire(botId, { keepLocalProject }).catch((error: unknown) => {
+          log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
+        });
+      }
       const ownerRoot = ownerScopedUserDataPath();
       await import('../scheduler-host/index.desktop.js')
         .then(async ({ getProjectAutomationLoader }) => {
           const { teammateWorkspaceDir } = await import('./botProjectMemory.js');
-          await getProjectAutomationLoader().deleteProjectSchedules(teammateWorkspaceDir(ownerRoot, botId));
+          const oldDir = teammateWorkspaceDir(ownerRoot, botId);
+          if (!keepLocalProject) {
+            await getProjectAutomationLoader().deleteProjectSchedules(oldDir);
+          }
         })
-        .catch((error: unknown) => log.warn('buddy project automations not removed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' }));
+        .catch((error: unknown) => log.warn('buddy project automations cleanup failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' }));
       assertOwner();
       await finishCompanionEnvironmentRemoval(ownerRoot, botId, assertOwner);
     },
@@ -17155,22 +17302,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
   const botGroupNotReady = { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '伙伴群聊服务尚未就绪' };
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MASK, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    return botGroupChatServiceHolder?.chatServer?.mask?.(input) ?? { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat?.mask?.(input) ?? { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MENTIONS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    return botGroupChatServiceHolder?.chatServer?.mentions?.(input) ?? { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat?.mentions?.(input) ?? { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_STATUS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.status() : { enabled: false, connected: false };
+    return documents.room(event, undefined, async chat =>
+      chat ? chat.status() : { enabled: false, connected: false });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_THREAD, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.thread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.thread(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REPLY, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -17183,9 +17328,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return chat ? chat.shareToMain(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACT, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.react(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.react(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_FOLLOWTHREAD, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -17193,9 +17337,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return chat ? chat.followThread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_LISTTHREADS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_EDITMESSAGE, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -17203,34 +17346,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return chat?.editMessage ? chat.editMessage(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.readers(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.readers(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACTORS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.reactors(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.reactors(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_CREATEINVITE, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.createInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.createInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_PREVIEWINVITE, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.previewInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, undefined, async chat =>
+      chat ? chat.previewInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.revokeInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.revokeInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_ACCEPTINVITE, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.acceptInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, undefined, async chat =>
+      chat ? chat.acceptInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_HIDDEN_GROUPS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -17238,9 +17375,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return chat?.hiddenGroups ? chat.hiddenGroups(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MANAGE, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.manage(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.manage(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   const resolveGroupBotSettingsView = async (
     groupId: string,
@@ -17291,9 +17427,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return resolveGroupBotSettingsView(groupId, botId, entry);
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_OWNEDBOTS, async (event, input) => {
-    assertTrustedAppRendererEvent(event);
-    const chat = botGroupChatServiceHolder?.chatServer;
-    return chat ? chat.ownedBots() : { ok: false, errorCode: 'HOST_NOT_READY' };
+    return documents.room(event, undefined, async chat =>
+      chat ? chat.ownedBots() : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REFRESHPROFILE, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -17305,8 +17440,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return botGroupChatServiceHolder ? botGroupChatServiceHolder.listGroups() : botGroupNotReady;
   });
   ipcMain.handle(MAKER_INVOKE.BOT_GROUP_GET, async (event, groupId: unknown, options: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return botGroupChatServiceHolder ? botGroupChatServiceHolder.getGroup(groupId, options) : botGroupNotReady;
+    return documents.room(event, groupId, async () =>
+      botGroupChatServiceHolder ? botGroupChatServiceHolder.getGroup(groupId, options) : botGroupNotReady);
   });
   ipcMain.handle(MAKER_INVOKE.BOT_GROUP_CREATE, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -17398,6 +17533,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     currentCompanionHomes();
     return activeCompanionCloud()?.takeOver(id, companionTakeOverOptions(options)) ?? companionNotEnabled;
   });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_DELETE, async (event, botId: unknown, options?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    const parsedOptions = options && typeof options === 'object' && !Array.isArray(options)
+      && typeof (options as { keepLocalProject?: unknown }).keepLocalProject === 'boolean'
+      ? { keepLocalProject: (options as { keepLocalProject: boolean }).keepLocalProject }
+      : undefined;
+    currentCompanionHomes();
+    return activeCompanionCloud()?.deleteCompanion(id, parsedOptions) ?? companionNotEnabled;
+  });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_REPAIR_PROFILE, async (event, botId: unknown, request: unknown) => {
     assertTrustedAppRendererEvent(event);
     const id = companionBotId(botId);
@@ -17459,13 +17604,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_AVATAR_RESOLVE, async (event, request: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    const access = documents.capture(event);
     const input = request && typeof request === 'object' ? request as Record<string, unknown> : {};
     const { avatar, deviceId, fetch } = input;
     if (typeof avatar !== 'string' || !avatar || avatar.length > 2048) throwIpcError('INVALID_PARAMS', 'avatar required');
     if (deviceId !== undefined && deviceId !== null && (typeof deviceId !== 'string' || deviceId.length > 200))
       throwIpcError('INVALID_PARAMS', 'Invalid deviceId');
-    return companionAvatarCache.resolve({ avatar, deviceId: typeof deviceId === 'string' ? deviceId : null, fetch: fetch === true });
+    const result = await companionAvatarCache.resolve({ avatar, deviceId: typeof deviceId === 'string' ? deviceId : null, fetch: fetch === true }, access);
+    access.assertCurrent();
+    return result;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_SET_SYNC, async (event, botId: unknown, enabled: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -18416,7 +18563,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const failedAt = completedAt === null ? pluginWorkerFailedAt(evidence) : null;
     return {row, completedAt, failedAt, status: completedAt !== null ? 'done' : failedAt !== null ? 'error' : status === 'done' ? 'idle' : status};
   };
-  const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent = () => {}): Promise<unknown> => {
+  const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent: RecoveryGuard = () => {}): Promise<unknown> => {
     const service = pluginTaskServiceForCurrentOwner!();
     switch (request.kind) {
       case 'createPage': return service.createPage(pluginId, request);
@@ -18424,6 +18571,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'requestWriteAccess': {
         const snapshot = getCurrentDbClientSnapshot();
         const task = await service.get(pluginId, request.taskId);
+        if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(task.revision);
         if (task.status !== 'active') throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot request write access');
         const assertPlanInactive = () => {
           const live = maker.getSession(task.taskId);
@@ -18466,6 +18614,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await withSessionRestartLock(task.taskId, assertIdle);
           assertRequestCurrent();
           return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
+          assertRequestCurrent();
           const copy = mode === 'bypassPermissions'
             ? { title: 'pluginTaskWriteAccess.fullTitle', message: 'pluginTaskWriteAccess.fullMessage', detail: cfg ? 'pluginTaskWriteAccess.fullDetail' : 'pluginTaskWriteAccess.fullTaskDetail' }
             : mode === 'auto'
@@ -18497,15 +18646,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (fresh.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Exit Plan Mode before requesting write access');
             if (fresh.revision !== task.revision) throw new PluginTaskError('TASK_BUSY', 'Task changed while awaiting permission');
             await assertIdle();
+            if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(fresh.revision);
             assertRequestCurrent();
             assertPlanInactive();
             const live = maker.getSession(task.taskId);
             let persisted = false;
             try {
-              if (live) await live.setPermissionMode(mode);
+              if (live && explicitWriteAccess) await live.setPermissionMode(mode, assertRequestCurrent);
+              else if (live) await live.setPermissionMode(mode);
               assertRequestCurrent();
               if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-              const saved = await snapshot!.client.tx('bots.persistSessionPermission', {sessionId: task.taskId, mode});
+              const args = {sessionId: task.taskId, mode};
+              const saved = explicitWriteAccess
+                ? await snapshot!.client.tx('bots.persistSessionPermission', args, undefined, assertRequestCurrent)
+                : await snapshot!.client.tx('bots.persistSessionPermission', args);
               persisted = saved.updated;
               if (!saved.updated) throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
               if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
@@ -18978,37 +19132,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setPluginTaskUninstaller((pluginId, remove, sourceKey) => pluginTaskServiceForCurrentOwner!().withUninstall(pluginId, remove, sourceKey));
   setPluginTaskRelocator((from, to) => pluginTaskServiceForCurrentOwner!().relocatePlugin(from, to));
 
-  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean) => {
-    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
-    assertTrustedAppRendererEvent(event);
-    if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
-    const owner = getCurrentDbClientSnapshot();
-    if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
-    const frame = event.senderFrame;
-    const assertCallerCurrent = () => {
-      if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
-      assertTrustedAppRendererEvent(event);
-    };
-    const receipt = await createPluginTaskStore(owner.client).get(taskId);
-    assertCallerCurrent();
-    if (!receipt || receipt.operation !== 'create') return { granted: false, available: false };
-    try {
-      await pluginTaskServiceForCurrentOwner!().get(receipt.pluginId, taskId);
-      assertCallerCurrent();
-      const identity = pluginWriteAccessIdentity(receipt.pluginId);
-      const mode = pluginWriteAccessGate.recoverable(JSON.stringify([receipt.pluginId, taskId]), identity);
-      if (!retry || !mode) return { granted: false, available: !!mode };
-      const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode}, true, () => {
-        assertCallerCurrent();
-        if (identity !== pluginWriteAccessIdentity(receipt.pluginId)) throwIpcError('PERMISSION_DENIED', 'Plugin installation changed');
-      }) as {granted: boolean};
-      return { granted: result.granted, available: !result.granted, mode };
-    } catch {
-      throwIpcError('PERMISSION_DENIED', 'Plugin write permission could not be confirmed');
-    }
-  };
-  ipcMain.handle('maker:get-plugin-write-access-recovery', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, false));
-  ipcMain.handle('maker:retry-plugin-write-access', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, true));
+  registerTaskWriteRecovery(documents, pluginWriteAccessGate, pluginWriteAccessIdentity, () => pluginTaskServiceForCurrentOwner!(), handlePluginTask);
 
   const pluginBackgroundTasks = createPluginBackgroundTaskHandlers({
     currentDb: () => getCurrentDbClientSnapshot()?.client ?? null,
@@ -20421,21 +20545,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return collaborationSettingsWire();
   });
 
-  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_SET, async (_e, body: unknown) => {
-    const b = body as Record<string, unknown> | null | undefined;
-    if (!b || typeof b.key !== 'string') throwIpcError('INVALID_PARAMS', 'key required');
-    if (!isCollaborationSettingKey(b.key)) {
-      throwIpcError('INVALID_PARAMS', `unknown key: ${b.key}`);
-    }
-    const value = validateCollaborationSettingValue(b.key, b.value);
-    writeCollaborationSetting(b.key, value);
-    return collaborationSettingsWire();
-  });
-
-  ipcMain.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_RESET, async () => {
-    resetCollaborationSettings();
-    return collaborationSettingsWire();
-  });
+  registerCollaborationSettingsWrites(documents);
 
   ipcMain.handle(MAKER_INVOKE.AGENT_RESOURCE_SETTINGS_GET, async (e) =>
     agentResourceSettingsIpc.get(e),
@@ -21276,6 +21386,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
             } : {}),
           }),
+        usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProviderRef(providerId),
         pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
         releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         releaseForeignProviderGroup,
@@ -21343,7 +21454,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || offer.selection.type !== recovery.manualOffer.selection.type
         || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
-      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
+      const localSubscriptionSourceChanges = offer.agentKind !== 'acp' && !row.remoteHostId && !offer.agentDeviceId
+        && (!!resolveSubscriptionPoolProviderRef(offer.providerId)
+          || (!current.agentDeviceId && !!resolveSubscriptionPoolProviderRef(currentProviderId)))
+        && (!!current.agentDeviceId || currentProviderId !== offer.providerId);
+      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(
+        sessionId, offer.providerId, offer.accountId, localSubscriptionSourceChanges,
+      );
       const groupBinding = readProviderGroupBinding(sessionId);
       const detachingForeignProviderGroup = Boolean(
         recovery.providerGroupMemberBlocked
