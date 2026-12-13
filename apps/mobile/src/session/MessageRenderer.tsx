@@ -4283,6 +4283,7 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
   const collapseResolved = collapseMeasureEnabled
@@ -4691,7 +4692,10 @@ function MessageBubble({
         <Text
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
-          onPress={() => setLongMessageExpanded((expanded) => !expanded)}
+          onPress={() => {
+            inspectViewport?.(0);
+            setLongMessageExpanded((expanded) => !expanded);
+          }}
           style={styles.collapseToggleText}
           suppressHighlighting
           testID="message.collapseToggle"

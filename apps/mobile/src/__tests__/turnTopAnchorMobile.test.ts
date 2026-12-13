@@ -1652,5 +1652,31 @@ function productionHarness(options: {
       expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
+
+    it('honors authoritative measured height for an auto-collapsed long mobile question', () => {
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 1 ? 420 : undefined),
+      });
+      const collapsedLongQuestion = Array.from({ length: 30 }, (_, i) => `Long question line ${i + 1}`).join('\n');
+      const longBody = Array.from({ length: 30 }, (_, i) => `Answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', collapsedLongQuestion),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
   });
 });

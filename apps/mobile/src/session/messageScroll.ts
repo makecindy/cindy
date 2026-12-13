@@ -825,7 +825,7 @@ export function findMobileTurnQuestionLead(
   }
 
   const leadHeightPx = measuredLeadHeightPx !== null
-    ? Math.max(measuredLeadHeightPx, estimatedLeadHeightPx)
+    ? (allReliable ? measuredLeadHeightPx : Math.max(measuredLeadHeightPx, estimatedLeadHeightPx))
     : estimatedLeadHeightPx;
 
   return {
