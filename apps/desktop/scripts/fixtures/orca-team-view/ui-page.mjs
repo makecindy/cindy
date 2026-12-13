@@ -102,6 +102,14 @@ export default {
       await local.getByRole('heading', { name: localLabel, exact: true }).waitFor();
       await local.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).waitFor();
       assert.equal(await devices.count(), 1);
+      const [leadBox, wireBox, groupBox, localBox, canvasBox] = await Promise.all([
+        canvas.locator('.worker-team-lead').boundingBox(), canvas.locator('.worker-team-lead-line').boundingBox(),
+        group.boundingBox(), local.boundingBox(), canvas.boundingBox(),
+      ]);
+      const center = box => box.x + box.width / 2;
+      for (const box of [leadBox, groupBox, localBox]) assert.ok(Math.abs(center(box) - center(wireBox)) < 1);
+      assert.ok(Math.abs(wireBox.y + wireBox.height - groupBox.y) < 1);
+      if (ui.case === 'single-three' || ui.case === 'single-append') assert.ok(groupBox.width < canvasBox.width * 0.8);
       assert.equal(await group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer'), exact: true }).count(), 0);
     }
     if (ui.case.startsWith('single-')) {

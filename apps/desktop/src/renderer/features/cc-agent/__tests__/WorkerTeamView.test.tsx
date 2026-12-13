@@ -769,6 +769,7 @@ describe('team planner device layout', () => {
     expect(devices.firstElementChild).toBe(local);
     expect(within(local).getByText('orca.createWorker.deviceOnline')).toBeTruthy();
     expect(devices.childElementCount).toBe(single ? 1 : 2);
+    expect(devices.parentElement?.hasAttribute('data-local-columns')).toBe(single);
     if (available) expect(devices.lastElementChild).toBe(screen.getByRole('region', { name: 'orca.teamView.anotherComputer' }));
     if (remoteDraft || remoteExisting) expect(devices.lastElementChild).toBe(screen.getByRole('region', { name: 'Mini' }));
     const existingDevice = remoteExisting ? screen.getByRole('region', { name: 'Mini' }) : local;
@@ -788,6 +789,7 @@ describe('team planner device layout', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
       const local = screen.getByRole('region', { name: 'MacBook Pro' });
       expect(local.style.getPropertyValue('--requested-columns')).toBe(String(columns));
+      expect(screen.getByRole('region', { name: 'orca.teamView.members' }).getAttribute('data-local-columns')).toBe(String(columns));
       expect(local.querySelector('.worker-team-device-members')?.childElementCount).toBe(total);
       expect(within(local).getByRole('heading', { name: 'MacBook Pro' })).toBeTruthy();
     },

@@ -76,6 +76,10 @@ function voiceIsBusy(voice: WorkerTeamTaskVoice | null) {
   return state === 'listening' || state === 'submitting' || state === 'refining';
 }
 
+function memberColumns(count: number) {
+  return Math.max(1, Math.ceil(count / 3));
+}
+
 function fitsTeamSize(limits: WorkerTeamLimits | null, size: number) {
   return limits !== null && limits.activeCount + size <= limits.hardLimit;
 }
@@ -784,7 +788,7 @@ export function WorkerTeamView({
         aria-label={name}
         data-creating={creating || undefined}
         data-testid={device ? undefined : 'worker-team-local-device'}
-        style={{ '--member-count': residentCount, '--requested-columns': Math.max(1, Math.ceil(residentCount / 3)) } as CSSProperties}
+        style={{ '--member-count': residentCount, '--requested-columns': memberColumns(residentCount) } as CSSProperties}
         className="worker-team-device flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--border-default)] p-3"
       >
         <div className="flex min-w-0 items-center gap-2.5 pb-1">
@@ -975,7 +979,12 @@ export function WorkerTeamView({
                       <path d={TEAM_LEAD_CONNECTOR_PATH} />
                       {flowActive && <WorkerTeamCreationParticles path={TEAM_LEAD_CONNECTOR_PATH} />}
                     </svg>
-                    <section aria-label={t('orca.teamView.members')} data-team-creating={creatingTeam || undefined} className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4">
+                    <section
+                      aria-label={t('orca.teamView.members')}
+                      data-team-creating={creatingTeam || undefined}
+                      data-local-columns={singleDevice ? memberColumns(memberCount) : undefined}
+                      className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4"
+                    >
                       <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">
