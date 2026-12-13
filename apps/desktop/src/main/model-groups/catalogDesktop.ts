@@ -28,7 +28,8 @@ export async function desktopCatalogContext(query: CatalogQuery, sessionId: stri
       received(device, provider) {
         const id = parseProviderShareAgentDeviceId(device);
         const share = id && findReceivedShare(id);
-        return id && share && share.status === 'active' && share.providerId === provider ? overview.cachedSharedQuota(id) : null;
+        return id && share && share.status === 'active' && share.providerId === provider
+          ? { insights: overview.cachedSharedQuota(id), sourceName: share.providerLabel } : null;
       },
       remote(s) {
         if (!latest || latest.stale || now - latest.builtAtMs > 300_000 || isAccessRevokedByPeer(s.device)

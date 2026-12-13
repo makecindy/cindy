@@ -76,7 +76,7 @@ test('quota scopes reject expired readings, foreign models, disabled share insig
   const s = { provider: 'acp-plugin:antigravity', agent: 'acp', model: 'Neon', label: 'Neon', device: 'local' };
   const read = catalogQuota([], { now, accounts: () => [{ id: 'secret', state: 'ready', updated: now,
     windows: [window(300, 1, ['Opus']), { ...window(300, 34, ['Neon']), resetsAtMs: now - 1 }] }],
-    received: () => ({ capabilities: { quota: false }, status: { quota: 'disabled' }, quota: { accounts: [{}] } }) });
+    received: () => ({ sourceName: 'Shared', insights: { capabilities: { quota: false }, status: { quota: 'disabled' }, quota: { accounts: [{}] } } }) });
   assert.deepEqual([...read(s).pools.values()].map(p => [p.status, p.remaining]), [['expired', null]]);
   assert.equal(read({ ...s, device: 'share:external' }).pools.size, 0);
   assert.equal(read({ ...s, device: 'remote' }).reason, 'remote_incomplete');
@@ -159,7 +159,7 @@ test('project activity reads usage metadata only and excludes shared, private an
 });
 
 test('shared readings require visibility and keep member policy separate from provider money', () => {
-  const quota = catalogQuota([], { now, accounts: () => null, received: () => ({
+  const insights = {
     capabilities: { quota: true }, status: { quota: 'ready' },
     memberBudget: { enabled: true, state: 'recorded', rules: [{ id: 'private', models: ['Neon'],
       limitPercent: 50, usedPercent: 20, blocked: false }] },
@@ -171,7 +171,8 @@ test('shared readings require visibility and keep member policy separate from pr
         { kind: 'week', models: ['Opus'], remainingPercent: 40, windowMinutes: 10080, resetsAt: now + 604_800_000 },
       ], balance: { currency: 'CNY', remaining: 20, total: 50, resetsAt: null } },
     ] },
-  }) });
+  };
+  const quota = catalogQuota([], { now, accounts: () => null, received: () => ({ insights, sourceName: 'Shared' }) });
   const result = quota({ provider: 'provider', device: 'share:peer', model: 'Neon' });
   assert.equal(result.reason, 'partial');
   const pools = [...result.pools.values()];
@@ -223,4 +224,44 @@ test('merged route availability includes members beyond the response limit', () 
   assert.equal(choice.combinations, 49);
   assert.equal(choice.members.length, 48);
   assert.equal(choice.incomplete, true);
+});
+
+test('a truncated mixed route keeps matching members and their quota and tier', () => {
+  const route = { ...config.routes[1], candidates: [
+    ...Array.from({ length: 48 }, (_, i) => candidate('Opus', i + 100)),
+    { ...neon[0], tier: 'fallback' }, { ...neon[1], tier: 'secondary' },
+  ] };
+  const groupConfig = { routes: [route] };
+  const local = { ...context, config: groupConfig };
+  const data = { ok: true, ...buildAiModelGroupDiscovery(groupConfig, local) };
+  const result = describeModelCatalog({ overview: { query: 'neon', offset: 0 } }, data, local);
+  const [choice] = result.choices;
+  assert.equal(choice.match, 'includes');
+  assert.equal(choice.combinations, 50);
+  assert.equal(choice.incomplete, true);
+  assert.equal(choice.members.length, 48);
+  assert.deepEqual(choice.members.slice(0, 2).map(row => row.tier), ['fallback', 'secondary']);
+  assert.deepEqual(choice.members.slice(0, 2).map(row => result.members[row.member].model), ['Neon', 'Neon']);
+  assert.equal(result.pools[result.members[choice.members[0].member].pools[0]].remaining, 90);
+});
+
+test('legacy Antigravity names filter model-family windows for direct and grouped ACP choices', () => {
+  const providerId = 'acp-plugin:test-plugin:engine';
+  const model = 'gemini-3.1-pro';
+  const engine = { providerId, name: 'Antigravity', available: true, availability: { state: 'available' },
+    models: [{ id: model, label: 'Gemini 3.1 Pro', displayName: 'Gemini 3.1 Pro' }] };
+  const route = { ...config.routes[1], candidates: [{ agentKind: 'acp', providerId, model }] };
+  const local = { ...context, config: { routes: [route] }, pluginEngines: [engine],
+    quota: catalogQuota([], { now, accounts: () => [{ id: 'default', state: 'ready', updated: now,
+      windows: [{ ...window(10080, 20), label: 'Gemini Models · weekly' },
+        { ...window(10080, 100), label: 'Claude and GPT models · weekly' }],
+    }] }) };
+  const data = { ok: true, customRoutes: [{ id: route.id, name: route.name, models: [model], sources: 1 }],
+    pluginEngines: [engine] };
+  const result = describeModelCatalog({ overview: { query: 'gemini', offset: 0 } }, data, local);
+  assert.deepEqual(result.choices.map(choice => choice.kind), ['custom', 'direct']);
+  assert.equal(result.choices[0].members[0].member, result.choices[1].member);
+  assert.deepEqual(Object.values(result.pools).map(pool => pool.remaining), [80]);
+  const direct = describeModelCatalog({ overview: { query: 'gemini', offset: 0 } }, { ...data, customRoutes: [] }, local);
+  assert.deepEqual(Object.values(direct.pools).map(pool => pool.remaining), [80]);
 });

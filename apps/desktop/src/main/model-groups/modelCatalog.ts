@@ -9,7 +9,7 @@ type List = OrcaMcpDeps['listAvailableModels'];
 type Request = Parameters<List>[0];
 type Catalog = Extract<Awaited<ReturnType<List>>, { ok: true }>;
 export type CatalogQuery = NonNullable<Request['overview']>;
-export type Source = { provider: string; device: string; account?: string; agent: string; model: string; label: string };
+export type Source = { provider: string; device: string; account?: string; agent: string; model: string; label: string; sourceName?: string };
 export type Facts = Record<string, unknown>;
 export interface CatalogContext {
   config: ModelGroupsConfig;
@@ -48,6 +48,8 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
     }
   }
   for (const engine of catalog.pluginEngines ?? []) providerNames.set(engine.providerId, engine.name);
+  const sourceName = (device: string, provider: string) => device === 'local' ? localProviderNames.get(provider)
+    : device === location ? providerNames.get(provider) : undefined;
   const sources = new Map<string, Facts>();
   const pools = new Map<string, Facts>();
   const members = new Map<string, Facts>();
@@ -81,24 +83,29 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
       provider: c.providerId, device: c.agentDeviceId ?? 'local', account: c.accountId,
       agent: c.agentKind === 'cc' ? 'claude-code' : c.agentKind, model: c.model,
       label: context ? resolveModelLabel(c, context.config, context) ?? c.model : c.model,
+      sourceName: sourceName(c.agentDeviceId ?? 'local', c.providerId),
     });
     const entries = candidates.map(c => ({ c, s: describe(c) }));
     const labels = [...new Set(entries.map(({ s }) => s.label))];
-    const hit = entries.filter(({ s }) => {
-      if (request.agent && request.agent !== s.agent) return false;
-      const names = s.device === 'local' ? localProviderNames : s.device === location ? providerNames : undefined;
-      return matches(s.label, s.model, s.provider, names?.get(s.provider));
-    });
+    const hit = entries.filter(({ s }) => (!request.agent || request.agent === s.agent)
+      && matches(s.label, s.model, s.provider, s.sourceName));
     if (request.agent && entries.length && !entries.some(({ s }) => s.agent === request.agent)) continue;
     const fallback = 'models' in group ? group.models ?? [] : [];
     if (!hit.length && !matches(group.name, group.id, ...fallback, 'parentName' in group ? group.parentName : undefined)) continue;
     const fixed = group.kind === 'merged_provider';
     (fixed ? merged : custom).push(() => {
-      const usability = entries.map(({ c }) => isLocalCandidateUsable(c, context));
-      const rows = entries.slice(0, 48).map(({ s, c }, index) => ({
-        member: member(s, usability[index]), tier: c.via ? c.via.tier ?? 'primary' : c.tier ?? 'primary',
-        inner_tier: c.via ? c.tier ?? 'primary' : undefined, allow_credits: c.allowCredits,
-      }));
+      const availability = new Map(entries.map(entry => [entry, isLocalCandidateUsable(entry.c, context)]));
+      const usability = [...availability.values()];
+      const limit = 48;
+      const matched = entries.length > limit ? new Set(hit) : null;
+      const selected = matched?.size
+        ? [...hit.slice(0, limit), ...entries.filter(entry => !matched.has(entry)).slice(0, Math.max(0, limit - hit.length))]
+        : entries.slice(0, limit);
+      const rows = selected.map(entry => {
+        const { s, c } = entry;
+        return { member: member(s, availability.get(entry)), tier: c.via ? c.via.tier ?? 'primary' : c.tier ?? 'primary',
+          inner_tier: c.via ? c.tier ?? 'primary' : undefined, allow_credits: c.allowCredits };
+      });
       return { kind: group.kind ?? 'group', name: group.name, select: { device, model_group: group.id },
         match: !route ? 'summary_only' : !hit.length ? 'group' : fixed ? 'fixed_model' : hit.length === entries.length ? 'all_members' : 'includes',
         models: labels.length ? labels : fallback, strategy: group.strategy, auto_switch: route ? route.autoSwitch !== false : null,
@@ -122,7 +129,7 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
     const pin = safeProviderId(provider) !== undefined && (agent === 'acp' || (location === 'local' && device === 'local'));
     direct.push(() => ({ kind: 'direct', label, select: { device, provider_device_id: location, agent_kind: agent,
       provider_id: pin ? provider : undefined, model }, source_pinned: pin, default_provider: isDefault,
-      member: member({ agent, model, label, provider, device: location }, available, evidence) }));
+      member: member({ agent, model, label, provider, device: location, sourceName: name }, available, evidence) }));
   };
   for (const key of ['codex', 'claude_code', 'pi'] as const) {
     for (const model of catalog[key] ?? []) {

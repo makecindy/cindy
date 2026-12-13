@@ -49,7 +49,7 @@ export interface QuotaCache {
   remote?(source: Source): AccountReading[] | null;
   subscription?(source: Source): MenubarSubscriptionInput | undefined;
   sharedOut?(provider: string): boolean | undefined;
-  received?(device: string, provider: string): ProviderShareInsights | null;
+  received?(device: string, provider: string): { insights: ProviderShareInsights | null; sourceName: string } | null;
 }
 
 export function catalogQuota(providers: ProviderView[], cache: QuotaCache): CatalogContext['quota'] {
@@ -93,7 +93,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       }
       return result('cindy_ai', 'balance_unavailable');
     }
-    const windows = (account: AccountReading) => {
+    const windows = (account: AccountReading, sourceName = s.sourceName) => {
       const { id, updated = null, state } = account;
       if (account.payg) {
         add(id, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
@@ -111,7 +111,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
             windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
-          { providerId: s.provider, model: s.model, modelName: s.label }, now).length) continue;
+          { providerId: s.provider, sourceName, model: s.model, modelName: s.label }, now).length) continue;
         } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
         const unit = w.allowance?.unit ?? 'percent';
         const key = [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs];
@@ -129,7 +129,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       if (pools.size === before) add(id, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });
     };
     if (shared) {
-      const info = cache.received?.(s.device, s.provider);
+      const received = cache.received?.(s.device, s.provider);
+      const info = received?.insights;
       if (info && !info.capabilities.quota) return result('shared', 'disabled');
       if (!info || info.status.quota !== 'ready' || !info.quota) return result('shared', info?.status.quota ?? 'not_authorized_or_offline');
       const budget = info.memberBudget;
@@ -153,7 +154,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         if (row.windows.length || !row.balance) {
           windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({
             ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
-          })) });
+          })) }, received?.sourceName ?? s.sourceName);
         }
       });
       return result('shared', info.quota.partial ? 'partial' : undefined);
