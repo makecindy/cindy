@@ -28,9 +28,12 @@ export function createChatFileStatHandler(
     if (signal.aborted || owner !== ownerScope()) {
       throw createIpcError('OWNER_CHANGED', 'The active account changed');
     }
-    if (verdict !== 'workdir-missing') return { verdict };
-    const until = Date.now() + MISSING_WORKDIR_TTL_MS;
-    if (key) missing.remember(key, until);
-    return { verdict: 'nonfile', workdirMissingUntil: until };
+    if (verdict !== 'workdir-missing' && verdict !== 'workdir-not-directory') return { verdict };
+    const result: ChatFileStatResult = {
+      verdict: verdict === 'workdir-missing' ? 'nonfile' : 'unknown',
+      workdirMissingUntil: Date.now() + MISSING_WORKDIR_TTL_MS,
+    };
+    if (key) missing.remember(key, result);
+    return result;
   };
 }

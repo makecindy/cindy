@@ -177,7 +177,7 @@ export async function resolveChatHomePath(
 export async function statChatFile(
   args: ChatFileFetchArgs,
   deps: Pick<ChatFileDeps, 'sshStat' | 'deviceStat' | 'sshStatAbs'>,
-): Promise<ChatFileStatVerdict | 'workdir-missing'> {
+): Promise<ChatFileStatVerdict | 'workdir-missing' | 'workdir-not-directory'> {
   const { origin, workdir, absPath } = args ?? ({} as ChatFileFetchArgs);
   if (!workdir || !absPath || !origin) return 'nonfile';
   const window = args.modifiedWindow;
@@ -238,9 +238,8 @@ export async function statChatFile(
       ? new Error(err.message.slice(wrapper.length))
       : err;
     const code = extractIpcError(cause)?.code;
-    if (code === 'REMOTE_WORKDIR_NOT_FOUND' || code === 'REMOTE_WORKDIR_NOT_DIRECTORY') {
-      return 'workdir-missing';
-    }
+    if (code === 'REMOTE_WORKDIR_NOT_FOUND') return 'workdir-missing';
+    if (code === 'REMOTE_WORKDIR_NOT_DIRECTORY') return 'workdir-not-directory';
     if (isSymlinkEscapeError(err)) return 'unknown';
     return classifyStatError(err);
   }

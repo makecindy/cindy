@@ -252,7 +252,7 @@ describe('并发去重', () => {
 });
 
 describe('deleted remote workdir', () => {
-  it('short-circuits queued and later siblings, then wakes mounted paths at the original deadline', async () => {
+  it('short-circuits queued and later siblings, then retries on demand at the original deadline', async () => {
     const until = Date.now() + 30_000;
     const stat = stubChatStat(async () => ({ verdict: 'nonfile', workdirMissingUntil: until }));
     const paths = Array.from({ length: 100 }, (_, i) => WORKDIR + '/' + i);
@@ -268,9 +268,26 @@ describe('deleted remote workdir', () => {
     subscribeRemotePathVerdictChange(listener);
     stat.mockResolvedValue({ verdict: 'file' });
     await vi.advanceTimersByTimeAsync(1);
-    expect(listener).toHaveBeenCalledWith(remotePathVerdictKey(ORIGIN, WORKDIR, ABS));
+    expect(listener).not.toHaveBeenCalled();
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, ABS)).toBeUndefined();
     await expect(verify()).resolves.toBe('file');
     await expect(verifyRemotePathCached(ORIGIN, WORKDIR, paths[0])).resolves.toBe('file');
+  });
+
+  it.each(['unknown', 'nonfile'])('preserves %s and never polls a rejected root', async (verdict) => {
+    const stat = stubChatStat(async () => ({ verdict, workdirMissingUntil: Date.now() + 30_000 }));
+    await expect(verify()).resolves.toBe(verdict);
+    const sibling = WORKDIR + '/other';
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, sibling)).resolves.toBe(verdict);
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, sibling)).toBe(verdict);
+    const onChange = vi.fn(() => { void verify(); });
+    subscribeRemotePathVerdictChange(onChange);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledTimes(1);
+    stat.mockResolvedValue({ verdict: 'file' });
+    await expect(verify()).resolves.toBe('file');
+    expect(stat).toHaveBeenCalledTimes(2);
   });
 
   it('keeps outside paths, SSH and other devices independent of a missing root', async () => {

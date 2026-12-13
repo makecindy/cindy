@@ -355,7 +355,9 @@ describe('chat file stat IPC', () => {
     for (let i = 0; i < 129; i++) await stat('x', '/w' + i);
     spies.remoteInvoke.mockResolvedValue(file);
     await expect(stat('y', '/w0')).resolves.toEqual({ verdict: 'file' });
-    await expect(stat('y', '/w128')).resolves.toMatchObject({ verdict: 'nonfile' });
+    await expect(stat('y', '/w128')).resolves.toEqual({
+      verdict: 'unknown', workdirMissingUntil: Date.now() + 30_000,
+    });
     spies.invalidated();
     spies.scope = 'a:2';
     await expect(stat('y', '/w128')).resolves.toEqual({ verdict: 'file' });

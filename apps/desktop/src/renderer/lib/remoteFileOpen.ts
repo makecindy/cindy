@@ -141,12 +141,12 @@ export type RemoteModifiedWindow = { startMs: number; endMs: number | null };
 
 const VERDICT_CACHE_CAP = 1000;
 const UNKNOWN_TTL_MS = 30_000;
-const TEMPORARY_CACHE_CAP = 1000;
+const UNKNOWN_CACHE_CAP = 1000;
 export const MAX_CONCURRENT_REMOTE_STATS = 4;
 const verdictCache = new Map<string, RemotePathVerdict>();
 const verdictInflight = new Map<string, Promise<RemotePathVerdict>>();
-const temporaryVerdicts = new Map<string, { verdict: RemotePathVerdict; until: number }>();
 const missingWorkdirs = new MissingChatWorkdirs();
+const unknownUntil = new Map<string, number>();
 const statQueues = new Map<string, { active: number; waiting: Array<() => void> }>();
 
 function statQueueKey(origin: RemoteFileOrigin): string {
@@ -189,7 +189,6 @@ function capMapSize(map: Map<string, unknown>, cap: number): void {
 }
 
 const changeListeners = new Set<(key: string) => void>();
-let staleDeadline = 0;
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function subscribeRemotePathVerdictChange(listener: (key: string) => void): () => void {
@@ -203,27 +202,23 @@ function notifyVerdictChange(key: string): void {
   for (const listener of [...changeListeners]) listener(key);
 }
 
-function scheduleStaleSweep(deadline: number): void {
-  if (staleTimer !== null) {
-    if (staleDeadline <= deadline) return;
-    clearTimeout(staleTimer);
-  }
-  staleDeadline = deadline;
+function scheduleStaleSweep(delayMs: number): void {
+  if (staleTimer !== null) return;
   staleTimer = setTimeout(
     () => {
       staleTimer = null;
       const now = Date.now();
       let earliest = Number.POSITIVE_INFINITY;
       const expired: string[] = [];
-      for (const [key, { until }] of temporaryVerdicts) {
+      for (const [key, until] of unknownUntil) {
         if (until <= now) expired.push(key);
         else if (until < earliest) earliest = until;
       }
-      for (const key of expired) temporaryVerdicts.delete(key);
-      if (earliest !== Number.POSITIVE_INFINITY) scheduleStaleSweep(earliest);
+      for (const key of expired) unknownUntil.delete(key);
+      if (earliest !== Number.POSITIVE_INFINITY) scheduleStaleSweep(earliest - now);
       for (const key of expired) notifyVerdictChange(key);
     },
-    Math.max(1, deadline - Date.now()),
+    Math.max(1, delayMs),
   );
 }
 
@@ -267,8 +262,10 @@ export function peekRemotePathVerdictForRender(
   const key = verdictKey(origin, workdir, absPath);
   const definitive = verdictCache.get(key);
   if (definitive) return definitive;
-  const temporary = temporaryVerdicts.get(key);
-  return temporary && temporary.until > Date.now() ? temporary.verdict : undefined;
+  const missing = missingWorkdirs.peek(origin, workdir, absPath);
+  if (missing) return missing;
+  const until = unknownUntil.get(key);
+  return until !== undefined && until > Date.now() ? 'unknown' : undefined;
 }
 
 export function verifyRemotePathCached(
@@ -282,12 +279,15 @@ export function verifyRemotePathCached(
   if (hit) return Promise.resolve(hit);
   const pending = verdictInflight.get(key);
   if (pending) return pending;
-  const temporary = temporaryVerdicts.get(key);
-  if (temporary && temporary.until > Date.now()) return Promise.resolve(temporary.verdict);
-  temporaryVerdicts.delete(key);
-  const owner = getDataOwnerGeneration();
   const root = chatWorkdirKey(origin, workdir, absPath);
   const cached = missingWorkdirs.get(root);
+  if (cached) return Promise.resolve(cached.verdict);
+  const negativeUntil = unknownUntil.get(key);
+  if (negativeUntil !== undefined) {
+    if (negativeUntil > Date.now()) return Promise.resolve('unknown');
+    unknownUntil.delete(key);
+  }
+  const owner = getDataOwnerGeneration();
   const run = async (): Promise<ChatFileStatResult> => {
     if (owner !== getDataOwnerGeneration()) return { verdict: 'unknown' };
     const missing = missingWorkdirs.get(root);
@@ -299,19 +299,22 @@ export function verifyRemotePathCached(
       ...(modifiedWindow ? { modifiedWindow } : {}),
     });
     if (owner === getDataOwnerGeneration() && root && result.workdirMissingUntil !== undefined) {
-      missingWorkdirs.remember(root, result.workdirMissingUntil);
+      missingWorkdirs.remember(root, result);
     }
     return result;
   };
-  const p = (cached ? Promise.resolve(cached) : enqueueStat(statQueueKey(origin), run))
+  const p = enqueueStat(statQueueKey(origin), run)
     .catch((): ChatFileStatResult => ({ verdict: 'unknown' }))
     .then(({ verdict, workdirMissingUntil }) => {
       if (owner !== getDataOwnerGeneration()) return 'unknown' as const;
-      if (verdict === 'unknown' || workdirMissingUntil !== undefined) {
-        const until = workdirMissingUntil ?? Date.now() + UNKNOWN_TTL_MS;
-        capMapSize(temporaryVerdicts, TEMPORARY_CACHE_CAP);
-        temporaryVerdicts.set(key, { verdict, until });
-        scheduleStaleSweep(until);
+      if (workdirMissingUntil !== undefined) {
+        notifyVerdictChange(key);
+        return verdict;
+      }
+      if (verdict === 'unknown') {
+        capMapSize(unknownUntil, UNKNOWN_CACHE_CAP);
+        unknownUntil.set(key, Date.now() + UNKNOWN_TTL_MS);
+        scheduleStaleSweep(UNKNOWN_TTL_MS);
       } else {
         capMapSize(verdictCache, VERDICT_CACHE_CAP);
         verdictCache.set(key, verdict);
@@ -329,7 +332,7 @@ export function verifyRemotePathCached(
 function clearRemotePathVerdicts(): void {
   verdictCache.clear();
   verdictInflight.clear();
-  temporaryVerdicts.clear();
+  unknownUntil.clear();
   missingWorkdirs.clear();
   statQueues.clear();
   if (staleTimer !== null) {

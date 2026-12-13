@@ -20,27 +20,32 @@ export function chatWorkdirKey(
 const MAX_MISSING_WORKDIRS = 128;
 
 export class MissingChatWorkdirs {
-  private readonly deadlines = new Map<string, number>();
+  private readonly entries = new Map<string, ChatFileStatResult>();
+
+  peek(origin: Parameters<typeof chatWorkdirKey>[0], workdir: string, absPath: string) {
+    if (!this.entries.size) return;
+    return this.get(chatWorkdirKey(origin, workdir, absPath))?.verdict;
+  }
 
   get(key: string | null): ChatFileStatResult | undefined {
     if (!key) return;
-    const until = this.deadlines.get(key);
-    if (until === undefined) return;
-    if (until > Date.now()) return { verdict: 'nonfile', workdirMissingUntil: until };
-    this.deadlines.delete(key);
+    const result = this.entries.get(key);
+    if (!result) return;
+    if (result.workdirMissingUntil && result.workdirMissingUntil > Date.now()) return result;
+    this.entries.delete(key);
   }
 
-  remember(key: string, until: number): void {
-    if (until <= Date.now()) return;
-    this.deadlines.delete(key);
-    if (this.deadlines.size >= MAX_MISSING_WORKDIRS) {
-      const oldest = this.deadlines.keys().next().value;
-      if (oldest !== undefined) this.deadlines.delete(oldest);
+  remember(key: string, result: ChatFileStatResult): void {
+    if (!result.workdirMissingUntil || result.workdirMissingUntil <= Date.now()) return;
+    this.entries.delete(key);
+    if (this.entries.size >= MAX_MISSING_WORKDIRS) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
     }
-    this.deadlines.set(key, until);
+    this.entries.set(key, result);
   }
 
   clear(): void {
-    this.deadlines.clear();
+    this.entries.clear();
   }
 }
