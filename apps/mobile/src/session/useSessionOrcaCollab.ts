@@ -908,30 +908,45 @@ export function useOrcaWorkerForm(params: {
     loadRoles(epoch);
   }, [applyPhonePrefs, applyPrefs, currentPrefs, loadRoles, memoryHome]);
 
-  const ordinaryDraft = useRef<OrcaWorkerFormValue | null>(null);
+  const ordinaryDraft = useRef<{
+    form: OrcaWorkerFormValue;
+    agentChosen: boolean;
+    leadModelActive: boolean;
+  } | null>(null);
   const selectCompanion = useCallback((botId: string | undefined) => {
     const current = formRef.current;
     if (current.executionDeviceId || current.botId === botId) return;
     touchedRef.current = true;
     convergeGenRef.current += 1;
     if (botId) {
-      if (!current.botId) ordinaryDraft.current = current;
+      if (!current.botId) {
+        ordinaryDraft.current = {
+          form: current,
+          agentChosen: agentChosenRef.current,
+          leadModelActive: leadModelActiveRef.current,
+        };
+      }
+      agentChosenRef.current = false;
       leadModelActiveRef.current = false;
       setForm({
         ...current, botId, agent: agentsRef.current[0] ?? 'claude-code',
         model: null, modelGroup: undefined, modelSelectionExplicit: false, agentDeviceId: undefined,
       });
     } else if (ordinaryDraft.current) {
-      const original = ordinaryDraft.current;
+      const { form: original, agentChosen, leadModelActive } = ordinaryDraft.current;
+      ordinaryDraft.current = null;
+      agentChosenRef.current = agentChosen;
+      leadModelActiveRef.current = leadModelActive;
       const restored = {
         ...current, botId: undefined, agent: original.agent, model: original.model, modelGroup: original.modelGroup,
         modelSelectionExplicit: original.modelSelectionExplicit, agentDeviceId: original.agentDeviceId,
       };
-      setForm(current.role === original.role ? restored : withRole(
-        restored, current.role, roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES, current.initialTask,
-      ));
+      const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
+      const roleChanged = current.role !== original.role;
+      if (roleChanged) settleRoleRoute(restored, current.role, entries);
+      setForm(roleChanged ? withRole(restored, current.role, entries, current.initialTask) : restored);
     }
-  }, [withRole]);
+  }, [settleRoleRoute, withRole]);
 
   const changeAgent = useCallback((agent: OrcaWorkerAgentKind) => {
     if (formRef.current.agent === agent) return;

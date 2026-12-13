@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
@@ -1663,6 +1663,39 @@ it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worke
     resetHostModelGroupsCacheForTests();
     act(() => { setMobileAuthOwner(null); });
   }
+});
+
+it.each(['lead', 'manual'])('keeps the ordinary %s route after leaving a buddy and cancelling the picker', async source => {
+  const maker = fakeMaker();
+  const defaults = defaultOrcaWorkerCreationPrefs();
+  saveOrcaWorkerCreationPrefs('user-1', {
+    ...defaults, lastAgent: 'claude-code',
+    agents: { ...defaults.agents, pi: { ...defaults.agents.pi, model: 'pi-model' } },
+  });
+  function WorkerForm() {
+    const [active, setSheetOpen] = useState(true);
+    latest = useOrcaWorkerForm({
+      maker, prefsScope: 'user-1', active, setSheetOpen,
+      leadModel: { agent: 'codex', model: 'codex/gpt-5.5', providerId: 'lead-provider' },
+    });
+    return null;
+  }
+
+  await act(async () => root.render(<WorkerForm />));
+  await act(async () => { latest!.reset(); await flush(); });
+  if (source === 'manual') await act(async () => latest!.changeAgent('pi'));
+  const ordinary = latest!.submission;
+  expect(ordinary).toMatchObject(source === 'lead'
+    ? { agent: 'codex', model: { id: 'codex/gpt-5.5', providerId: 'lead-provider' } }
+    : { agent: 'pi', model: { id: 'pi-model' } });
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion('other'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(ordinary);
+  await act(async () => latest!.modelPicker.openPicker());
+  await act(async () => { latest!.modelPicker.close(); latest!.modelPicker.closed(); });
+  expect(maker.listAvailableAgents).toHaveBeenCalledTimes(2);
+  expect(latest!.submission).toEqual(ordinary);
 });
 
 it('follows leadModel (built-in, plugin engine, or custom model group) when host has no saved Worker selection', async () => {
