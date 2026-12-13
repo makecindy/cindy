@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import {
   isPreconditionFailedRemoteError,
   type CreateSessionAndEnqueueRequest,
@@ -186,10 +187,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }
@@ -251,6 +272,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
+          if (wt.onDemand || wt.baseRepo) {
+            throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'));
+          }
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -323,6 +347,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             }
           }
           const createRequest = buildWorktreeCreateRequest({
+            ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,
@@ -631,6 +656,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         ? {
             worktree: {
               workingDir: wt.workingDir,
+              ...onDemandWorktreeRequest(wt.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
               ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
               ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
               recoveryKey: wt.recoveryKey,

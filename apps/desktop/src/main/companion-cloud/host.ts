@@ -10,6 +10,7 @@ import { listCustomMcpServers } from '../maker-host/custom-mcp-store.desktop.js'
 import { companionProjectIo, upgradeArrivedTeammate } from './projectHost.js';
 import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
+import { runRegisteredBotLifecycleAction } from '../maker-ipc/botLifecycleService.js';
 import { applyCompanionRoutines } from './routines.js';
 import { restoreCloudAvatar } from './avatarRestore.js';
 import { createCompanionCloudHostCore, createCompanionValuesReader, type CompanionCloudHostPorts } from './hostCore.js';
@@ -57,6 +58,13 @@ export function createCompanionCloudHost(input: DesktopPorts) {
     insertHistory: (sessionId, body) => createMessage(sessionId, body),
     onLocalChange: onBotRemoteResourceChanged, onWorkbenchChanged: broadcastBotLinkedProjectsChanged,
     onProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
+    removeRetiredCompanion: async (botId, disposition, assertCurrent) => {
+      await runRegisteredBotLifecycleAction(
+        { botId, action: 'delete', keepLocalProject: disposition === 'keep_project' },
+        async () => { assertCurrent(); },
+        { skipCloudRetire: true },
+      );
+    },
     flushAssistantSamplingMetadata, getAssistantSamplingRuntimeId, resolveBlob: resolveSafe, parseBlobUrl,
     upgradeArrived: upgradeArrivedTeammate,
   });

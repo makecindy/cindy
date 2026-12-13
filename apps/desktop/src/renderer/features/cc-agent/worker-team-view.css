@@ -49,18 +49,15 @@
   }
 }
 
+.worker-team-single-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+}
+
 .worker-team-device {
   background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
-}
-
-.worker-team-device[data-online='true'] {
-  border-color: color-mix(in srgb, var(--status-success) 42%, var(--border-default));
-  background: color-mix(in srgb, var(--status-success) 9%, var(--surface-elevated));
-}
-
-.worker-team-online-dot {
-  flex-shrink: 0;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--status-success) 55%, transparent);
 }
 
 .worker-team-lead[data-team-creating='true'],
@@ -75,15 +72,38 @@
 
 .worker-team-lead-line {
   stroke: var(--border-default);
+  overflow: visible;
 }
 
 .worker-team-lead-line[data-team-creating='true'] {
   stroke: var(--status-info);
-  stroke-dasharray: 3 3;
 }
 
-@keyframes worker-team-lead-flow {
-  to { stroke-dashoffset: -6; }
+.worker-team-creation-particles {
+  pointer-events: none;
+}
+
+.worker-team-creation-particle {
+  opacity: 0;
+  transform-box: fill-box;
+  offset-anchor: center;
+  offset-rotate: 0deg;
+  stroke: none;
+}
+
+.worker-team-creation-particle-halo {
+  fill: var(--status-info);
+  fill-opacity: 0.35;
+}
+
+.worker-team-creation-particle-core {
+  fill: var(--text-primary-on-dark);
+}
+
+@keyframes worker-team-particle-travel {
+  from { offset-distance: 0%; opacity: 0; }
+  16%, 82% { opacity: 1; }
+  to { offset-distance: 100%; opacity: 0; }
 }
 
 .worker-team-device[data-creating='true'] {
@@ -118,8 +138,11 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-cindy-reduced-motion='true']) .worker-team-lead-line[data-team-creating='true'] {
-    animation: worker-team-lead-flow calc(var(--motion-base) * 6) linear infinite;
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-creation-particle {
+    animation-name: worker-team-particle-travel;
+    animation-duration: calc(var(--motion-base) * 6);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
   }
 
   :root:not([data-cindy-reduced-motion='true']) .worker-team-device[data-creating='true'] {
@@ -135,16 +158,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .worker-team-online-dot {
-    box-shadow: none;
-  }
-}
-
 :root[data-cindy-reduced-motion='true'] .worker-team-creation-spinner {
   animation: none;
-}
-
-:root[data-cindy-reduced-motion='true'] .worker-team-online-dot {
-  box-shadow: none;
 }

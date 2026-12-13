@@ -17,6 +17,7 @@ import {
   trackDualDeliveryTopicLookup,
 } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
+import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
@@ -344,6 +345,8 @@ export async function start(
   creds: BotCredentials,
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
+  const scope = getScope();
+  scope.requestGuard?.assertCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
@@ -357,6 +360,7 @@ export async function start(
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
     }
+    scope.requestGuard?.assertCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -375,13 +379,19 @@ export async function start(
   });
   S().detector = startDetector;
 
-  const scope = getScope();
   const bound = <A extends unknown[], R>(fn: (...args: A) => R) => bindScope(scope, fn);
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
+  const httpInstance = scope.redactRestErrors || scope.requestGuard
+    ? createFeishuRestHttp(
+        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
+      )
+    : undefined;
   const client = new Lark.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
     domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    ...(httpInstance && { httpInstance }),
     loggerLevel: Lark.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {

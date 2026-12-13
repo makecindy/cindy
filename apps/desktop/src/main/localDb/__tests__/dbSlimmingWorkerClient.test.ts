@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -258,6 +261,30 @@ describe('runDbSlimmingMaintenanceInWorker', () => {
 
     await expect(resultPromise).rejects.toBeInstanceOf(DbSlimmingCancelledError);
     expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an abort before the worker reports progress for a scheduled recovery', async () => {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-slimming-worker-'));
+    try {
+      const request = createRequest();
+      const dbFilePath = path.join(userDataDir, 'owner.db');
+      fs.writeFileSync(`${dbFilePath}.slimming-${request.id}.rollback`, 'original');
+      const child = new FakeUtilityProcess();
+      const controller = new AbortController();
+      const resultPromise = runDbSlimmingMaintenanceInWorker(
+        { userDataDir, dbFilePath, request, signal: controller.signal, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
+        () => child,
+      );
+
+      child.emit('message', { type: 'ready' });
+      controller.abort();
+      child.emit('exit', 1);
+
+      await expect(resultPromise).rejects.toBeInstanceOf(DbSlimmingWorkerPreReplacementError);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 
   it('holds the writer lease when cancellation cannot confirm termination', async () => {

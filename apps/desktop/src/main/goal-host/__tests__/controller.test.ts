@@ -145,6 +145,23 @@ describe('decideNextGoalState', () => {
     expect(d.shouldFire).toBe(false);
   });
 
+  it('holds (active, no fire) on a waiting verdict instead of looping idle turns', () => {
+    const d = decideNextGoalState(BASE, outcome({ verdict: { status: 'waiting', reason: '等交单' } }));
+    expect(d.status).toBe('active');
+    expect(d.shouldFire).toBe(false);
+    expect(d.lastReason).toBe('waiting: 等交单');
+    expect(d.turnsUsed).toBe(1);
+  });
+
+  it('budget guard wins over a waiting verdict', () => {
+    const d = decideNextGoalState(
+      { ...BASE, budgetTokens: 100 },
+      outcome({ verdict: { status: 'waiting', reason: 'x' }, tokensThisTurn: 100 }),
+    );
+    expect(d.status).toBe('budgetLimited');
+    expect(d.shouldFire).toBe(false);
+  });
+
   it('continues + fires on a continue verdict', () => {
     const d = decideNextGoalState(BASE, outcome({ verdict: { status: 'continue', reason: 'wip' } }));
     expect(d.status).toBe('active');
@@ -1664,6 +1681,8 @@ describe('GoalController', () => {
     expect(text).toContain('20 turns');
     expect(text).toContain('"goal_status":"blocked"');
     expect(text).toContain('goal_status');
+    expect(text).toContain('complete|continue|blocked|waiting');
+    expect(text).toContain('NEVER use waiting to dodge work');
     expect(text).not.toContain('goal_assessment');
   });
 
@@ -2558,6 +2577,249 @@ describe('GoalController', () => {
     await tick();
     expect(h.session.sends.length).toBe(sendsAfterPause);
     expect(h.stopped).toHaveBeenCalledExactlyOnceWith('s1', 1000);
+  });
+
+  it('waiting verdict: holds active without continuation, exposes waitingSince in payload', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"B3 交单前无事可做"}\n```', tokens: 30 });
+    await tick();
+    const st = await h.storage.get('s1');
+    expect(st?.status).toBe('active');
+    expect(st?.lastReason).toBe('waiting: B3 交单前无事可做');
+    expect(h.session.sends).toHaveLength(1);
+    expect(h.session.hasListener()).toBe(true);
+    const payload = h.updates.at(-1)?.goal;
+    expect(payload?.status).toBe('active');
+    expect(payload?.waitingSince).toBe(1000);
+  });
+
+  it('waiting goal wakes on session intervention (worker 回报 / 用户消息进队)', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等交单"}\n```' });
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    publishUiSessionIntervention('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.session.sends[1].originKind).toBe('goal');
+    expect(h.updates.at(-1)?.goal?.waitingSince ?? null).toBeNull();
+  });
+
+  it('waiting goal re-checks itself after the safety interval even without events', async () => {
+    const local = makeController({ waitingRecheckMs: 25 });
+    await startGoal(local);
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"无变化"}\n```' });
+    await tick();
+    expect(local.session.sends).toHaveLength(1);
+    await tick();
+    await tick();
+    expect(local.session.sends.length).toBeGreaterThan(1);
+    expect(local.updates.at(-1)?.goal?.waitingSince ?? null).toBeNull();
+  });
+
+  it('resumeGoal wakes a waiting goal (manual wake)', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    await h.controller.resumeGoal('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(2);
+    const st = await h.storage.get('s1');
+    expect(st?.status).toBe('active');
+    expect(st?.lastReason).toBeNull();
+  });
+
+  it('editing a waiting goal objective wakes it (the new objective runs instead of waiting)', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({
+      toolUse: true,
+      verdictJson: '```json\n{"goal_status":"waiting","reason":"等交单"}\n```',
+    });
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    expect((await h.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+
+    await h.controller.updateGoal('s1', { objective: '新目标:先把 B3 交单' });
+    await tick();
+
+    expect(h.session.sends.length).toBeGreaterThan(1);
+    expect(h.session.sends.at(-1)?.content).toContain('新目标:先把 B3 交单');
+    const st = await h.storage.get('s1');
+    expect(st?.objective).toBe('新目标:先把 B3 交单');
+    expect((await h.controller.getStatus('s1'))?.waitingSince ?? null).toBeNull();
+  });
+
+  it('pauseGoal cancels the waiting wake: a later intervention does not fire', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    await h.controller.pauseGoal('s1');
+    expect((await h.storage.get('s1'))?.status).toBe('paused');
+    const sendsAfterPause = h.session.sends.length;
+    publishUiSessionIntervention('s1');
+    await tick();
+    expect(h.session.sends.length).toBe(sendsAfterPause);
+  });
+
+  it('idle observer does not wake a waiting goal (queue projections must not end the wait)', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    await h.controller.maybeContinueActiveGoal('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+  });
+
+  it('resumeGoal while busy defers the wake and completes it when idle', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    h.session.running = true;
+    await h.controller.resumeGoal('s1');
+    expect(h.session.sends).toHaveLength(1);
+    expect((await h.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+    h.session.running = false;
+    await h.controller.maybeContinueActiveGoal('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(2);
+    expect((await h.storage.get('s1'))?.lastReason).toBeNull();
+  });
+
+  it('wake that turns busy during ensureSession defers and restores the waiting marker', async () => {
+    const busyDuringRestore = { on: false };
+    const local = makeController({
+      ensureSession: async (id) => {
+        const s = local?.session;
+        if (id === 's1' && busyDuringRestore.on && s) {
+          s.running = true;
+          busyDuringRestore.on = false;
+        }
+        return id === 's1' ? s : undefined;
+      },
+    });
+    await startGoal(local);
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(local.session.sends).toHaveLength(1);
+    busyDuringRestore.on = true;
+    await local.controller.resumeGoal('s1');
+    expect((await local.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+    local.session.running = false;
+    await local.controller.maybeContinueActiveGoal('s1');
+    await tick();
+    expect(local.session.sends).toHaveLength(2);
+    expect((await local.storage.get('s1'))?.lastReason).toBeNull();
+  });
+
+  it('intervention during a busy-deferred wake lets the deferred resume finish the wake', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    h.session.running = true;
+    await h.controller.resumeGoal('s1');
+    expect((await h.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+    publishUiSessionIntervention('s1');
+    await tick();
+    expect((await h.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+    expect(h.session.sends).toHaveLength(1);
+    h.session.running = false;
+    await h.controller.maybeContinueActiveGoal('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(2);
+    expect((await h.storage.get('s1'))?.lastReason).toBeNull();
+  });
+
+  it('wake whose ensureSession throws keeps waiting semantics and the safety net alive', async () => {
+    const local = makeController({
+      waitingRecheckMs: 25,
+      ensureSession: async (id) => {
+        if (id === 's1' && wakeBoom.on) { wakeBoom.on = false; throw new Error('restore boom'); }
+        return id === 's1' ? local?.session : undefined;
+      },
+    });
+    const wakeBoom = { on: false };
+    await startGoal(local);
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(local.session.sends).toHaveLength(1);
+    wakeBoom.on = true;
+    await expect(local.controller.resumeGoal('s1')).rejects.toBeInstanceOf(GoalSessionRestoreError);
+    expect((await local.controller.getStatus('s1'))?.waitingSince).not.toBeNull();
+    await tick();
+    await tick();
+    expect(local.session.sends.length).toBeGreaterThan(1);
+  });
+
+  it('wake losing ownership to a concurrent setGoal does not stamp waiting on the new goal', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const holdOnce = { on: false };
+    const local = makeController({
+      ensureSession: async (id) => {
+        if (id !== 's1') return undefined;
+        if (holdOnce.on) {
+          holdOnce.on = false;
+          await gate;
+          throw new Error('restore boom');
+        }
+        return local?.session;
+      },
+    });
+    await startGoal(local);
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    holdOnce.on = true;
+    const wake = local.controller.resumeGoal('s1').catch(() => {});
+    await tick();
+    await local.controller.setGoal({ sessionId: 's1', objective: 'brand new goal', agentKind: 'claude-code' });
+    release();
+    await tick();
+    await tick();
+    expect((await local.storage.get('s1'))?.objective).toBe('brand new goal');
+    expect((await local.controller.getStatus('s1'))?.waitingSince ?? null).toBeNull();
+    await wake;
+  });
+
+  it('resumeOnOpen wakes a waiting goal (opening the session re-checks)', async () => {
+    await startGoal(h);
+    h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    await h.controller.resumeOnOpen('s1');
+    await tick();
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.updates.at(-1)?.goal?.waitingSince ?? null).toBeNull();
+  });
+
+  it('a wake landing during the waiting persist is not postponed by the safety timer', async () => {
+    const local = makeController({ waitingRecheckMs: 25 });
+    await startGoal(local);
+    const realUpdate = local.storage.update.bind(local.storage);
+    const spy = vi.spyOn(local.storage, 'update').mockImplementation(async (id, patch) => {
+      spy.mockRestore();
+      await local.controller.resumeOnOpen('s1');
+      return realUpdate(id, patch);
+    });
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    expect(local.session.sends).toHaveLength(2);
+    expect((await local.controller.getStatus('s1'))?.waitingSince ?? null).toBeNull();
+  });
+
+  it('waiting persist failure still arms the safety net (self-heal after DB recovery)', async () => {
+    const local = makeController({ waitingRecheckMs: 25 });
+    await startGoal(local);
+    const realUpdate = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementationOnce(async () => {
+      throw new Error('db down');
+    });
+    local.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"waiting","reason":"等"}\n```' });
+    await tick();
+    await tick();
+    await vi.waitFor(() => expect(local.session.sends.length).toBeGreaterThan(1), { timeout: 1000 });
+    expect((await local.controller.getStatus('s1'))?.waitingSince ?? null).toBeNull();
   });
 
   it('detaches goal continuation synchronously before pause persistence can block', async () => {

@@ -9,10 +9,14 @@ import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 
 import {
   CodexAgent,
+  CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS,
+  clampEffortForCodex,
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexUpstreamIdleTimeoutMs,
 } from './index.js';
+import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
@@ -26,6 +30,8 @@ import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
+  ASYNC_QUESTION_ANSWER,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
   LOCAL_AGENT_CLIENT,
@@ -2757,7 +2763,7 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
-  it('requests an isolated worktree only from an active IM project query without widening Codex permissions', async () => {
+  it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);
     const agent = new CodexAgent(createDeps({}, {
@@ -2772,7 +2778,9 @@ describe('CodexAgent permissions', () => {
       if (method === Method.TurnStart) return { turn: { id: 'im-turn' } };
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
-    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history') };
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
+      ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
       sessionId: 'im-query', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, imProjectQuery,
     });
@@ -2793,6 +2801,10 @@ describe('CodexAgent permissions', () => {
       const query = { tool: 'cindy_project_query', arguments: { operation: 'group_history', arguments_json: '{"query":"status"}' } };
       await expect(call({ ...query, namespace: 'external' })).resolves.toMatchObject({ success: false });
       await expect(call(query)).resolves.toMatchObject({ success: true, contentItems: [{ text: 'scoped history' }] });
+      const committed = await call({ tool: 'cindy_project_query',
+        arguments: { operation: 'snapshot_list', arguments_json: '{}' } });
+      expect(committed).toMatchObject({ success: mode === 'ordinary' });
+      expect(snapshot.read).toHaveBeenCalledTimes(mode === 'ordinary' ? 1 : 0);
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
@@ -10203,6 +10215,327 @@ describe('CodexAgent MCP thread context hooks', () => {
     },
   );
 
+  it('isolates new Codex sessions and unindexed resumes/forks into subscription historyDir while preserving indexed external resumes', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-history-dir-'));
+    const externalHome = path.join(tmpRoot, '.codex');
+    const cindyHome = path.join(tmpRoot, 'cindy-codex-home');
+    const legacyRollout = path.join(externalHome, 'sessions', '2026', '12', '10', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a847.jsonl');
+    await fs.mkdir(path.dirname(legacyRollout), { recursive: true });
+    await fs.writeFile(legacyRollout, '{}\n');
+    const tokens = { accessToken: 'test-external-token', chatgptAccountId: 'acct-ext' };
+    const readCodexTokens = vi.fn(async () => tokens);
+    const profile: NativeSubscriptionAccount = {
+      id: 'owner:openai:default',
+      configDir: externalHome,
+      historyDir: cindyHome,
+      defaultProfile: true,
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      readCodexTokens,
+    };
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string; rolloutPath?: string }>();
+    const recorded: Array<[string, string, string | undefined]> = [];
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => ({
+      extraArgs: [],
+      extraEnv: {},
+      codexProxyActive: true,
+    }));
+    const prepareCodexSkills = vi.fn<NonNullable<AgentDeps['prepareCodexSkills']>>(async () => {});
+    const deps = createDeps({}, {
+      prepareCodexExtraSpawnConfig: prepare,
+      prepareCodexSkills,
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      recordCodexThreadLocation: async (threadId, home, rollout) => {
+        recorded.push([threadId, home, rollout]);
+        indexed.set(threadId, { historyHome: home, sqliteHome: home, rolloutPath: rollout });
+      },
+    });
+    deps.auth.getAuthEnv = async (options) => ({
+      CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? cindyHome,
+    });
+    MockCodexTransport.onCreate = (transport) => {
+      const idx = createdTransports.length;
+      const spawnedHome = createdStdioOptions[idx]?.env?.CODEX_HOME ?? cindyHome;
+      transport.setMockResponse('initialize', { result: { userAgent: 'codex/0.160.0', codexHome: spawnedHome } });
+      transport.setMockResponse('config/read', {
+        result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } },
+      });
+      transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+      transport.setMockResponse('thread/start', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a900',
+            path: path.join(spawnedHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a900.jsonl'),
+          },
+          model: 'gpt-5.4',
+        },
+      });
+      const isSharedHome = spawnedHome === path.join(tmpRoot, 'shared-cindy-codex');
+      const resumeId = isSharedHome ? '0199ae4e-d6b0-7755-a755-66754cd7a848' : '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      const resumePath = isSharedHome
+        ? path.join(spawnedHome, 'sessions', 'rollout-imported-0199ae4e-d6b0-7755-a755-66754cd7a848.jsonl')
+        : legacyRollout;
+      transport.setMockResponse('thread/resume', {
+        result: {
+          thread: {
+            id: resumeId,
+            path: resumePath,
+          },
+          model: 'gpt-5.4',
+        },
+      });
+      transport.setMockResponse('thread/read', {
+        result: {
+          thread: {
+            id: resumeId,
+            model: 'gpt-5.4',
+          },
+        },
+      });
+      transport.setMockResponse('thread/fork', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a901',
+            path: path.join(spawnedHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a901.jsonl'),
+          },
+        },
+      });
+    };
+    const agent = new CodexAgent(deps);
+    try {
+      const fresh = await agent.startSession({
+        sessionId: 'isolated-new',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[0].extraArgs).toContain(`sqlite_home=${JSON.stringify(cindyHome)}`);
+      expect(createdStdioOptions[0].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+      expect(prepare.mock.calls[0][1]).toMatchObject({ codexHome: externalHome, runtimeCodexHome: cindyHome });
+      expect(readCodexTokens).toHaveBeenCalledTimes(1);
+      expect(recorded).toContainEqual([
+        fresh.id,
+        cindyHome,
+        path.join(cindyHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a900.jsonl'),
+      ]);
+      createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [fresh.id], nextCursor: null } });
+      expect(await agent.requiresCodexThreadHostTransfer({
+        sessionId: 'isolated-new',
+        threadId: fresh.id,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      })).toBe(false);
+      indexed.delete(fresh.id);
+      expect(await agent.requiresCodexThreadHostTransfer({
+        sessionId: 'isolated-new',
+        threadId: fresh.id,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      })).toBe(false);
+      await fresh.close();
+
+      const legacyThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      indexed.set(legacyThreadId, { historyHome: externalHome, sqliteHome: externalHome, rolloutPath: legacyRollout });
+      const resumedLegacy = await agent.startSession({
+        sessionId: 'legacy-resume',
+        resumeSessionId: legacyThreadId,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[1].env?.CODEX_HOME).toBe(externalHome);
+      expect(createdStdioOptions[1].extraArgs).not.toContain('cli_auth_credentials_store="ephemeral"');
+      expect(prepareCodexSkills.mock.calls).toEqual([[cindyHome, externalHome]]);
+      await resumedLegacy.close();
+
+      const sharedHome = path.join(tmpRoot, 'shared-cindy-codex');
+      const sharedRollout = path.join(sharedHome, 'sessions', 'rollout-imported-0199ae4e-d6b0-7755-a755-66754cd7a848.jsonl');
+      await fs.mkdir(path.dirname(sharedRollout), { recursive: true });
+      await fs.writeFile(sharedRollout, '{"type":"session_meta"}\n');
+      const sharedThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a848';
+      indexed.set(sharedThreadId, { historyHome: sharedHome, sqliteHome: sharedHome, rolloutPath: sharedRollout });
+      const resumedShared = await agent.startSession({
+        sessionId: 'shared-resume',
+        resumeSessionId: sharedThreadId,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(sharedHome);
+      expect(prepareCodexSkills.mock.calls).toEqual([
+        [cindyHome, externalHome],
+        [sharedHome, undefined],
+      ]);
+      await resumedShared.close();
+
+      const appStorage = path.join(tmpRoot, 'local-agent-app');
+      const appHistoryHome = path.join(appStorage, 'native-history');
+      const appSession = await agent.startSession({
+        sessionId: 'local-app-new',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        [LOCAL_AGENT_CLIENT]: {
+          url: 'http://127.0.0.1:1/mcp',
+          token: 'fixture-token',
+          hostToolsOnly: false,
+          storageDirectory: appStorage,
+        },
+      });
+      expect(createdStdioOptions[3].env?.CODEX_HOME).toBe(appHistoryHome);
+      expect(prepareCodexSkills.mock.calls).toEqual([
+        [cindyHome, externalHome],
+        [sharedHome, undefined],
+        [appHistoryHome, externalHome],
+      ]);
+      await appSession.close();
+
+      const forked = await agent.forkSdkSession({
+        sourceSdkSessionId: '0199ae4e-d6b0-7755-a755-66754cd7a999',
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a901');
+      expect(createdStdioOptions[4].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[4].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+    } finally {
+      MockCodexTransport.onCreate = null;
+      await agent.dispose();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('forks an imported archived external source without thread/resume by unarchiving only the private copy', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-fork-archived-'));
+    const externalHome = path.join(tmpRoot, 'external-codex');
+    const cindyHome = path.join(tmpRoot, 'cindy-codex');
+    const sourceId = '0199ae4e-d6b0-7755-a755-66754cd7a998';
+    const archivedCopy = path.join(cindyHome, 'archived_sessions', `rollout-2026-12-12T00-00-00-${sourceId}.jsonl`);
+    const restoredCopy = path.join(cindyHome, 'sessions', '2026', '12', '12', `rollout-2026-12-12T00-00-00-${sourceId}.jsonl`);
+    const childPath = path.join(cindyHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a902.jsonl');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(cindyHome, { recursive: true });
+    const profile: NativeSubscriptionAccount = {
+      id: 'owner:openai:default',
+      configDir: externalHome,
+      historyDir: cindyHome,
+      defaultProfile: true,
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      readCodexTokens: async () => ({ accessToken: 'test-external-token', chatgptAccountId: 'acct-ext' }),
+    };
+    const prepareCodexResumeSession = vi.fn(async () => archivedCopy);
+    const deps = createDeps({}, {
+      prepareCodexResumeSession,
+      resolveCodexThreadStorage: async () => undefined,
+    });
+    deps.auth.getAuthEnv = async () => ({ CODEX_HOME: externalHome });
+    let archived = true;
+    const seenMethods: Array<{ method: string; path?: unknown; sandbox?: unknown }> = [];
+    MockCodexTransport.onCreate = (transport) => {
+      transport.setMockResponse('initialize', { result: { userAgent: 'codex/0.160.0', codexHome: cindyHome } });
+      transport.setMockResponse('config/read', {
+        result: { config: { cli_auth_credentials_store: 'ephemeral' } },
+      });
+      transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+      const origWriteLine = transport.writeLine.bind(transport);
+      transport.writeLine = async (line: string) => {
+        const req = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown> };
+        if (req.id !== undefined && req.method) {
+          seenMethods.push({ method: req.method, path: req.params?.path, sandbox: req.params?.sandbox });
+          if (req.method === Method.ThreadResume) {
+            transport.lines.push(line);
+            transport.emitMockLine({
+              id: req.id,
+              error: {
+                code: -32600,
+                data: { type: 'modelProviderNotConfigured', modelProvider: 'external_custom' },
+                message: 'This chat uses model provider “external_custom”, which is no longer configured.',
+              },
+            });
+            return;
+          }
+          if (req.method === 'thread/read') {
+            transport.lines.push(line);
+            transport.emitMockLine({
+              id: req.id,
+              result: { thread: { id: sourceId, path: archived ? archivedCopy : restoredCopy, status: { type: 'idle' } } },
+            });
+            return;
+          }
+          if (req.method === 'thread/unarchive') {
+            transport.lines.push(line);
+            archived = false;
+            transport.emitMockLine({ id: req.id, result: {} });
+            return;
+          }
+          if (req.method === Method.ThreadFork) {
+            transport.lines.push(line);
+            if (archived) {
+              transport.emitMockLine({
+                id: req.id,
+                error: {
+                  code: -32600,
+                  message: `session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`,
+                },
+              });
+            } else if (!req.params?.sandbox) {
+              transport.emitMockLine({
+                id: req.id,
+                error: {
+                  code: -32600,
+                  message: 'failed to load configuration: Could not load saved permission profile `external-custom`: default_permissions requires a `[permissions]` table.',
+                },
+              });
+            } else {
+              transport.emitMockLine({ id: req.id, result: { thread: { id: '0199ae4e-d6b0-7755-a755-66754cd7a902', path: childPath } } });
+            }
+            return;
+          }
+        }
+        return origWriteLine(line);
+      };
+    };
+    const agent = new CodexAgent(deps);
+    try {
+      const forked = await agent.forkSdkSession({
+        sourceSdkSessionId: sourceId,
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a902');
+      expect(createdStdioOptions).toHaveLength(1);
+      expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(cindyHome);
+      expect(prepareCodexResumeSession).toHaveBeenCalledWith(sourceId, {
+        codexHome: cindyHome,
+        sourceCodexHome: externalHome,
+      });
+      expect(seenMethods.filter(m => [Method.ThreadResume, 'thread/unarchive', Method.ThreadFork].includes(m.method))).toEqual([
+        { method: Method.ThreadFork, path: archivedCopy, sandbox: undefined },
+        { method: 'thread/unarchive', path: undefined, sandbox: undefined },
+        { method: Method.ThreadFork, path: restoredCopy, sandbox: undefined },
+        { method: Method.ThreadFork, path: restoredCopy, sandbox: 'read-only' },
+      ]);
+    } finally {
+      MockCodexTransport.onCreate = null;
+      await agent.dispose();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('still requires writer transfer after a fresh shared-host session closes with its thread retained', async () => {
     const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
     const agent = new CodexAgent(createDeps({}, {
@@ -14584,6 +14917,90 @@ describe('CodexAgent MCP thread context hooks', () => {
         await handle.close();
       } finally {
         vi.useRealTimers();
+      }
+    });
+
+    const desktopInsert = {
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: 'next input' },
+    } as const;
+
+    it.each(['backoff', 'exhausted'] as const)('allows a desktop insert to fall back to the selected model after a capacity rejection (%s)', async phase => {
+      vi.useFakeTimers();
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const id = 'capacity-insert';
+      const handle = await agent.startSession({ sessionId: id, model: 'gpt-5.4', workingDir: '/repo' });
+      const session = new Session({ id, agentKind: 'codex', workDir: '/repo',
+        handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+      const events: CoreAgentEvent[] = [];
+      session.onEvent(event => { events.push(event); });
+      try {
+        await session.send('first input');
+        const handlers = host.getThreadHandlers();
+        if (!handlers?.error) throw new Error('expected error handler');
+        if (phase === 'exhausted') {
+          for (let i = 0; i < 4; ++i) await rejectCurrentTurnForCapacity(handle, handlers);
+        }
+        const attempts = turnStartCount(host);
+        handlers.error({
+          threadId: 'start-thread-id',
+          turnId: handle.getCurrentTurnId?.() ?? '',
+          willRetry: false,
+          error: { message: CAPACITY_MESSAGE },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(handle.getCurrentTurnId?.()).toBeNull();
+        expect(session.isTurnRunning()).toBe(phase === 'backoff');
+        await session.setModel('gpt-5.5');
+        expect(session.isTurnRunning()).toBe(phase === 'backoff');
+        await expect(session.steer('next input', desktopInsert)).rejects.toThrow(/no active .*turn/i);
+        expect(session.isTurnRunning()).toBe(false);
+        await vi.advanceTimersByTimeAsync(0);
+        if (phase === 'backoff') {
+          expect(events.filter(event => event.type === 'done')).toMatchObject([{ data: { cancelled: true } }]);
+        }
+        await expect(session.send('next input')).resolves.toEqual({ accepted: true });
+        await vi.advanceTimersByTimeAsync(40_000);
+        const starts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(starts).toHaveLength(attempts + 1);
+        expect(starts.at(-1)?.[1]).toMatchObject({ model: 'gpt-5.5', input: [{ type: 'text', text: 'next input' }] });
+        expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt || method === Method.TurnSteer)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        await session.close();
+      }
+    });
+
+    it.each([
+      ['unattributed steer', undefined],
+      ['question reply', { ...desktopInsert, [ASYNC_QUESTION_ANSWER]: true }],
+      ['delegated continuation', { ...desktopInsert, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }],
+      ['rate limit', desktopInsert],
+    ] as const)('keeps the scheduled replay for %s', async (kind, options) => {
+      vi.useFakeTimers();
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const handle = await agent.startSession({ sessionId: 'keep-retry', model: 'gpt-5.4', workingDir: '/repo' });
+      try {
+        await handle.send({ type: 'user', content: 'first input' });
+        const handlers = host.getThreadHandlers();
+        if (!handlers?.error) throw new Error('expected error handler');
+        handlers.error({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: kind === 'rate limit'
+            ? { message: TERMINAL_RATE_LIMIT_MESSAGE, codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } }
+            : { message: CAPACITY_MESSAGE },
+        });
+        await expect(handle.steer({ type: 'user', content: 'next input' }, options)).rejects.toThrow(/no active .*turn/i);
+        expect(handle.isTurnRunning?.()).toBe(true);
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(turnStartCount(host)).toBe(2);
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      } finally {
+        vi.useRealTimers();
+        await handle.close();
       }
     });
 
@@ -27270,6 +27687,38 @@ describe('CodexAgent.forkSdkSession', () => {
 });
 
 describe('CodexAgent rewind', () => {
+  it.each([Method.ThreadRollback, Method.ThreadStart, Method.ThreadFork])(
+    'checks the final rewind dispatch after app-server startup for %s', async method => {
+      const { AppServerHost } = await import('./app-server/host.js');
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, undefined, {
+        userAgent: method === Method.ThreadRollback ? 'mock-codex/0.153.4' : 'mock-codex/0.156.0',
+      });
+      const handle = await agent.startSession({ sessionId: 'guarded', model: 'gpt-5.4', workingDir: '/repo' });
+      const server = new AppServerHost({ logger: createNoopLogger(), clientInfo: { name: 'test', version: '1' },
+        createTransport() { throw Error('unexpected process launch'); } });
+      let ready = false;
+      const send = vi.fn(async (_method: string) => ({ thread: { id: 'next' } }));
+      Object.assign(server, { client: { request: send }, async ensureStarted() { await Promise.resolve(); ready = true; } });
+      const original = host.request.getMockImplementation()!;
+      host.request.mockImplementation((name, params, options) => name === method
+        ? server.request(name, params, options) : original(name, params, options));
+      const options = { tailTurnsToDrop: 1, ...(method === Method.ThreadStart ? { rewindsToNativeThreadStart: true }
+        : { lastTurnId: 'boundary' }) };
+      try {
+        await expect(handle.commitRewindFiles!('', '', options, () => {
+          expect(ready).toBe(true);
+          throw Error('writer changed');
+        })).rejects.toThrow('writer changed');
+        expect(send).not.toHaveBeenCalled();
+        const guard = vi.fn();
+        await handle.commitRewindFiles!('', '', options, guard);
+        expect(guard).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[0]).toBe(method);
+      } finally { await handle.close(); }
+    });
+
   it('previews as conversation-only and commits via thread/rollback', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -38859,6 +39308,567 @@ describe('live review app-server transport', () => {
     } finally {
       await agent.dispose();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends localAudio only when Codex is 0.177.0+ and the active model supports audio input', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-local-audio-'));
+    const audioPath = path.join(dir, 'voice.mp3');
+    await fs.writeFile(audioPath, Buffer.from('mp3-bytes'));
+
+    const runCase = async (userAgent: string, supportsAudio: boolean): Promise<TurnStartParams['input']> => {
+      MockCodexTransport.userAgent = userAgent;
+      const starts: TurnStartParams['input'][] = [];
+      MockCodexTransport.onCreate = (transport) => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          starts.push(request.params.input);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-audio' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-audio', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-audio', status: 'completed' } } });
+        });
+      };
+      const agent = new CodexAgent(createDeps({}, {
+        resolveCodexModelSupportsAudioInput: () => supportsAudio,
+      }));
+      try {
+        const handle = await agent.startSession({ sessionId: `audio-${userAgent}-${supportsAudio}`, workingDir: dir, model: 'gpt-6.3-astra' });
+        await handle.send({
+          type: 'user',
+          content: [
+            { type: 'text', text: 'Summarize this clip' },
+            { type: 'file', path: audioPath, mimeType: 'audio/mpeg' },
+          ],
+        });
+        expect(starts).toHaveLength(1);
+        return starts[0]!;
+      } finally {
+        await agent.dispose();
+      }
+    };
+
+    try {
+      const nativeInput = await runCase('codex-rs/0.177.1', true);
+      expect(nativeInput).toEqual([
+        { type: 'text', text: 'Summarize this clip' },
+        { type: 'localAudio', path: audioPath },
+      ]);
+
+      const oldCodexInput = await runCase('codex-rs/0.176.9', true);
+      expect(oldCodexInput.some((item) => item.type === 'localAudio')).toBe(false);
+      expect(oldCodexInput).toEqual([{ type: 'text', text: expect.stringContaining('# Files mentioned by the user:') }]);
+
+      const nonAudioModelInput = await runCase('codex-rs/0.177.1', false);
+      expect(nonAudioModelInput.some((item) => item.type === 'localAudio')).toBe(false);
+      expect(nonAudioModelInput).toEqual([{ type: 'text', text: expect.stringContaining('# Files mentioned by the user:') }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('relies solely on resolveCodexModelSupportsAudioInput and never caches model/list audio flags across connections', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-audio-resolver-only-'));
+    const audioPath = path.join(dir, 'voice.mp3');
+    await fs.writeFile(audioPath, Buffer.from('mp3-bytes'));
+
+    MockCodexTransport.userAgent = 'codex-rs/0.177.1';
+    const starts: TurnStartParams['input'][] = [];
+    MockCodexTransport.onCreate = (transport) => {
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+        const request = JSON.parse(line);
+        if (request.method === Method.ModelList) {
+          transport.emitMockLine({
+            id: request.id,
+            result: {
+              data: [{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }],
+              nextCursor: null,
+            },
+          });
+          return;
+        }
+        if (request.method === Method.TurnStart) {
+          starts.push(request.params.input);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-resolver-only' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-resolver-only', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-resolver-only', status: 'completed' } } });
+          return;
+        }
+        return write(line);
+      });
+    };
+
+    const audioEnabledProviders = new Set(['provider-audio']);
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexModelSupportsAudioInput: (providerId) => (
+        providerId && audioEnabledProviders.has(providerId) ? true : null
+      ),
+      onCodexLocalModelsListed: async () => {},
+    }));
+
+    try {
+      let listedCount = 0;
+      expect(await agent.refreshLocalModels({
+        providerId: 'provider-utility',
+        onModelsListed: (models) => { listedCount = models.length; },
+      })).toBe(true);
+      expect(listedCount).toBe(1);
+      expect(await agent.refreshLocalModels({ providerId: 'provider-other', credentialMode: 'gateway-key' })).toBe(true);
+
+      const sendClip = async (sessionId: string, providerId: string) => {
+        const before = starts.length;
+        const handle = await agent.startSession({
+          sessionId,
+          providerId,
+          workingDir: dir,
+          model: 'shared-model',
+        });
+        await handle.send({
+          type: 'user',
+          content: [
+            { type: 'text', text: 'Check audio capability' },
+            { type: 'file', path: audioPath, mimeType: 'audio/mpeg' },
+          ],
+        });
+        await handle.close();
+        expect(starts).toHaveLength(before + 1);
+        return starts[before]!;
+      };
+
+      expect(await sendClip('s-audio', 'provider-audio')).toContainEqual({
+        type: 'localAudio',
+        path: audioPath,
+      });
+      expect((await sendClip('s-other', 'provider-other')).some((item) => item.type === 'localAudio')).toBe(false);
+    } finally {
+      await agent.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates Codex persistent effort on 0.177.0+ and extends idle timeout for persistent turns', async () => {
+    expect(supportsCodexPersistentEffort(undefined)).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.176.9')).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.0')).toBe(true);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.1')).toBe(true);
+
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: false })).toBe('ultra');
+
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'persistent')).toBe(CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS);
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'high')).toBe(30 * 60_000);
+    expect(resolveCodexUpstreamIdleTimeoutMs('5000', 'persistent')).toBe(5000);
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-persistent-effort-'));
+    const runTurn = async (userAgent: string): Promise<string | undefined> => {
+      MockCodexTransport.userAgent = userAgent;
+      const efforts: Array<string | undefined> = [];
+      MockCodexTransport.onCreate = (transport) => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          efforts.push(request.params.effort);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-persistent' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-persistent', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-persistent', status: 'completed' } } });
+        });
+      };
+      const agent = new CodexAgent(createDeps());
+      try {
+        const handle = await agent.startSession({
+          sessionId: `persistent-${userAgent}`,
+          workingDir: dir,
+          model: 'gpt-6.3-astra',
+          effort: 'persistent',
+        });
+        await handle.send({ type: 'user', content: 'Run deep audit' });
+        expect(efforts).toHaveLength(1);
+        return efforts[0];
+      } finally {
+        await agent.dispose();
+      }
+    };
+
+    try {
+      expect(await runTurn('codex-rs/0.177.1')).toBe('persistent');
+      expect(await runTurn('codex-rs/0.176.9')).toBe('ultra');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes clamped effective effort and enforces strict hosted confirmation for persistent tier', async () => {
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, (method) => {
+      if (method === Method.ThreadSettingsUpdate) return {};
+      return undefined;
+    }, { userAgent: 'codex-rs/0.176.9' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'persistent-effective-old',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'persistent',
+    });
+    try {
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await oldHandle.setEffort?.('high');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('high');
+      await oldHandle.setEffort?.('persistent');
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await expect(oldHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).rejects.toThrow('Codex cannot apply the requested effort');
+      const hostedUpdatesOnOld = oldHost.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate);
+      expect(hostedUpdatesOnOld.map(([, params]) => params)).toEqual([
+        { threadId: 'start-thread-id', effort: 'high' },
+        { threadId: 'start-thread-id', effort: 'ultra' },
+      ]);
+    } finally {
+      await oldHandle.close();
+      await oldAgent.dispose();
+    }
+
+    const newAgent = new CodexAgent(createDeps());
+    const newHost = installFakeHost(newAgent, (method) => {
+      if (method === Method.ConfigRead) return { config: { model_provider: 'openai' } };
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      newHost.getThreadHandlers()!.threadSettingsUpdated!({
+        threadId: 'start-thread-id',
+        threadSettings: {
+          model: 'gpt-6.3-astra',
+          modelProvider: 'openai',
+          effort: 'persistent',
+          serviceTier: null,
+        },
+      });
+      return {};
+    }, { userAgent: 'codex-rs/0.177.1' });
+    const newHandle = await newAgent.startSession({
+      sessionId: 'persistent-effective-new',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      confirmHostedRuntimeSelection: true,
+    });
+    try {
+      await expect(newHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).resolves.toEqual({ model: 'gpt-6.3-astra', effort: 'persistent', fastMode: false });
+      expect(newHandle.getEffort?.()).toBe('persistent');
+      expect(newHandle.getEffectiveEffort?.()).toBe('persistent');
+    } finally {
+      await newHandle.close();
+      await newAgent.dispose();
+    }
+  });
+});
+
+describe('CodexAgent idle local app-server reclamation', () => {
+  it('retires idle local control-plane and shared session hosts after TTL and cancels retirement on reuse', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 5_000 });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const controlTransport = createdTransports[0]!;
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(controlTransport.closed).toBe(false);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(controlTransport.closed).toBe(true);
+
+      const handleA = await agent.startSession({
+        sessionId: 'idle-shared-a',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      const sharedTransport = createdTransports[1]!;
+      expect(sharedTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleA.close();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      const handleB = await agent.startSession({
+        sessionId: 'idle-shared-b',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      expect(createdTransports).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleB.close();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(sharedTransport.closed).toBe(true);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears pending idle timers and delivered teammate instruction cache on dispose', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 30_000 });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      const agentAny = agent as unknown as {
+        idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+        deliveredTeammateInstructions: Map<string, string>;
+      };
+      agentAny.deliveredTeammateInstructions.set('thread-1', 'marker-1');
+      expect(agentAny.idleHostTimers.size).toBe(1);
+
+      await agent.dispose();
+      expect(agentAny.idleHostTimers.size).toBe(0);
+      expect(agentAny.deliveredTeammateInstructions.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents a stale binding lease release from decrementing or retiring a replacement host', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 1_000 });
+    const key = 'local-control:oauth-bearer';
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      acquireHostSessionBindingLease(hostKey: string): () => void;
+      hostSessionBindingLeaseCount(hostKey: string): number;
+      retireHostKey(
+        hostKey: string,
+        reason: string,
+        opts: { failIfActive: boolean; logPrefix: string },
+      ): Promise<void>;
+    };
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const transport1 = createdTransports[0]!;
+      const releaseLease1 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+
+      await agentAny.retireHostKey(key, 'test forced host replacement', {
+        failIfActive: false,
+        logPrefix: 'test replacement',
+      });
+      expect(transport1.closed).toBe(true);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(2);
+      const transport2 = createdTransports[1]!;
+      const host2 = agentAny.hosts.get(key);
+      expect(host2).toBeDefined();
+
+      const releaseLease2 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      releaseLease1();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(transport2.closed).toBe(false);
+      expect(agentAny.hosts.get(key)).toBe(host2);
+
+      releaseLease2();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(0);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(transport2.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('protects syncThreadArchiveState discovery RPCs and in-flight host requests from idle host retirement', async () => {
+    vi.useFakeTimers();
+    const resolveCodexThreadStorage = vi.fn(async () => ({ historyHome: '/history', sqliteHome: '/state' }));
+    const recordCodexThreadLocation = vi.fn(async () => {});
+    const agent = new CodexAgent(
+      createDeps({}, { resolveCodexThreadStorage, recordCodexThreadLocation }),
+      { idleHostTtlMs: 5_000 },
+    );
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'archive-idle-guard',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const agentAny = agent as unknown as { hosts: Map<string, AppServerHost> };
+      const host = [...agentAny.hosts.values()][0]!;
+
+      let releaseDiscoveryList!: () => void;
+      const discoveryGate = new Promise<void>((resolve) => { releaseDiscoveryList = resolve; });
+      let discoveryStarted!: () => void;
+      const discoveryStartedPromise = new Promise<void>((resolve) => { discoveryStarted = resolve; });
+      let releaseDirectRpc!: () => void;
+      const directRpcGate = new Promise<void>((resolve) => { releaseDirectRpc = resolve; });
+      let directRpcStarted!: () => void;
+      const directRpcStartedPromise = new Promise<void>((resolve) => { directRpcStarted = resolve; });
+      let listCallCount = 0;
+      let archived = false;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+        const parsed = JSON.parse(line) as { id?: number; method?: string };
+        if (parsed.method === 'thread/loaded/list') {
+          listCallCount += 1;
+          const callIndex = listCallCount;
+          if (callIndex === 1) {
+            discoveryStarted();
+            await discoveryGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [handle.id] } });
+          } else {
+            directRpcStarted();
+            await directRpcGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [] } });
+          }
+        }
+        if (parsed.method === 'thread/archive') {
+          archived = true;
+          transport.setMockResponse('thread/archive', { result: {} });
+        }
+        if (parsed.method === 'thread/read') {
+          transport.setMockResponse('thread/read', {
+            result: {
+              thread: {
+                id: handle.id,
+                status: { type: 'idle' },
+                path: `/history/${archived ? 'archived_sessions' : 'sessions'}/rollout.jsonl`,
+              },
+            },
+          });
+        }
+        await write(line);
+      });
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const syncPromise = agent.syncThreadArchiveState({
+        threadId: handle.id,
+        archived: true,
+        assertCurrent: () => {},
+      });
+      await discoveryStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDiscoveryList();
+      await syncPromise;
+      expect(createdTransports).toHaveLength(1);
+      expect(transport.closed).toBe(false);
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const directReq = host.request<{ data: string[] }>('thread/loaded/list', { cursor: null });
+      await directRpcStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDirectRpc();
+      await directReq;
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.size).toBe(0);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle retirement timer armed across lease-less getHost/getUtilityHost reuses and transient hostPromises', async () => {
+    vi.useFakeTimers();
+    const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 2_000 });
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      hostPromises: Map<string, unknown>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      getHost(
+        remoteHostId?: string,
+        credentialMode?: 'oauth-bearer' | 'gateway-key' | 'provider-oauth',
+        opts?: { keyOverride?: string; hostPurpose?: 'control-plane' },
+      ): Promise<AppServerHost>;
+      getUtilityHost(): Promise<{ key: string; host: AppServerHost }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'leaseless-reuse',
+        workingDir: '/repo',
+        model: 'gpt-5.4',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const key = [...agentAny.hosts.keys()][0]!;
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await agentAny.getHost(undefined, undefined);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+      expect(transport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(transport.closed).toBe(false);
+
+      await agentAny.getUtilityHost();
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.set(key, { promise: Promise.resolve(agentAny.hosts.get(key)) });
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(false);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.delete(key);
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
     }
   });
 });
