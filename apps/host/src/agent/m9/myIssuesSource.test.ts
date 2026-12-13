@@ -171,10 +171,19 @@ async function fixture(context: TestContext, options: { enhancementTimeoutMs?: n
       if (kind === 'release') inner.release();
       else if (kind === 'ledger') {
         const ledger = path.join(fs.realpathSync.native(profile), WRITER_ADMISSION_LEDGER_FILE);
+        const before = fs.statSync(ledger, { bigint: true }).ino;
         fs.copyFileSync(ledger, ledger + '.swap');
-        fs.renameSync(ledger + '.swap', ledger);
+        try {
+          fs.renameSync(ledger + '.swap', ledger);
+        } catch (error) {
+          if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+          fs.rmSync(ledger + '.swap');
+          assert.equal(fs.statSync(ledger, { bigint: true }).ino, before);
+          return false;
+        }
       } else if (kind === 'cutover') cutover = false;
       else successor = { ...lease };
+      return true;
     },
   };
 }
@@ -328,7 +337,9 @@ test('a committed list is withheld once the admission is released, replaced, its
     await t.test(kind, async t => {
       const f = await fixture(t);
       const send = routeFor(f.source[CHANNEL] as HostIpcBinding);
-      const withheld = await send(() => { f.setHeld(true); f.loseLease(kind); });
+      let lost = true;
+      const withheld = await send(() => { f.setHeld(true); lost = f.loseLease(kind); });
+      if (!lost) return t.skip('Windows refuses to replace the ledger while the admission holds it open');
       assert.notEqual(withheld.status, 200, kind);
       assert.equal(withheld.body.ok, false, kind);
       assert.notEqual(f.identity(), null, kind);
