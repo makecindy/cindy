@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
-import { catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
+import { catalogCachedWindows, catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
+import { codexSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
+import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
 import { describeModelCatalog } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -111,7 +113,7 @@ test('remote quota preserves balances and windows only for eligible accounts', (
     { ...account, id: 'signed-out', status: 'signed-out' },
     { ...account, id: 'other-model', routingModelIds: ['Opus'] },
   ] };
-  const read = catalogQuota([], { now, accounts: () => null, remote: source => catalogPoolAccounts(pool, source.model) });
+  const read = catalogQuota([], { now, accounts: () => null, remote: source => catalogPoolAccounts(pool, source.model, now) });
   const facts = [...read(pos).pools.values()];
   assert.deepEqual(facts.map(entry => [entry.state, entry.unit, entry.remaining]), [
     ['ready', 'percent', 20], ['ready', 'USD', 8], ['limited', 'CNY', 13],
@@ -119,6 +121,68 @@ test('remote quota preserves balances and windows only for eligible accounts', (
   ]);
   assert.equal(facts[0].account_ref, facts[1].account_ref);
   assert.equal(facts[0].reset_at, now + 18_000_000);
+});
+
+test('remote Codex pool and standalone snapshots use the matching model window even when exhausted or expired', () => {
+  const genericReset = now + 18_000_000;
+  const sparkReset = now + 604_800_000;
+  const sparkModel = 'gpt-5.3-codex-spark';
+  const view = { id: 'openai', source: 'builtin', auth: { method: 'oauth' } };
+  const usage = { codex: { buckets: {
+    codex: { updatedAt: now, primary: { usedPercent: 10, resetsAt: genericReset / 1000, windowMinutes: 300 } },
+    spark: { limitName: sparkModel, updatedAt: now - 1000,
+      secondary: { usedPercent: 100, resetsAt: sparkReset / 1000, windowMinutes: 10080 } },
+  } } };
+  const account = { id: 'plan', paused: false, status: 'ready', usage };
+  const input = { providerId: view.id, kind: 'openai', accounts: [account, { ...account, id: 'paused', paused: true }] };
+  const remotePool = at => ({ providerId: view.id, deviceId: 'remote', accounts: subscriptionPoolRoutingAccounts(view, input, at) });
+  const read = (at, remote) => catalogQuota([], { now: at, accounts: () => null, remote });
+  const source = { device: 'remote', provider: view.id, agent: 'codex', model: sparkModel, label: 'Spark', account: 'plan' };
+  const getWindow = (quota, selected) => [...quota(selected).pools.values()][0];
+  const fromPool = read(now, selected => catalogPoolAccounts(remotePool(now), selected.model, now));
+  const scoped = getWindow(fromPool, source);
+  assert.deepEqual([scoped.remaining, scoped.reset_at, scoped.updated_at], [0, sparkReset, now - 1000]);
+  const generic = getWindow(fromPool, { ...source, model: 'gpt-6.3-astra' });
+  assert.deepEqual([generic.remaining, generic.reset_at], [90, genericReset]);
+  assert.equal(scoped.account_ref, generic.account_ref);
+  assert.equal(getWindow(fromPool, { ...source, account: 'paused' }).remaining, undefined);
+  const single = codexSource(view, codexPoolPayload(usage.codex), now);
+  const standalone = read(now, selected => [{ id: 'plan', state: 'remote_snapshot',
+    ...catalogCachedWindows(single, selected.model, now) }]);
+  assert.equal(getWindow(standalone, source).remaining, 0);
+  const expiredAt = now + 19_000_000;
+  const expiredUsage = { codex: { buckets: { ...usage.codex.buckets,
+    spark: { ...usage.codex.buckets.spark, secondary: { ...usage.codex.buckets.spark.secondary, resetsAt: genericReset / 1000 } },
+  } } };
+  const freshGeneric = expiredUsage.codex.buckets.codex;
+  expiredUsage.codex.buckets.codex = { ...freshGeneric, primary: { ...freshGeneric.primary, resetsAt: sparkReset / 1000 } };
+  const expiredPool = { ...input, accounts: [{ ...account, usage: expiredUsage }] };
+  const expired = read(expiredAt, selected => catalogPoolAccounts({
+    accounts: subscriptionPoolRoutingAccounts(view, expiredPool, expiredAt),
+  }, selected.model, expiredAt));
+  assert.equal(getWindow(expired, source).reason, 'no_applicable_window');
+  assert.equal(getWindow(expired, { ...source, model: 'gpt-6.3-astra' }).remaining, 90);
+});
+
+test('sharing gates provider account readings independently of the authorized member budget', () => {
+  for (const status of ['disabled', 'unavailable']) {
+    const insights = parseProviderShareInsights({
+      version: 1, capabilities: { quota: status !== 'disabled', usage: false }, status: { quota: status, usage: 'disabled' },
+      quota: null, usage: null,
+      memberBudget: { state: 'recorded', enabled: true, windowStart: '2026-01-01', windowEnd: '2026-01-07',
+        nextWindowAt: now + 604_800_000, totalTokens: 100, recommendedModel: null,
+        rules: [{ id: 'private', models: ['Neon'], tokens: 20, usedPercent: 20, limitPercent: 30, wouldBlock: false, blocked: false }],
+      },
+    });
+    assert.ok(insights);
+    const quota = catalogQuota([], { now, accounts: () => null, received: () => ({ insights, sourceName: 'Shared provider' }) });
+    const source = { provider: 'provider', device: 'share:peer', model: 'Neon' };
+    const result = quota(source);
+    assert.equal(result.reason, status);
+    assert.deepEqual([...result.pools.values()].map(p => [p.unit, p.used, p.limit, p.next_window_at]),
+      [['percent_of_member_tokens', 20, 30, now + 604_800_000]]);
+    assert.equal(quota({ ...source, model: 'Opus' }).pools.size, 0);
+  }
 });
 
 test('local display-only plans retain cached quota without using a shared, pooled or remote row', () => {

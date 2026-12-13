@@ -148,6 +148,8 @@ export interface QuotaRoutingPoolAccount {
   paused: boolean;
   status: QuotaRoutingPoolAccountStatus;
   windows: MenubarWindowInput[];
+  codexBuckets?: MenubarSubscriptionInput['codexBuckets'];
+  updatedAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
   routingModelIds?: string[];

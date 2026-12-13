@@ -29,11 +29,19 @@ export function findLocalCatalogSubscription(source: Source, routing?: readonly 
   return routing?.find(matches) ?? display?.find(matches);
 }
 
-export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string): AccountReading[] {
+export function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs' | 'routingAgent'>,
+  model: string, now: number): Pick<AccountReading, 'windows' | 'updated' | 'scope'> {
+  const bucket = matchCodexBucketEntryForModel(source.codexBuckets, model, now);
+  const windows = source.codexBuckets && !bucket ? [] : bucket?.[1].windows ?? source.windows;
+  return { windows, updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, scope: bucket?.[0] ?? source.routingAgent };
+}
+
+export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string, now: number): AccountReading[] {
   return pool.accounts.filter(account => !account.routingModelIds || account.routingModelIds.includes(model)).map(account => {
     const usable = !account.paused && (account.status === 'ready' || account.status === 'limited');
     return { id: account.id, state: account.paused ? 'paused' : account.status, payg: account.payAsYouGo,
-      windows: usable ? account.windows : [], balances: usable ? account.balances : undefined };
+      ...(usable ? catalogCachedWindows({ ...account, updatedAtMs: account.updatedAtMs ?? null }, model, now) : { windows: [] }),
+      balances: usable ? account.balances : undefined };
   });
 }
 
@@ -139,9 +147,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     if (shared) {
       const received = cache.received?.(s.device, s.provider);
       const info = received?.insights;
-      if (info && !info.capabilities.quota) return result('shared', 'disabled');
-      if (!info || info.status.quota !== 'ready' || !info.quota) return result('shared', info?.status.quota ?? 'not_authorized_or_offline');
-      const budget = info.memberBudget;
+      const budget = info?.memberBudget;
       if (budget?.enabled) {
         for (const rule of budget.rules) {
           if (!rule.models.some(model => unifiedModelKeyId(model) === unifiedModelKeyId(s.model))) continue;
@@ -150,6 +156,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
             window_start: budget.windowStart, window_end: budget.windowEnd, next_window_at: budget.nextWindowAt });
         }
       }
+      if (info && !info.capabilities.quota) return result('shared', 'disabled');
+      if (!info || info.status.quota !== 'ready' || !info.quota) return result('shared', info?.status.quota ?? 'not_authorized_or_offline');
       info.quota.accounts.forEach((row, index) => {
         if (row.routing && !row.routing.models.includes(s.model)) return;
         const id = String(index);
@@ -180,9 +188,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     if (view?.id === 'anthropic' && !source) source = claudeSource(view, peekClaudeSubscriptionUsageSnapshot(), now);
     if (view?.id === 'openai' && !source) source = codexSource(view, peekCodexAccountUsageSnapshot(view.id), now, s.model);
     if (source) {
-      const bucket = matchCodexBucketEntryForModel(source.codexBuckets, s.model, now);
-      windows({ id: 'default', state: 'catalog', windows: bucket?.[1].windows ?? source.windows,
-        updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, scope: bucket?.[0] ?? source.routingAgent, balances: source.balances });
+      windows({ id: 'default', state: 'catalog', ...catalogCachedWindows(source, s.model, now), balances: source.balances });
       if (source.credits !== null) add('default', 'credits', source.updatedAtMs, { unit: 'credits', remaining: source.credits });
       if (source.prepaidUsd !== null) add('default', 'prepaid', source.updatedAtMs, { unit: 'USD', remaining: source.prepaidUsd });
       for (const b of source.quotaFacts?.balances ?? []) {

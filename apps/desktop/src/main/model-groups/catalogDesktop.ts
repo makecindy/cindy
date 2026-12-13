@@ -8,7 +8,7 @@ import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
 import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
 import { catalogActivity, catalogDefaults } from './catalogActivity.js';
-import { catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription, pluginAccounts } from './catalogQuota.js';
+import { catalogCachedWindows, catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription, pluginAccounts } from './catalogQuota.js';
 import type { CatalogContext, CatalogQuery } from './modelCatalog.js';
 import { readModelGroupsConfig } from './store.js';
 
@@ -35,11 +35,11 @@ export async function desktopCatalogContext(query: CatalogQuery, sessionId: stri
         if (!latest || latest.stale || now - latest.builtAtMs > 300_000 || isAccessRevokedByPeer(s.device)
           || !locations.some(location => location.agentDeviceId === s.device)) return null;
         const pool = latest.routing?.pools.find(p => p.deviceId === s.device && p.providerId === s.provider);
-        if (pool) return catalogPoolAccounts(pool, s.model);
+        if (pool) return catalogPoolAccounts(pool, s.model, now);
         const source = latest.routing?.subscriptions.find(item => !item.shared && !item.pooled && item.device?.id === s.device
           && item.providerId === s.provider && item.lastSeenAtMs == null && (!item.routingAgent || item.routingAgent === s.agent));
-        return source && !source.codexBuckets ? [{ id: 'default', updated: source.updatedAtMs, state: 'remote_snapshot',
-          windows: source.windows, balances: source.balances }] : null;
+        return source ? [{ id: 'default', state: 'remote_snapshot',
+          ...catalogCachedWindows(source, s.model, now), balances: source.balances }] : null;
       },
       subscription: s => findLocalCatalogSubscription(s, latest?.routing?.subscriptions, latest?.input.sources),
       accounts(s) {

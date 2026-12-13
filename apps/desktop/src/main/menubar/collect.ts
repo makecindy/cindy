@@ -540,13 +540,11 @@ function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarW
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
-export function codexSource(
-  provider: ProviderView,
-  payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
+function codexQuotaProjection(
+  full: CodexAccountUsagePayload | null,
   nowMs: number,
   modelId?: string,
-): MenubarSubscriptionInput {
-  const full = payload as CodexAccountUsagePayload | null;
+) {
   const appBuckets =
     full?.appServerBuckets && Object.keys(full.appServerBuckets).length > 0
       ? full.appServerBuckets
@@ -563,6 +561,17 @@ export function codexSource(
         ...(item === own ? {} : { windows: codexWindows(item, nowMs), updatedAtMs: item.updatedAt ?? null }),
       }]))
     : null;
+  return { bucket, windows, codexBuckets, updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null };
+}
+
+export function codexSource(
+  provider: ProviderView,
+  payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
+  nowMs: number,
+  modelId?: string,
+): MenubarSubscriptionInput {
+  const full = payload as CodexAccountUsagePayload | null;
+  const { bucket, windows, codexBuckets, updatedAtMs } = codexQuotaProjection(full, nowMs, modelId);
   const credits = bucket?.credits ?? full?.credits ?? null;
   const balance = credits?.balance != null ? Number(credits.balance) : NaN;
   const creditAmount = !credits || credits.unlimited
@@ -586,7 +595,7 @@ export function codexSource(
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
-    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
+    updatedAtMs,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
   };
 }
@@ -653,15 +662,19 @@ export function subscriptionPoolRoutingAccounts(
     .filter((account) => !isUnusedDefaultAccount(account))
     .map((account) => {
       const signedIn = !account.paused && (account.status === 'ready' || account.status === 'limited');
-      const windows = signedIn && !account.apiKey
+      const canRead = signedIn && !account.apiKey;
+      const codex = canRead && kind === 'openai' ? codexQuotaProjection(codexPoolPayload(account.usage?.codex), nowMs) : null;
+      const windows = codex?.windows ?? (canRead
         ? subscriptionAccountUsageWindows(kind, account.usage, nowMs)
-        : [];
+        : []);
       const coolingScopes = signedIn ? normalizeCoolingScopes(account.coolingScopes, nowMs) : undefined;
       return {
         id: account.id,
         paused: account.paused,
         status: account.status,
         windows,
+        ...(codex?.codexBuckets ? { codexBuckets: codex.codexBuckets } : {}),
+        ...(codex?.updatedAtMs != null ? { updatedAtMs: codex.updatedAtMs } : {}),
         ...(coolingScopes ? { coolingScopes } : {}),
         ...(account.apiKey ? { payAsYouGo: true } : {}),
       };
