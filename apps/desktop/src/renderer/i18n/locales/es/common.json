@@ -13997,14 +13997,20 @@
       "resume": "Reanudar amigo",
       "delete": "Eliminar permanentemente",
       "deleteTitle": "Eliminar amigo permanentemente",
-      "deleteDescription": "Al eliminar a {{name}} permanentemente, se eliminan su perfil, memoria, directorio de trabajo, conexiones de canales y tareas automatizadas. Se conservan el historial de tareas y los worktrees independientes.",
+      "deleteDescription": "Elimina a {{name}}, desconecta los chats grupales y canales IM externos, y limpia su carpeta local, automatizaciones, historial y worktrees. Esta acción no se puede deshacer.",
       "working": "Actualizando…",
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
-      "restarted": "Se reinició. Envía un mensaje para continuar."
+      "restarted": "Se reinició. Envía un mensaje para continuar.",
+      "deleteNamedTitle": "¿Eliminar a «{{name}}»?",
+      "deleteDescriptionKeepProject": "Elimina a {{name}} y desconecta los chats grupales y canales IM externos, pero conserva la carpeta local, los archivos y las automatizaciones como proyecto normal.",
+      "deleteOfflineDescription": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, limpiará en segundo plano la carpeta local, las automatizaciones, el historial y los worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, conservará en segundo plano la carpeta local, los archivos y las automatizaciones como proyecto normal.",
+      "keepLocalProject": "Conservar la carpeta del proyecto local y las automatizaciones",
+      "deleted": "Amigo eliminado"
     },
     "backToChat": "Volver al chat",
     "memory": {
@@ -18325,6 +18331,11 @@
       "oneOffBadge": "Solo esta vez",
       "oneOffDefaultUnchanged": "Predeterminado sin cambios",
       "setAsDefault": "Usar siempre",
+      "isolateOnDemand": "Bajo demanda",
+      "isolateNow": "De inmediato",
+      "onDemandHint": "Empieza a chatear. Se creará un espacio independiente cuando la tarea necesite el proyecto.",
+      "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
+      "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
       "perProjectScopeHint": "Guardado por proyecto",
       "compareExistingTitle": "worktree existente",
       "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
@@ -24480,6 +24491,7 @@
       "teamCount_other": "Equipo · {{count}} miembros"
     },
     "teamProgress": {
+      "configurationUnavailable": "El modelo seleccionado o la configuración de colaboración no están disponibles.",
       "title": "Progreso de creación",
       "summary": "{{created}} / {{total}} listos",
       "headingCreating": "Creando {{created}} / {{total}}",
@@ -24538,6 +24550,17 @@
       "taskComputer": "Equipo donde se ejecuta la tarea"
     },
     "teamView": {
+      "appendTitle": "Añadir miembros al equipo",
+      "alreadyOnTeam": "Ya está en el equipo",
+      "existingCount_one": "{{count}} en el equipo",
+      "appendCount_one": "{{count}} por añadir",
+      "appendMembers_one": "Añadir {{count}} miembro",
+      "existingCount_many": "{{count}} en el equipo",
+      "appendCount_many": "{{count}} por añadir",
+      "appendMembers_many": "Añadir {{count}} miembros",
+      "existingCount_other": "{{count}} en el equipo",
+      "appendCount_other": "{{count}} por añadir",
+      "appendMembers_other": "Añadir {{count}} miembros",
       "localComputerDescription": "Local · Este equipo",
       "leadAssignsWork": "Lead asigna todo el trabajo",
       "anotherComputerHint": "Elige un equipo para añadir un miembro",
@@ -24626,6 +24649,7 @@
       "invalidMember": "Revisa la configuración del miembro marcado.",
       "permissionConflict": "Los permisos elegidos para otros miembros de este lote pueden cambiar el permiso de este miembro. Elige un permiso para este miembro.",
       "limitsUnavailable": "El límite de miembros no está disponible.",
+      "applyHardLimit": "Al aplicar esto se superaría el límite de {{count}} miembros. Añádelos de uno en uno si hay espacio o archiva miembros existentes.",
       "hardLimit": "Se alcanzó el límite del equipo ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Cambiar el rol de {{name}}",
@@ -27771,6 +27795,10 @@
     "packageReadyHint": "Paquete de complemento o tema de Cindy listo para instalar."
   },
   "modelGroups": {
+    "hideAccounts": "Ocultar datos de la cuenta",
+    "hiddenAccountsHint": "Los datos de la cuenta están ocultos. Desactiva la opción para editar las rutas.",
+    "privateRoute": "Ruta {{index}}",
+    "privateSource": "Fuente {{index}}",
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
@@ -28239,7 +28267,44 @@
     "mutedToast": "Notificaciones silenciadas para este proyecto",
     "unmutedToast": "Notificaciones permitidas para este proyecto",
     "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
-    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto."
+    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto.",
+    "startingClone": "Iniciando clonación…",
+    "shallowClone": "Clonación superficial",
+    "shallowCloneHint": "Descarga solo el último commit (--depth 1). Más rápido para repositorios grandes.",
+    "importCompletedToast": "El proyecto {{name}} está listo",
+    "importStatus": {
+      "failed": "Error"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonación",
+      "cancelFailed": "No se pudo cancelar la clonación",
+      "retry": "Reintentar",
+      "dismiss": "Descartar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimiendo",
+        "receiving": "Recibiendo",
+        "resolving": "Resolviendo",
+        "checkout": "Extrayendo archivos",
+        "filtering": "Descargando archivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "La clonación se detuvo sin progreso durante 5 minutos.",
+      "timeout": "Se agotó el tiempo de espera al clonar.",
+      "authFailed": "Error de autenticación de Git. Revisa las credenciales o claves SSH.",
+      "notFound": "Repositorio no encontrado o acceso denegado.",
+      "networkError": "Error de red al clonar el repositorio.",
+      "diskFull": "No hay suficiente espacio en disco para clonar este repositorio.",
+      "directoryNotEmpty": "La carpeta de destino ya existe y no está vacía.",
+      "tooManyImports": "Hay demasiadas clonaciones en curso. Espera a que termine una o cancélala.",
+      "unknown": "No se pudo clonar el repositorio. Revisa la URL y el acceso a Git."
+    }
   },
   "taskManagement": {
     "scope": "Solo se aplica a esta cuenta en este ordenador.",

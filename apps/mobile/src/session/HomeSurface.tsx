@@ -275,7 +275,13 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { ProjectImportBanner } from '@/session/ProjectImportBanner';
 import {
+  refreshMobileProjectImports,
+  subscribeMobileProjectImportCompletion,
+} from '@/session/projectImportStore';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
@@ -2413,6 +2419,35 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [deviceRows, homeSyncDeviceIdSet],
   );
   homeSyncRowsRef.current = homeSyncRows;
+  const homeDeviceNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const device of visibleDevices) {
+      map.set(device.deviceId, deviceDisplayName(device.deviceId, device.name));
+    }
+    return map;
+  }, [visibleDevices]);
+  const asyncImportDeviceIdsKey = useMemo(() => {
+    if (status !== 'online') return '';
+    return homeSyncDeviceIds
+      .filter((id) => (projectAliases.get(id)?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT)
+      .sort()
+      .join(',');
+  }, [homeSyncDeviceIds, projectAliases, status]);
+  useEffect(() => {
+    if (!asyncImportDeviceIdsKey) return;
+    for (const id of asyncImportDeviceIdsKey.split(',')) {
+      if (id) void refreshMobileProjectImports(id, invoke);
+    }
+  }, [asyncImportDeviceIdsKey, connectionEpoch, invoke]);
+  useEffect(() => subscribeMobileProjectImportCompletion((event) => {
+    const owner = getMobileAuthOwner();
+    void refreshRemoteProjectAliases(
+      event.deviceId,
+      () => invoke(event.deviceId, PROJECT_ALIASES_GET_CHANNEL, [], { background: true }),
+      () => isMobileAuthOwnerCurrent(owner),
+      true,
+    );
+  }), [invoke]);
 
   useEffect(() => {
     const expectedAccountGeneration = accountGeneration;
@@ -2998,8 +3033,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         teammatesSectionContext.shared?.roster.items ?? [],
         cloudTeammates.actors,
         cloudTeammates.deviceNames,
+        cloudTeammates.retiredBotIds,
       ),
-    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames],
+    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammates.retiredBotIds],
   );
   const teammateOptions = useMemo(() => taskTeammateOptions(
     visibleTeammateRows,
@@ -4445,6 +4481,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const listHeaderComponent = useMemo(
     () => (
       <HomeListHeader
+        importDeviceId={selectedDeviceId}
+        importDeviceNames={homeDeviceNameMap}
         viewMode={teammatesViewMode}
         onChangeViewMode={handleChangeTeammatesViewMode}
         showCollapsedAvatars={showCollapsedTeammateAvatars}
@@ -4482,6 +4520,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       />
     ),
     [
+      selectedDeviceId,
+      homeDeviceNameMap,
       teammatesViewMode,
       handleChangeTeammatesViewMode,
       showCollapsedTeammateAvatars,
@@ -7199,9 +7239,20 @@ const HomeSharedTasksSection = memo(function HomeSharedTasksSection({
   );
 });
 
-type HomeListHeaderProps = Parameters<typeof HomeTeammatesSection>[0] & HomeSharedTasksSectionProps;
+const HOME_IMPORT_BANNER_STYLE = {
+  marginHorizontal: spacing.md,
+  marginBottom: spacing.sm,
+} as const;
+
+type HomeListHeaderProps = Parameters<typeof HomeTeammatesSection>[0] &
+  HomeSharedTasksSectionProps & {
+    importDeviceId?: string | null;
+    importDeviceNames?: ReadonlyMap<string, string>;
+  };
 
 export const HomeListHeader = memo(function HomeListHeader({
+  importDeviceId,
+  importDeviceNames,
   viewMode,
   onChangeViewMode,
   showCollapsedAvatars,
@@ -7239,6 +7290,11 @@ export const HomeListHeader = memo(function HomeListHeader({
 }: HomeListHeaderProps) {
   return (
     <>
+      <ProjectImportBanner
+        deviceId={importDeviceId}
+        deviceNames={importDeviceNames}
+        style={HOME_IMPORT_BANNER_STYLE}
+      />
       <MemoHomeTeammatesSection
         viewMode={viewMode}
         onChangeViewMode={onChangeViewMode}

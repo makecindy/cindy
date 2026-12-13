@@ -13878,14 +13878,20 @@
       "resume": "Resume buddy",
       "delete": "Delete permanently",
       "deleteTitle": "Permanently delete buddy",
-      "deleteDescription": "Deleting {{name}} permanently removes the buddy’s profile, memory, working directory, channel connections and automated tasks. Session history and separate worktrees are retained.",
+      "deleteDescription": "Removes {{name}}, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. This cannot be undone.",
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
-      "restarted": "Restarted. Send a message to continue."
+      "restarted": "Restarted. Send a message to continue.",
+      "deleteNamedTitle": "Delete “{{name}}”?",
+      "deleteDescriptionKeepProject": "Removes {{name}} and disconnects group chats and external IM channels, while keeping its local folder, files, and automations as a regular project.",
+      "deleteOfflineDescription": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently clear the local folder, automations, chat history, and worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently keep the local folder, files, and automations as a regular project.",
+      "keepLocalProject": "Keep local project folder and automations",
+      "deleted": "Buddy deleted"
     },
     "backToChat": "Back to chat",
     "memory": {
@@ -18152,6 +18158,11 @@
       "oneOffBadge": "This session only",
       "oneOffDefaultUnchanged": "Default unchanged",
       "setAsDefault": "Set as default",
+      "isolateOnDemand": "On demand",
+      "isolateNow": "Immediately",
+      "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+      "immediateHint": "Prepare a separate workspace before the session starts.",
+      "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
       "perProjectScopeHint": "Saved per project",
       "compareExistingTitle": "Existing worktree",
       "compareExistingNote": "Continue in an existing copy and keep uncommitted changes",
@@ -24202,6 +24213,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
+      "configurationUnavailable": "The selected model or collaboration settings are unavailable.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24260,6 +24272,14 @@
       "taskComputer": "Computer running this session"
     },
     "teamView": {
+      "appendTitle": "Add team members",
+      "existingCount_one": "{{count}} on team",
+      "existingCount_other": "{{count}} on team",
+      "alreadyOnTeam": "Already on team",
+      "appendCount_one": "{{count}} to add",
+      "appendCount_other": "{{count}} to add",
+      "appendMembers_one": "Add {{count}} member",
+      "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
       "anotherComputerHint": "Choose a computer for another member",
@@ -24345,6 +24365,7 @@
       "invalidMember": "Check the highlighted member’s settings.",
       "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
+      "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
@@ -27447,6 +27468,10 @@
     "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
+    "hideAccounts": "Hide account info",
+    "hiddenAccountsHint": "Account info is hidden. Turn off the switch to edit routes.",
+    "privateRoute": "Route {{index}}",
+    "privateSource": "Source {{index}}",
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
@@ -27905,7 +27930,44 @@
     "mutedToast": "Muted notifications for this project",
     "unmutedToast": "Allowed notifications for this project",
     "muteFailed": "Could not update project notification setting. Try again.",
-    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings."
+    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings.",
+    "startingClone": "Starting clone…",
+    "shallowClone": "Shallow clone",
+    "shallowCloneHint": "Download only the latest commit (--depth 1). Faster for large repositories.",
+    "importCompletedToast": "Project {{name}} is ready",
+    "importStatus": {
+      "failed": "Failed"
+    },
+    "importActions": {
+      "cancel": "Cancel clone",
+      "cancelFailed": "Could not cancel clone",
+      "retry": "Retry clone",
+      "dismiss": "Dismiss"
+    },
+    "importProgress": {
+      "connecting": "Connecting…",
+      "cancelling": "Cancelling…",
+      "phase": {
+        "enumerating": "Enumerating",
+        "counting": "Counting",
+        "compressing": "Compressing",
+        "receiving": "Receiving",
+        "resolving": "Resolving",
+        "checkout": "Checking out",
+        "filtering": "Downloading files"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Clone stalled with no progress for 5 minutes.",
+      "timeout": "Clone timed out.",
+      "authFailed": "Git authentication failed. Check credentials or SSH keys.",
+      "notFound": "Repository not found or access denied.",
+      "networkError": "Network error while cloning the repository.",
+      "diskFull": "Not enough disk space to clone this repository.",
+      "directoryNotEmpty": "Destination folder already exists and is not empty.",
+      "tooManyImports": "Too many clones are already running. Wait for one to finish or cancel it.",
+      "unknown": "Could not clone the repository. Check the URL and Git access."
+    }
   },
   "taskManagement": {
     "scope": "Applies to this account on this computer only.",

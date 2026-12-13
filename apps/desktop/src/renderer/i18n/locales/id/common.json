@@ -13863,14 +13863,20 @@
       "resume": "Lanjutkan Rekan",
       "delete": "Hapus permanen",
       "deleteTitle": "Hapus Rekan secara permanen",
-      "deleteDescription": "Setelah {{name}} dihapus, profil, memori, direktori kerja, koneksi saluran, dan otomasi Rekan akan dihapus permanen dan tidak dapat dibatalkan. Riwayat tugas dan worktree terpisah tetap disimpan.",
+      "deleteDescription": "Menghapus {{name}}, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Tindakan ini tidak dapat dibatalkan.",
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
-      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan."
+      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan.",
+      "deleteNamedTitle": "Hapus “{{name}}”?",
+      "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa.",
+      "deleteOfflineDescription": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
+      "deleteOfflineDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa.",
+      "keepLocalProject": "Simpan folder proyek lokal dan Otomasi",
+      "deleted": "Rekan dihapus"
     },
     "backToChat": "Kembali ke obrolan",
     "memory": {
@@ -18136,6 +18142,11 @@
       "oneOffBadge": "Kali ini saja",
       "oneOffDefaultUnchanged": "Bawaan tidak berubah",
       "setAsDefault": "Jadikan bawaan",
+      "isolateOnDemand": "Saat diperlukan",
+      "isolateNow": "Segera",
+      "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
+      "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
+      "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
       "perProjectScopeHint": "Disimpan per proyek",
       "compareExistingTitle": "worktree ada",
       "compareExistingNote": "Lanjutkan di salinan yang ada beserta perubahan belum commit",
@@ -24165,6 +24176,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
+      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24223,6 +24235,11 @@
       "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
+      "appendTitle": "Tambahkan anggota tim",
+      "alreadyOnTeam": "Sudah di tim",
+      "existingCount_other": "{{count}} di tim",
+      "appendCount_other": "{{count}} akan ditambahkan",
+      "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
       "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
@@ -24307,6 +24324,7 @@
       "invalidMember": "Periksa pengaturan anggota yang ditandai.",
       "permissionConflict": "Izin yang dipilih untuk anggota lain dalam tim ini dapat mengubah izin anggota ini. Pilih izin untuk anggota ini.",
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
+      "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Ubah peran {{name}}",
@@ -27409,6 +27427,10 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "hideAccounts": "Sembunyikan info akun",
+    "hiddenAccountsHint": "Info akun disembunyikan. Nonaktifkan opsi ini untuk mengedit rute.",
+    "privateRoute": "Rute {{index}}",
+    "privateSource": "Sumber {{index}}",
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
@@ -27867,7 +27889,44 @@
     "mutedToast": "Notifikasi untuk proyek ini dibisukan",
     "unmutedToast": "Notifikasi untuk proyek ini diizinkan",
     "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
-    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek."
+    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek.",
+    "startingClone": "Memulai klon…",
+    "shallowClone": "Klon dangkal",
+    "shallowCloneHint": "Hanya unduh commit terbaru (--depth 1). Lebih cepat untuk repositori besar.",
+    "importCompletedToast": "Proyek {{name}} siap digunakan",
+    "importStatus": {
+      "failed": "Gagal"
+    },
+    "importActions": {
+      "cancel": "Batalkan klon",
+      "cancelFailed": "Tidak dapat membatalkan klon",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup"
+    },
+    "importProgress": {
+      "connecting": "Menghubungkan…",
+      "cancelling": "Membatalkan…",
+      "phase": {
+        "enumerating": "Menghitung objek",
+        "counting": "Menghitung",
+        "compressing": "Mengompresi",
+        "receiving": "Menerima",
+        "resolving": "Menyelesaikan delta",
+        "checkout": "Mengeluarkan berkas",
+        "filtering": "Mengunduh berkas"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
+      "timeout": "Waktu klon habis.",
+      "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",
+      "notFound": "Repositori tidak ditemukan atau akses ditolak.",
+      "networkError": "Kesalahan jaringan saat mengklon repositori.",
+      "diskFull": "Ruang disk tidak cukup untuk mengklon repositori ini.",
+      "directoryNotEmpty": "Folder tujuan sudah ada dan tidak kosong.",
+      "tooManyImports": "Terlalu banyak klon berjalan bersamaan. Tunggu hingga selesai atau batalkan salah satu.",
+      "unknown": "Tidak dapat mengklon repositori. Periksa URL dan akses Git."
+    }
   },
   "taskManagement": {
     "scope": "Hanya berlaku untuk tugas akun ini di komputer ini.",
