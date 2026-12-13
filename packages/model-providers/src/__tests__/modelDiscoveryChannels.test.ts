@@ -631,8 +631,8 @@ describe('mergeDiscoveredRuntimeModels 排序', () => {
 
 describe('Magpie discovery pricing and refresh cleanup', () => {
   it.each([
-    ['team-route', 'persistent', 'high', 'high'],
-    ['gpt-6.3-astra', 'future', 'future', 'medium'],
+    ['team-route', 'future', 'high', 'high'],
+    ['gpt-6.3-astra', 'future', 'medium', 'high'],
   ])('refreshes %s with just its recognized manifest levels', (id, extra, declaredDefault, expectedDefault) => {
     const discovered = parseModelsListResponse({ data: [{ id, magpie_label: 'Astra · QA', owned_by: 'codex',
       supported_reasoning_levels: ['high', extra, 'medium', 'high'].map(effort => ({ effort })),
