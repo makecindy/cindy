@@ -2,7 +2,7 @@ import { TaskTagsPanel } from "./TaskTags";
 import { SessionContextHeader } from "./SessionContextHeader";
 import { SessionActionSheetFrame } from "./SessionActionSheetFrame";
 import type { RemoteSession } from "./types";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import {
   Archive,
@@ -122,42 +122,43 @@ export function SessionActionSheet({
                 ? colors.destructive
                 : colors.textPrimary;
               return (
-                <Pressable
-                  accessibilityLabel={item.label}
-                  accessibilityRole="button"
-                  key={item.action}
-                  onPress={() => onAction(item.action)}
-                  style={({ pressed }) => [
-                    styles.actionRow,
-                    pressed && styles.pressed,
-                  ]}
-                  testID={`home.sessionActions.${item.action}`}
-                >
-                  <IconComponent
-                    color={color}
-                    size={iconSize.lg}
-                    strokeWidth={iconStroke.regular}
-                  />
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.actionLabel,
-                      item.destructive && styles.actionLabelDanger,
+                <Fragment key={item.action}>
+                  {copyLink && (item.action === "pin" || item.action === "unpin") ? (
+                    <Pressable accessibilityRole="button" accessibilityLabel={copyLink.label}
+                      onPress={copyLink.onPress} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
+                      testID="home.sessionActions.copyLink">
+                      <Link2 color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+                      <Text style={styles.actionLabel}>{copyLink.label}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityLabel={item.label}
+                    accessibilityRole="button"
+                    onPress={() => onAction(item.action)}
+                    style={({ pressed }) => [
+                      styles.actionRow,
+                      pressed && styles.pressed,
                     ]}
+                    testID={`home.sessionActions.${item.action}`}
                   >
-                    {item.label}
-                  </Text>
-                </Pressable>
+                    <IconComponent
+                      color={color}
+                      size={iconSize.lg}
+                      strokeWidth={iconStroke.regular}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.actionLabel,
+                        item.destructive && styles.actionLabelDanger,
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                </Fragment>
               );
             })}
-        {!tagsExpanded && copyLink ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={copyLink.label}
-            onPress={copyLink.onPress} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
-            testID="home.sessionActions.copyLink">
-            <Link2 color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-            <Text style={styles.actionLabel}>{copyLink.label}</Text>
-          </Pressable>
-        ) : null}
         {!tagsExpanded && onMove ? (
           <Pressable accessibilityRole="button" accessibilityLabel={t('session.menu.moveToProject')}
             onPress={onMove} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}

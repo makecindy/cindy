@@ -1,5 +1,5 @@
 import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from './SessionProjectMoveSheet';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Button, HStack, Image, Rectangle, RNHostView, Text, ZStack } from '@expo/ui/swift-ui';
@@ -219,15 +219,18 @@ function SessionOptionsExpoSheet({
       {!tagsExpanded ? (
         <Section>
           {regular.map((item) => (
-            <ComposerNativeRow
-              key={item.action}
-              title={item.label}
-              onPress={() => onAction(item.action)}
-              testID={`home.sessionActions.${item.action}`}
-            />
+            <Fragment key={item.action}>
+              {copyLink && (item.action === 'pin' || item.action === 'unpin') ? (
+                <ComposerNativeRow title={copyLink.label}
+                  onPress={copyLink.onPress} testID="home.sessionActions.copyLink" />
+              ) : null}
+              <ComposerNativeRow
+                title={item.label}
+                onPress={() => onAction(item.action)}
+                testID={`home.sessionActions.${item.action}`}
+              />
+            </Fragment>
           ))}
-          {copyLink ? <ComposerNativeRow title={copyLink.label}
-            onPress={copyLink.onPress} testID="home.sessionActions.copyLink" /> : null}
           {onMove ? <ComposerNativeRow title={t('session.menu.moveToProject')}
             onPress={onMove} testID="home.sessionActions.move" /> : null}
           {onOpenSharing ? <ComposerNativeRow title={t('sharedTask.title')}

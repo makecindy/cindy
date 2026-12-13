@@ -226,14 +226,27 @@ describe('SessionOptionsExpoSheet 关闭生命周期', () => {
 });
 
 describe('SessionOptionsExpoSheet 菜单接线', () => {
-  it.each([['ios', 'Button'], ['android', 'Pressable']])('%s copies the selected task link with its device from the options menu', async (os, type) => {
+  it.each([
+    { os: 'ios', type: 'Button', pinnedAt: null, pinAction: 'pin' },
+    { os: 'ios', type: 'Button', pinnedAt: '2026-12-14T00:00:00Z', pinAction: 'unpin' },
+    { os: 'android', type: 'Pressable', pinnedAt: null, pinAction: 'pin' },
+    { os: 'android', type: 'Pressable', pinnedAt: '2026-12-14T00:00:00Z', pinAction: 'unpin' },
+  ])('$os copies the selected task link from the row before $pinAction', async ({ os, type, pinnedAt, pinAction }) => {
     platform.os = os;
     const { props, tree } = renderSheet({
+      pinnedAt,
       session: { id: 'task-1', canonicalDeviceId: 'task-computer', deviceLinkDeviceId: 'current-route' },
     });
-    const copyLink = collectByType(tree, type).find((row) => row.props.testID === 'home.sessionActions.copyLink');
+    const rows = collectByType(tree, type);
+    const actionRows = rows.filter((row) => String(row.props.testID).startsWith('home.sessionActions.'));
+    expect(actionRows.slice(0, 3).map((row) => row.props.testID)).toEqual([
+      'home.sessionActions.rename',
+      'home.sessionActions.copyLink',
+      `home.sessionActions.${pinAction}`,
+    ]);
+    const copyLink = actionRows[1];
 
-    await (copyLink!.props.onPress as () => Promise<void>)();
+    await (copyLink.props.onPress as () => Promise<void>)();
 
     expect(clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith('cindy://session/task-1?device=task-computer');
     expect(props.onAction).not.toHaveBeenCalled();
