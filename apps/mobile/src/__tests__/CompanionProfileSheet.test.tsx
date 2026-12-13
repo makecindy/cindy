@@ -173,14 +173,25 @@ async function renderCreate(online = true, visible = true, extra: Record<string,
   await act(async () => root!.render(createElement(CompanionCreateSheet, { visible, deviceId: 'host', deviceName: 'Mac', collectionId: 'teammates', online, onClose: h.close, onCreated: h.created, ...extra })));
 }
 
-it('confirms before discarding a teammate draft when changing devices', async () => {
+it('resets the iOS device Picker on each canceled switch and discards the draft only on confirmation', async () => {
   const changeDevice = vi.fn();
   await renderCreate(true, true, { deviceOptions: [{ deviceId: 'host', deviceName: 'Mac' }, { deviceId: 'pc', deviceName: 'PC' }], onDeviceChange: changeDevice });
-  await act(async () => h.create.onChange({ ...h.create.values, name: 'Draft' }));
+  const draft = { name: 'Draft', avatarImageBase64: 'draft-portrait' };
+  await act(async () => h.create.onChange(draft));
+  for (const attempt of [1, 2]) {
+    const previousRevision = h.create.devicePickerRevision;
+    await act(async () => h.create.onDeviceChange('pc'));
+    expect(h.alert).toHaveBeenCalledTimes(attempt);
+    expect(h.create.devicePickerRevision).toBe(previousRevision);
+    const buttons = h.alert.mock.lastCall![2];
+    await act(async () => buttons.find((button: any) => button.style === 'cancel').onPress());
+    expect(h.create.devicePickerRevision).toBe(previousRevision + 1);
+    expect(h.create.values).toEqual(draft);
+    expect(h.create.deviceId).toBe('host');
+    expect(changeDevice).not.toHaveBeenCalled();
+  }
   await act(async () => h.create.onDeviceChange('pc'));
-  expect(h.alert).toHaveBeenCalledOnce();
-  expect(changeDevice).not.toHaveBeenCalled();
-  const buttons = h.alert.mock.calls[0][2];
+  const buttons = h.alert.mock.lastCall![2];
   await act(async () => buttons.find((button: any) => button.style === 'destructive').onPress());
   expect(changeDevice).toHaveBeenCalledWith('pc');
   expect(h.create.values.name).toBe('');
