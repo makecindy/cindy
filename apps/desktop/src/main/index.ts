@@ -360,7 +360,10 @@ async function startDesktop(): Promise<void> {
 
   async function dispatch(): Promise<void> {
     if (await dispatchCindyVersionStartup()) return;
-    const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
+    const registrationDir = authenticatedClientSingleton(desktopDevInstanceOptions.userDataDir, process.env);
+    const cleanupDevInstance = await beginDesktopDevInstance({
+      ...desktopDevInstanceOptions, userDataDir: registrationDir ?? desktopDevInstanceOptions.userDataDir,
+    });
     process.once('exit', cleanupDevInstance);
     app.once('will-quit', cleanupDevInstance);
     if (uiMockData) {

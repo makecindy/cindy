@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readdir, realpath } from 'node:fs/promises';
+import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
@@ -71,8 +71,21 @@ async function writerStateFingerprint(profile: string) {
   return hash.digest('hex');
 }
 
-async function sharedProfileFingerprint(root: string) {
+function localLogDate(date: Date) {
+  return [String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+function isReleasedDailyLog(name: string, today: string) {
+  const match = /^(?:main-(\d{4}-\d{2}-\d{2})\.log|agent-(\d{4}-\d{2}-\d{2})\.ndjson)$/.exec(name);
+  if (!match) return false;
+  const day = match[1] ?? match[2];
+  return day <= today && localLogDate(new Date(day + 'T12:00:00')) === day;
+}
+
+export async function sharedProfileFingerprint(root: string) {
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
+  const logs = join(root, 'logs');
+  const today = localLogDate(new Date());
   const sidebar = join(root, 'right-sidebar-window-settings.json');
   const versionPending = join(root, 'cindy-versions', 'pending.json');
   async function visit(directory: string) {
@@ -82,10 +95,26 @@ async function sharedProfileFingerprint(root: string) {
       if (directory === root && (name === WRITER_ADMISSION_LEDGER_FILE || name === WRITER_ADMISSION_LEDGER_FILE + '-journal' ||
           name === WRITER_ADMISSION_MARKER_FILE || /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name) ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
-          name === '.dev-instances' || /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
+          /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = await lstat(path, { bigint: true });
-      if (!stat.isDirectory() && !stat.isFile()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (directory === logs && name === 'current.log') {
+        if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const target = await readlink(path);
+        if (!target.startsWith('main-') || !isReleasedDailyLog(target, today)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const file = await lstat(join(logs, target), { bigint: true });
+        if (!file.isFile() || file.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        continue;
+      }
+      if (directory === logs && (isReleasedDailyLog(name, today) || /^(?:maker|cc-proxy|cc-debug)\.log(?:\.1)?$/.test(name))) {
+        if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        continue;
+      }
+      if (directory === join(root, 'cindy-versions') && (name === 'selected.json' || name === 'versions'))
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name))
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === root && stat.isFile() && stat.nlink === 1n) {
         const databaseName = name.replace(/-(?:journal|wal|shm)$/, '');
         if (isHostLeaseDatabaseName(databaseName) && (name === databaseName || names.includes(databaseName))) {
@@ -118,7 +147,8 @@ export async function prepareRetirementCutover(input: {
   barrier: RetirementBarrier;
   witness: RebootWitnessStore;
   readBoot?: () => Promise<WriterBoot>;
-}): Promise<ProfileCutover> {
+  cleanRestart?: (fingerprint: string) => boolean | Promise<boolean>;
+}): Promise<ProfileCutover & { rememberShutdown(): Promise<string> }> {
   const { barrier, witness } = input;
   barrier.assertCurrent();
   const root = await realpath(input.target);
@@ -150,8 +180,9 @@ export async function prepareRetirementCutover(input: {
       const record = witness.read();
       const newBoot = record?.scope === scope && record.machine === boot.machine && record.boot !== boot.boot;
       const fingerprint = await fingerprintProfile();
+      const cleanRestart = await input.cleanRestart?.(fingerprint) === true;
       const changed = newBoot && record.fingerprint !== fingerprint;
-      if (!inventory.complete || inventory.pids.length || changed || (!observed && !newBoot)) {
+      if (!inventory.complete || inventory.pids.length || changed || (!observed && !newBoot && !cleanRestart)) {
         barrier.assertCurrent();
         witness.remember({ scope, ...boot, fingerprint });
         if (inventory.pids.length) throw new AdmissionError('WRITER_STILL_RUNNING');
@@ -159,13 +190,21 @@ export async function prepareRetirementCutover(input: {
       }
       if (newBoot && !observed) await barrier.assertRebootWindowCovered(source || root, boot);
       const states = await barrier.transports(source || root);
-      if (newBoot && await fingerprintProfile() !== fingerprint)
+      if ((newBoot || cleanRestart) && await fingerprintProfile() !== fingerprint)
         throw new AdmissionError('WRITER_RESTART_REQUIRED');
       barrier.assertCurrent();
       if (Object.values(states).some(state => state === 'active')) throw new AdmissionError('WRITER_STILL_RUNNING');
       if (![states.telegram, states.discord, states.feishu].every(state => state === 'closed' || state === 'unused'))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       return { profile, inventory: 'complete', writerPids: inventory.pids, ...states };
+    },
+    async rememberShutdown() {
+      barrier.assertCurrent();
+      if (!sealed || await identity() !== scope) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const fingerprint = await fingerprintProfile();
+      barrier.assertCurrent();
+      witness.remember({ scope, ...boot, fingerprint });
+      return fingerprint;
     },
     sealRetirement() {
       assertUnsealed();
