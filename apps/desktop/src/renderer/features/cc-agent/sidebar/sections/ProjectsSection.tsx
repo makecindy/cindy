@@ -84,6 +84,7 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
+  shouldExpandMainListOnActiveSessionChange,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -368,6 +369,14 @@ export function ProjectsSection({
   useEffect(() => {
     persistMainListSectionCollapsed(mainListCollapsed);
   }, [mainListCollapsed]);
+  const previousActiveSessionIdRef = useRef(activeSessionId);
+  useEffect(() => {
+    const previousSessionId = previousActiveSessionIdRef.current;
+    previousActiveSessionIdRef.current = activeSessionId;
+    if (shouldExpandMainListOnActiveSessionChange(previousSessionId, activeSessionId, mainListCollapsed)) {
+      setMainListCollapsed(false);
+    }
+  }, [activeSessionId, mainListCollapsed]);
   const toggleMainListCollapsed = useCallback(() => {
     setMainListCollapsed((value) => !value);
   }, []);

@@ -42,6 +42,7 @@ import {
   loadPinnedSectionCollapsed,
   persistPinnedSectionCollapsed,
   loadMainListSectionCollapsed,
+  shouldExpandMainListOnActiveSessionChange,
   persistMainListSectionCollapsed,
   persistStatus,
   persistProjects,
@@ -614,6 +615,14 @@ describe('mainListSectionCollapsed（全部任务段收起跨重启保留）', (
     expect(loadMainListSectionCollapsed()).toBe(true);
     persistMainListSectionCollapsed(false);
     expect(loadMainListSectionCollapsed()).toBe(false);
+  });
+
+  it('expands when the active session changes while collapsed (deep link / notification entry)', () => {
+    expect(shouldExpandMainListOnActiveSessionChange('session-a', 'session-b', true)).toBe(true);
+    expect(shouldExpandMainListOnActiveSessionChange(undefined, 'session-b', true)).toBe(true);
+    expect(shouldExpandMainListOnActiveSessionChange('session-a', undefined, true)).toBe(false);
+    expect(shouldExpandMainListOnActiveSessionChange('session-a', 'session-a', true)).toBe(false);
+    expect(shouldExpandMainListOnActiveSessionChange('session-a', 'session-b', false)).toBe(false);
   });
 });
 

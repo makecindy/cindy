@@ -9,6 +9,15 @@ const projectsSectionSource = readFileSync(
 );
 
 describe('Projects sidebar section', () => {
+  it('expands the collapsed main list when the active session changes via deep link or notification', () => {
+    expect(projectsSectionSource).toContain('shouldExpandMainListOnActiveSessionChange');
+    expect(projectsSectionSource).toContain('previousActiveSessionIdRef');
+    expect(projectsSectionSource).toContain(
+      'shouldExpandMainListOnActiveSessionChange(previousSessionId, activeSessionId, mainListCollapsed)',
+    );
+    expect(projectsSectionSource).toContain('setMainListCollapsed(false)');
+  });
+
   it('keeps the group fold state machine (section collapse itself is gone)', () => {
     expect(projectsSectionSource).toContain('ChevronDown');
     expect(projectsSectionSource).toContain('ChevronRight');
