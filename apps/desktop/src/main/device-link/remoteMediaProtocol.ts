@@ -222,18 +222,83 @@ function recordMissingMedia(
   }
 }
 
-function hasWarmPositiveEntry(
+type ResolvedRemoteMediaEntry = {
+  entry: RemoteMediaEntry | PeerStreamFileResult;
+  isLocalPreview: boolean;
+};
+
+interface PersistentHandles {
+  disk: ReturnType<typeof remoteMediaPersistentCache>;
+  previewDisk: ReturnType<typeof remoteMediaPreviewPersistentCache>;
+}
+
+function lookupWarmPositiveEntry(
   deviceId: string,
   origUrl: string,
   preview?: RemoteMediaPreviewSpec,
-): boolean {
+): ResolvedRemoteMediaEntry | null {
   const hit = cache.lookup(deviceId, origUrl);
-  if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) return true;
-  if (!preview && lookupActivePeerStream(deviceId, origUrl)) return true;
-  if (preview && isImmutableRemoteMedia(origUrl)) {
-    if (cache.lookup(deviceId, previewCacheUrl(origUrl, preview))) return true;
+  if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) {
+    return { entry: hit, isLocalPreview: false };
   }
-  return false;
+  if (!preview) {
+    const activeStream = lookupActivePeerStream(deviceId, origUrl);
+    if (activeStream) return { entry: activeStream, isLocalPreview: false };
+  }
+  if (preview && isImmutableRemoteMedia(origUrl)) {
+    const previewHit = cache.lookup(deviceId, previewCacheUrl(origUrl, preview));
+    if (previewHit) return { entry: previewHit, isLocalPreview: true };
+  }
+  return null;
+}
+
+async function lookupPersistentPositiveEntry(
+  deviceId: string,
+  origUrl: string,
+  preview: RemoteMediaPreviewSpec | undefined,
+  assertCurrent: () => void,
+  assertCacheCurrent: () => void,
+  guard?: () => void,
+): Promise<{ hit: ResolvedRemoteMediaEntry | null; handles: PersistentHandles }> {
+  const skipDiskImageCache = isNonImagePersistentUrl(origUrl);
+  let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
+  if (!skipDiskImageCache) {
+    try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
+  }
+  const saved = await disk?.get(LOCAL_BUFFER_MAX).catch(() => null);
+  assertCurrent();
+  if (saved) {
+    assertCacheCurrent();
+    return {
+      hit: {
+        entry: cache.recordLocal(deviceId, origUrl, saved.bytes, saved.mimeType),
+        isLocalPreview: false,
+      },
+      handles: { disk, previewDisk: null },
+    };
+  }
+  let previewDisk: ReturnType<typeof remoteMediaPreviewPersistentCache> = null;
+  if (preview && !skipDiskImageCache) {
+    try { previewDisk = remoteMediaPreviewPersistentCache(deviceId, origUrl, preview, guard); } catch { }
+    const savedPreview = await previewDisk?.get(LOCAL_BUFFER_MAX).catch(() => null);
+    assertCurrent();
+    if (savedPreview) {
+      assertCacheCurrent();
+      return {
+        hit: {
+          entry: cache.recordLocal(
+            deviceId,
+            previewCacheUrl(origUrl, preview),
+            savedPreview.bytes,
+            savedPreview.mimeType,
+          ),
+          isLocalPreview: true,
+        },
+        handles: { disk, previewDisk },
+      };
+    }
+  }
+  return { hit: null, handles: { disk, previewDisk } };
 }
 
 type RemoteMediaPreviewSpec = { maxWidth: number; format: 'webp' };
@@ -339,7 +404,7 @@ async function serveLocalCindyMediaBlob(
 }
 
 interface InflightEntry {
-  promise: Promise<RemoteMediaEntry | PeerStreamFileResult>;
+  promise: Promise<ResolvedRemoteMediaEntry>;
   generation: number;
   isPeerScopeCurrent: () => boolean;
 }
@@ -356,24 +421,16 @@ function inflightKeyOf(deviceId: string, origUrl: string, guard?: () => void): s
   return `${activeOwnerScopeKey()} ${deviceId} ${origUrl}`;
 }
 
-async function ensureEntry(
+async function ensureEntryWithOrigin(
   deviceId: string,
   origUrl: string,
   guard?: () => void,
   preview?: RemoteMediaPreviewSpec,
-): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+): Promise<ResolvedRemoteMediaEntry> {
   guard?.();
-  const hit = cache.lookup(deviceId, origUrl);
-  if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) return hit;
-  if (!preview) {
-    const activeStream = lookupActivePeerStream(deviceId, origUrl);
-    if (activeStream) return activeStream;
-  }
+  const warm = lookupWarmPositiveEntry(deviceId, origUrl, preview);
+  if (warm) return warm;
   const previewKey = preview ? previewCacheUrl(origUrl, preview) : undefined;
-  if (previewKey) {
-    const previewHit = cache.lookup(deviceId, previewKey);
-    if (previewHit && isImmutableRemoteMedia(origUrl)) return previewHit;
-  }
   const k = inflightKeyOf(deviceId, previewKey ?? origUrl, guard);
   const currentGeneration = remoteMediaCacheGeneration();
   const pending = inflight.get(k);
@@ -385,34 +442,22 @@ async function ensureEntry(
   const cacheValid = captureRemoteMediaCacheValidity();
   const assertCacheCurrent = () => { guard?.(); cacheValid(); };
   let inflightEntry!: InflightEntry;
-  const p = (async () => {
-    const skipDiskImageCache = isNonImagePersistentUrl(origUrl);
-    let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
-    if (!skipDiskImageCache) {
-      try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
-    }
-    const saved = await disk?.get(LOCAL_BUFFER_MAX).catch(() => null);
-    assertCurrent();
-    if (saved) {
-      assertCacheCurrent();
-      return cache.recordLocal(deviceId, origUrl, saved.bytes, saved.mimeType);
-    }
-    let previewDisk: ReturnType<typeof remoteMediaPreviewPersistentCache> = null;
-    if (preview && !skipDiskImageCache) {
-      try { previewDisk = remoteMediaPreviewPersistentCache(deviceId, origUrl, preview, guard); } catch { }
-      const savedPreview = await previewDisk?.get(LOCAL_BUFFER_MAX).catch(() => null);
-      assertCurrent();
-      if (savedPreview) {
-        assertCacheCurrent();
-        return cache.recordLocal(deviceId, previewKey!, savedPreview.bytes, savedPreview.mimeType);
-      }
-    }
+  const p = (async (): Promise<ResolvedRemoteMediaEntry> => {
+    const { hit: diskHit, handles: { disk, previewDisk } } = await lookupPersistentPositiveEntry(
+      deviceId,
+      origUrl,
+      preview,
+      assertCurrent,
+      assertCacheCurrent,
+      guard,
+    );
+    if (diskHit) return diskHit;
     guard?.();
     const { entry, isPreview } = await fetchAndCache(deviceId, origUrl, assertCacheCurrent, guard, preview);
     assertCurrent();
     if (entry.kind === 'peer-stream') {
       recordActivePeerStream(deviceId, origUrl, entry);
-      return entry;
+      return { entry, isLocalPreview: false };
     }
     if (entry.kind === 'local') {
       assertCacheCurrent();
@@ -421,13 +466,22 @@ async function ensureEntry(
       assertCacheCurrent();
     }
     assertCurrent();
-    return entry;
+    return { entry, isLocalPreview: false };
   })().finally(() => {
     if (inflight.get(k) === inflightEntry) inflight.delete(k);
   });
   inflightEntry = { promise: p, generation: currentGeneration, isPeerScopeCurrent };
   inflight.set(k, inflightEntry);
   return p;
+}
+
+async function ensureEntry(
+  deviceId: string,
+  origUrl: string,
+  guard?: () => void,
+  preview?: RemoteMediaPreviewSpec,
+): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+  return (await ensureEntryWithOrigin(deviceId, origUrl, guard, preview)).entry;
 }
 
 async function invokeMediaFetch(
@@ -830,17 +884,37 @@ async function handleRemoteMedia(
     missingKey = deviceMissingMediaKey(ownerScope, deviceId, parsed.origUrl);
     isPeerScopeCurrent = captureFilePeerScope(deviceId);
     cacheValid = captureRemoteMediaCacheValidity();
-    if (
-      isMissingMediaCached(missingKey, forSave, retryToken) &&
-      !hasWarmPositiveEntry(deviceId, parsed.origUrl, preview)
-    ) {
-      log.debug(`remote-media negative cache hit: ${deviceId}`);
-      return buildMissingMediaResponse();
+    const assertCacheCurrent = () => { guard?.(); cacheValid(); };
+    let resolved: ResolvedRemoteMediaEntry;
+    if (isMissingMediaCached(missingKey, forSave, retryToken)) {
+      guard?.();
+      const warm = lookupWarmPositiveEntry(deviceId, parsed.origUrl, preview);
+      if (warm) {
+        resolved = warm;
+      } else {
+        const { hit: diskHit } = await lookupPersistentPositiveEntry(
+          deviceId,
+          parsed.origUrl,
+          preview,
+          assertCurrent,
+          assertCacheCurrent,
+          guard,
+        );
+        if (!diskHit) {
+          log.debug(`remote-media negative cache hit: ${deviceId}`);
+          return buildMissingMediaResponse();
+        }
+        resolved = diskHit;
+      }
+      guard?.();
+      assertCurrent();
+    } else {
+      barrierHandle = enterMissingWriteBarrier(missingKey);
+      resolved = await ensureEntryWithOrigin(deviceId, parsed.origUrl, guard, preview);
+      guard?.();
+      assertCurrent();
     }
-    barrierHandle = enterMissingWriteBarrier(missingKey);
-    const entry = await ensureEntry(deviceId, parsed.origUrl, guard, preview);
-    guard?.();
-    assertCurrent();
+    const { entry, isLocalPreview } = resolved;
     if (entry.kind === 'peer-stream') {
       try {
         const response = await entry.serve(rangeHeader, signal);
@@ -860,7 +934,7 @@ async function handleRemoteMedia(
       }
     }
     if (entry.kind === 'local') {
-      markMissingMediaPresent(missingKey);
+      if (!isLocalPreview) markMissingMediaPresent(missingKey);
       return serveLocal(entry, rangeHeader);
     }
     try {
@@ -880,7 +954,7 @@ async function handleRemoteMedia(
       const retryGeneration = remoteMediaCacheGeneration();
       const joined = inflight.get(k);
       if (joined && joined.generation === retryGeneration && joined.isPeerScopeCurrent()) {
-        const fresh = await joined.promise;
+        const { entry: fresh } = await joined.promise;
         guard?.();
         const response = fresh.kind === 'peer-stream'
           ? await fresh.serve(rangeHeader, signal)
@@ -908,19 +982,22 @@ async function handleRemoteMedia(
       );
       let retryInflight!: InflightEntry;
       const retryPeerScope = captureFilePeerScope(deviceId);
-      const p = (async () => {
+      const p = (async (): Promise<ResolvedRemoteMediaEntry> => {
         const retryCacheValid = captureRemoteMediaCacheValidity();
-        const assertCacheCurrent = () => { guard?.(); retryCacheValid(); };
+        const assertRetryCacheCurrent = () => { guard?.(); retryCacheValid(); };
         const refetched = await invokeMediaFetch(deviceId, parsed.origUrl, true);
         assertCurrent();
         guard?.();
-        return toEntry(deviceId, parsed.origUrl, refetched, assertCacheCurrent);
+        return {
+          entry: await toEntry(deviceId, parsed.origUrl, refetched, assertRetryCacheCurrent),
+          isLocalPreview: false,
+        };
       })().finally(() => {
         if (inflight.get(k) === retryInflight) inflight.delete(k);
       });
       retryInflight = { promise: p, generation: retryGeneration, isPeerScopeCurrent: retryPeerScope };
       inflight.set(k, retryInflight);
-      const fresh = await p;
+      const { entry: fresh } = await p;
       guard?.();
       const response = fresh.kind === 'peer-stream'
         ? await fresh.serve(rangeHeader, signal)
@@ -954,7 +1031,7 @@ async function handleRemoteMedia(
         cacheStillValid &&
         isPeerScopeCurrent() &&
         (!barrierHandle || barrierHandle.barrier.epoch === barrierHandle.startEpoch) &&
-        !hasWarmPositiveEntry(deviceId, parsed.origUrl, preview)
+        !lookupWarmPositiveEntry(deviceId, parsed.origUrl, preview)
       ) {
         recordMissingMedia(missingKey, ownerScope, generation, isPeerScopeCurrent, retryToken);
       }
