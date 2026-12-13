@@ -2415,6 +2415,7 @@ const hostModelGroups = createHostModelGroups({
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;

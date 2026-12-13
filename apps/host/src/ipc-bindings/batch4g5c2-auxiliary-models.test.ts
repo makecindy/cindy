@@ -40,6 +40,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
+import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
 import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
@@ -177,6 +178,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     listLocalAgents: () => options.providers ? ['codex'] : ['claude-code'], runningSessions: () => [], readPricing: async () => ({ gateway: null, reference: null }),
     createDbMessage: async () => undefined,
     isProfileHeld: () => queue.isHeldForDesktop(),
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
   }) : null;
   if (groups) cleanups.push(() => groups.dispose());
   const aux = createHostAuxiliaryModels({
@@ -922,6 +924,35 @@ test('Host session reads and binding updates both project the live account for a
   await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
   assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
   assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+});
+
+test('Host serializes a confirmed account bind and a later detach with task sends', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const { handlers } = h.groups;
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const sessionId = 'serialized-bind';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const bind = () => handlers.bindSession({
+    sessionId, selection: { type: 'route', id: ROUTE_ID }, route: { ...target, accountId: 'default' }, confirmBinding: true,
+  });
+  const [receipt, detached] = await Promise.all([bind(), handlers.unbindSession({ sessionId })]);
+  assert.equal(receipt?.deferred, false);
+  assert.equal(detached.unbound, true);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+
+  const release = await acquireSendToSessionLock(sessionId);
+  const rejected = assert.rejects(bind(), { code: 'PRECONDITION_FAILED' });
+  try {
+    h.hold();
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+  } finally {
+    release();
+  }
+  await rejected;
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
 });
 
 test('Host confirms only an account applied to the task, including replacement', { timeout: TEST_TIMEOUT_MS }, async t => {
