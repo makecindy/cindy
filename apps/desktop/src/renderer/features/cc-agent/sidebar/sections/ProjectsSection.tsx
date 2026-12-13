@@ -84,7 +84,7 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
-  locateRevealDecision,
+  shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -110,7 +110,8 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { consumePendingProjectFocus, usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { useSectionLocateReveal } from '../useSectionLocateReveal';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -370,7 +371,6 @@ export function ProjectsSection({
     persistMainListSectionCollapsed(mainListCollapsed);
   }, [mainListCollapsed]);
   const [locateReveal, setLocateReveal] = useState(false);
-  const [locateRevealNonce, setLocateRevealNonce] = useState<number | null>(null);
   const [instantReveal, setInstantReveal] = useState(false);
   const mainListEffectiveCollapsed = mainListCollapsed && !locateReveal;
   const toggleMainListCollapsed = useCallback(() => {
@@ -659,27 +659,29 @@ export function ProjectsSection({
     comparisonKey: string;
     viewedId: string | null;
   } | null>(null);
-  if (pendingFocus) {
+  const locateHasTarget = (() => {
+    if (!pendingFocus) return false;
+    if (pendingFocus.sessionId) {
+      return mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId));
+    }
     const target = pendingFocus.workingDir;
     const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
-    const hasTarget = pendingFocus.sessionId
-      ? mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId))
-      : mixedEntries.some((entry) => entry.kind === 'project'
-        && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
-    const decision = locateRevealDecision({
-      pendingNonce: pendingFocus.nonce,
-      recordedNonce: locateRevealNonce,
+    return mixedEntries.some((entry) => entry.kind === 'project'
+      && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
+  })();
+  useSectionLocateReveal({
+    hasTarget: locateHasTarget,
+    shouldExpand: shouldLocateRevealMainList({
       collapsed: mainListCollapsed,
       locateRevealed: locateReveal,
       inboxMode: taskListMode === 'inbox',
-      hasTarget,
-    });
-    if (decision.record) setLocateRevealNonce(pendingFocus.nonce);
-    if (decision.expand) {
+      hasTarget: locateHasTarget,
+    }),
+    onExpand: () => {
       setInstantReveal(true);
       setLocateReveal(true);
-    }
-  }
+    },
+  });
   if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
     const target = pendingFocus.workingDir;
     setRevealedProject({
@@ -688,11 +690,6 @@ export function ProjectsSection({
       viewedId: viewedIdForSort ?? null,
     });
   }
-  useEffect(() => {
-    if (pendingFocus && locateRevealNonce === pendingFocus.nonce) {
-      consumePendingProjectFocus();
-    }
-  }, [pendingFocus, locateRevealNonce]);
   const revealedComparisonKey =
     revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
       ? revealedProject.comparisonKey

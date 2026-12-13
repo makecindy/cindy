@@ -43,7 +43,6 @@ import {
   persistPinnedSectionCollapsed,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
-  locateRevealDecision,
   shouldLocateRevealMainList,
   persistStatus,
   persistProjects,
@@ -622,23 +621,6 @@ describe('mainListSectionCollapsed（全部任务段收起跨重启保留）', (
     const base = { collapsed: true, locateRevealed: false, inboxMode: false, hasTarget: true };
     expect(shouldLocateRevealMainList(base)).toBe(true);
     expect(shouldLocateRevealMainList({ ...base, hasTarget: false })).toBe(false);
-  });
-
-  it('re-judges on every render until the target row appears, then expands once', () => {
-    const base = { pendingNonce: 7, collapsed: true, locateRevealed: false, inboxMode: false };
-    expect(locateRevealDecision({ ...base, recordedNonce: null, hasTarget: false }))
-      .toEqual({ record: false, expand: false });
-    expect(locateRevealDecision({ ...base, recordedNonce: null, hasTarget: true }))
-      .toEqual({ record: true, expand: true });
-    expect(locateRevealDecision({ ...base, recordedNonce: 7, locateRevealed: true, hasTarget: true }))
-      .toEqual({ record: false, expand: false });
-  });
-
-  it('records the nonce without expanding when the list is already open', () => {
-    expect(locateRevealDecision({
-      pendingNonce: 9, recordedNonce: null, collapsed: false,
-      locateRevealed: false, inboxMode: false, hasTarget: true,
-    })).toEqual({ record: true, expand: false });
   });
 
   it('does not locate-reveal from inside the sidebar, in inbox mode, or when already revealed', () => {

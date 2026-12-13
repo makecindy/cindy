@@ -18,8 +18,7 @@ const sidebarUpperSource = readFileSync(
 
 describe('Projects sidebar section', () => {
   it('locate-reveals transiently without writing the collapsed preference', () => {
-    expect(projectsSectionSource).toContain('locateRevealDecision');
-    expect(projectsSectionSource).toContain('locateRevealNonce');
+    expect(projectsSectionSource).toContain('useSectionLocateReveal');
     expect(projectsSectionSource).toContain('locateReveal');
     expect(projectsSectionSource).toContain('mainListEffectiveCollapsed');
     expect(projectsSectionSource).not.toContain('useMainListExpandNonce');
@@ -30,10 +29,10 @@ describe('Projects sidebar section', () => {
     expect(projectsSectionSource).toContain("className={instantReveal ? 'duration-0' : undefined}");
   });
 
-  it('consumes the locate request after handling it and leaves session-only requests for the section', () => {
-    expect(projectsSectionSource).toContain('consumePendingProjectFocus()');
+  it('leaves session-only requests for the section locate hook', () => {
+    expect(projectsSectionSource).toContain('useSectionLocateReveal({');
     expect(sidebarUpperSource).toContain('if (!targetDir && opensSession) return;');
-    expect(projectsSectionSource).toContain('locateRevealNonce === pendingFocus.nonce');
+    expect(projectsSectionSource).not.toContain('locateRevealNonce');
   });
 
   it('locates the ordinary session from the navigator used by deep links and notifications', () => {

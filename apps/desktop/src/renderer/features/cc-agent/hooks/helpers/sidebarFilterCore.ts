@@ -696,21 +696,6 @@ export function shouldLocateRevealMainList(args: {
   return args.collapsed && !args.locateRevealed && !args.inboxMode && args.hasTarget;
 }
 
-export function locateRevealDecision(args: {
-  pendingNonce: number | null;
-  recordedNonce: number | null;
-  collapsed: boolean;
-  locateRevealed: boolean;
-  inboxMode: boolean;
-  hasTarget: boolean;
-}): { record: boolean; expand: boolean } {
-  const record = args.pendingNonce !== null && args.pendingNonce !== args.recordedNonce && args.hasTarget;
-  return {
-    record,
-    expand: record && shouldLocateRevealMainList(args),
-  };
-}
-
 export function loadMainListSectionCollapsed(): boolean {
   const storage = safeStorage();
   if (!storage) return false;
