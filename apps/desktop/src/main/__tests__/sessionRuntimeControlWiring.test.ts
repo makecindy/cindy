@@ -24,7 +24,9 @@ import {
   type ContextRecoveryTerminalPorts,
 } from '../maker-ipc/contextRecoveryTerminal';
 import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
-import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { resolveAgentSendToSessionHint, resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { readAcpSendToSessionHint } from '../maker-host/acpSendToSessionHint';
 import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
@@ -2025,6 +2027,76 @@ describe('scheduled session bootstrap wiring', () => {
   });
 });
 
+const makerHostAst = ts.createSourceFile('index.ts', readFileSync(resolve(mainRoot, 'maker-host/index.ts'), 'utf8')
+  .replace(/\r\n?/g, '\n'), ts.ScriptTarget.Latest, true);
+
+function compileAssembly(body: string, bindings: Record<string, unknown>) {
+  const code = ts.transpileModule(body, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, removeComments: true },
+  }).outputText;
+  return new Function(...Object.keys(bindings), code)(...Object.values(bindings));
+}
+
+function sendToSessionHintAssembly(): string {
+  let handoff: ts.VariableStatement | undefined;
+  function visit(node: ts.Node): void {
+    if (ts.isVariableStatement(node) && node.declarationList.declarations
+      .some(d => d.name.getText(registerAst) === 'supportsRemoteSessionHandoff')) handoff = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(registerAst);
+  if (!handoff || !ts.isBlock(handoff.parent)) throw new Error('Desktop send_to_session hint assembly is missing');
+  const statements = handoff.parent.statements;
+  const start = statements.indexOf(handoff);
+  const assembly = statements.slice(start, start + 3);
+  const [, reader, assign] = assembly;
+  if (!reader || !ts.isVariableStatement(reader)
+    || reader.declarationList.declarations[0]?.name.getText(registerAst) !== 'readSendToSessionHint'
+    || !assign || !ts.isExpressionStatement(assign) || !assign.getText(registerAst).startsWith('Object.assign(session,')) {
+    throw new Error('Desktop send_to_session hint assembly changed shape');
+  }
+  return assembly.map(node => node.getText(registerAst)).join('\n');
+}
+
+function sessionAcpHintReader(): string {
+  const reader = makerHostAst.statements.find((node): node is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'readSessionAcpSendToSessionHint');
+  if (!reader) throw new Error('Desktop ACP send_to_session hint reader is missing');
+  return reader.getText(makerHostAst).replace(/^export\s+/, '');
+}
+
+async function assembleAcpSendToSessionHint(supportsRemoteSessionHandoff: boolean | undefined) {
+  const sendToSession = vi.fn();
+  const authorizeCall = vi.fn();
+  const session = {
+    id: 'acp-task', instanceId: 'acp-runtime', workDir: '/fixture', agentKind: 'acp', remoteHostId: undefined,
+    hasAcceptedMcpServer: (name: string) => name === 'cindy_helper',
+    hasStartedClosing: () => false,
+  } as Record<string, unknown> & {
+    sendToSessionHint?: unknown;
+    readSendToSessionHint: () => Promise<unknown>;
+  };
+  const owner = {};
+  const readSessionAcpSendToSessionHint = compileAssembly(`${sessionAcpHintReader()}\nreturn readSessionAcpSendToSessionHint;`, {
+    getCurrentDbClientSnapshot: () => owner,
+    readAcpSendToSessionHint,
+    _mcpProviders: { pi: createLiziMcpProviders({ xdtHelper: { sendToSession, authorizeCall } }) },
+    isAppSessionBoundaryPending: () => false,
+    _maker: { getSession: (id: string) => id === session.id ? session : undefined },
+  });
+  const assemble = compileAssembly(`return async () => {\n${sendToSessionHintAssembly()}\n};`, {
+    options: supportsRemoteSessionHandoff === undefined ? {} : { supportsRemoteSessionHandoff },
+    o: { agentKind: 'acp', reviewMode: false },
+    session,
+    readSessionAcpSendToSessionHint,
+    resolveAgentSendToSessionHint,
+    resolveAgentSessionReadHint,
+    getSelfDeviceId: () => 'fixture-device',
+  });
+  await assemble();
+  return { session, sendToSession, authorizeCall };
+}
+
 async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
   let rowReader: ts.VariableStatement | undefined;
   let assembly: ts.ExpressionStatement | undefined;
@@ -2317,10 +2389,16 @@ describe('Desktop recovery assembly ordering and fences', () => {
     expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
   });
 
-  it('forwards host remote session handoff capability when building ACP send_to_session hints', () => {
-    expect(registerSource).toMatch(
-      /const supportsRemoteSessionHandoff = options\.supportsRemoteSessionHandoff === true;\s*const readSendToSessionHint = o\.agentKind === 'acp'\s*\? \(\) => readSessionAcpSendToSessionHint\(session!, o\.reviewMode, supportsRemoteSessionHandoff\)/,
-    );
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+  ] as const)('assembles the ACP send_to_session hint with host remote handoff %s as supportsRemote %s', async (handoff, expected) => {
+    const { session, sendToSession, authorizeCall } = await assembleAcpSendToSessionHint(handoff);
+    expect(session.sendToSessionHint).toEqual({ agentKind: 'acp', supportsRemote: expected });
+    expect(await session.readSendToSessionHint()).toEqual({ agentKind: 'acp', supportsRemote: expected });
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(authorizeCall).not.toHaveBeenCalled();
   });
 
   it('reads an active companion role only while its link and profile are active', async () => {
