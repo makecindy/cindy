@@ -13652,7 +13652,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? spacing.md
+                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
+                        && sessionOperationLayout.composerSlot === 'editable'
+                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
+                        : spacing.md
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}
