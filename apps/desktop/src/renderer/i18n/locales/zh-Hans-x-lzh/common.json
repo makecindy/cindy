@@ -13960,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之讯",
           "me": "我",
           "markAll": "尽标已读",
@@ -17664,7 +17665,7 @@
       "permissionSwitched": "权柄模式已易为「{{mode}}」",
       "retryPluginWriteAccess": "重确认法器写入权柄",
       "fullAccessConfirmation": {
-        "title": "开 Full access？",
+        "title": "开完全访问乎？",
         "description": "Full access 将阖工作区沙箱并略过常规审批，Cindy 不必询问即可：",
         "items": {
           "files": {
@@ -18597,6 +18598,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
+      "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
@@ -24118,7 +24120,8 @@
       "companionModel": "同伴自备模型",
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
-      "retryFailed": "再试未置之员"
+      "retryFailed": "再试未置之员",
+      "taskComputer": "任务所在之机"
     },
     "teamView": {
       "localComputerDescription": "本机 · 此机",
