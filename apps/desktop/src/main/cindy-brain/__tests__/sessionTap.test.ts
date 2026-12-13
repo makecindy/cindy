@@ -3,16 +3,25 @@ import { expect, it, vi } from 'vitest';
 import { captureModelResponse } from '../../maker-host/model-request-usage.js';
 import { createGhostSessionTap } from '../index.js';
 
-const { publish } = vi.hoisted(() => ({ publish: vi.fn() }));
+const { publish, eligibility } = vi.hoisted(() => ({
+  publish: vi.fn(),
+  eligibility: vi.fn(async (agentKind: string): Promise<{ outcome: string; agentKind?: string; prPublishFallbackEligible?: boolean }> =>
+    ({ outcome: 'eligible', agentKind })),
+}));
 
 vi.mock('../runtimePluginHost.desktop.js', () => ({
   createDesktopRuntimePluginHost: () => ({
-    isGhostEligibleSession: async (agentKind: string) => ({ outcome: 'eligible', agentKind }),
+    isGhostEligibleSession: eligibility,
     getGhostSubscriptionGateway: () => ({ publish }),
   }),
 }));
 
-it.each(['codex', 'claude-code'] as const)('attributes %s requests while the PR fallback observes the same turn', async agent => {
+it.each([
+  ['codex', 'before request'], ['claude-code', 'before request'],
+  ['codex', 'before response'], ['claude-code', 'before response'],
+  ['codex', 'after turn'], ['claude-code', 'after turn'],
+] as const)('attributes %s requests with the PR fallback when eligibility resolves %s', async (agent, timing) => {
+  publish.mockClear();
   const tap = createGhostSessionTap(agent);
   const scope = { threadId: 'main', turnId: 'turn' };
   const identity = createModelRequestIdentity();
@@ -27,13 +36,73 @@ it.each(['codex', 'claude-code'] as const)('attributes %s requests while the PR 
     : { usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 7 }, usageSegments: rows };
   try {
     tap.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
-    await Promise.resolve();
-    captureModelResponse(agent, identity, agent === 'codex' ? scope : undefined)!(response);
+    expect(publish).not.toHaveBeenCalled();
+    if (timing === 'before request') await Promise.resolve();
+    const record = captureModelResponse(agent, identity, agent === 'codex' ? scope : undefined);
+    expect(record).toBeDefined();
+    if (timing === 'before response') await Promise.resolve();
+    record!(response);
     tap.handleEvent({ type: 'done', source: agent, data });
+    if (timing === 'after turn') {
+      expect(publish).not.toHaveBeenCalled();
+      await Promise.resolve();
+    }
+    expect(publish.mock.calls.map(call => call[1])).toEqual(['did-turn-start', 'did-turn-end']);
     expect(publish).toHaveBeenCalledWith('turn', 'did-turn-end', expect.objectContaining({
       sessionId: agent, usage: { ...counts, requests: [{ ...counts, ...identity, agentRole: 'main', includedInTurnTotal: true }] },
     }));
     expect(captureModelResponse(agent, identity)).toBeUndefined();
+  } finally {
+    tap.dispose();
+  }
+});
+
+it('keeps pending turns separate across an eligibility retry and ignores a late response', async () => {
+  publish.mockClear();
+  eligibility.mockResolvedValueOnce({ outcome: 'retry' });
+  const tap = createGhostSessionTap('claude-code', 'claude-code');
+  const first = createModelRequestIdentity();
+  const second = createModelRequestIdentity();
+  const status = { type: 'status', data: { isRunning: true } };
+  const response = { type: 'message', id: 'msg' };
+  const row = { inputTokens: 5, [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId: 'msg' } };
+  const done = { type: 'done', data: { usageSegments: [row] } };
+  try {
+    tap.handleEvent(status);
+    const late = captureModelResponse('claude-code', first)!;
+    await Promise.resolve();
+    tap.handleEvent(done);
+    tap.handleEvent(status);
+    late(response);
+    captureModelResponse('claude-code', second)!(response);
+    tap.handleEvent(done);
+    expect(publish).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(publish.mock.calls.map(call => call[1])).toEqual([
+      'did-turn-start', 'did-turn-end', 'did-turn-start', 'did-turn-end',
+    ]);
+    expect(publish.mock.calls[1]![2].usage.requests[0]).not.toHaveProperty('requestId');
+    expect(publish.mock.calls[3]![2].usage.requests[0]).toMatchObject(second);
+  } finally {
+    tap.dispose();
+  }
+});
+
+it.each(['ineligible', 'pr-only', 'disposed'] as const)('discards unpublished observations when the tap is %s', async outcome => {
+  publish.mockClear();
+  if (outcome !== 'disposed') {
+    eligibility.mockResolvedValueOnce({ outcome: 'ineligible', prPublishFallbackEligible: outcome === 'pr-only' });
+  }
+  const tap = createGhostSessionTap('codex');
+  const identity = createModelRequestIdentity();
+  try {
+    tap.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+    expect(captureModelResponse('codex', identity)).toBeDefined();
+    if (outcome === 'disposed') tap.dispose();
+    await Promise.resolve();
+    expect(captureModelResponse('codex', identity)).toBeUndefined();
+    tap.handleEvent({ type: 'done', source: 'codex' });
+    expect(publish).not.toHaveBeenCalled();
   } finally {
     tap.dispose();
   }

@@ -1102,16 +1102,8 @@ export function readStatusIsRunning(ev: MinimalAgentEvent): boolean | null {
   return (ev.data as { isRunning?: unknown }).isRunning === true;
 }
 
-export type GhostTapPendingItem =
-  | { type: 'event'; event: MinimalAgentEvent }
-  | {
-      type: 'activity';
-      phase: 'start' | 'end';
-      request: { kind: GhostInteractionActivityKind; requestId: string };
-    };
-
-export class GhostTapPendingQueue {
-  private readonly items: GhostTapPendingItem[] = [];
+export class GhostTapPendingQueue<T> {
+  private readonly items: T[] = [];
   private droppedCount = 0;
 
   constructor(
@@ -1127,7 +1119,7 @@ export class GhostTapPendingQueue {
     return this.droppedCount;
   }
 
-  push(item: GhostTapPendingItem): void {
+  push(item: T): void {
     if (this.items.length >= this.cap) {
       this.items.shift();
       this.noteDropped(1);
@@ -1135,7 +1127,7 @@ export class GhostTapPendingQueue {
     this.items.push(item);
   }
 
-  drain(): GhostTapPendingItem[] {
+  drain(): T[] {
     return this.items.splice(0, this.items.length);
   }
 

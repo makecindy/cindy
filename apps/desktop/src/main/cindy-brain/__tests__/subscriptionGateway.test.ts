@@ -2325,8 +2325,10 @@ describe('GhostTapPendingQueue', () => {
     request: { kind: 'permission' as const, requestId },
   });
 
+  type Item = ReturnType<typeof ev> | ReturnType<typeof act>;
+
   it('封顶前照收,drain 取快照并清空', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(ev(1));
     q.push(ev(2));
     expect(q.size).toBe(2);
@@ -2337,7 +2339,7 @@ describe('GhostTapPendingQueue', () => {
 
   it('溢出丢最旧,首次溢出只回调一次', () => {
     const onFirstOverflow = vi.fn();
-    const q = new GhostTapPendingQueue(2, onFirstOverflow);
+    const q = new GhostTapPendingQueue<Item>(2, onFirstOverflow);
     q.push(ev(1));
     q.push(ev(2));
     q.push(ev(3));
@@ -2349,7 +2351,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('丢最旧不留孤儿 start:留下的一定是到达序的后缀', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(act('start', 'p1'));
     q.push(ev(1));
     q.push(ev(2));
@@ -2364,7 +2366,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('普通 event 与 activity 同规则:收口事件永远留在队尾,不必按类型配对压缩', () => {
-    const q = new GhostTapPendingQueue(2);
+    const q = new GhostTapPendingQueue<Item>(2);
     q.push(ev(1));
     q.push(ev(2));
     q.push(act('start', 'p1'));
