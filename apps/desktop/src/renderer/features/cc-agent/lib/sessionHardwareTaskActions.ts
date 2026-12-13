@@ -32,7 +32,7 @@ export function useSessionHardwareTaskActions({
   const { t } = useTranslation();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction } = useSessionLifecycleActions();
-  const { runningSessionIds } = useSessionRunningStatus(session?.id);
+  const { runningSessionIds } = useSessionRunningStatus(session?.id, { registerViewed: false });
   const sessionId = session?.id ?? null;
   const pinnedAt = session?.pinnedAt ?? null;
   const deviceLinkDeviceId = session?.deviceLinkDeviceId;

@@ -218,7 +218,9 @@ fn main() {
     if matches!(std::env::args().nth(1).as_deref(), Some("--clipboard-selection" | "--clipboard-content-selection")) {
         match selection::read(std::env::args().nth(1).as_deref() == Some("--clipboard-content-selection")) {
             Ok(text) => println!("{}", serde_json::json!({"text":text})),
-            Err(_) => std::process::exit(2),
+            Err(selection::SelectionError::Protected) => std::process::exit(3),
+            Err(selection::SelectionError::TooLong) => std::process::exit(4),
+            Err(selection::SelectionError::Unavailable) => std::process::exit(2),
         }
         return;
     }
