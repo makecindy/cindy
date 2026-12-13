@@ -8068,7 +8068,8 @@ export class PiAgent extends BaseAgent {
         };
       },
 
-      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
+      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts, beforeDispatch) {
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) return { sdkSessionId };
         if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
@@ -8083,6 +8084,7 @@ export class PiAgent extends BaseAgent {
         if (!entryId) {
           throw new Error(`pi rewind target unavailable (drop=${tailTurnsToDrop}, userMessages=${messages.length})`);
         }
+        beforeDispatch?.();
         const forked = await proc.request({ type: 'fork', entryId });
         if (!forked.success) throw new Error(`pi rewind fork failed: ${forked.error ?? 'unknown'}`);
         invalidateDirectoryContext();
