@@ -87,10 +87,12 @@ export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthor
 type CompanionActions = Pick<CompanionCloudRuntime, 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome'>;
 
 export interface HostCompanionReadSource {
-  runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>): Promise<T>;
+  runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>): Promise<T>;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
   readCloudState(): ReturnType<typeof companionCloudView>;
 }
+
+type CompanionSyncAction = Pick<CompanionCloudRuntime, 'setCloudSync'>;
 
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
@@ -126,7 +128,7 @@ export function startHostCompanionRuntime(ports: {
   let cloudSyncSettling: Promise<void> | undefined;
   let cloudSyncReads = 0;
   let cloudSyncReadApplied = 0;
-  let cloudSyncWrites = 0;
+  const cloudSyncWrites = new Map<string, number>();
   let socket: WebSocket | null = null;
   let lastToken: string | null = null;
   let connecting = false;
@@ -148,6 +150,7 @@ export function startHostCompanionRuntime(ports: {
   const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; signal?: AbortSignal; trackReply?: (check: () => void) => void; active: boolean }>();
   const readAccess = new AsyncLocalStorage<RoomRead>();
+  const cloudSyncAction = new AsyncLocalStorage<{ botId: string; active: boolean }>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
   const assertActionAccess = () => {
@@ -320,13 +323,20 @@ export function startHostCompanionRuntime(ports: {
   }
 
   async function applyLocalCloudSync(read: number, signal: AbortSignal) {
-    const writes = cloudSyncWrites;
+    const writes = new Map(cloudSyncWrites);
     try {
       const loaded = await raceWithAbort(Promise.resolve()
         .then(() => ports.host.readCloudSync?.() ?? new Map<string, CompanionCloudSyncSetting>()), signal);
       if (read <= cloudSyncReadApplied) return;
       cloudSyncReadApplied = read;
-      if (cloudSyncWrites === writes) cloudSync = loaded;
+      const merged = new Map(loaded);
+      for (const [botId, version] of cloudSyncWrites) {
+        if (writes.get(botId) === version) continue;
+        const kept = cloudSync.get(botId);
+        if (kept) merged.set(botId, kept);
+        else merged.delete(botId);
+      }
+      cloudSync = merged;
       cloudSyncUnreadable = false;
     } catch (error) {
       const reason: unknown = signal.reason;
@@ -354,10 +364,22 @@ export function startHostCompanionRuntime(ports: {
     }
   }
 
-  function localOnlyPreservingHost(): CompanionCloudHost {
-    const host: CompanionCloudHost = { ...ports.host };
-    delete host.writeCloudSync;
-    return host;
+  function cloudSyncWritingHost(): CompanionCloudHost {
+    const write = ports.host.writeCloudSync;
+    const guarded: CompanionCloudHost['writeCloudSync'] = write && (async (botId, enabled, at, assertCurrent) => {
+      const scope = cloudSyncAction.getStore();
+      if (scope?.active !== true || scope.botId !== botId) throw new Error('COMPANION_SYNC_SCOPE_CHANGED');
+      try {
+        await write(botId, enabled, at, assertCurrent);
+      } catch (error) {
+        void readLocalCloudSync(shutdown.signal).catch(() => undefined);
+        throw error;
+      }
+    });
+    return {
+      ...ports.host,
+      get writeCloudSync() { return cloudSyncAction.getStore()?.active ? guarded : undefined; },
+    };
   }
 
   async function captureHome(botId: string, { refreshOnMismatch = true } = {}) {
@@ -606,7 +628,7 @@ export function startHostCompanionRuntime(ports: {
     timeout.unref?.();
     refreshAbort = attempt;
     let flight: Promise<void> | undefined;
-    flight = (async () => {
+    flight = cloudSyncAction.exit(() => (async () => {
       const localSync = readLocalCloudSync(attempt.signal);
       void localSync.catch(() => undefined);
       const registryRead = readRegistryUnlessDeferred(maxAgeMs, attempt.signal);
@@ -641,7 +663,7 @@ export function startHostCompanionRuntime(ports: {
       profiles = localProfiles;
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
-        host: localOnlyPreservingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        host: cloudSyncWritingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
         onRetiredCopy: ports.removeRetired && (actor => {
           if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
             void removeRetiredCopy(actor).catch(() => undefined);
@@ -688,7 +710,7 @@ export function startHostCompanionRuntime(ports: {
         cloudSync: {
           read: botId => cloudSync.get(botId) ?? { off: false },
           set: (botId, setting) => {
-            cloudSyncWrites += 1;
+            cloudSyncWrites.set(botId, (cloudSyncWrites.get(botId) ?? 0) + 1);
             cloudSync = new Map(cloudSync).set(botId, setting);
           },
           offIds: () => [...cloudSync].flatMap(([botId, setting]) => setting.off ? [botId] : []),
@@ -710,7 +732,7 @@ export function startHostCompanionRuntime(ports: {
           break;
         }
       }
-    })().catch(error => {
+    })()).catch(error => {
       if (current() && version === revision) {
         if (attempt.signal.aborted && error instanceof Error && error.message === 'COMPANION_REFRESH_TIMEOUT') {
           ports.entry.invalidate();
@@ -930,7 +952,7 @@ export function startHostCompanionRuntime(ports: {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;
     },
-    runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>) {
+    runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>) {
       check();
       const active = runtime;
       const authorization = authority.capabilityRevision;
@@ -960,6 +982,16 @@ export function startHostCompanionRuntime(ports: {
           dismissArrivalNotices(botId: string) {
             active.dismissArrivalNotices(botId);
             publish();
+          },
+          async setCloudSync(...[botId, enabled, options]: Parameters<CompanionSyncAction['setCloudSync']>) {
+            await localCloudSyncSettled(signal);
+            if (enabled === true && cloudSyncUnreadable) return { ok: false as const, code: 'BUSY' as const };
+            const scope = { botId, active: true };
+            try {
+              return await cloudSyncAction.run(scope, () => active.setCloudSync(botId, enabled, options));
+            } finally {
+              scope.active = false;
+            }
           },
         };
         return run(actions);
