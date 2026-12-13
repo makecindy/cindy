@@ -2298,6 +2298,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
+    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2309,7 +2310,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
-    if (patch.firstMessage !== undefined) {
+    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
@@ -2353,6 +2354,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
+    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2364,7 +2366,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
-    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    if (firstMessageRef.current !== previousFirstMessage) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {

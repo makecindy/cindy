@@ -219,7 +219,16 @@ export function useHomeSessionPr(
       let started = false;
       const retryIn = refreshHomeSessionPr(key, (previous, load) => {
         started = true;
-        return loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic);
+        return loadHomeSessionPr(
+          invoke,
+          deviceId,
+          sessionId,
+          previous,
+          includeRelated,
+          load?.reuseStatuses,
+          periodic,
+          foreground ? undefined : { batchGenerationKey: linkGeneration(deviceId) },
+        );
       }, {
         eventful: eventful || force,
         now,

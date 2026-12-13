@@ -75,10 +75,32 @@ const IN_FLIGHT_RETRY_MS = 1_000;
 const MAX_ENTRIES = 300;
 const MAX_PUSH_SEQ_ENTRIES = 1_000;
 const MAX_CARD_SYNC_ENTRIES = 300;
+const DEVICE_PR_REFS_ALL_CHANNEL = 'git-context:pr-refs:list-all';
+const DEVICE_PR_REFS_ALL_CACHE_MS = 10_000;
+const DEVICE_PR_REFS_ALL_LIMIT = 2_000;
+const MAX_DEVICE_PR_REFS_CACHE = 32;
+const MAX_CONCURRENT_PR_STATUS_PER_DEVICE = 2;
+
+interface DevicePrRefsAllEntry {
+  deviceId: string;
+  fetchedAt: number;
+  bySession: Map<string, SessionPrRef[]> | null;
+  truncated: boolean;
+  unsupported: boolean;
+  promise?: Promise<DevicePrRefsAllEntry>;
+}
+
+interface DevicePrStatusQueue {
+  active: number;
+  waiters: Array<() => void>;
+}
+
 const entries = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
 const invalidationListeners = new Map<string, Set<() => void>>();
 const deviceStatusListeners = new Map<string, Set<(status: PrStatusResult) => void>>();
+const devicePrRefsCache = new Map<string, DevicePrRefsAllEntry>();
+const devicePrStatusQueues = new Map<string, DevicePrStatusQueue>();
 interface LatestDeviceStatusEntry {
   status: PrStatusResult;
   fromPush: boolean;
@@ -194,8 +216,18 @@ export function readHomeSessionPr(key: string): HomeSessionPrInfo | null {
   return entries.get(key)?.value ?? null;
 }
 
+function invalidateDevicePrRefsCache(deviceId: string | null): void {
+  if (!deviceId) return;
+  for (const [cacheKey, item] of devicePrRefsCache.entries()) {
+    if (item.deviceId === deviceId && !item.unsupported) {
+      devicePrRefsCache.delete(cacheKey);
+    }
+  }
+}
+
 export function expireHomeSessionPr(key: string): void {
   const entry = entries.get(key);
+  invalidateDevicePrRefsCache(entry?.persist?.deviceId ?? parseHomeSessionPrCacheKey(key)?.deviceId ?? null);
   if (!entry) return;
   entry.cancelLoad?.();
   entries.set(key, { ...entry, fetchedAt: Number.NEGATIVE_INFINITY, inflight: false, cancelLoad: undefined });
@@ -228,6 +260,7 @@ export function subscribeHomeSessionPrInvalidation(key: string, listener: () => 
 }
 
 export function notifyHomeSessionPrInvalidation(scope: string, deviceId: string, sessionId: string): void {
+  invalidateDevicePrRefsCache(deviceId);
   const baseKey = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
   const targets = [
     baseKey,
@@ -645,6 +678,169 @@ function keepKnownStatus(
 
 const confirmedMergedStatuses = new WeakSet<PrStatusResult>();
 
+function isUnsupportedPrRefsAllError(error: unknown): boolean {
+  const structuredCode =
+    error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const code =
+    typeof structuredCode === 'string'
+      ? structuredCode
+      : (/(?:^|: Error: )\[([A-Z0-9_]+)\]/.exec(message)?.[1] ??
+        /^([A-Z0-9_]+)(?=:|$)/.exec(message)?.[1]);
+  return (
+    code === 'CHANNEL_NOT_ALLOWED'
+    || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
+    || code === 'UNSUPPORTED_CAPABILITY'
+    || code === 'NOT_FOUND'
+    || code === 'UNKNOWN_CHANNEL'
+  );
+}
+
+function trimDevicePrRefsCache(): void {
+  while (devicePrRefsCache.size > MAX_DEVICE_PR_REFS_CACHE) {
+    const oldest = devicePrRefsCache.keys().next().value;
+    if (oldest === undefined) return;
+    devicePrRefsCache.delete(oldest);
+  }
+}
+
+function groupSessionPrRefs(raw: unknown[]): Map<string, SessionPrRef[]> {
+  const bySession = new Map<string, SessionPrRef[]>();
+  for (const item of raw) {
+    const valid = latestPrRef([item]);
+    if (!valid || typeof valid.sessionId !== 'string' || !valid.sessionId) continue;
+    let bucket = bySession.get(valid.sessionId);
+    if (!bucket) {
+      bucket = [];
+      bySession.set(valid.sessionId, bucket);
+    }
+    bucket.push(valid);
+  }
+  return bySession;
+}
+
+async function loadDevicePrRefsForSession(
+  invoke: Invoke,
+  deviceId: string,
+  sessionId: string,
+  generationKey: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const cacheKey = JSON.stringify([generationKey, deviceId]);
+  let entry = devicePrRefsCache.get(cacheKey);
+  if (entry?.unsupported) {
+    return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  }
+  const now = Date.now();
+  if (entry?.promise) {
+    entry = await entry.promise;
+  } else if (!entry || !entry.bySession || now - entry.fetchedAt >= DEVICE_PR_REFS_ALL_CACHE_MS) {
+    const next: DevicePrRefsAllEntry = {
+      deviceId,
+      fetchedAt: now,
+      bySession: null,
+      truncated: false,
+      unsupported: false,
+    };
+    const task = (async (): Promise<DevicePrRefsAllEntry> => {
+      try {
+        const raw = await invoke<unknown>(deviceId, DEVICE_PR_REFS_ALL_CHANNEL, []);
+        if (Array.isArray(raw)) {
+          next.bySession = groupSessionPrRefs(raw);
+          next.truncated = raw.length >= DEVICE_PR_REFS_ALL_LIMIT;
+          next.fetchedAt = Date.now();
+        } else if (raw === null) {
+          next.bySession = new Map();
+          next.truncated = false;
+          next.fetchedAt = Date.now();
+          if (devicePrRefsCache.get(cacheKey) === next) {
+            devicePrRefsCache.delete(cacheKey);
+          }
+        } else {
+          next.bySession = null;
+          if (devicePrRefsCache.get(cacheKey) === next) {
+            devicePrRefsCache.delete(cacheKey);
+          }
+        }
+        return next;
+      } catch (error) {
+        if (isUnsupportedPrRefsAllError(error)) {
+          next.unsupported = true;
+          next.fetchedAt = Date.now();
+          return next;
+        }
+        if (devicePrRefsCache.get(cacheKey) === next) {
+          devicePrRefsCache.delete(cacheKey);
+        }
+        throw error;
+      } finally {
+        next.promise = undefined;
+      }
+    })();
+    next.promise = task;
+    devicePrRefsCache.delete(cacheKey);
+    devicePrRefsCache.set(cacheKey, next);
+    trimDevicePrRefsCache();
+    entry = await task;
+  }
+  if (signal.aborted) return [];
+  if (entry.unsupported || entry.bySession === null) {
+    return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  }
+  const matched = entry.bySession.get(sessionId);
+  if (matched) return matched;
+  if (!entry.truncated) return [];
+  return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+}
+
+async function runWithDevicePrStatusSlot<T>(
+  deviceId: string,
+  signal: AbortSignal,
+  task: () => Promise<T>,
+): Promise<T> {
+  if (signal.aborted) throw new Error('PR read superseded');
+  let queue = devicePrStatusQueues.get(deviceId);
+  if (!queue) {
+    queue = { active: 0, waiters: [] };
+    devicePrStatusQueues.set(deviceId, queue);
+  }
+  if (queue.active >= MAX_CONCURRENT_PR_STATUS_PER_DEVICE) {
+    await new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = queue!.waiters.indexOf(wake);
+        if (idx >= 0) queue!.waiters.splice(idx, 1);
+        if (queue!.active === 0 && queue!.waiters.length === 0 && devicePrStatusQueues.get(deviceId) === queue) {
+          devicePrStatusQueues.delete(deviceId);
+        }
+        reject(new Error('PR read superseded'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      queue!.waiters.push(wake);
+    });
+  }
+  if (signal.aborted) throw new Error('PR read superseded');
+  queue.active += 1;
+  try {
+    return await task();
+  } finally {
+    queue.active = Math.max(0, queue.active - 1);
+    const next = queue.waiters.shift();
+    if (next) {
+      next();
+    } else if (queue.active === 0 && devicePrStatusQueues.get(deviceId) === queue) {
+      devicePrStatusQueues.delete(deviceId);
+    }
+  }
+}
+
+export interface LoadHomeSessionPrOptions {
+  batchGenerationKey?: string;
+}
+
 export function loadHomeSessionPr(
   invoke: Invoke,
   deviceId: string,
@@ -653,11 +849,25 @@ export function loadHomeSessionPr(
   includeRelated = false,
   reuseStatuses = false,
   periodic = false,
+  options?: LoadHomeSessionPrOptions,
 ): Promise<HomeSessionPrInfo | null> & { cancel: () => void } {
   const controller = new AbortController();
-  return Object.assign(loadHomeSessionPrData(invoke, deviceId, sessionId, previous, includeRelated, reuseStatuses, periodic, controller.signal), {
-    cancel: () => controller.abort(),
-  });
+  return Object.assign(
+    loadHomeSessionPrData(
+      invoke,
+      deviceId,
+      sessionId,
+      previous,
+      includeRelated,
+      reuseStatuses,
+      periodic,
+      controller.signal,
+      options,
+    ),
+    {
+      cancel: () => controller.abort(),
+    },
+  );
 }
 
 async function loadHomeSessionPrData(
@@ -669,8 +879,11 @@ async function loadHomeSessionPrData(
   reuseStatuses: boolean,
   periodic: boolean,
   signal: AbortSignal,
+  options?: LoadHomeSessionPrOptions,
 ): Promise<HomeSessionPrInfo | null> {
-  const refs = await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  const refs = options?.batchGenerationKey
+    ? await loadDevicePrRefsForSession(invoke, deviceId, sessionId, options.batchGenerationKey, signal)
+    : await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
   if (signal.aborted) return previous;
   const ref = latestPrRef(refs);
   if (!ref) return null;
@@ -700,11 +913,15 @@ async function loadHomeSessionPrData(
   }).map(prStatusQuery);
   if (!queries.length) return build(null);
   let statuses: PrStatusResult[];
-  try {
-    statuses = await remotePrStatuses(queries, sessionId, async (channel, args) => {
+  const readStatuses = () =>
+    remotePrStatuses(queries, sessionId, async (channel, args) => {
       if (signal.aborted) throw new Error('PR read superseded');
       return invoke(deviceId, channel, args);
     });
+  try {
+    statuses = options?.batchGenerationKey
+      ? await runWithDevicePrStatusSlot(deviceId, signal, readStatuses)
+      : await readStatuses();
   } catch {
     return build(null);
   }
@@ -830,6 +1047,7 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   latestDeviceStatuses.clear();
   lastCardSyncTrigger.clear();
   remotePrPushOwnerGen.clear();
+  devicePrRefsCache.clear();
   pushSeq = 0;
   prReadSupport.forget();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
@@ -893,6 +1111,7 @@ export const __testing = {
     remotePrPushOwnerGen.clear();
     pushSeq = 0;
     hydrations.clear();
+    devicePrRefsCache.clear();
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
     pendingPersist = null;

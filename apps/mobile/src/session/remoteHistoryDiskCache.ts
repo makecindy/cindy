@@ -30,7 +30,6 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const generation = epoch;
   const key = JSON.stringify([realm, owner.accountId, deviceId, sessionId]);
   const keyEpoch = keyEpochs.get(key) ?? 0;
-  keyEpochs.set(key, keyEpoch);
   const ownerCurrent = () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) && realm === getActiveMobileSessionRealm();
   return {
     key,
@@ -44,7 +43,7 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
 }
 type Authority = ReturnType<typeof historyDiskAuthority>;
 
-const PARKED_HISTORY_WRITES_MAX = 16;
+const PARKED_HISTORY_WRITES_MAX = 6;
 const parkedHistoryWrites = new Map<string, { authority: Authority; snapshot: HistoryViewSnapshot<RemoteMessage>; seq: number }>();
 const keyWriteSeq = new Map<string, number>();
 const nextKeyWriteSeq = (key: string) => {
@@ -379,7 +378,13 @@ export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise
   if (isGlobal) {
     epoch++; keyEpochs.clear(); keyWriteSeq.clear();
   } else {
-    for (const [key, value] of keyEpochs) if (matches(key)) keyEpochs.set(key, value + 1);
+    for (const key of [...keyEpochs.keys()]) {
+      if (matches(key)) keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1);
+    }
+    if (deviceId && sessionId) {
+      const targetKey = historyDiskAuthority(deviceId, sessionId).key;
+      keyEpochs.set(targetKey, (keyEpochs.get(targetKey) ?? 0) + 1);
+    }
     for (const key of [...keyWriteSeq.keys()]) if (matches(key)) keyWriteSeq.delete(key);
   }
   for (const key of [...parkedHistoryWrites.keys()]) if (matches(key)) parkedHistoryWrites.delete(key);

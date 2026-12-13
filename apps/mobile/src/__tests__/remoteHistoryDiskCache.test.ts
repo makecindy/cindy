@@ -844,4 +844,29 @@ describe('persistent history integration', () => {
     forceGc!();
     expect(refs.filter(ref => ref.deref() !== undefined).length).toBe(0);
   });
+
+  it('caps background disk cache flush within granted iOS budget and always ends background work', async () => {
+    vi.useFakeTimers();
+    const { flushBackgroundDiskCaches } = await import('@/session/historyDiskBackgroundFlush');
+    const events: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => events.push({ level, scope, args }));
+    const ended = vi.fn();
+    const unregisterStalled = registerBackgroundCacheFlusher('stalled-test-flusher', () => new Promise<void>(() => {}));
+    try {
+      const pending = flushBackgroundDiskCaches({
+        beginWork: async () => ({ budgetMs: 3_000, end: ended }),
+        trigger: 'background',
+      });
+      await vi.advanceTimersByTimeAsync(2_600);
+      await pending;
+      expect(ended).toHaveBeenCalledTimes(1);
+      const flushLog = events.find((e) => e.args[0] === 'background cache flush');
+      expect(flushLog).toBeDefined();
+      expect((flushLog!.args[1] as { timedOut?: boolean }).timedOut).toBe(true);
+    } finally {
+      unregisterStalled();
+      setMobileDebugSink(undefined);
+      vi.useRealTimers();
+    }
+  });
 });

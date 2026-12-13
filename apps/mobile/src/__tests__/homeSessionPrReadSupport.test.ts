@@ -15,6 +15,7 @@ import {
   acceptMobilePrPushOwnerStamp,
   applyHomeSessionPrStatus,
   clearHomeSessionPrCache,
+  expireHomeSessionPr,
   guardPrReads,
   homeSessionPrCacheKey,
   loadHomeSessionPr,
@@ -110,6 +111,74 @@ describe('home row PR reads from a computer that does not offer them', () => {
     expect(prReadLinkGeneration({ ...link, getPeerLinkIdentity: () => ({ linkGeneration: 3, sessionGeneration: 10 }) as never }, '1', 'headless')).not.toBe(base);
     expect(prReadLinkGeneration({ ...link, getDevicePresenceEpoch: () => 7 }, '1', 'headless')).not.toBe(base);
     expect(prReadLinkGeneration({ connectionEpoch: 8 }, '1', 'headless')).toBe(JSON.stringify(['1', 8, 0, 0, 0]));
+  });
+
+  it('coalesces home row PR refs into one pr-refs:list-all per device and paces pr-status to 2 concurrent per device', async () => {
+    let activeStatusCalls = 0;
+    let maxActiveStatusCalls = 0;
+    const statusReleases: Array<() => void> = [];
+    const remote = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list-all') {
+        return [
+          { ...ref, id: 'pr-1', sessionId: 's-1', prNumber: 1 },
+          { ...ref, id: 'pr-2', sessionId: 's-2', prNumber: 2 },
+          { ...ref, id: 'pr-3', sessionId: 's-3', prNumber: 3 },
+          { ...ref, id: 'pr-4', sessionId: 's-4', prNumber: 4 },
+        ];
+      }
+      if (channel === STATUS) {
+        activeStatusCalls += 1;
+        maxActiveStatusCalls = Math.max(maxActiveStatusCalls, activeStatusCalls);
+        await new Promise<void>((resolve) => statusReleases.push(resolve));
+        activeStatusCalls -= 1;
+        const payload = args[0] as { queries: Array<{ owner: string; repo: string; prNumber: number }> };
+        return payload.queries.map((q) => ({
+          ...q,
+          ok: true,
+          status: 'open',
+          title: `PR ${q.prNumber}`,
+          htmlUrl: `https://github.com/o/r/pull/${q.prNumber}`,
+          branch: 'main',
+          unresolvedCount: 0,
+        }));
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-1');
+    const loads = ['s-1', 's-2', 's-3', 's-4', 's-no-pr'].map((sid) =>
+      loadHomeSessionPr(invoke, 'mac-1', sid, null, false, false, false, { batchGenerationKey: 'gen-1' }),
+    );
+    await vi.waitFor(() => expect(statusReleases).toHaveLength(2));
+    expect(maxActiveStatusCalls).toBe(2);
+    for (let completed = 0; completed < 4; completed += 1) {
+      await vi.waitFor(() => expect(statusReleases.length).toBeGreaterThan(0));
+      statusReleases.shift()!();
+    }
+    const results = await Promise.all(loads);
+    expect(results[0]?.ref.prNumber).toBe(1);
+    expect(results[4]).toBeNull();
+    expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
+    expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(0);
+
+    expireHomeSessionPr(homeSessionPrCacheKey('1', 'mac-1', 's-1', false));
+    await loadHomeSessionPr(invoke, 'mac-1', 's-no-pr', null, false, false, false, { batchGenerationKey: 'gen-1' });
+    expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(2);
+  });
+
+  it('falls back to git-context:pr-refs:list when pr-refs:list-all is refused', async () => {
+    const remote = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'git-context:pr-refs:list-all') throw refusal(channel);
+      if (channel === REFS) return [ref];
+      if (channel === STATUS) return [{ ...ref, ok: true, status: 'open', title: 'T', htmlUrl: ref.url, branch: 'b', unresolvedCount: 0 }];
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-legacy');
+    const first = await loadHomeSessionPr(invoke, 'legacy-mac', 's-1', null, false, false, false, { batchGenerationKey: 'gen-legacy' });
+    const second = await loadHomeSessionPr(invoke, 'legacy-mac', 's-1', null, false, false, false, { batchGenerationKey: 'gen-legacy' });
+    expect(first?.ref.prNumber).toBe(1);
+    expect(second?.ref.prNumber).toBe(1);
+    expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
+    expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(2);
   });
 });
 

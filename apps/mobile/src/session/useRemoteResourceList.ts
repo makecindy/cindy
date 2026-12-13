@@ -156,19 +156,19 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   }, [binding, collectionId, owner, user?.id]);
 
   useEffect(() => {
-    if (!enabled || hydrated !== binding || state.settled || (status !== 'stopped' && status !== 'connecting')) return;
+    if (!enabled || hydrated !== binding || (state.settled && !state.loading) || (status !== 'stopped' && status !== 'connecting')) return;
     const timer = setTimeout(() => {
       deviceErrorsRef.current = null;
-      setState((old) => old.binding === binding && !old.settled ? {
+      setState((old) => old.binding === binding && (!old.settled || old.loading) ? {
         ...old, settled: true, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
       } : old);
     }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [binding, enabled, hydrated, state.settled, status, t]);
+  }, [binding, enabled, hydrated, state.loading, state.settled, status, t]);
 
   const read = useCallback(async (run: RemoteSyncRun) => {
     if (!enabled || !active.current || hydrated !== binding || !collectionId) return;
-    if ((status === 'stopped' || status === 'connecting') && !settledRef.current) return;
+    if (status === 'stopped' || status === 'connecting') return;
     const expected = ++generation.current;
     const changeAtStart = changes.current;
     const subscriptionAtStart = subscriptionStamp();

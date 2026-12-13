@@ -177,7 +177,8 @@ export class SessionLanes {
     if (bytes === null) { body.ended = true; this.pump(); return; }
     if (body.ended) { this.fail(new Error('AGENT_NET_SESSION_FRAME_INVALID')); return; }
     if (!bytes.length) return;
-    body.chunks.push(bytes); body.length += bytes.length; this.heldBytes += bytes.length;
+    const retained = bytes.buffer.byteLength > bytes.byteLength * 2 ? bytes.slice() : bytes;
+    body.chunks.push(retained); body.length += retained.length; this.heldBytes += retained.length;
     if (body.length > (body.total ?? MAX_SESSION_MESSAGE_BYTES)) { this.fail(new Error('AGENT_NET_SESSION_FRAME_TOO_LARGE')); return; }
     if (this.heldBytes > MAX_SESSION_HELD_BYTES) { this.fail(new Error('AGENT_NET_SESSION_BACKLOG')); return; }
     if (body.id !== undefined) this.options.onProgress?.(body.id, body.length, body.total!);
@@ -206,6 +207,10 @@ export class SessionLanes {
       this.heldBytes += length;
     }
     if (this.heldBytes + state.length > MAX_SESSION_HELD_BYTES) { this.fail(new Error('AGENT_NET_SESSION_BACKLOG')); return; }
+    for (let i = 0; i < state.chunks.length; i++) {
+      const chunk = state.chunks[i];
+      if (chunk.buffer.byteLength > chunk.byteLength * 2) state.chunks[i] = chunk.slice();
+    }
     this.pump();
   }
 

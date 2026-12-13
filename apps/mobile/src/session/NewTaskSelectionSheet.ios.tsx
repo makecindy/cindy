@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -19,7 +19,16 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const glassStyle = useNativeGlassButtonStyle({ prominent: true });
-  const browsing = p.page === 'directory';
+  const [closingPage, setClosingPage] = useState<NewTaskSelectionSheetProps['page']>(p.page);
+  useEffect(() => {
+    if (p.page !== null) setClosingPage(p.page);
+  }, [p.page]);
+  const handleClosed = useCallback(() => {
+    setClosingPage(null);
+    p.onClosed?.();
+  }, [p.onClosed]);
+  const renderedPage = p.page ?? closingPage;
+  const browsing = renderedPage === 'directory';
   const unavailable = p.busy || p.loading;
   const nativeDirectoryText = useNativeState(p.directoryInputValue ?? '');
   const directoryInputRef = useRef<TextFieldRef>(null);
@@ -45,10 +54,10 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
     <ComposerSheet
       visible={p.page !== null}
       onClose={p.onClose}
-      onClosed={p.onClosed}
+      onClosed={handleClosed}
       onBack={browsing ? p.onBack : undefined}
       backLabel={t('shared.back')}
-      title={p.page === 'workspace' && p.workspaceTitle ? p.workspaceTitle : t(p.page === 'device' ? 'session.new.selectControlledDevice' : browsing ? 'session.new.chooseOtherFolder' : 'session.new.selectWorkspace')}
+      title={renderedPage === 'workspace' && p.workspaceTitle ? p.workspaceTitle : t(renderedPage === 'device' ? 'session.new.selectControlledDevice' : browsing ? 'session.new.chooseOtherFolder' : 'session.new.selectWorkspace')}
       testID="newSession.selectionSheet"
       nativeContent
       preventDismiss={p.busy}
@@ -62,12 +71,12 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
         </Button>
       ) : undefined}
     >
-      {p.page === 'device' ? <Section>
+      {renderedPage === 'device' ? <Section>
         {p.devices.map(device => <ComposerNativeRow key={device.deviceId}
           title={deviceDisplayName(device.deviceId, device.name, p.devices)} leading={icon('laptopcomputer')}
           selected={device.deviceId === p.selectedDeviceId} disabled={p.busy}
           onPress={() => p.onDevice(device.deviceId)} testID="newSession.deviceOption" />)}
-      </Section> : p.page === 'workspace' ? <>
+      </Section> : renderedPage === 'workspace' ? <>
         {p.workspaceLoading ? <Section><ProgressView /></Section> : null}
         {displayError ? <Section><NativeErrorNotice message={displayError} /></Section> : null}
         <Section>

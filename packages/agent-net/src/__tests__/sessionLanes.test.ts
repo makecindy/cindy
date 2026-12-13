@@ -704,3 +704,24 @@ it('round-trips large multibyte inline and body payloads and base64-encodes non-
   expect(slice.byteOffset).toBe(3);
   expect(base64Codec({ Buffer }).base64Of(slice)).toBe(Buffer.from('abcd').toString('base64'));
 });
+
+it('detaches small buffered body and lane chunks from oversized backing ArrayBuffers', () => {
+  const receiver = new SessionLanes({
+    write() {},
+    deliver() {},
+    onError(error) { throw error; },
+  });
+  const bigBacking = new Uint8Array(64 * 1024);
+  bigBacking.set([0, 0, 0, 100, 1, 2, 3, 4], 1024);
+  const smallLaneSlice = bigBacking.subarray(1024, 1032);
+  receiver.receive('normal', smallLaneSlice);
+  const laneChunks = (receiver as unknown as { inbound: Array<{ chunks: Uint8Array[] }> }).inbound[1].chunks;
+  expect(laneChunks).toHaveLength(1);
+  expect(laneChunks[0].buffer.byteLength).toBe(8);
+
+  const smallBodySlice = bigBacking.subarray(2048, 2064);
+  receiver.receiveBody(42, smallBodySlice);
+  const bodyChunks = (receiver as unknown as { inboundBodies: Map<number, { chunks: Uint8Array[] }> }).inboundBodies.get(42)!.chunks;
+  expect(bodyChunks).toHaveLength(1);
+  expect(bodyChunks[0].buffer.byteLength).toBe(16);
+});

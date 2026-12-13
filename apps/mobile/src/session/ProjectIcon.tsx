@@ -54,6 +54,42 @@ const PROJECT_IMAGE_SHA_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})\.png$/;
 const MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS = { format: "webp", maxSize: 96 } as const;
 const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const ICON_CACHE_MAX_ENTRIES = 256;
+const MAX_CONCURRENT_AUTO_ICON_PER_DEVICE = 2;
+
+interface DeviceAutoIconSlotQueue {
+  active: number;
+  waiters: Array<() => void>;
+}
+
+const autoIconDeviceQueues = new Map<string, DeviceAutoIconSlotQueue>();
+
+async function runWithAutoIconDeviceSlot<T>(
+  deviceId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  let queue = autoIconDeviceQueues.get(deviceId);
+  if (!queue) {
+    queue = { active: 0, waiters: [] };
+    autoIconDeviceQueues.set(deviceId, queue);
+  }
+  if (queue.active >= MAX_CONCURRENT_AUTO_ICON_PER_DEVICE) {
+    await new Promise<void>((resolve) => {
+      queue!.waiters.push(resolve);
+    });
+  }
+  queue.active += 1;
+  try {
+    return await task();
+  } finally {
+    queue.active = Math.max(0, queue.active - 1);
+    const next = queue.waiters.shift();
+    if (next) {
+      next();
+    } else if (queue.active === 0 && autoIconDeviceQueues.get(deviceId) === queue) {
+      autoIconDeviceQueues.delete(deviceId);
+    }
+  }
+}
 
 interface ManualMemoryEntry {
   deviceId: string;
@@ -209,7 +245,9 @@ function resolveAutoIcon(
     disk: Awaited<ReturnType<typeof openMobileProjectIconDiskCache>>,
     fallback: AutomaticProjectIcon | null | undefined,
   ): Promise<AutomaticProjectIcon | null> => {
-    const remote = await readRemote().catch(() => null);
+    const remote = await runWithAutoIconDeviceSlot(deviceId, () =>
+      isStillValid() ? readRemote() : Promise.resolve(null),
+    ).catch(() => null);
     if (!isStillValid()) return null;
     if (remote) {
       const persisted = disk

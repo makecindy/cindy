@@ -257,4 +257,32 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     expect(invokeMock).toHaveBeenCalledTimes(2);
     expect(second.latest()?.result?.image).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
   });
+
+  it('caps concurrent automatic project icon fetches per device to 2', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const releases: Array<() => void> = [];
+    invokeMock.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active -= 1;
+      return { image: null, source: 'local', kind: 'local', candidate: false };
+    });
+    const probes = [1, 2, 3, 4, 5].map((n) => mountHook(`local:/repo/p-${n}`, 'mac-1'));
+    await act(async () => {
+      for (const probe of probes) await probe.render();
+    });
+    expect(maxActive).toBe(2);
+    expect(releases).toHaveLength(2);
+    while (releases.length > 0) {
+      await act(async () => {
+        releases.shift()!();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+    expect(maxActive).toBe(2);
+    expect(invokeMock).toHaveBeenCalledTimes(5);
+  });
 });
