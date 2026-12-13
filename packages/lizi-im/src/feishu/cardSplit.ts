@@ -167,7 +167,11 @@ function largestFitting(
   while (low <= high) {
     const middle = (low + high) >> 1;
     const cut = cutOf(middle);
-    if (cut.chunk.trim() !== '' && fits(cut.chunk)) {
+    if (cut.chunk.trim() === '') {
+      low = middle + 1;
+      continue;
+    }
+    if (fits(cut.chunk)) {
       if (cut.rest.length < text.length) best = cut;
       low = middle + 1;
     } else {

@@ -152,6 +152,17 @@ describe('feishu streaming text', () => {
     expect(mocks.sendText).not.toHaveBeenCalled();
   });
 
+  it('delivers the full answer when a continuation starts with a long run of spaces', async () => {
+    const text = 'x'.repeat(30_000) + ' '.repeat(11_000) + '尾'.repeat(9_000);
+    const handle = await start('ou_owner');
+    await handle.finalize(text);
+
+    const cards = deliveredCards();
+    for (const card of cards) expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+    expect(cards.map(markdownContent).join('')).toBe(text);
+    expect(mocks.sendText).not.toHaveBeenCalled();
+  });
+
   it('keeps trailing spaces and blank lines of a code block that is split across cards', async () => {
     const handle = await start('ou_owner');
     const codeLines = Array.from({ length: 1500 }, (_, i) => (i % 7 === 3 ? '' : `const line${i} = "代码行";  `));
@@ -656,6 +667,10 @@ function readMarkdown(text: string) {
 }
 
 describe('properties from fix history (feishu card split)', () => {
+  it('keeps searching after a cut inside the first surrogate pair', () => {
+    expect(splitMarkdownForCards('😀a', (chunk) => chunk.length <= 2)).toEqual(['😀', 'a']);
+  });
+
   it('splitMarkdownForCards preserves code, table rows and prose across parts that each fit', () => {
     fc.assert(
       fc.property(fc.array(blockArb, { minLength: 1, maxLength: 8 }), fc.integer({ min: 100, max: 400 }), (blocks, limit) => {
