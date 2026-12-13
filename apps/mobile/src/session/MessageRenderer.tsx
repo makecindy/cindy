@@ -1,3 +1,4 @@
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -26,7 +27,7 @@ import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
-import { RichContentContext } from './richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
@@ -464,6 +465,7 @@ import {
   mobileMessageListKeysSignature,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
+  MOBILE_FOLLOW_REPIN_END_TOLERANCE,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
@@ -501,6 +503,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -537,6 +540,7 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
 function useLatestHandler<A extends unknown[], R>(
@@ -731,6 +735,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  modelProviders,
+  modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
   companion = false,
@@ -815,6 +821,8 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -867,6 +875,7 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -877,10 +886,7 @@ export function MessageRenderer({
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
-  useEffect(() => () => richContent?.clear(), [richContent]);
-  useEffect(() => {
-    if (!historyActive) richContent?.clearPending();
-  }, [historyActive, richContent]);
+  useMessageRichContentLifecycle(richContent, historyActive, companion);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
@@ -1058,6 +1064,7 @@ export function MessageRenderer({
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
+    pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
@@ -2633,6 +2640,8 @@ export function MessageRenderer({
     const previous = scrollMetricsRef.current;
     const previousOffsetY = previous.offsetY;
     const previousViewportHeight = previous.viewportHeight;
+    const pendingViewportHeight = pendingViewportExpandPreviousHeightRef.current;
+    if (!isDragSample) pendingViewportExpandPreviousHeightRef.current = 0;
     if (isDragSample && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight,
@@ -2695,6 +2704,10 @@ export function MessageRenderer({
     }
     const wasNearBottom = nearBottomRef.current;
     const scrollDelta = metrics.offsetY - previousOffsetY;
+    const listContentLength = listRef.current?.getState()?.contentLength;
+    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
+      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      ? listContentLength : metrics.contentHeight;
     const userDraggedUp = shouldUnpinMobileFollowOnDrag({
       dragging: isDragSample,
       dragStartOffsetY: dragStartOffsetYRef.current,
@@ -2709,7 +2722,10 @@ export function MessageRenderer({
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
     } else {
-      const repinnedByViewportExpand = !nearBottomRef.current
+      const confirmsLayout = pendingViewportHeight > 0
+        && Math.abs(metrics.viewportHeight - previousViewportHeight) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      const viewportBeforeExpansion = confirmsLayout ? pendingViewportHeight : previousViewportHeight;
+      const atExpandedEnd = !nearBottomRef.current
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
@@ -2717,11 +2733,17 @@ export function MessageRenderer({
         && !processViewport.inspecting.current
         && inlineEditorCountRef.current === 0
         && shouldRepinMobileFollowOnViewportExpand({
-          previousViewportHeight,
+          previousViewportHeight: viewportBeforeExpansion,
           nextViewportHeight: metrics.viewportHeight,
           contentHeight: metrics.contentHeight,
           offsetY: metrics.offsetY,
         });
+      const repinnedByViewportExpand = atExpandedEnd
+        && (!userScrollForOlderRef.current
+          || effectiveContentHeight - metrics.viewportHeight - metrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE);
+      if (atExpandedEnd && !repinnedByViewportExpand) {
+        pendingViewportExpandPreviousHeightRef.current = viewportBeforeExpansion;
+      }
       const preserveHistoryBrowseIntent = !repinnedByViewportExpand && shouldPreserveMobileHistoryBrowseIntent({
         historyBrowseIntent: (userScrollForOlderRef.current || processViewport.inspecting.current) && !nearBottomRef.current,
         userControllingScroll: isDragSample
@@ -2757,10 +2779,6 @@ export function MessageRenderer({
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
     }
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? listContentLength : metrics.contentHeight;
     if (nearBottomRef.current && !isDragSample && !isUserControllingScroll()
       && effectiveContentHeight > 0 && metrics.viewportHeight > 0
       && effectiveContentHeight - metrics.viewportHeight - metrics.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
@@ -3012,20 +3030,24 @@ export function MessageRenderer({
       && !programmaticScrollInFlightRef.current
       && !processViewport.inspecting.current
       && inlineEditorCountRef.current === 0
-      && shouldRepinMobileFollowOnViewportExpand({
+    ) {
+      const mayReachEnd = shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
         nextViewportHeight: viewportHeight,
         contentHeight: previous.contentHeight,
         offsetY: previous.offsetY,
-      })
-    ) {
-      nearBottomRef.current = true;
-      userScrollForOlderRef.current = false;
-      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-        anchoredTurnTopKeyRef.current = null;
+      });
+      if (userScrollForOlderRef.current) {
+        if (mayReachEnd) pendingViewportExpandPreviousHeightRef.current = previous.viewportHeight;
+        else if (viewportHeight < previous.viewportHeight) pendingViewportExpandPreviousHeightRef.current = 0;
+      } else if (mayReachEnd) {
+        nearBottomRef.current = true;
+        if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+          anchoredTurnTopKeyRef.current = null;
+        }
+        setIsAwayFromBottom(false);
+        setHasNewMessages(false);
       }
-      setIsAwayFromBottom(false);
-      setHasNewMessages(false);
     }
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
@@ -3093,6 +3115,10 @@ export function MessageRenderer({
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
+    if (pendingViewportExpandPreviousHeightRef.current && !isDraggingRef.current
+      && height - previous.viewportHeight - previous.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      pendingViewportExpandPreviousHeightRef.current = 0;
+    }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
@@ -3492,6 +3518,7 @@ export function MessageRenderer({
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
@@ -3633,6 +3660,7 @@ export function MessageRenderer({
               </View>
     </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
+    </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -3875,6 +3903,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3885,11 +3914,13 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -6525,6 +6556,7 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 }
 
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
+  const directory = useContext(TurnModelProvidersContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -6543,7 +6575,7 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
@@ -6851,6 +6883,23 @@ const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   return <McpAppCard {...props} active={heavyContentVisible} />;
 });
 
+function MarkdownWebViewBlock({ children, shown, kind }: {
+  children: ReactNode;
+  shown: boolean;
+  kind: 'math' | 'mermaid';
+}) {
+  const rowActive = useContext(MessageHeavyContentVisibilityContext);
+  const { ref, onLayout, visible } = useMarkdownBlockViewport(rowActive, shown);
+  if (!ref && kind === 'math') return children;
+  return (
+    <View ref={ref} onLayout={onLayout} testID={kind === 'mermaid' ? 'message.mermaidPreviewButton' : undefined}>
+      <MessageHeavyContentVisibilityContext.Provider value={rowActive || visible}>
+        {children}
+      </MessageHeavyContentVisibilityContext.Provider>
+    </View>
+  );
+}
+
 const ViewabilityGatedMermaidDiagram = memo(function ViewabilityGatedMermaidDiagram({
   source,
   testID,
@@ -6932,6 +6981,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
   richStateKey,
@@ -6950,6 +7000,7 @@ function MarkdownBodyBase({
   svgPreview = true,
   text,
 }: {
+  richNodeVisible?: boolean;
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
@@ -7262,7 +7313,7 @@ function MarkdownBodyBase({
       : undefined;
     if (block.type === 'mermaid') {
       return (
-        <View key={block.key} testID="message.mermaidPreviewButton">
+        <MarkdownWebViewBlock key={block.key} kind="mermaid" shown={richNodeVisible}>
           <ViewabilityGatedMermaidDiagram source={block.text} testID="message.mermaidDiagram" />
           {onOpenPayload ? (
             <Pressable
@@ -7273,7 +7324,7 @@ function MarkdownBodyBase({
               testID="message.mermaidPreviewTap"
             />
           ) : null}
-        </View>
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'svg') {
@@ -7287,11 +7338,9 @@ function MarkdownBodyBase({
     }
     if (block.type === 'math') {
       return (
-        <ViewabilityGatedMathFormula
-          key={block.key}
-          source={block.text}
-          testID="message.mathFormula"
-        />
+        <MarkdownWebViewBlock key={block.key} kind="math" shown={richNodeVisible}>
+          <ViewabilityGatedMathFormula source={block.text} testID="message.mathFormula" />
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'code') {
@@ -7439,7 +7488,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, richNodeVisible, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -8221,6 +8270,7 @@ function MediaPreview({
     thumbnailRequest.current = null;
   }, [autoResolve, resolveThumbnail]);
 
+  const retryThumbnail = resolveState.status === 'retry' && resolveState.source === media.url;
   useEffect(() => {
     if (!autoResolve) return;
     const request = thumbnailRequest.current;
@@ -8228,10 +8278,10 @@ function MediaPreview({
       if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
       return;
     }
-    if (request) return;
+    if (request && !retryThumbnail) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    resolveThumbnail(false);
-  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
+    resolveThumbnail(retryThumbnail);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url, retryThumbnail]);
 
   const phase = mediaThumbnailPhase(media,
     resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
@@ -8247,12 +8297,20 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (thumbnailRequest.current?.forceRefresh) {
+    const refreshed = thumbnailRequest.current?.forceRefresh;
+    if (inViewport !== null) {
+      setResolveState(current => {
+        if (current !== resolveState) return current;
+        return refreshed ? { status: 'error' } : { status: 'retry', source: media.url };
+      });
+      return;
+    }
+    if (refreshed) {
       setResolveState({ status: 'error' });
       return;
     }
     resolveThumbnail(true);
-  }, [media.previewable, onImageError, resolveThumbnail]);
+  }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, resolveState, setResolveState]);
 
   const measuredThumbUri = useRef<string | null>(null);
   const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize;
@@ -11188,7 +11246,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

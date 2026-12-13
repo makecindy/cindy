@@ -5,7 +5,6 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupAutoSwitchFor,
   modelGroupAgentDeviceId,
-  isAutoModelGroupId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
@@ -551,7 +550,7 @@ export function projectModelGroupSessionBinding(params: {
   if (!route) return null;
   const matchedCurrent = entry !== null && targetMatchesPickedKey(entry.pickedKey, current);
   const currentRoute = deferredRoute && matchedCurrent ? findModelGroupRoute(config, entry?.selection) : route;
-  const recordedAccountId = entry && matchedCurrent && currentRoute?.parent && isAutoModelGroupId(currentRoute.parent.id)
+  const recordedAccountId = entry && matchedCurrent && currentRoute?.parent
     ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
   const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
     ? params.readTaskAccount(current.providerId) ?? recordedAccountId
