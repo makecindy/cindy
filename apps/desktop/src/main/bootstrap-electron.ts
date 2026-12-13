@@ -5872,9 +5872,17 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionAttentionCleared: (sessionId, intent) => {
-      getAgentIslandService()?.handleSessionAttentionCleared(sessionId, intent);
-    },
+    onSessionManualUnreadMarked: (sessionId) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onListManualUnread: () =>
+      getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
+    onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
+      getAgentIslandService()?.handleSessionAttentionCleared(
+        sessionId,
+        intent,
+        expectedCompletionToken,
+        options,
+      ),
   });
 
   initNotificationService({

@@ -20788,6 +20788,7 @@
         "delete": "Löschen",
         "pin": "Anheften",
         "unpin": "Lösen",
+        "markAsUnread": "Als ungelesen markieren",
         "muteNotifications": "Benachrichtigungen stummschalten",
         "unmuteNotifications": "Benachrichtigungen erlauben",
         "archived": "Archiviert",

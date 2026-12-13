@@ -20770,6 +20770,7 @@
         "delete": "Hapus",
         "pin": "Sematkan",
         "unpin": "Lepas sematan",
+        "markAsUnread": "Tandai belum dibaca",
         "muteNotifications": "Bisukan notifikasi",
         "unmuteNotifications": "Izinkan notifikasi",
         "archived": "Arsipkan",
