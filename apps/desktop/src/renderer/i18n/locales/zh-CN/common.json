@@ -1381,6 +1381,7 @@
     "directConnection": "电脑直连",
     "videoRelay": "服务器视频中转",
     "screenshotRelay": "服务器截图中转",
+    "networkRoundTrip": "网络往返 {{value}} ms",
     "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",

@@ -1411,6 +1411,7 @@
     "directConnection": "Direto ao computador",
     "videoRelay": "Retransmissão de vídeo pelo servidor",
     "screenshotRelay": "Retransmissão de capturas de tela pelo servidor",
+    "networkRoundTrip": "Ida e volta {{value}} ms",
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir área de trabalho remota",

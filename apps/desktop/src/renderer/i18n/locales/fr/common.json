@@ -1411,6 +1411,7 @@
     "directConnection": "Directement vers l'ordinateur",
     "videoRelay": "Relais vidéo via le serveur",
     "screenshotRelay": "Relais de captures via le serveur",
+    "networkRoundTrip": "Aller-retour {{value}} ms",
     "packetLoss": "Perte {{value}}",
     "shortcut": {
       "open": "Ouvrir le bureau à distance",
