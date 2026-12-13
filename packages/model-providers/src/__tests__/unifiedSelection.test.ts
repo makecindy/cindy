@@ -671,6 +671,40 @@ describe('resolveAgentCapability', () => {
 describe('unifiedModelEntries', () => {
   const providers = [anthropic, openai, xai, xd];
 
+  it('单供应商目录扩大时，候选与能力解析的型号读取次数接近线性增长', () => {
+    function readsFor(size: number) {
+      let reads = 0;
+      const models = Array.from({ length: size }, (_, i) => {
+        const id = `vendor/model-${i}`;
+        return {
+          ...m(id, { mode: 'chat' }),
+          get id() {
+            reads++;
+            return id;
+          },
+        };
+      });
+      const provider = view({ id: 'openrouter', source: 'user', models: { pi: models } });
+      const entries = unifiedModelEntries({ providers: [provider], scope: 'session' });
+      expect(entries).toHaveLength(size);
+      expect(entries.at(-1)?.capabilities.pi?.wireModelId).toBe(`vendor/model-${size - 1}`);
+      return reads;
+    }
+
+    expect(readsFor(450)).toBeLessThan(readsFor(100) * 6);
+  });
+
+  it('同一引擎的重复型号仍以首条为准，下一次打开重新读取目录', () => {
+    const models = [m('shared', { mode: 'chat', name: 'First' }), m('shared', { mode: 'chat', name: 'Second' })];
+    const provider = view({ id: 'openrouter', source: 'user', models: { pi: models } });
+    const open = () => unifiedModelEntries({ providers: [provider] });
+    expect(open().map(row => row.displayName)).toEqual(['First']);
+    models[0] = m('shared', { mode: 'chat', disabled: true });
+    expect(open()).toEqual([]);
+    models.shift();
+    expect(open().map(row => row.displayName)).toEqual(['Second']);
+  });
+
   it('bridge 壳与 root 条目合并成一行(Chris 实测的双行 bug)', () => {
     const entries = unifiedModelEntries({ providers: [openai], isVisible: alwaysVisible });
     expect(entries).toHaveLength(1);
