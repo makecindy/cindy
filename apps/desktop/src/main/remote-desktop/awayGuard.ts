@@ -151,7 +151,7 @@ export class AwayGuardController {
       this.deps.hideMasks();
       this.deps.log('masks released', { reason: 'locked' });
     }
-    if (this.mask === 'none') this.deps.keepDisplayAwake(false);
+    this.deps.keepDisplayAwake(false);
   }
 
   masksEnded(): void {

@@ -423,6 +423,28 @@ describe('AwayGuardController', () => {
     expect(consoleSessionLocked(ioreg(user(5010, ',"CGSSessionScreenIsLocked"=Yes'), user(501, '')), 501)).toBe(false);
     expect(consoleSessionLocked(ioreg('{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501}'), 501)).toBe(true);
     expect(consoleSessionLocked(ioreg(user(502, '')), 501)).toBeNull();
+    const realMacLocked =
+      '      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kSCSecuritySessionID"=100020,"kCGSSessionSystemSafeBoot"=No,"kCGSessionLoginDoneKey"=Yes,"kCGSSessionIDKey"=257,"kCGSSessionUserNameKey"="alice","kCGSSessionGroupIDKey"=20,"CGSSessionUniqueSessionUUID"="4B56C507-5A3E-4E90-89AA-A2F3E54EDC97","CGSSessionScreenLockedTime"=1797192008,"kCGSessionLongUserNameKey"="alice","CGSSessionScreenIsLocked"=Yes,"kCGSSessionAuditIDKey"=100020,"kCGSSessionSecureInputPID"=624,"kCGSSessionLoginwindowSafeLogin"=No,"kCGSSessionUserIDKey"=501})';
+    expect(consoleSessionLocked(realMacLocked, 501)).toBe(true);
+    expect(consoleSessionLocked(realMacLocked.replace(',"CGSSessionScreenIsLocked"=Yes', ''), 501)).toBe(false);
+  });
+
+  it('releases display-awake immediately when screenLockedNow arrives during an in-flight lockCover', async () => {
+    let finishLock!: () => void;
+    const { state, guard } = setup({
+      lockAndHideMasks: () => new Promise<void>((resolve) => {
+        finishLock = resolve;
+      }),
+    });
+    await guard.activate();
+    expect(state.awake).toBe(true);
+    const locking = guard.lockCover('lock-key');
+    await Promise.resolve();
+    guard.screenLockedNow();
+    expect(state.awake).toBe(false);
+    finishLock();
+    await locking;
+    expect(guard.masked).toBe(false);
   });
 });
 
