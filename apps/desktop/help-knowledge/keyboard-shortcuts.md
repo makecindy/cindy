@@ -14,7 +14,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle Session Inbox** — Mod+I
 - **Previous / Next session in list** — Alt+↑ / Alt+↓ (Option on macOS; yields inside code editors)
 - **Next session needing attention** — Mod+U
-- **Previous / Next session (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
+- **Previous / Next session (history)** — Mod+[ / Mod+]
 - **Quick switch to visible sessions 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
 - **Open settings** — ⌘, (macOS)

@@ -294,9 +294,12 @@
         "never": "從未上線",
         "unknown": "上次上線時間不明",
         "justNow": "剛剛上線",
-        "minutesAgo": "{{count}} 分鐘前上線",
-        "hoursAgo": "{{count}} 小時前上線",
-        "daysAgo": "{{count}} 天前上線",
+        "minutesAgo_one": "{{count}} 分鐘前上線",
+        "minutesAgo_other": "{{count}} 分鐘前上線",
+        "hoursAgo_one": "{{count}} 小時前上線",
+        "hoursAgo_other": "{{count}} 小時前上線",
+        "daysAgo_one": "{{count}} 天前上線",
+        "daysAgo_other": "{{count}} 天前上線",
         "onDate": "上次上線 {{date}}"
       }
     },

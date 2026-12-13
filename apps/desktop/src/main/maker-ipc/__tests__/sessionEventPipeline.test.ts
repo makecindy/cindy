@@ -3604,6 +3604,7 @@ describe('usage through the production event pipeline', () => {
     let release!: (value: unknown) => void;
     effects.fn('getGatewayModelPricing').mockReturnValue(new Promise(resolve => { release = resolve; }));
     effects.fn('getGatewayModelPricingForModel').mockClear();
+    effects.fn('getReferenceModelPricing').mockClear();
     effects.fn('broadcastSessionTokens').mockClear();
     effects.fn('rebroadcastTodaySpend').mockClear();
     try {
@@ -3616,12 +3617,64 @@ describe('usage through the production event pipeline', () => {
       expect(replayWrites).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       expect(effects.fn('getGatewayModelPricing')).toHaveBeenCalledTimes(1);
       expect(effects.fn('getGatewayModelPricingForModel')).not.toHaveBeenCalled();
+      expect(effects.fn('getReferenceModelPricing')).not.toHaveBeenCalled();
       expect(effects.fn('broadcastSessionTokens')).not.toHaveBeenCalled();
       expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       if (mode === 'recover') expect(replayWrites).toHaveBeenLastCalledWith('usage.recordPiUsage', [expect.objectContaining({
         amount: expect.any(Number), actualCost: true, day: '2020-01-01', receiptId: 'pi:recover',
       })]);
     } finally { clearCurrentDbClient(db); await flushSessionPiTurnUsage(); }
+  });
+
+  it('reuses one reference pricing snapshot per recovery pass and yields during large unpriceable backlogs', async () => {
+    vi.useRealTimers();
+    const h = harness();
+    pricing(false);
+    effects.fn('getReferenceModelPricing').mockReturnValue({});
+    effects.fn('getCodexProviderSubscriptionValuePrice').mockReturnValue(undefined);
+    effects.fn('getSubscriptionDirectValuePrice').mockReturnValue(undefined);
+    effects.fn('getModelPriceQuote').mockReturnValue(undefined);
+    const writes = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    h.emit(event('account_usage', { usage: { settlementId: 'sub-backlog', receipts: [
+      { ...segment, model: 'chatgpt/unpriced-codex-model', id: 'pi:sub-unpriced', recordedAt: Date.now() },
+    ] } }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    const savedPayload = writes.mock.calls[0][1][0].pricingPayload!;
+    await h.dispose();
+
+    const allRows = Array.from({ length: 120 }, (_, index) => ({
+      rowId: index + 1,
+      sessionId: 'task',
+      settlementId: `sub-backlog-${index}`,
+      receiptId: 'pi:sub-unpriced',
+      payload: savedPayload,
+    }));
+    const replayWrites = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    const query = vi.fn(async (_sql: string, params: number[]) =>
+      allRows.filter(row => row.rowId > params[0]).slice(0, 100));
+    const db = { tx: replayWrites, query, queryOne: async () => null } as unknown as DbClient;
+    effects.fn('getGatewayModelPricing').mockResolvedValue({});
+    effects.fn('getReferenceModelPricing').mockClear();
+    setCurrentDbClient(db, 'pi-backlog-owner');
+    let settled = false;
+    let yieldedDuringRecovery = false;
+    try {
+      const recovery = retryPendingPiUsageReceipts().then(() => { settled = true; });
+      const probe = new Promise<void>(resolve => {
+        setImmediate(() => {
+          if (!settled) yieldedDuringRecovery = true;
+          resolve();
+        });
+      });
+      await Promise.all([recovery, probe]);
+      expect(effects.fn('getReferenceModelPricing')).toHaveBeenCalledTimes(1);
+      expect(yieldedDuringRecovery).toBe(true);
+      expect(replayWrites).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient(db);
+      await flushSessionPiTurnUsage();
+    }
   });
 
   it.each(['priced', 'missing-write-price', 'legacy-summary'] as const)(

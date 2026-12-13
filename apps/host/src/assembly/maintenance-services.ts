@@ -6,7 +6,7 @@ import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhook
 type HostScheduler = Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>;
 type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
-type Lease = WebhookResources['lifetime'];
+type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
 export type ReceiverPorts = Omit<WebhookResources, 'scheduler' | 'lifetime'>;
 
 export function createMaintenanceServices(ports: {
@@ -43,6 +43,11 @@ export function createMaintenanceServices(ports: {
       ports.assertWritable();
     };
     try { assertCurrent(); } catch { return null; }
+    const deliver = () => {
+      if (ports.current() !== lease) throwIpcError('PRECONDITION_FAILED', 'Maintenance lease changed');
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
+    };
     const provisioning = ports.provisioning();
     const scheduler = ports.scheduler.getSchedulerIfInitialized();
     const resources = ports.receiver();
@@ -53,7 +58,7 @@ export function createMaintenanceServices(ports: {
     };
     return {
       assertCurrent,
-      deliver: () => lease.assertCurrent(),
+      deliver,
       getSchedulerIfInitialized() { assertCurrent(); return scheduler === ports.scheduler.getSchedulerIfInitialized() ? scheduler : null; },
       createFromTemplate: scheduler && ((raw: unknown, authority: Parameters<HostScheduler['createFromTemplate']>[1]) => {
         checkScheduler();
@@ -69,7 +74,7 @@ export function createMaintenanceServices(ports: {
         };
         check();
         const value = await provisioning.retryProvisioning(sessionId, check);
-        lease.assertCurrent();
+        deliver();
         return value;
       }),
       webhookReceiver() {
@@ -88,7 +93,7 @@ export function createMaintenanceServices(ports: {
           checkReceiver();
           const job = run({ assertCurrent: checkReceiver });
           pending.add(job);
-          try { const value = await job; lease.assertCurrent(); return value; }
+          try { const value = await job; deliver(); return value; }
           finally { pending.delete(job); }
         } }, { ...resources, scheduler, lifetime: { assertCurrent: checkReceiver } });
         const previousDrain = draining;

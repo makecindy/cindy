@@ -294,9 +294,12 @@
         "never": "Belum pernah online",
         "unknown": "Waktu online terakhir tidak diketahui",
         "justNow": "Baru saja online",
-        "minutesAgo": "Online {{count}} menit lalu",
-        "hoursAgo": "Online {{count}} jam lalu",
-        "daysAgo": "Online {{count}} hari lalu",
+        "minutesAgo_one": "Online {{count}} menit lalu",
+        "minutesAgo_other": "Online {{count}} menit lalu",
+        "hoursAgo_one": "Online {{count}} jam lalu",
+        "hoursAgo_other": "Online {{count}} jam lalu",
+        "daysAgo_one": "Online {{count}} hari lalu",
+        "daysAgo_other": "Online {{count}} hari lalu",
         "onDate": "Terakhir online {{date}}"
       }
     },
