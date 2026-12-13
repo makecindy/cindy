@@ -694,16 +694,18 @@ function estimateMobileItemLead(
 
   if (item.type === 'work_group') {
     const anyItem = item as any;
+    const childCount = Array.isArray(anyItem.children) ? anyItem.children.length : 0;
     const expanded =
-      item.isStreaming === true
-      || item.deferred?.expanded === true
-      || (typeof item.openTail === 'number' && item.openTail > 0)
+      item.deferred?.expanded === true
       || checkExpanded(item.key)
       || checkExpanded(`work-${item.key}`);
     if (!expanded) {
-      return { heightPx: 48, reliable: true };
+      const openTail = typeof item.openTail === 'number' && Number.isFinite(item.openTail)
+        ? Math.max(0, item.openTail)
+        : 0;
+      const previewRows = Math.min(3, Math.max(openTail, item.isStreaming === true ? Math.min(3, childCount) : 0));
+      return { heightPx: 48 + previewRows * 28, reliable: true };
     }
-    const childCount = Array.isArray(anyItem.children) ? anyItem.children.length : 0;
     return { heightPx: 48 + Math.max(1, childCount) * 44, reliable: false };
   }
 

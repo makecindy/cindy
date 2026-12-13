@@ -3719,6 +3719,7 @@ export function MessageStream({
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (hasTerminalError && latestTurnReplyKey) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
@@ -5280,6 +5281,9 @@ export function MessageStream({
       if (typeof turnTopAnchoredKeyRef !== 'undefined') {
         turnTopAnchoredKeyRef.current = latestReplyKey;
       }
+      if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
+        turnTopAnchoredTargetKeyRef.current = resolvedAnchorKey;
+      }
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
@@ -5326,6 +5330,9 @@ export function MessageStream({
       typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
+      turnTopAnchoredTargetKeyRef.current = null;
     }
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
@@ -5669,7 +5676,7 @@ export function MessageStream({
     const el = scrollRef.current;
     const span = latestTurnReplySpanRef.current;
     if (!el || !itemsRef.current || !span?.questionKey) return false;
-    if (lastViewportTopRef.current?.viewportTopKey !== span.questionKey) return false;
+    if (turnTopAnchoredTargetKeyRef.current !== span.questionKey) return false;
     const questionEl = findRenderItemElement(itemsRef.current, span.questionKey);
     const startEl = findRenderItemElement(itemsRef.current, span.startKey);
     if (!questionEl || !startEl) return false;

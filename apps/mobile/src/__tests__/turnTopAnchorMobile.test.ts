@@ -1678,5 +1678,34 @@ function productionHarness(options: {
         animated: false,
       }));
     });
+
+    it('treats a collapsed streaming work_group as a compact preview rather than fully expanded', () => {
+      const longBody = Array.from({ length: 30 }, (_, i) => `Streamed final line ${i + 1}`).join('\n');
+      const streamingCollapsedWork = {
+        ...makeWorkGroupItem('wg-streaming-collapsed'),
+        isStreaming: true,
+        children: Array.from({ length: 20 }, (_, i) => makeThinkingItem(`th-s-${i}`, `step ${i}`)),
+      } as MobileMessageRenderItem;
+
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 2 ? 260 : 160),
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Short question'),
+        streamingCollapsedWork,
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.callbacks.handleContentSize(400, 2000);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
   });
 });
