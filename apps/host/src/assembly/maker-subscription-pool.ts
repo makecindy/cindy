@@ -3,7 +3,7 @@ import {
 } from '../ipc-bindings/subscription-pool-quota.js';
 import type { HostFamilyAssembly } from './context.js';
 
-export type HostSubscriptionPoolQuotaAssemblyPorts = Pick<SubscriptionPoolQuotaIpcDeps['subscriptionPoolQuota'], 'readUsage'>;
+export type HostSubscriptionPoolQuotaAssemblyPorts = Pick<SubscriptionPoolQuotaIpcDeps['subscriptionPoolQuota'], 'readUsage' | 'readProviderAccountUsage'>;
 
 declare module './family-ports.js' {
   interface HostFamilySources { readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts; }

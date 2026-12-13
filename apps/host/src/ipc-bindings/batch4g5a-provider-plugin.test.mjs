@@ -65,7 +65,10 @@ const pluginSummary = {
   status: 'active',
 };
 
-async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = async () => undefined } = {}) {
+async function fixture(t, {
+  upstream: handleUpstream, tokenHook, readUsage = async () => undefined,
+  readProviderAccountUsage = async () => ({ status: 'unavailable', accounts: [] }),
+} = {}) {
   t = lifoCleanup(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4g5a-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -111,7 +114,7 @@ async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = asy
   };
   const families = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
     ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
-    subscriptionPoolQuota: { readUsage },
+    subscriptionPoolQuota: { readUsage, readProviderAccountUsage },
     pluginAuthor: {
       fetch: serverApi,
       pluginBaseUrl: () => upstreamUrl,
@@ -243,6 +246,33 @@ test('subscription pool quota answers usage, scheduling and availability without
   });
   await assert.rejects(h.invoke('maker:subscription-pool:quota', ['not a provider']), { code: 'INVALID_PARAMS' });
   h.assertNoMismatch();
+});
+
+test('the Host proxy exposes only public provider quota fields and guards the owner boundary', async t => {
+  const providerId = 'kimi-code';
+  const account = {
+    providerId, status: 'available', updatedAtMs: 25, credits: null, creditsUnlimited: null, prepaidUsd: null,
+    windows: [{ kind: 'week', label: null, usedPercent: 30, windowMinutes: 10080, resetsAtMs: 9000,
+      models: ['fixture-model'], allowance: { remaining: 7, total: 10, unit: 'tokens' } }],
+    balances: [{ currency: 'USD', amount: 0 }], quotaBalances: [{ unit: 'credits', remaining: 7, total: null, resetsAtMs: null }],
+  };
+  const seen = [];
+  const h = await fixture(t, {
+    readProviderAccountUsage: async id => {
+      seen.push(id);
+      return { status: 'available', accounts: [{ ...account, identity: 'private@example.test',
+        windows: [{ ...account.windows[0], credential: 'private-fixture' }] }] };
+    },
+  });
+  const readQuota = query => h.invoke('maker:provider-account-usage', [query]);
+  for (const query of [{}, { providerId }]) {
+    assert.deepEqual(await readQuota(query), { status: 'available', accounts: [account] });
+  }
+  await assert.rejects(readQuota({ providerId, secret: 'fixture' }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(readQuota({ providerId: 'other-provider' }), { code: 'SUBSCRIPTION_ACCOUNT_FAILED' });
+  h.boundary(true);
+  await assert.rejects(readQuota({ providerId }), { code: 'OWNER_CHANGED' });
+  assert.deepEqual(seen, [undefined, providerId, 'other-provider']);
 });
 
 test('plugin author reads and writes reach the server, map failures and honour hold', { timeout: 15000 }, async t => {

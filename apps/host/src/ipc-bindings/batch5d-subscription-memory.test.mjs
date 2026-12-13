@@ -54,14 +54,10 @@ const OWNER_B = 'owner-batch5d-b';
 const SUBSCRIPTION_ENTRY = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(
   entry => entry.channel === 'maker:subscription-accounts',
 );
-const PROVIDER_USAGE_ENTRY = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(
-  entry => entry.channel === 'maker:provider-account-usage',
-);
 const MEMORY_ENTRY = HOST_IPC_FAMILIES['maker-memory'].find(
   entry => entry.channel === 'maker:memory:get',
 );
 assert.ok(SUBSCRIPTION_ENTRY, 'maker:subscription-accounts must be registered');
-assert.ok(PROVIDER_USAGE_ENTRY, 'maker:provider-account-usage must be registered');
 assert.ok(MEMORY_ENTRY, 'maker:memory:get must be registered');
 
 function treeFingerprint(root) {
@@ -79,7 +75,7 @@ function treeFingerprint(root) {
   return out;
 }
 
-async function createHarness(t, readProviderAccountUsage = async () => ({ status: 'unavailable', accounts: [] })) {
+async function createHarness(t) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5d-'));
   t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
   configureUserDataDir(profileDir);
@@ -123,7 +119,6 @@ async function createHarness(t, readProviderAccountUsage = async () => ({ status
       readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query, { localView: true }),
       readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
       readUsage: readDefaultSubscriptionUsage,
-      readProviderAccountUsage,
       readPool: async (providerId, options) => {
         await beforeSubscriptionRead();
         return readDefaultSubscriptionPoolView(providerId, { ...options, readTask: async id => subscriptionTasks.get(id) });
@@ -138,7 +133,7 @@ async function createHarness(t, readProviderAccountUsage = async () => ({ status
     isOwnerBoundaryPending: () => boundaryPending,
     log: event => events.push(event),
     bindings,
-    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY, PROVIDER_USAGE_ENTRY],
+    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY],
   });
   const server = createHostServer({
     token: TOKEN,
@@ -167,7 +162,6 @@ async function createHarness(t, readProviderAccountUsage = async () => ({ status
     profileDir,
     events,
     invokeSubscription: (...args) => proxy.invoke(SUBSCRIPTION_ENTRY, args),
-    invokeProviderUsage: query => proxy.invoke(PROVIDER_USAGE_ENTRY, [query]),
     invokeMemory: (...args) => proxy.invoke(MEMORY_ENTRY, args),
     holdForDesktop: () => queue.holdForDesktop('Fixture Desktop owns the profile'),
     held: queue.isHeldForDesktop,
@@ -247,30 +241,6 @@ test('subscription reads use the Host owner store and write nothing', { timeout:
 
   assert.deepEqual(h.fingerprint(), before, 'reads must not write the Host profile');
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
-});
-
-test('the Host proxy exposes only public provider quota fields and guards the owner boundary', async t => {
-  const providerId = 'kimi-code';
-  const account = {
-    providerId, status: 'available', updatedAtMs: 25, credits: null, creditsUnlimited: null, prepaidUsd: null,
-    windows: [{ kind: 'week', label: null, usedPercent: 30, windowMinutes: 10080, resetsAtMs: 9000,
-      models: ['fixture-model'], allowance: { remaining: 7, total: 10, unit: 'tokens' } }],
-    balances: [{ currency: 'USD', amount: 0 }], quotaBalances: [{ unit: 'credits', remaining: 7, total: null, resetsAtMs: null }],
-  };
-  const seen = [];
-  const h = await createHarness(t, async id => {
-    seen.push(id);
-    return { status: 'available', accounts: [{ ...account, identity: 'private@example.test',
-      windows: [{ ...account.windows[0], credential: 'private-fixture' }] }] };
-  });
-  for (const query of [{}, { providerId }]) {
-    assert.deepEqual(await h.invokeProviderUsage(query), { status: 'available', accounts: [account] });
-  }
-  await assert.rejects(h.invokeProviderUsage({ providerId, secret: 'fixture' }), { code: 'INVALID_PARAMS' });
-  await assert.rejects(h.invokeProviderUsage({ providerId: 'other-provider' }), { code: 'SUBSCRIPTION_ACCOUNT_FAILED' });
-  h.setBoundary(true);
-  await assert.rejects(h.invokeProviderUsage({ providerId }), { code: 'OWNER_CHANGED' });
-  assert.deepEqual(seen, [undefined, providerId, 'other-provider']);
 });
 
 test('unsupported subscription actions are typed and zero-write, including while held', { timeout: TEST_TIMEOUT_MS }, async t => {

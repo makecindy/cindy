@@ -154,7 +154,6 @@ import {
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
-import { readHostProviderAccountUsage } from './provider-account-usage.js';
 import {
   createPeerUsageSync,
   peerUsageCacheFilePath,
@@ -1225,16 +1224,6 @@ function refreshByokOwner() {
 }
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
-const readProviderAccountUsage = (providerId?: string) => {
-  const generation = inputQueue.profileHoldGeneration();
-  return readHostProviderAccountUsage(
-    () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? Promise.resolve([]),
-    hostUsageService,
-    providerId,
-    () => !inputQueue.isHeldForDesktop() && inputQueue.profileHoldGeneration() === generation,
-  );
-};
-
 const botModelChainStore = createBotModelChainStore({
   legacyUserDataDir: () => profileDir,
   readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -1568,7 +1557,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   };
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     assertNewWork: maintenance.assertAccepting,
-    readProviderAccountUsage,
+    readProviderAccountUsage: hostAssemblyContext.subscriptionPoolQuota.readProviderAccountUsage,
     invokeRemoteSubscriptionUsage: (peer, channel, args, assertCurrent) => {
       if (!deviceLink) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
       return deviceLink.invokeRemoteSubscriptionUsage(peer, channel, args, assertCurrent);
@@ -3414,6 +3403,7 @@ const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
+  get hostUsageService() { return hostUsageService; },
   get orca() { return orca; },
   get platformClient() { return platformClient; },
   get plugins() { return plugins; },
@@ -3576,7 +3566,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
     readSession: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
     readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
     readUsage: readDefaultSubscriptionUsage,
-    readProviderAccountUsage,
     readPool: (providerId, options) => readDefaultSubscriptionPoolView(providerId, {
       ...options, readTask: id => agentGraph?.maker.getSessionMeta(id),
     }),
@@ -5638,7 +5627,7 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {
-      readProviderAccountUsage,
+      readProviderAccountUsage: hostAssemblyContext.subscriptionPoolQuota.readProviderAccountUsage,
       isPluginEngineRemoteOffered: (providerId, model) => Boolean(
         pluginEngines
         && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)
