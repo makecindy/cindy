@@ -1,4 +1,5 @@
 import { hookInboxTicket, readHookInput, serializeHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput } from './inbox.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import type { InboxDeliveryReader, InboxIngressRecord, TaskInboxIngress } from '../localDb/taskInboxIngress.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
@@ -209,7 +210,7 @@ export interface HookControlManager {
   bindRevoke(): boolean;
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
-  revokeTeam(teamId: string, assertCurrent?: () => void): boolean | Promise<boolean>;
+  revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
   revokeAndDisconnect(): void;
@@ -217,6 +218,7 @@ export interface HookControlManager {
     tool: string,
     args?: Record<string, unknown>,
     teamId?: string | null,
+    onDispatched?: () => void,
   ): Promise<HookSlackToolResult>;
   getSlackToolAvailability(): HookSlackToolAvailability;
   callOfficialImTool(
@@ -517,6 +519,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     .bindingsCache.map((e) => ({ ...e, displaced: false }));
   let pendingBind: HookPendingBindView | null = null;
   const pendingSlackUnlinks = new Set<string>();
+  const uncertainCommunicationRemovals = new Set<string>();
 
   const telegramProviderBaseFeatures = [
     HOOK_FEATURE_PROVIDER_BIND,
@@ -1321,10 +1324,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     };
   }
 
-  function persistBindingsCache(): void {
+  function persistBindingsCache(rows = multiBindings, strict = false): void {
     try {
       store.setBindingsCache(
-        multiBindings.map((b) => ({
+        rows.map((b) => ({
           teamId: b.teamId,
           teamName: b.teamName,
           slackUserId: b.slackUserId,
@@ -1332,6 +1335,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         })),
       );
     } catch (err) {
+      if (strict) throw err;
       log.warn(
         `persist bindings cache failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -2336,6 +2340,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
     if (msg.type === 'bind.state') {
       slackInboxBindingConfirmed = true;
+      uncertainCommunicationRemovals.clear();
       const snap = msg.payload.bindings;
       const communications = serverFeatures.includes('slack-communications') ? msg.payload.communications ?? [] : [];
       const grants = new Map(communications.map((e) => [e.teamId, e]));
@@ -2923,6 +2928,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearInstallWatchdog();
     clearAutoBindDefer();
     pendingSlackUnlinks.clear();
+    uncertainCommunicationRemovals.clear();
     if (transport === null) return;
     const t = transport;
     transport = null;
@@ -3217,38 +3223,57 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!serverMultiTeam()) return false;
       return initiateMultiBind(teamId);
     },
-    revokeTeam(teamId, assertCurrent) {
+    revokeTeam(teamId, assertCurrent, onCommitted) {
+      const strict = onCommitted !== undefined;
       assertCurrent?.();
       const idx = multiBindings.findIndex((b) => b.teamId === teamId);
       if (idx < 0) return true;
-      if (multiBindings[idx].displaced && serverFeatures.includes('slack-communications')) {
-        const target = multiBindings[idx];
-        return this.callSlackTool('communications.remove', {}, teamId).then((result) => {
-          assertCurrent?.();
-          if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
-          multiBindings = multiBindings.filter((b) => b.teamId !== teamId || !b.displaced || b.slackUserId !== target.slackUserId);
-          persistBindingsCache();
-          notifySlackToolProviderEnabledIfChanged();
-          stopSlackIfUnlinked();
+      let dispatched = false;
+      const uncertain = () => createIpcError('RESULT_UNKNOWN', 'The official Hook did not confirm the team update');
+      if (strict && (pendingSlackUnlinks.has(teamId) || uncertainCommunicationRemovals.has(teamId))) throw uncertain();
+      const target = multiBindings[idx];
+      const remove = (stopIfUnlinked: boolean, notifyTools: boolean) => {
+        const next = multiBindings.filter(row => row.teamId !== teamId || (target.displaced &&
+          (!row.displaced || row.slackUserId !== target.slackUserId)));
+        const commit = () => {
+          if (strict) persistBindingsCache(next, true);
+          multiBindings = next;
+          if (!strict) persistBindingsCache();
+          onCommitted?.();
+          if (strict) assertCurrent?.();
+          if (notifyTools) notifySlackToolProviderEnabledIfChanged();
+          if (stopIfUnlinked) stopSlackIfUnlinked();
+          if (strict) assertCurrent?.();
           notifyStatus(toView());
           return true;
+        };
+        if (!strict) return commit();
+        try {
+          assertCurrent?.();
+          if (!assertCurrent || !store.withWriteAdmission) throw createIpcError('PRECONDITION_FAILED', 'Official Hook writer unavailable');
+          return store.withWriteAdmission(assertCurrent, commit);
+        } catch (error) { if (dispatched) throw uncertain(); throw error; }
+      };
+      if (target.displaced && serverFeatures.includes('slack-communications')) {
+        return this.callSlackTool('communications.remove', {}, teamId, () => { dispatched = true; }).then(result => {
+          if (strict && dispatched && (!result.ok && ['TIMEOUT', 'HOOK_NOT_CONNECTED'].includes(result.error.code))) {
+            uncertainCommunicationRemovals.add(teamId);
+            throw uncertain();
+          }
+          if (strict && dispatched && (result.ok || result.error.code === 'NOT_BOUND')) uncertainCommunicationRemovals.add(teamId);
+          assertCurrent?.();
+          if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
+          const removed = remove(true, true);
+          uncertainCommunicationRemovals.delete(teamId);
+          return removed;
         });
       }
-      if (multiBindings[idx].displaced) {
-        multiBindings.splice(idx, 1);
-        persistBindingsCache();
-        stopSlackIfUnlinked();
-        notifyStatus(toView());
-        return true;
-      }
+      if (target.displaced) return remove(true, false);
       if (!serverMultiTeam() || transport === null || status !== 'connected') return false;
       if (!transport.send(makeBindRevoke({ teamId }))) return false;
+      dispatched = true;
       pendingSlackUnlinks.add(teamId);
-      multiBindings.splice(idx, 1);
-      persistBindingsCache();
-      notifySlackToolProviderEnabledIfChanged();
-      notifyStatus(toView());
-      return true;
+      return remove(false, true);
     },
     cancelPendingBind() {
       clearBindWatchdog();
@@ -3287,7 +3312,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       return result;
     },
-    callSlackTool(tool, args, teamId) {
+    callSlackTool(tool, args, teamId, onDispatched) {
       const fail = (code: string, message: string): Promise<HookSlackToolResult> =>
         Promise.resolve({ ok: false, error: { code, message } });
       const t = transport;
@@ -3321,6 +3346,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           });
           return;
         }
+        onDispatched?.();
         const timer = setTimeout(() => {
           pendingTools.delete(requestId);
           resolve({
