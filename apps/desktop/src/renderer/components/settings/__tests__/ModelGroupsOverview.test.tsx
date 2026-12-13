@@ -59,6 +59,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({ config, loaded: true }),
 }));
 
+import type { SourceOption } from '../ModelGroupsAutoRoutes';
 import { ModelGroupsOverview as Overview, useModelGroupsOverviewData } from '../ModelGroupsOverview';
 import { RoutingPrivacy, useRoutingAliases } from '../routingPrivacy';
 import { ModelGroupsSection } from '../ModelGroupsSection';
@@ -122,11 +123,11 @@ describe('ModelGroupsOverview list visibility and aliases', () => {
         { id: 'auto:antigravity', name: 'Antigravity · demo@example.com', auto: true, strategy: 'order', sources: [antigravity] },
       ],
     };
-    const options = [{
+    const options: SourceOption[] = [{
       key: antigravity.providerId, providerId: antigravity.providerId, label: 'Antigravity', usable: true,
       pluginEngine: {
         key: 'antigravity:agy', providerId: antigravity.providerId, ghostId: 'antigravity', harnessId: 'agy',
-        name: 'Antigravity', availability: { state: 'available' as const }, models: [], permissionModes: [],
+        name: 'Antigravity', availability: { state: 'available' }, models: [], permissionModes: [],
         defaultPermissionMode: 'ask',
       },
     }];
