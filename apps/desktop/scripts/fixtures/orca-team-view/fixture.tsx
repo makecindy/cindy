@@ -95,8 +95,8 @@ const extraCompanions = Array.from({ length: 14 }, (_, index) => {
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local') return [];
-  return scenario === 'many' || scenario === 'limit' ? [...remoteDevices, ...moreDevices] : remoteDevices;
+  if (scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
+  return scenario === 'many' || scenario === 'limit' || scenario === 'tall-canvas' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
 function restoreMember(seed: WorkerTeamMemberSeed): WorkerDraftValues {
@@ -154,7 +154,13 @@ function Fixture({ scenario }: { scenario: string }) {
       { role: 'reviewer', executionDeviceId: 'studio' },
     ];
     const large = [...multi, ...moreDevices.map(({ deviceId }, index) => ({ role: roleChoices[index], executionDeviceId: deviceId }))];
-    const seeds = scenario === 'many' ? large
+    const tall = [
+      ...multi.slice(0, 2),
+      { role: 'reviewer', executionDeviceId: null },
+      { role: 'tester', executionDeviceId: null },
+      { role: 'developer', executionDeviceId: 'laptop' },
+    ];
+    const seeds = scenario === 'member-permissions' ? multi : scenario === 'tall-canvas' ? tall : scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
         : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' || scenario === 'v5-canvas' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
@@ -167,9 +173,14 @@ function Fixture({ scenario }: { scenario: string }) {
           ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
           ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
           ...(scenario === 'selected' && index === 0 ? { model: 'fixture-long' } : {}),
+          ...(scenario === 'member-permissions' ? {
+            permissionChosen: index < 2,
+            selectedWorkerPermissionMode: index === 1 ? 'auto' as const : 'bypassPermissions' as const,
+            ...(index === 2 ? { selectedRole: '审查与发布验收协作专员' } : {}),
+          } : {}),
         },
       })),
-      pinnedDevices: [],
+      pinnedDevices: scenario === 'tall-canvas' ? ['studio'] : [],
       customRoles: [],
     };
   });
@@ -237,6 +248,14 @@ function Fixture({ scenario }: { scenario: string }) {
           });
         }}
         modelLabel={(values) => modelById.get(values.model)?.name}
+        memberPermission={scenario === 'member-permissions' ? (id) => {
+          const values = draft.members.find((member) => member.id === id)?.values;
+          return values && {
+            mode: values.permissionChosen ? values.selectedWorkerPermissionMode : 'bypassPermissions',
+            followingDefault: !values.permissionChosen,
+          };
+        } : undefined}
+        memberStatus={scenario === 'member-permissions' ? new Map([['fixture-2', t('orca.teamProgress.status.created')]]) : undefined}
         Editor={FixtureEditor}
         onSubmit={(members) => {
           submitted = members;
@@ -386,6 +405,14 @@ function fixtureFavorites(scenario: string) {
         revision++;
         favorites = favorites.map(team => team.id === operation.id ? { ...team, revision, name: operation.name } : team);
         return { ok: true, snapshot: snapshot(), valueId: operation.id };
+      }
+      if (operation.kind === 'delete') {
+        const team = favorites.find(({ id }) => id === operation.id);
+        if (!team) return { ok: false, reason: 'not-found' };
+        if (team.revision !== operation.expectedRevision) return { ok: false, reason: 'conflict' };
+        revision++;
+        favorites = favorites.filter(({ id }) => id !== operation.id);
+        return { ok: true, snapshot: snapshot() };
       }
       return { ok: false, reason: 'invalid-input' };
     },

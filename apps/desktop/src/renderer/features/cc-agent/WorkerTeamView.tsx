@@ -2,12 +2,15 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Bot, ChevronDown, Clock3, Folder, GitBranch, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
+import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select } from '@/components/ui/select';
+import { Tip } from '@/components/ui/tooltip';
 import { BotAvatar, type BotAvatarProps } from '@/features/bots/BotAvatar';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
@@ -39,6 +42,7 @@ import {
   type WorkerTeamDevice,
   type WorkerTeamDraft,
   type WorkerTeamLimits,
+  type WorkerTeamMemberPermission,
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
 
@@ -90,6 +94,7 @@ export interface WorkerTeamViewProps {
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   engineName?: (id: string) => string | undefined;
+  memberPermission?: (id: string) => WorkerTeamMemberPermission | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
   favoritesContext?: WorkerTeamFavoritesContext;
   onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
@@ -112,6 +117,7 @@ interface TeamMemberCard {
   avatar?: BotAvatarProps['bot'];
   engineName?: string;
   followsCompanionModel?: boolean;
+  permission?: WorkerTeamMemberPermission;
   favoriteIssues: readonly FavoriteMemberField[];
   valid: boolean;
   error?: string;
@@ -120,7 +126,7 @@ interface TeamMemberCard {
 
 export function WorkerTeamView({
   open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, Editor, favoritesContext, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -226,6 +232,7 @@ export function WorkerTeamView({
       member,
       name: number === null ? name : `${name} ${number}`,
       model: modelLabel(values, member.id),
+      permission: memberPermission?.(member.id),
       companion,
       favoriteIssues,
       valid: validDraft && available && companionAvailable && !favoriteIssues.length,
@@ -463,30 +470,36 @@ export function WorkerTeamView({
     return true;
   };
 
-  const saveFavorite = () => void afterVoiceSettles((stopped) => {
-    void latestView.current.favorites.save(updateStoppedTask(latestView.current.draft.members, stopped));
+  const saveFavorite = (mode: 'new' | 'update' = 'new') => void afterVoiceSettles((stopped) => {
+    void latestView.current.favorites.save(updateStoppedTask(latestView.current.draft.members, stopped), mode);
   }, favorites);
 
   const requestFavoriteRemoval = (id: string, trigger: HTMLButtonElement) => {
     const favorite = favorites.entries.find((entry) => entry.id === id);
-    if (!favorite) return;
-    const request = (stopped?: StoppedTask) => {
-      const latest = latestView.current;
-      const currentFavorites = latest.favorites;
-      if (!currentFavorites.isCurrent() || currentFavorites.pending) return;
-      if (currentFavorites.hasUnsavedChanges(id, updateStoppedTask(latest.draft.members, stopped))) {
-        favoriteRemovalTrigger.current = trigger;
-        setFavoriteRemoval({ id, name: favorite.name, revision: favorite.revision, isCurrent: currentFavorites.isCurrent });
-      } else {
-        void currentFavorites.remove(id, favorite.revision);
-      }
-    };
-    if (favorites.matched?.id === id) void afterVoiceSettles(request, favorites);
-    else request();
+    if (!favorite || !favorites.isCurrent() || favorites.pending) return;
+    favoriteRemovalTrigger.current = trigger;
+    setFavoriteRemoval({ id, name: favorite.name, revision: favorite.revision, isCurrent: favorites.isCurrent });
   };
   const removal = favoriteRemoval?.isCurrent()
     && (confirmingFavoriteRemoval.current || favorites.entries.some(({ id }) => id === favoriteRemoval.id))
     ? favoriteRemoval : null;
+
+  const confirmFavoriteRemoval = () => {
+    if (!removal || confirmingFavoriteRemoval.current) return;
+    const remove = (stopped?: StoppedTask) => {
+      const latest = latestView.current;
+      const discardDraft = latest.favorites.hasUnsavedChanges(removal.id, updateStoppedTask(latest.draft.members, stopped));
+      confirmingFavoriteRemoval.current = true;
+      void latest.favorites.remove(removal.id, removal.revision, discardDraft).finally(() => {
+        confirmingFavoriteRemoval.current = false;
+        setFavoriteRemoval((current) => current === removal ? null : current);
+      });
+    };
+    if (favorites.matched?.id === removal.id) void afterVoiceSettles(remove, favorites);
+    else remove();
+  };
+  const updateFavorite = !favorites.saved && favorites.modified ? favorites.matched : undefined;
+  const favoriteSaveDisabled = favorites.pending || settlingVoice || (!favorites.saved && !favorites.canSave(draft.members));
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
@@ -553,30 +566,52 @@ export function WorkerTeamView({
     const project = branch || (directory && pathBasename(directory))
       || t(usesTaskDirectory ? 'orca.teamView.taskDirectory' : 'orca.teamView.followLeadProject');
     const status = (progress?.memberStatus ?? memberStatus)?.get(id);
+    const isSelected = !progress && selectedId === id;
+    const showRemove = isSelected && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
+    const { permission } = card;
+    const PermissionIcon = permission && permissionModeIcon(permission.mode);
+    const permissionModeLabel = permission && t(`newChat.permissionSelector.modes.codex.${permission.mode}.label`);
+    const permissionLabel = permission && t('orca.teamView.memberPermissionLabel', {
+      mode: permission.followingDefault
+        ? t('orca.createWorker.permissionFollowingDefault', { mode: permissionModeLabel })
+        : permissionModeLabel,
+    });
+    const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
-      <div key={id} className="group relative min-w-0">
+      <div key={id} className="relative min-w-0">
         <button
           type="button"
           data-team-action
-          aria-pressed={progress ? undefined : selectedId === id}
+          aria-pressed={progress ? undefined : isSelected}
           aria-label={card.name || t('orca.teamView.invalidMember')}
-          aria-description={followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name)}
-          aria-describedby={[status && `${id}-status`, !progress && (!card.valid || card.error) && `${id}-error`].filter(Boolean).join(' ') || undefined}
+          aria-description={permission ? undefined : engineDescription}
+          aria-describedby={[
+            status && `${id}-status`,
+            !progress && (!card.valid || card.error) && `${id}-error`,
+            permission && `${id}-permission`,
+          ].filter(Boolean).join(' ') || undefined}
           disabled={showingProgress}
           className={cn(
             'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            !progress && selectedId === id
+            isSelected
               ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
               : 'border-[var(--border-default)] enabled:hover:bg-[var(--surface-hover)]',
           )}
           title={values.initialTask || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className="flex min-w-0 items-center gap-1.5 text-13 font-medium">
+          <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', showRemove && 'pr-4')}>
             <TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} />
             <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
-            {status && <span id={`${id}-status`} className="shrink-0 text-11">{status}</span>}
+            {permission && PermissionIcon && <Tip text={permissionLabel}>
+              <span className={cn('inline-flex shrink-0',
+                permission.mode === 'bypassPermissions' ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]')}>
+                <PermissionIcon size={13} role="img" aria-label={permissionLabel} />
+                <span id={`${id}-permission`} className="sr-only">{[engineDescription, permissionLabel].filter(Boolean).join(' · ')}</span>
+              </span>
+            </Tip>}
+            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11">{status}</span>}
             {!progress && (!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
@@ -593,13 +628,13 @@ export function WorkerTeamView({
         {!progress && card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
         {!progress && (card.error ? <p id={`${id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
           : !card.valid && <span id={`${id}-error`} className="sr-only">{memberIssue(card)}</span>)}
-        {!progress && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0) && (
+        {showRemove && (
           <Button
             type="button"
             size="sm"
             variant="secondary"
             tone="quiet"
-            className="pointer-events-none absolute right-1 top-1 h-8 w-8 px-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+            className="absolute right-1 top-2 size-6 px-0"
             aria-label={t('orca.teamView.removeMember', { name: card.name })}
             onClick={() => removeMember(card.member.id)}
           >
@@ -686,7 +721,7 @@ export function WorkerTeamView({
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal flex items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
           <Dialog.Content
             ref={setDialogContent}
-            className="modal-panel worker-collab-panel relative z-raised flex h-[min(820px,calc(100dvh-32px))] w-[calc(100vw-32px)] max-w-[1360px] flex-col overflow-hidden outline-none"
+            className="modal-panel worker-collab-panel relative z-raised flex h-[min(1000px,calc(100dvh-32px))] w-[calc(100vw-32px)] max-w-[1360px] flex-col overflow-hidden outline-none"
             aria-describedby={undefined}
             onOpenAutoFocus={(event) => {
               openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -955,15 +990,32 @@ export function WorkerTeamView({
                 {favorites.readFailure && !favorites.failure && <p role="status" className="text-12 text-[var(--warning-fg)]">
                   {t('orca.teamView.favorites.unavailable')}{import.meta.env.DEV && ` (${favorites.readFailure})`}
                 </p>}
-                {favorites.available && count > 0 && <FavoriteStar
-                  text
-                  saved={!!favorites.matched && !favorites.modified}
-                  modified={favorites.modified}
-                  name={favorites.matched?.name}
-                  disabled={favorites.pending || settlingVoice || ((!favorites.matched || favorites.modified) && !favorites.canSave(draft.members))}
-                  onClick={(trigger) => favorites.matched && !favorites.modified
-                    ? requestFavoriteRemoval(favorites.matched.id, trigger) : saveFavorite()}
-                />}
+                {favorites.available && count > 0 && <div className={cn('flex min-w-0 items-center',
+                  updateFavorite && 'h-7 shrink-0 rounded-full border border-[var(--border-default)]')}>
+                  <FavoriteStar
+                    text
+                    saved={!!favorites.saved}
+                    name={favorites.saved?.name}
+                    updateName={updateFavorite?.name}
+                    disabled={favoriteSaveDisabled}
+                    onClick={(trigger) => favorites.saved
+                      ? requestFavoriteRemoval(favorites.saved.id, trigger) : saveFavorite(updateFavorite ? 'update' : 'new')}
+                  />
+                  {updateFavorite && <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" size="sm" variant="secondary" tone="quiet" className="h-full w-8 rounded-s-none border-s-[var(--border-default)] px-0 focus-visible:ring-inset [--button-face-outset:0px]"
+                        disabled={favoriteSaveDisabled} aria-label={t('orca.teamView.favorites.saveOptions')}>
+                        <ChevronDown size={14} aria-hidden />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent portalContainer={dialogContent} side="top" align="end" className="z-modal-popover-nested max-w-[320px]">
+                      <DropdownMenuItem title={updateFavorite.name} onSelect={() => saveFavorite('update')}>
+                        <span className="min-w-0 flex-1 truncate">{t('orca.teamView.favorites.updateMenu', { name: updateFavorite.name })}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => saveFavorite('new')}>{t('orca.teamView.favorites.saveAsNew')}</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>}
+                </div>}
                 <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice || favorites.pending} onClick={() => {
                   if (!canSubmit || favorites.pending) return;
                   void afterVoiceSettles((stopped) => {
@@ -986,21 +1038,13 @@ export function WorkerTeamView({
         <ConfirmDialog
           open
           onOpenChange={(next) => { if (!next && !confirmingFavoriteRemoval.current) setFavoriteRemoval(null); }}
-          title={t('orca.teamView.favorites.removeNamed', { name: removal.name })}
-          description={t('orca.teamView.favorites.removeModifiedWarning')}
-          confirmText={t('orca.teamView.favorites.remove')}
-          cancelText={t('orca.teamView.favorites.keepFavorite')}
+          title={t('orca.teamView.favorites.removeConfirmTitle')}
+          description={t('orca.teamView.favorites.removeConfirmBody', { name: removal.name })}
+          confirmText={t('orca.teamView.favorites.removeConfirm')}
           confirmVariant="destructive"
-          loading={favorites.pending}
+          loading={favorites.pending || settlingVoice}
           restoreFocusTarget={() => favoriteRemovalTrigger.current}
-          onConfirm={() => {
-            if (confirmingFavoriteRemoval.current) return;
-            confirmingFavoriteRemoval.current = true;
-            void favorites.remove(removal.id, removal.revision, true).finally(() => {
-              confirmingFavoriteRemoval.current = false;
-              setFavoriteRemoval((current) => current === removal ? null : current);
-            });
-          }}
+          onConfirm={confirmFavoriteRemoval}
         />
       )}
     </Dialog.Root>

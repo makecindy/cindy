@@ -254,7 +254,9 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
-    (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
+    key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
+      ? `${key} ${values?.mode}`
+      : (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
 
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { insertSystemCard: vi.fn(), forgetWindowSystemCard: vi.fn() } }));
@@ -1133,7 +1135,8 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect((removed as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentTest' }));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
     await waitFor(() => expect(start().disabled).toBe(false));
@@ -1143,8 +1146,8 @@ describe('CreateWorkerPopover', () => {
     expect(document.getElementById(removed.getAttribute('aria-describedby')!)?.getAttribute('aria-label'))
       .toBe('orca.teamView.favorites.invalid');
     const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
-    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
-      .toBe('orca.teamView.favorites.fix.project');
+    expect(card.getAttribute('aria-describedby')?.split(' ').map(id => document.getElementById(id)?.textContent))
+      .toContain('orca.teamView.favorites.fix.project');
     fireEvent.click(start());
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -1164,7 +1167,7 @@ describe('CreateWorkerPopover', () => {
     await act(async () => fireEvent.click(release));
     expect(release.getAttribute('aria-pressed')).toBe('true');
     const restored = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
-    await waitFor(() => expect(restored.getAttribute('aria-describedby')).toBeNull());
+    await waitFor(() => expect(restored.getAttribute('aria-describedby')?.split(' ')).toEqual([expect.stringMatching(/-permission$/)]));
     await waitFor(() => expect(start().disabled).toBe(false));
     fireEvent.click(start());
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
@@ -1549,6 +1552,7 @@ describe('CreateWorkerPopover', () => {
       const editedAfterReopening = scenario === 'edited after reopening';
       if (editedAfterReopening) {
         const tester = screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' });
+        fireEvent.click(tester);
         fireEvent.click(within(tester.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
       }
       fireEvent.click(developer());
@@ -1601,6 +1605,7 @@ describe('CreateWorkerPopover', () => {
       }
       if (scenario === 'cleared a different draft') {
         const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+        fireEvent.click(reviewer);
         fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
         expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
         expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft?.length).toBeGreaterThan(0);
@@ -1645,6 +1650,7 @@ describe('CreateWorkerPopover', () => {
         const canvas = within(screen.getByTestId('worker-team-canvas'));
         for (const member of ['developer', 'tester']) {
           const card = canvas.getByRole('button', { name: `orca.createWorker.templates.${member}.name` });
+          fireEvent.click(card);
           fireEvent.click(within(card.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
         }
         expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
@@ -1892,7 +1898,7 @@ describe('CreateWorkerPopover', () => {
   });
 
   it.each([
-    'all follow', 'all follow a Full access Lead', 'mixed with a Full access Lead',
+    'all follow', 'all follow Auto-review default', 'all follow a Full access Lead', 'mixed with a Full access Lead',
     'snapshot on enable', 'snapshot on append', 'conflict on a later member', 'conflict on the first member',
   ] as const)('preserves the permissions shown in team setup (%s)', async scenario => {
     const owner = 'team-permission-owner';
@@ -1901,6 +1907,7 @@ describe('CreateWorkerPopover', () => {
       setDataOwnerGeneration(null);
       clearWorkerProjectionStore();
     });
+    const defaultMode = scenario === 'all follow Auto-review default' ? 'auto' : 'bypassPermissions';
     const fullAccessLead = scenario.includes('Full access Lead');
     const leadMode = fullAccessLead ? 'bypassPermissions' : 'auto';
     const originalPreference = fullAccessLead ? 'auto' : null;
@@ -1911,7 +1918,7 @@ describe('CreateWorkerPopover', () => {
     const workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
     const add = (request: Request) => {
       const mode = request.workerPermissionMode;
-      const actual = mode ?? resolveDefaultOrcaWorkerPermissionMode(currentPreference(), leadMode);
+      const actual = mode ?? resolveDefaultOrcaWorkerPermissionMode(currentPreference() ?? defaultMode, leadMode);
       if (mode) setWorkerPermissionModePreference(mode, owner);
       created.push({ label: request.label, actual });
       const workerId = `worker-${request.label}`;
@@ -1921,7 +1928,7 @@ describe('CreateWorkerPopover', () => {
     };
     const enableOrca = vi.fn(async (_lead: string, request: Request) => add(request));
     const createWorker = vi.fn(async (request: Request) => add(request));
-    const preference = vi.fn(async () => ({ defaultMode: 'bypassPermissions', override: currentPreference(), followsLeadPermissionDefault: true }));
+    const preference = vi.fn(async () => ({ defaultMode, override: currentPreference(), followsLeadPermissionDefault: true }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
       workerPermissionPreference: preference,
@@ -1957,11 +1964,23 @@ describe('CreateWorkerPopover', () => {
     await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     const selectMember = (role: string) => user.click(screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` }));
     const permission = () => screen.getByTestId('permission-selector');
+    const permissionIcon = (role: string, mode: OrcaWorkerPermissionMode, followingDefault: boolean) => {
+      const card = screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` });
+      const label = 'orca.teamView.memberPermissionLabel '
+        + (followingDefault ? 'orca.createWorker.permissionFollowingDefault ' : '')
+        + `newChat.permissionSelector.modes.codex.${mode}.label`;
+      expect(card.getAttribute('aria-describedby')?.split(' ').some(id => document.getElementById(id)?.textContent?.includes(label))).toBe(true);
+      const icon = within(card).getByRole('img', { name: label });
+      expect(icon.classList.contains(mode === 'auto' ? 'lucide-sparkles' : 'lucide-lock-open')).toBe(true);
+    };
+    permissionIcon('developer', defaultMode, true);
+    permissionIcon('reviewer', defaultMode, true);
     const selectAuto = async (role: string) => {
       await selectMember(role);
       expect(permission().dataset.mode).toBe('bypassPermissions');
       await user.click(permission());
       expect(permission().dataset.mode).toBe('auto');
+      permissionIcon(role, 'auto', false);
     };
     if (scenario === 'snapshot on enable' || scenario === 'conflict on the first member') {
       await selectAuto('reviewer');
@@ -1987,7 +2006,7 @@ describe('CreateWorkerPopover', () => {
       const conflict = await screen.findByText('orca.teamView.permissionConflict');
       const role = scenario === 'conflict on the first member' ? 'developer' : 'reviewer';
       const card = screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` });
-      expect(card.getAttribute('aria-describedby')).toBe(conflict.id);
+      expect(card.getAttribute('aria-describedby')?.split(' ')).toContain(conflict.id);
       expect(screen.queryByText('orca.teamProgress.title')).toBeNull();
       expect(enableOrca).not.toHaveBeenCalled();
       expect(createWorker).not.toHaveBeenCalled();
@@ -2002,6 +2021,7 @@ describe('CreateWorkerPopover', () => {
 
     await submit();
     await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+    permissionIcon('reviewer', scenario === 'snapshot on enable' ? 'auto' : defaultMode, scenario !== 'snapshot on enable');
     const enableOptions = enableOrca.mock.calls[0]?.[1];
     const reviewerOptions = createWorker.mock.calls.find(([request]) => request.label === 'reviewer')?.[0];
     expect(enableOptions?.workerPermissionMode).toBe(scenario === 'snapshot on enable' ? 'bypassPermissions'
@@ -2010,8 +2030,8 @@ describe('CreateWorkerPopover', () => {
       : scenario === 'snapshot on enable' ? 'auto' : undefined);
     if (scenario !== 'snapshot on enable') expect(reviewerOptions?.followsWorkerPermissionDefault).toBe(true);
     expect(created).toEqual(expect.arrayContaining([
-      { label: 'developer', actual: scenario.startsWith('all follow') || scenario === 'snapshot on enable' ? 'bypassPermissions' : 'auto' },
-      { label: 'reviewer', actual: scenario === 'snapshot on enable' ? 'auto' : 'bypassPermissions' },
+      { label: 'developer', actual: scenario.startsWith('all follow') || scenario === 'snapshot on enable' ? defaultMode : 'auto' },
+      { label: 'reviewer', actual: scenario === 'snapshot on enable' ? 'auto' : defaultMode },
     ]));
     if (scenario.startsWith('snapshot')) {
       expect(created).toHaveLength(3);
@@ -3144,7 +3164,7 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
     expect(preference.mock.calls.filter(([operation]) => operation)).toEqual([]);
     fireEvent.click(reset);
-    await screen.findByText('orca.createWorker.permissionFollowingDefault');
+    await screen.findByText('orca.createWorker.permissionFollowingDefault newChat.permissionSelector.modes.codex.bypassPermissions.label');
     expect(preference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
     view.rerender(<CreateWorkerPopover open={false} onClose={onClose} onCreate={onCreate} />);
     view.rerender(<CreateWorkerPopover open onClose={onClose} onCreate={onCreate} />);

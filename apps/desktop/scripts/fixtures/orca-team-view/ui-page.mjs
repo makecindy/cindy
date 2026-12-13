@@ -10,6 +10,7 @@ export default {
   notCovered: 'Actual collaboration start, live devices and Buddy discovery, filesystem access and Worker creation',
   cases: {
     default: { about: 'Start from a role-only template, edit independent drafts, and submit their ordered values' },
+    'member-permissions': { about: 'Effective permission icons, default tooltip, and room for long names and status beside removal' },
     'multiple-computers': { about: 'Pin and remove an empty computer without adding or submitting a member' },
     'local-only': { about: 'Local members share one computer card with no remote suggestions' },
     many: { about: 'Device cards wrap to three per row and the recommended limit warns' },
@@ -22,6 +23,8 @@ export default {
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
     'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
+    'tall-canvas': { about: 'The second row of devices fits in a tall window and can be reached by scrolling in a short window', viewport: { width: 1360, height: 1080 } },
+    'favorites-actions': { about: 'Show all three save states, offer Save as new and confirm removal' },
     'favorites-local': { about: 'Save and rename a local team, then reapply it after its folder changes projects' },
     'many-companions': { about: 'The last long-named Buddy is reachable in a short window', viewport: { width: 360, height: 600 } },
     keyboard: { about: 'Open by keyboard, keep the dialog during IME composition and restore focus on Escape', viewport: { width: 360, height: 600 } },
@@ -107,6 +110,177 @@ export default {
       const nav = dialog.getByRole('navigation', { name: await ui.t('orca.teamView.favorites.navigation') });
       assert.equal(await nav.getByText(await ui.t('orca.teamView.favorites.empty'), { exact: true }).count(), 0);
       await ui.capture('storage-unavailable');
+      return;
+    }
+
+    if (ui.case === 'member-permissions') {
+      const permission = async (mode, following = false) => {
+        const label = await ui.t('newChat.permissionSelector.modes.codex.' + mode + '.label');
+        return ui.t('orca.teamView.memberPermissionLabel', {
+          mode: following ? await ui.t('orca.createWorker.permissionFollowingDefault', { mode: label }) : label,
+        });
+      };
+      const full = await permission('bypassPermissions');
+      const auto = await permission('auto');
+      const follow = await permission('bypassPermissions', true);
+      const developer = group.getByRole('button', { name: await role('developer'), exact: true });
+      const tester = group.getByRole('button', { name: await role('tester'), exact: true });
+      const longName = '审查与发布验收协作专员';
+      const reviewer = group.getByRole('button', { name: longName, exact: true });
+      const fullIcon = developer.getByRole('img', { name: full, exact: true });
+      const autoIcon = tester.getByRole('img', { name: auto, exact: true });
+      const followIcon = reviewer.getByRole('img', { name: follow, exact: true });
+      assert.equal(await fullIcon.evaluate(node => node.classList.contains('lucide-lock-open')), true);
+      assert.equal(await autoIcon.evaluate(node => node.classList.contains('lucide-sparkles')), true);
+      assert.equal(await followIcon.evaluate(node => node.classList.contains('lucide-lock-open')), true);
+      for (const [icon, label] of [[fullIcon, full], [autoIcon, auto], [followIcon, follow]]) {
+        await icon.hover();
+        await page.getByRole('tooltip', { name: label, exact: true }).waitFor();
+      }
+      const remove = group.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: longName }), exact: true });
+      assert.equal(await remove.count(), 0);
+      for (const [card, icon] of [[developer, fullIcon], [tester, autoIcon]]) {
+        const [cardBox, iconBox] = await Promise.all([card.boundingBox(), icon.boundingBox()]);
+        const style = await card.evaluate((node) => {
+          const computed = getComputedStyle(node);
+          return parseFloat(computed.paddingRight) + parseFloat(computed.borderRightWidth);
+        });
+        assert.ok(Math.abs(cardBox.x + cardBox.width - iconBox.x - iconBox.width - style) < 1);
+      }
+      const beforeSelection = await followIcon.boundingBox();
+      await page.mouse.move(0, 0);
+      await page.getByRole('tooltip', { name: follow, exact: true }).waitFor({ state: 'hidden' });
+      await ui.capture('permissions');
+      await reviewer.click();
+      await task.waitFor();
+      const status = reviewer.getByText(await ui.t('orca.teamProgress.status.created'), { exact: true });
+      const name = reviewer.getByText(longName, { exact: true });
+      const [nameBox, iconBox, statusBox, removeBox] = await Promise.all(
+        [name, followIcon, status, remove].map(item => item.boundingBox()),
+      );
+      assert.ok(nameBox.width >= 40 && nameBox.x + nameBox.width <= iconBox.x);
+      assert.ok(iconBox.x + iconBox.width <= statusBox.x);
+      assert.ok(statusBox.x + statusBox.width <= removeBox.x);
+      assert.ok(iconBox.height === 13 && iconBox.width === 13);
+      assert.ok(Math.abs(beforeSelection.x - iconBox.x - 16) < 1);
+      assert.ok(Math.abs(beforeSelection.y - iconBox.y) < 1);
+      assert.equal(await name.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      assert.equal(await remove.evaluate(node => getComputedStyle(node).opacity !== '0'), true);
+      await ui.capture('selected-permission');
+      return;
+    }
+
+    if (ui.case === 'tall-canvas') {
+      const height = await page.evaluate(() => window.innerHeight);
+      const panel = await dialog.boundingBox();
+      assert.ok(Math.abs(panel.height - Math.min(1000, height - 32)) <= 1);
+      const secondRow = [
+        group.getByRole('region', { name: 'MacBook Air', exact: true }),
+        group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer'), exact: true }),
+      ];
+      const bounds = await canvas.boundingBox();
+      const localBox = await local.boundingBox();
+      for (const card of secondRow) {
+        const box = await card.boundingBox();
+        assert.ok(box.y >= localBox.y + localBox.height);
+        if (height >= 1032) {
+          assert.ok(box.y + box.height <= bounds.y + bounds.height, 'second-row device fits without scrolling');
+        } else if (height <= 852) {
+          assert.ok(box.y + box.height > bounds.y + bounds.height, 'short window clips the device row until scrolled');
+        }
+      }
+      if (height < 1032) {
+        await canvas.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+        const bottomCard = await secondRow[1].boundingBox();
+        assert.ok(bottomCard.y + bottomCard.height <= bounds.y + bounds.height);
+      }
+      await ui.capture('second-device-row');
+      return;
+    }
+
+    if (ui.case === 'favorites-actions') {
+      const favorites = (key, args) => ui.t('orca.teamView.favorites.' + key, args);
+      const footer = dialog.locator('footer');
+      const sidebar = dialog.getByRole('navigation', { name: await favorites('navigation') });
+      const save = footer.getByRole('button', { name: await favorites('save'), exact: true });
+      await save.waitFor();
+      await ui.capture('save');
+      await save.click();
+      const originalName = await role('reviewer');
+      const saved = footer.getByRole('button', { name: await favorites('removeNamed', { name: originalName }), exact: true });
+      assert.equal(await saved.textContent(), await favorites('saved'));
+      await ui.capture('saved');
+
+      const favoritesTrigger = dialog.getByRole('button', { name: await favorites('title'), exact: true });
+      const narrow = await favoritesTrigger.isVisible();
+      if (narrow) await favoritesTrigger.click();
+      const list = narrow ? page.locator('[data-radix-popper-content-wrapper]').getByRole('dialog') : sidebar;
+      const remove = list.getByRole('button', { name: await favorites('removeNamed', { name: originalName }), exact: true });
+      const original = list.getByRole('button', { name: originalName, exact: true });
+      await original.hover();
+      await remove.click();
+      const confirmation = page.getByRole('alertdialog', { name: await favorites('removeConfirmTitle') });
+      await confirmation.getByText(await favorites('removeConfirmBody', { name: originalName }), { exact: true }).waitFor();
+      await ui.capture('confirm-removal');
+      await confirmation.getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel'), exact: true }).click();
+      if (narrow) {
+        if (!(await original.isVisible())) await favoritesTrigger.click();
+        await original.hover();
+        await remove.click();
+        await confirmation.getByRole('button', { name: await favorites('removeConfirm'), exact: true }).click();
+        await save.waitFor();
+        return;
+      }
+      await original.click();
+      await add.click();
+      await page.getByRole('radio', { name: await role('developer'), exact: true }).click();
+      const updateLabel = await favorites('updateNamed', { name: originalName });
+      const update = footer.getByRole('button', { name: await favorites('update'), exact: true });
+      assert.equal(await update.getAttribute('title'), updateLabel);
+      const options = footer.getByRole('button', { name: await favorites('saveOptions'), exact: true });
+      const split = await options.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const frame = getComputedStyle(node.parentElement);
+        return {
+          height: frame.height,
+          corner: frame.borderStartStartRadius,
+          border: frame.borderInlineStartWidth,
+          divider: style.borderInlineStartWidth,
+          aligned: node.offsetTop === node.previousElementSibling.offsetTop && node.offsetHeight === node.previousElementSibling.offsetHeight,
+        };
+      });
+      assert.equal(split.height, '28px');
+      assert.ok(parseFloat(split.corner) >= 14);
+      assert.equal(split.border, '1px');
+      assert.equal(split.divider, '1px');
+      assert.equal(split.aligned, true);
+      await ui.capture('update');
+
+      await options.click();
+      const menu = page.getByRole('menu');
+      const updateItem = menu.getByRole('menuitem', { name: await favorites('updateMenu', { name: originalName }), exact: true });
+      assert.equal(await updateItem.isEnabled(), true);
+      assert.equal(await updateItem.getAttribute('title'), originalName);
+      const saveAs = menu.getByRole('menuitem', { name: await favorites('saveAsNew'), exact: true });
+      await ui.capture('save-options');
+      await saveAs.click();
+      await footer.getByText(await favorites('saved'), { exact: true }).waitFor();
+      await original.click();
+      assert.equal(await (await start(1)).isEnabled(), true);
+      const longName = '跨地区发版审查与自动化测试'.repeat(8);
+      await original.hover();
+      await list.getByRole('button', { name: await favorites('renameNamed', { name: originalName }), exact: true }).click();
+      const nameInput = page.getByRole('textbox', { name: await favorites('name') });
+      await nameInput.fill(longName);
+      await nameInput.press('Enter');
+      await nameInput.waitFor({ state: 'hidden' });
+      await add.click();
+      await page.getByRole('radio', { name: await role('tester'), exact: true }).click();
+      await options.click();
+      const longItem = menu.getByRole('menuitem', { name: await favorites('updateMenu', { name: longName }), exact: true });
+      assert.equal(await longItem.getAttribute('title'), longName);
+      assert.equal(await longItem.locator('span.truncate').evaluate((node) =>
+        node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
       return;
     }
 

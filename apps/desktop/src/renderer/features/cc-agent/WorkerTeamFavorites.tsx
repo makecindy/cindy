@@ -131,6 +131,8 @@ export function useWorkerTeamFavorites({
   const baselineSignature = selection?.signature ?? baseline?.signature;
   const hasEdits = (draft: Members) => draft.length > 0 && draftSignature(draft) !== baselineSignature;
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
+  const saved = matched && !modified ? matched : entries.find((entry) => entry.id !== activeId
+    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === signature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
@@ -271,7 +273,10 @@ export function useWorkerTeamFavorites({
     }
   };
 
-  const save = async (target: Members) => {
+  const save = async (target: Members, mode: 'new' | 'update') => {
+    const overwrite = mode === 'update' && matched && activeFavorite
+      ? { id: activeFavorite.favoriteId, expectedRevision: activeFavorite.revision } : null;
+    if (mode === 'update' && !overwrite) return;
     const transaction = begin();
     if (!transaction || !context) return;
     try {
@@ -309,11 +314,10 @@ export function useWorkerTeamFavorites({
         return;
       }
       const input = {
-        name: matched?.name ?? setupName(target).slice(0, MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH).trim(),
+        name: (overwrite && matched?.name) || setupName(target).slice(0, MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH).trim(),
         members: checked.map(({ snapshot }) => snapshot),
       };
-      const result = await saveOrcaTeamFavorite(transaction.ownerId, activeFavorite
-        ? { ...input, id: activeFavorite.favoriteId, expectedRevision: activeFavorite.revision } : input);
+      const result = await saveOrcaTeamFavorite(transaction.ownerId, overwrite ? { ...input, ...overwrite } : input);
       if (!transaction.current()) return;
       if (!result.ok) {
         setFailure(result.reason);
@@ -402,6 +406,7 @@ export function useWorkerTeamFavorites({
     entries,
     listReady: !!scope && list?.scope === scope,
     matched,
+    saved,
     changed,
     modified,
     isModified: (id: string) => id === activeId ? modified : favoriteDrafts?.has(id) === true,
@@ -494,20 +499,23 @@ export function TeamFavoriteRows({
   );
 }
 
-export function FavoriteStar({ disabled, saved, name, onClick, text, modified }: {
-  disabled?: boolean; saved?: boolean; name?: string; onClick: (trigger: HTMLButtonElement) => void; text?: boolean; modified?: boolean;
+export function FavoriteStar({ disabled, saved, name, onClick, text, updateName }: {
+  disabled?: boolean; saved?: boolean; name?: string; onClick: (trigger: HTMLButtonElement) => void; text?: boolean; updateName?: string;
 }) {
   const { t } = useTranslation();
-  const label = modified ? t('orca.teamView.favorites.saveChanges')
+  const label = updateName ? t('orca.teamView.favorites.updateNamed', { name: updateName })
     : !saved ? t('orca.teamView.favorites.save')
     : name ? t('orca.teamView.favorites.removeNamed', { name }) : t('orca.teamView.favorites.remove');
   return (
     <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={disabled}
-      aria-label={label} title={label}
-      className={cn(text ? 'border-[var(--border-default)] [--button-face-bg:transparent] [--button-face-border:transparent]' : 'h-8 w-8 shrink-0 px-0')}
+      aria-label={updateName ? undefined : label} title={label}
+      className={cn(
+        text ? 'border-[var(--border-default)] [--button-face-bg:transparent] [--button-face-border:transparent]' : 'h-8 w-8 shrink-0 px-0',
+        updateName && 'h-full rounded-e-none border-transparent focus-visible:ring-inset [--button-face-outset:0px]',
+      )}
       onClick={(event) => onClick(event.currentTarget)}>
       <Star size={15} className={cn(text && 'text-[var(--favorite-star)]', saved && 'fill-current')} aria-hidden />
-      {text && (saved ? t('orca.teamView.favorites.saved') : label)}
+      {text && (saved ? t('orca.teamView.favorites.saved') : updateName ? t('orca.teamView.favorites.update') : label)}
     </Button>
   );
 }

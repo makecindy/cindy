@@ -1,3 +1,4 @@
+import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
 import type { BotAvatarProps } from '@/features/bots/BotAvatar';
@@ -23,6 +24,11 @@ export interface WorkerTeamDevice extends ExecutionDeviceOption {
   protocol?: ProtocolKind;
 }
 
+export interface WorkerTeamMemberPermission {
+  mode: OrcaWorkerPermissionMode;
+  followingDefault: boolean;
+}
+
 export interface WorkerTeamCanvas {
   lead: {
     name: string;
@@ -37,6 +43,7 @@ export interface WorkerTeamCanvas {
     model?: string;
     engineName?: string;
     followsCompanionModel: boolean;
+    permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];
   }>>;
 }

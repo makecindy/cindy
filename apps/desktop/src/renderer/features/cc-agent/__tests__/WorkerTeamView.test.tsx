@@ -93,7 +93,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -108,6 +108,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
   firstMemberValues?: Partial<WorkerMemberDraft['values']>;
   engineName?: (id: string) => string | undefined;
+  memberStatus?: React.ComponentProps<typeof WorkerTeamView>['memberStatus'];
+  memberPermission?: React.ComponentProps<typeof WorkerTeamView>['memberPermission'];
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -148,6 +150,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         validateMember={() => true}
         modelLabel={() => undefined}
         engineName={engineName}
+        memberStatus={memberStatus}
+        memberPermission={memberPermission}
         Editor={Editor}
         onSubmit={onSubmit}
       />
@@ -278,6 +282,19 @@ describe('team planner device layout', () => {
     expect(mark.querySelector('svg.lucide-puzzle')).toBeTruthy();
     expect(member.getAttribute('aria-description')).toBe('DSH');
     expect(within(member).getByText('dsh-pro')).toBeTruthy();
+  });
+
+  it('shows the permission for a status-marked member only when its mode is known', () => {
+    const memberStatus = new Map([['first', 'Already on the team'], ['second', 'Already on the team']]);
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} memberStatus={memberStatus}
+      memberPermission={(id) => id === 'first' ? { mode: 'auto', followingDefault: false } : undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const known = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+    const unknown = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    expect(known.getAttribute('aria-describedby')?.split(' ')).toEqual(['first-status', 'first-permission']);
+    expect(within(known).getByRole('img', { name: 'orca.teamView.memberPermissionLabel' }).classList.contains('lucide-sparkles')).toBe(true);
+    expect(unknown.getAttribute('aria-describedby')).toBe('second-status');
+    expect(within(unknown).queryByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeNull();
   });
 
   it('opens the local add popover on entry and keeps member settings empty until selection', async () => {
@@ -622,6 +639,11 @@ describe('team favorites', () => {
     await user.tab();
     expect(document.activeElement).toBe(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
     await user.keyboard('{Enter}');
+    const confirmation = await screen.findByRole('alertdialog');
+    expect(listOrcaTeamFavorites(ownerId)).toHaveLength(1);
+    await user.tab();
+    expect(document.activeElement).toBe(within(confirmation).getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0));
   });
 
@@ -654,6 +676,7 @@ describe('team favorites', () => {
     const { result, submit } = openFavorites(localFavoriteContext, options);
     if (edited) {
       const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      fireEvent.click(reviewer);
       fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     }
     const save = () => screen.getAllByRole('button', { name: 'orca.teamView.favorites.save' }).at(-1)! as HTMLButtonElement;
@@ -746,6 +769,7 @@ describe('team favorites', () => {
       await act(async () => fireEvent.click(favorite));
       expectProjectIssue();
       const developer = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+      fireEvent.click(developer);
       fireEvent.click(within(developer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
       if (route === 'switch through a template') {
         fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentTest' }));
@@ -1013,7 +1037,8 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
@@ -1090,7 +1115,8 @@ describe('team favorites', () => {
     expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
   });
 
-  it('saves the modified favorite in place and clears its modified badge', async () => {
+  it.each(['main button', 'save menu'])('updates the saved favorite from the %s and clears its modified badge', async (entry) => {
+    const user = userEvent.setup();
     setUpFavoriteStorage();
     const saved = await makeFavorite('Release review');
     openFavorites();
@@ -1101,7 +1127,14 @@ describe('team favorites', () => {
     fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
     expect(within(favorite).getByText('orca.teamView.favorites.modified')).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveChanges' })));
+    if (entry === 'save menu') {
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveOptions' }));
+      const item = screen.getByRole('menuitem', { name: 'orca.teamView.favorites.updateMenu' });
+      expect(item.getAttribute('title')).toBe(saved.name);
+      await user.click(item);
+    } else {
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' }));
+    }
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
     expect(listOrcaTeamFavorites(ownerId)).toEqual([expect.objectContaining({
       id: saved.id, name: saved.name, members: [expect.objectContaining({ role: 'reviewer' }), expect.objectContaining({ role: 'developer' })],
@@ -1110,6 +1143,34 @@ describe('team favorites', () => {
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
     await act(async () => fireEvent.click(favorite));
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+  });
+
+  it('offers to save a modified favorite as a new team without overwriting the original', async () => {
+    const user = userEvent.setup();
+    setUpFavoriteStorage();
+    const original = await makeFavorite('Release review');
+    openFavorites();
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    expect(footer.getByRole('button', { name: 'orca.teamView.favorites.save' })).toBeTruthy();
+    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: original.name }));
+    expect(footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }).textContent)
+      .toBe('orca.teamView.favorites.saved');
+    await user.click(within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.teamView.addMember' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(footer.getByRole('button', { name: 'orca.teamView.favorites.update' }).getAttribute('title'))
+      .toBe('orca.teamView.favorites.updateNamed');
+    const options = footer.getByRole('button', { name: 'orca.teamView.favorites.saveOptions' });
+    await user.click(options);
+    const menu = within(screen.getByRole('menu'));
+    expect(menu.getByRole('menuitem', { name: 'orca.teamView.favorites.updateMenu' }).getAttribute('title')).toBe(original.name);
+    await user.click(menu.getByRole('menuitem', { name: 'orca.teamView.favorites.saveAsNew' }));
+
+    const saved = listOrcaTeamFavorites(ownerId);
+    expect(saved).toHaveLength(2);
+    expect(saved.find(({ id }) => id === original.id)).toEqual(original);
+    expect(saved.find(({ id }) => id !== original.id)?.members.map(({ role }) => role)).toEqual(['reviewer', 'developer']);
+    expect(footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }).textContent)
+      .toBe('orca.teamView.favorites.saved');
   });
 
   it.each(['active', 'parked'])('rejects a save based on a stale %s draft after the notification refresh', async (state) => {
@@ -1126,7 +1187,8 @@ describe('team favorites', () => {
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     const row = () => nav.getByRole('button', { name: original.value.name });
     await act(async () => fireEvent.click(row()));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[1]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     expect(screen.getByRole('button', { name: 'orca.teamView.start 1' })).toBeTruthy();
     if (state === 'parked') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     const ipc = window.electronAPI.orcaSavedTeams;
@@ -1139,7 +1201,7 @@ describe('team favorites', () => {
     });
     expect(listOrcaTeamFavorites(ownerId)[0].revision).toBe(2);
     if (state === 'parked') await act(async () => fireEvent.click(row()));
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveChanges' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' })));
     expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({ kind: 'overwrite', expectedRevision: 1 }));
     expect(screen.getByText('orca.teamView.favorites.conflict')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'orca.teamView.start 1' })).toBeTruthy();
@@ -1187,7 +1249,7 @@ describe('team favorites', () => {
     expect(renamed).toMatchObject({ id: favorite.id, name: 'Renamed here', revision: stale ? 3 : 2 });
     if (state === 'parked') await act(async () => choose(renamed.name));
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveChanges' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' })));
     expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({
       kind: 'overwrite', id: favorite.id, expectedRevision: stale ? favorite.revision : renamed.revision,
     }));
@@ -1229,7 +1291,7 @@ describe('team favorites', () => {
     });
     expect(listOrcaTeamFavorites(ownerId)[0]).toMatchObject({ name: 'Other window', revision: 2 });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.' +
-      (action === 'rename' ? 'rename' : 'remove') })));
+      (action === 'rename' ? 'rename' : 'removeConfirm') })));
     expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({ kind: action, expectedRevision: favorite.revision }));
     expect(screen.getByText('orca.teamView.favorites.conflict')).toBeTruthy();
     expect(listOrcaTeamFavorites(ownerId)).toEqual([{ ...favorite, name: 'Other window', revision: 2 }]);
@@ -1241,7 +1303,8 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: task } });
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
@@ -1266,11 +1329,23 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = screen.getByRole('navigation');
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'Release review' })));
 
     const container = location === 'navigation' ? nav : screen.getByRole('dialog').querySelector('footer')!;
-    await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'orca.teamView.favorites.removeNamed' })));
+    const remove = within(container).getByRole('button', { name: 'orca.teamView.favorites.removeNamed' });
+    const apply = vi.spyOn(window.electronAPI.orcaSavedTeams, 'apply');
+    fireEvent.click(remove);
+    const confirmation = within(screen.getByRole('alertdialog'));
+    expect(confirmation.getByRole('heading', { name: 'orca.teamView.favorites.removeConfirmTitle' })).toBeTruthy();
+    expect(confirmation.getByText('orca.teamView.favorites.removeConfirmBody')).toBeTruthy();
+    fireEvent.click(confirmation.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
+    expect(apply).not.toHaveBeenCalled();
+    expect(listOrcaTeamFavorites(ownerId)).toHaveLength(1);
+    fireEvent.click(remove);
+    await act(async () => fireEvent.click(within(screen.getByRole('alertdialog'))
+      .getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' })));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).not.toBeNull();
@@ -1287,7 +1362,8 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review the new test case.' } });
@@ -1298,9 +1374,9 @@ describe('team favorites', () => {
     const remove = nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' });
     fireEvent.click(remove);
     const warning = within(screen.getByRole('alertdialog'));
-    expect(warning.getByText('orca.teamView.favorites.removeModifiedWarning')).toBeTruthy();
+    expect(warning.getByText('orca.teamView.favorites.removeConfirmBody')).toBeTruthy();
     expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
-    fireEvent.click(warning.getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+    fireEvent.click(warning.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(remove));
     expect(within(nav.getByRole('button', { name: favorite.name })).getByText('orca.teamView.favorites.modified')).toBeTruthy();
@@ -1308,7 +1384,7 @@ describe('team favorites', () => {
 
     fireEvent.click(remove);
     await act(async () => fireEvent.click(within(screen.getByRole('alertdialog'))
-      .getByRole('button', { name: 'orca.teamView.favorites.remove' })));
+      .getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' })));
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(nav.queryByRole('button', { name: favorite.name })).toBeNull();
     expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeNull();
@@ -1329,8 +1405,8 @@ describe('team favorites', () => {
     expect(screen.queryByText('orca.teamView.favorites.modified')).toBeNull();
     fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
     const warning = within(screen.getByRole('alertdialog'));
-    expect(warning.getByText('orca.teamView.favorites.removeModifiedWarning')).toBeTruthy();
-    fireEvent.click(warning.getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+    expect(warning.getByText('orca.teamView.favorites.removeConfirmBody')).toBeTruthy();
+    fireEvent.click(warning.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
     expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
     expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
@@ -1360,7 +1436,7 @@ describe('team favorites', () => {
     const warning = screen.getByRole('alertdialog');
     const overlay = warning.closest('.modal-scrim');
     expect(overlay).toBeTruthy();
-    fireEvent.click(within(warning).getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+    fireEvent.click(within(warning).getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
 
     expect(overlay?.isConnected).toBe(false);
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -1385,7 +1461,7 @@ describe('team favorites', () => {
       return apply(...args);
     });
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
-    const confirm = within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.remove' });
+    const confirm = within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.removeConfirm' });
     try {
       fireEvent.click(confirm);
       expect(screen.getByRole('alertdialog')).toBeTruthy();
@@ -1405,7 +1481,9 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
     await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
-    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' })));
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+    await act(async () => fireEvent.click(within(screen.getByRole('alertdialog'))
+      .getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' })));
 
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
@@ -1430,10 +1508,15 @@ describe('team favorites', () => {
 
     await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
     expect(start().disabled).toBe(true);
-    await act(async () => {
-      if (source === 'this window') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
-      else expect((await removeOrcaTeamFavorite(ownerId, favorite.id, favorite.revision)).ok).toBe(true);
-    });
+    if (source === 'this window') {
+      fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+      await act(async () => fireEvent.click(within(screen.getByRole('alertdialog'))
+        .getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' })));
+    } else {
+      await act(async () => {
+        expect((await removeOrcaTeamFavorite(ownerId, favorite.id, favorite.revision)).ok).toBe(true);
+      });
+    }
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(start().disabled).toBe(true);
     expect(save().disabled).toBe(false);
@@ -1488,6 +1571,7 @@ describe('team favorites', () => {
     });
     if (removeMember) {
       const developer = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+      fireEvent.click(developer);
       fireEvent.click(within(developer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     }
     result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext} />);
@@ -1538,7 +1622,8 @@ describe('team favorites', () => {
     const { submit } = openFavorites(localFavoriteContext, { directory: '/repo', worktreeChecked: true });
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[1]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build the release.' } });
 
@@ -1702,6 +1787,10 @@ describe('team favorites', () => {
 
     const nav = within(screen.getByRole('navigation'));
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    expect(within(screen.getByRole('dialog').querySelector('footer')!)
+      .getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }).textContent).toBe('orca.teamView.favorites.saved');
+    fireEvent.click(within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
     expect(screen.queryByText('orca.teamView.favorites.limit')).not.toBeNull();
     expect(listOrcaTeamFavorites(ownerId)).toHaveLength(50);
