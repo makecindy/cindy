@@ -174,7 +174,20 @@ async function readHistoryPage(
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
-      .select(selectColumns)
+      .select({
+        ...selectColumns,
+        nextRefusalRowid: sql<number | null>`(SELECT boundary.rowid FROM messages AS boundary
+          WHERE boundary.session_id = ${sessionId} AND boundary.rewind_at IS NULL
+          AND boundary.role = 'agent_switch'
+          AND CASE WHEN json_valid(boundary.content) THEN
+            json_type(boundary.content, '$.refusedTurnClientId') = 'text'
+            AND length(trim(json_extract(boundary.content, '$.refusedTurnClientId'))) > 0 ELSE 0 END
+          AND (boundary.created_at > ${messages.createdAt}
+            OR (boundary.created_at = ${messages.createdAt} AND boundary.rowid > ${sql`${messages}.rowid`}))
+          AND (boundary.created_at < ${earliest.createdAt}
+            OR (boundary.created_at = ${earliest.createdAt} AND boundary.rowid < ${earliest.rowid}))
+          ORDER BY boundary.created_at, boundary.rowid LIMIT 1)`,
+      })
       .from(messages)
       .where(
         and(
@@ -183,13 +196,18 @@ async function readHistoryPage(
             lt(messages.createdAt, earliest.createdAt),
             and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)),
           ),
-          or(inArray(messages.role, ['ask_user', 'plan_review', 'error', 'agent_switch']), answeredDelivery),
+          or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
     if (earlierDecisions.length > 0) {
-      orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
+      const refusalRowids = [...new Set(earlierDecisions.flatMap(row => row.nextRefusalRowid === null ? [] : [row.nextRefusalRowid]))];
+      const boundaries = refusalRowids.length > 0
+        ? await db.select(selectColumns).from(messages).where(and(scope, inArray(messageRowid, refusalRowids)))
+        : [];
+      orderedRows = [...earlierDecisions, ...boundaries, ...orderedRows]
+        .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     }
   }
   if (role === 'replay' || role === undefined) {

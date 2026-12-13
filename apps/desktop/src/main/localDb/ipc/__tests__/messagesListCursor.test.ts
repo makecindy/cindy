@@ -560,6 +560,7 @@ describe('local-db:messages:list cursor', () => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the old normal decision.' }), 0);
       add.run('old', 'old', 's1', 'user', 'Old refused request.', 1);
       add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'old' }), 1);
       add.run('current', 'current', 's1', 'user', 'Current request must survive.', 1);
@@ -670,6 +671,56 @@ describe('local-db:messages:list cursor', () => {
       expect(text).not.toMatch(/Excluded refused request|Refused promotion fragment/);
       expect(rows.map(row => row.clientId)).toEqual(['plan', 'partial', 'switch', 'retry', 'answer']);
       expect(rows.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 2, rowid: 2 });
+    } finally { sqlite.close(); }
+  });
+
+  it.each([false, true])('cleans repeated refused attempts sharing one user without discarding later success (sealed %s)', async sealed => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the normal retry plan.' }), 1);
+      add.run('u', 'u', 's1', 'user', 'Original shared request.', 2);
+      add.run('partial-a', 'partial-a', 's1', 'assistant', 'Repeated refused output A.', 3);
+      add.run('switch-a', 'switch-a', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 4);
+      add.run('partial-b', 'partial-b', 's1', 'assistant', 'Repeated refused output B.', 5);
+      if (sealed) add.run('switch-b', 'switch-b', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 6);
+      const rows = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+      const opts = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      for (const text of [buildHandoffText(rows, opts),
+        buildHandoffText(rows, { ...opts, mode: 'delta', deltaWatermarkCreatedAt: 4, workStateMessages: rows }),
+        buildUserReplayHandoff(rows, opts, 'u')?.text]) {
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+      expect(buildHandoffText(rows, opts)).toContain('Original shared request.');
+      expect(buildHandoffText(rows, opts)).toContain('Keep the normal retry plan.');
+      if (sealed) {
+        add.run('success', 'success', 's1', 'assistant', 'Successful shared retry.', 7);
+        const after = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+        const text = buildHandoffText(after, { fromLabel: 'A', toLabel: 'B' });
+        expect(text).toContain('Successful shared retry.');
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['ordinary', 'refusal'] as const)('reserves the supplemental decision quota under many %s switches', async kind => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the crowded normal plan.' }), 1);
+      for (let i = 0; i < 198; i++) add.run('p' + i, 'p' + i, 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Earlier normal decision ' + i }), 1);
+      add.run('u', 'u', 's1', 'user', 'Keep this request.', 2);
+      add.run('failed-plan', 'failed-plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Crowded failed plan.' }), 3);
+      for (let i = 0; i < 201; i++) add.run('s' + i, 's' + i, 's1', 'agent_switch', JSON.stringify(kind === 'refusal' ? { refusedTurnClientId: 'u' } : {}), i + 4);
+      add.run('current', 'current', 's1', 'user', 'Current crowded request.', 206);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current crowded progress"', i + 207);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(text).toContain('Keep the crowded normal plan.');
+      if (kind === 'refusal') expect(text).not.toContain('Crowded failed plan.');
+      else expect(text).toContain('Crowded failed plan.');
+      expect(page.messages.filter(row => row.role === 'agent_switch').length).toBeLessThanOrEqual(2);
     } finally { sqlite.close(); }
   });
 

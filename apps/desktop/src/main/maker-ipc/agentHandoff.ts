@@ -751,11 +751,14 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
+function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
+  if (row.role !== 'agent_switch') return;
+  const content = asRecord(parseJsonObjectString(row.content));
+  return typeof content?.refusedTurnClientId === 'string' ? content.refusedTurnClientId.trim() || undefined : undefined;
+}
+
 function isRefusalTurnBoundary(row: HandoffSourceMessage): boolean {
-  if (row.role === 'agent_switch') {
-    const content = asRecord(parseJsonObjectString(row.content));
-    return typeof content?.refusedTurnClientId === 'string' && content.refusedTurnClientId.trim().length > 0;
-  }
+  if (row.role === 'agent_switch') return !!refusedUserAtSwitch(row);
   if (row.role !== 'user') return false;
   return !hasSubagentParent({ agentMeta: asRecord(parseJsonObjectString(row.agentMeta)) });
 }
@@ -792,23 +795,25 @@ function refusedTurnFragmentSet(
     }
   }
   const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
+  const currentRefusedIds = new Set(explicitIds);
+  const lastRefusalByUser = new Map<string, number>();
   const firstTurnBoundary = messages.findIndex(isRefusalTurnBoundary);
   for (const [index, row] of messages.entries()) {
-    if (row.role !== 'agent_switch') continue;
-    const content = asRecord(parseJsonObjectString(row.content));
-    const boundaryRefusedId = typeof content?.refusedTurnClientId === 'string'
-      ? content.refusedTurnClientId.trim()
-      : '';
-    if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
+    const boundaryRefusedId = refusedUserAtSwitch(row);
+    if (!boundaryRefusedId) continue;
+    const previousRefusal = lastRefusalByUser.get(boundaryRefusedId);
+    lastRefusalByUser.set(boundaryRefusedId, index);
+    if (!explicitIds.includes(boundaryRefusedId)) {
       explicitIds.push(boundaryRefusedId);
     }
-    if (boundaryRefusedId && (row.refusedTurnStart || index === firstTurnBoundary)) {
+    if (row.refusedTurnStart || index === firstTurnBoundary || previousRefusal !== undefined) {
       const start = row.refusedTurnStart;
-      for (let j = 0; j < index; j++) {
+      for (let j = start ? 0 : (previousRefusal ?? -1) + 1; j < index; j++) {
         const fragment = messages[j]!;
         if (!start || fragment.createdAt > start.createdAt
           || (fragment.createdAt === start.createdAt && (fragment.rowid ?? Infinity) > start.rowid)) {
-          if (start && isRefusalTurnBoundary(fragment)) break;
+          if (refusedUserAtSwitch(fragment) === boundaryRefusedId) continue;
+          if (isRefusalTurnBoundary(fragment)) break;
           dropped.add(fragment);
         }
       }
@@ -823,9 +828,13 @@ function refusedTurnFragmentSet(
         break;
       }
     }
+    const lastRefusal = lastRefusalByUser.get(targetClientId);
+    if (userIndex < 0 && currentRefusedIds.has(targetClientId)) userIndex = lastRefusal ?? -1;
     if (userIndex < 0) continue;
-    for (let j = userIndex + 1; j < messages.length; j++) {
+    const end = currentRefusedIds.has(targetClientId) ? messages.length : lastRefusal ?? messages.length;
+    for (let j = userIndex + 1; j < end; j++) {
       const row = messages[j]!;
+      if (refusedUserAtSwitch(row) === targetClientId) continue;
       if (isRefusalTurnBoundary(row)) break;
       dropped.add(row);
     }

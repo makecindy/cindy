@@ -2034,6 +2034,14 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(stripRefusedTurnFragments(history)).toEqual([switchRow, retry, answer]);
   });
 
+  it.each([false, true])('cleans a repeated refused attempt after its original user left the window (sealed %s)', sealed => {
+    const first = msg('agent_switch', { refusedTurnClientId: 'missing' }, 2);
+    const partial = msg('assistant', 'Repeated orphan refusal.', 3);
+    const history = [first, partial, ...(sealed ? [msg('agent_switch', { refusedTurnClientId: 'missing' }, 4)] : [])];
+    const options = { fromLabel: 'A', toLabel: 'B', ...(sealed ? {} : { stripAfterRefusedUserClientId: 'missing' }) };
+    expect(buildHandoffText(history, options)).not.toContain('Repeated orphan refusal.');
+  });
+
   it('retains ordinary prefixes and turns when a switch has no matching refused user', () => {
     const partial = msg('assistant', 'Keep this partial progress.', 1);
     const user = { ...msg('user', 'A normal new request.', 2), clientId: 'normal' };
