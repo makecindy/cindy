@@ -203,7 +203,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, hasAnyPersistedSessionMessage, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
@@ -2533,6 +2533,7 @@ const inputQueue = createInputQueue({
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
   loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
+  hasAnyPersistedMessage: hasAnyPersistedSessionMessage,
   markStarted: markSessionTurnStartedDurable,
   markEnded: (sessionId: string, endedAt: number, assertAdmission?: () => void, assertUndispatchedCurrent?: () => void) => assertAdmission
     ? markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission)
@@ -5416,13 +5417,15 @@ function startDeviceLink(): void {
           return link.targets(id, botId);
         },
       },
-      async uploadAvatar(image, assertCurrent) {
+      async uploadAvatar(image, assertCurrent, settle) {
+        await settle?.();
         assertCurrent();
         const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
         if (!base) throw new Error('AVATAR_UPLOAD_FAILED');
         const result = await uploadPublicAsset({
           getBaseUrl: () => base, getToken: () => currentSessionToken,
-          fetchImpl: (url, init) => {
+          fetchImpl: async (url, init) => {
+            await settle?.();
             assertCurrent();
             return hostOutbound.outboundFetch(url, init);
           },
@@ -5575,6 +5578,8 @@ function startDeviceLink(): void {
       publish: event => eventHub.publish(event),
     }, request) : null,
     inputDelivery: inputQueue.inputDelivery,
+    hasKnownInput: inputQueue.hasKnownInput,
+    getWorktreeProvisioning: () => hostWorktreeProvisioning,
     piSubagent: piSubagentControl,
     piKernel: agentGraph ? createHostPiKernelProvider({
       manager: agentGraph.piKernel,
@@ -5659,6 +5664,7 @@ function startDeviceLink(): void {
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
+    hasQueuedItems: id => inputQueue.hasQueuedItems(id),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,

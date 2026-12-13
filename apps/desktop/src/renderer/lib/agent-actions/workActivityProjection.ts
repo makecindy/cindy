@@ -1,5 +1,6 @@
 import {
   projectLiveWorkPreview as projectSharedLiveWorkPreview,
+  projectRunningToolActivities as projectSharedRunningToolActivities,
   projectWorkActivities as projectSharedWorkActivities,
   type ExplorationActivity,
   type ExplorationActivityKind,
@@ -25,6 +26,12 @@ export function projectLiveWorkPreview(
   isStreaming: boolean,
 ): { activities: ProjectedWorkActivity[]; hasHidden: boolean } {
   return projectSharedLiveWorkPreview(childItems, isStreaming);
+}
+
+export function projectRunningToolActivities(
+  childItems: readonly ProjectableWorkChild<ChatMessage>[],
+): ProjectedToolActivity[] {
+  return projectSharedRunningToolActivities(childItems);
 }
 
 export function projectWorkActivities(

@@ -1346,8 +1346,13 @@ export async function toAppServerInput(
       if (audioPath) {
         plannedInputs.push({ type: 'localAudio', path: audioPath });
       } else {
-        referencedPaths.push(referencedPathForBlock(block.path, workingDir, 'file'));
-        insertPreambleOnce();
+        const ref = referencedPathForBlock(block.path, workingDir, 'file');
+        if (block.manualMergeAttachment) {
+          plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+        } else {
+          referencedPaths.push(ref);
+          insertPreambleOnce();
+        }
       }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
