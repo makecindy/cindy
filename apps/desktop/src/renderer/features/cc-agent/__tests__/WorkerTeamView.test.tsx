@@ -465,18 +465,30 @@ describe('team planner device layout', () => {
     expect(add.getAttribute('aria-expanded')).toBe('true');
 
     view.rerender(planner({ ...limitsWithRoom, hardLimit: reason === 'full team' ? 2 : 8 }, reason !== 'offline device'));
-    if (reason === 'offline device') {
-      expect(screen.getByTestId('worker-team-local-grid')).toBeTruthy();
-      expect(add.isConnected).toBe(false);
-    } else {
-      expect(add.disabled).toBe(true);
-      expect(add.getAttribute('aria-expanded')).toBe('false');
-    }
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('aria-expanded')).toBe('false');
     view.rerender(planner(limitsWithRoom, true));
     const restoredAdd = within(screen.getByRole('region', { name: 'Mini' }))
       .getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addToComputer' });
     expect(restoredAdd.disabled).toBe(false);
     expect(restoredAdd.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps an offline pinned computer removable until it is removed from the draft', () => {
+    const device: WorkerTeamDevice = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true };
+    const onSubmit = vi.fn();
+    const planner = (online: boolean) => <Planner onSubmit={onSubmit} limits={limitsWithRoom} devices={[{ ...device, online }]} />;
+    const view = render(planner(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mini orca.createWorker.deviceOnline' }));
+
+    view.rerender(planner(false));
+    expect(screen.queryByTestId('worker-team-local-grid')).toBeNull();
+    const remote = within(screen.getByRole('region', { name: 'Mini' }));
+    expect(remote.getByText('settings.remote.deviceUnavailable')).toBeTruthy();
+    fireEvent.click(remote.getByRole('button', { name: 'orca.teamView.removeComputer' }));
+    expect(screen.queryByRole('region', { name: 'Mini' })).toBeNull();
+    expect(screen.getByTestId('worker-team-local-grid')).toBeTruthy();
   });
 
   it('uses the current device directory name even when the canvas initially had only the local label', () => {
@@ -1515,7 +1527,7 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
   });
 
-  it.each(['active', 'parked'])('confirms before discarding edits to an %s favorite and preserves the unsaved setup', async (source) => {
+  it.each(['active', 'parked'])('confirms before removing an %s favorite and keeps the current setup', async (source) => {
     setUpFavoriteStorage();
     const favorite = await makeFavorite('Release review', undefined, { role: 'tester' });
     const { submit } = openFavorites();
@@ -1546,8 +1558,17 @@ describe('team favorites', () => {
       .getByRole('button', { name: 'orca.teamView.favorites.removeConfirm' })));
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(nav.queryByRole('button', { name: favorite.name })).toBeNull();
-    expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeNull();
-    if (source === 'parked') {
+    expect(nav.queryByText('orca.teamView.favorites.modified')).toBeNull();
+    if (source === 'active') {
+      expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeTruthy();
+      expect(screen.getByDisplayValue('Review the new test case.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.update' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+      expect(submit.mock.calls[0][0].map(({ values }) => [values.selectedRole, values.initialTask]))
+        .toEqual([['tester', 'Review the new test case.']]);
+      submit.mockClear();
+    } else {
+      expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeNull();
       expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
     }
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));

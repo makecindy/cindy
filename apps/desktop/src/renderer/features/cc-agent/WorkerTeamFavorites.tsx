@@ -360,7 +360,7 @@ export function useWorkerTeamFavorites({
     }
   };
 
-  const change = async (id: string, revision: number, name?: string, discardDraft = false) => {
+  const change = async (id: string, revision: number, name?: string) => {
     const transaction = begin();
     if (!transaction) return false;
     try {
@@ -386,13 +386,6 @@ export function useWorkerTeamFavorites({
               ? new Map(memory.favoriteDrafts).set(id, { ...parked, revision: nextRevision }) : memory.favoriteDrafts,
           };
         });
-      } else if (discardDraft) {
-        if (activeId === id) updateMembers(() => []);
-        updateMemory((memory) => ({
-          ...memory,
-          favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, id),
-          selection: memory.selection?.favoriteId === id ? undefined : memory.selection,
-        }));
       }
       return true;
     } finally {
@@ -412,8 +405,6 @@ export function useWorkerTeamFavorites({
     changed,
     modified,
     isModified: (id: string) => id === activeId ? modified : favoriteDrafts?.has(id) === true,
-    hasUnsavedChanges: (id: string, currentMembers: Members) =>
-      id === activeId ? hasEdits(currentMembers) : favoriteDrafts?.has(id) === true,
     favoriteSize: (favorite: OrcaTeamFavorite) => favoriteDrafts?.get(favorite.id)?.members.length ?? favorite.members.length,
     parkedFavorite: (id: string) => favoriteDrafts?.get(id)?.members,
     unsavedSize: unsavedDraft?.length ?? 0,
@@ -428,7 +419,7 @@ export function useWorkerTeamFavorites({
     apply,
     save,
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
-    remove: (id: string, revision: number, discardDraft = false) => change(id, revision, undefined, discardDraft),
+    remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
     restoreUnsaved,
   };

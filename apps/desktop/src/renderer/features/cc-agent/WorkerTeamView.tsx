@@ -330,6 +330,7 @@ export function WorkerTeamView({
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices, ...existingDeviceIds]);
   const singleDevice = devicesReady && lead.computer?.isCurrent !== false
+    && draft.pinnedDevices.length === 0
     && !devices.some(({ online, supported }) => online && supported)
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
     && !existingDeviceIds.some((deviceId) => deviceId !== null);
@@ -507,11 +508,9 @@ export function WorkerTeamView({
 
   const confirmFavoriteRemoval = () => {
     if (!removal || confirmingFavoriteRemoval.current) return;
-    const remove = (stopped?: StoppedTask) => {
-      const latest = latestView.current;
-      const discardDraft = latest.favorites.hasUnsavedChanges(removal.id, updateStoppedTask(latest.draft.members, stopped));
+    const remove = () => {
       confirmingFavoriteRemoval.current = true;
-      void latest.favorites.remove(removal.id, removal.revision, discardDraft).finally(() => {
+      void latestView.current.favorites.remove(removal.id, removal.revision).finally(() => {
         confirmingFavoriteRemoval.current = false;
         setFavoriteRemoval((current) => current === removal ? null : current);
       });
