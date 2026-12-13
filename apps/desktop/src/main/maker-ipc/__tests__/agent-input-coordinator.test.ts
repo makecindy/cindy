@@ -7709,6 +7709,28 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
+  it('inline credential-switch wake does not resend a held failed queue head', async () => {
+    const h = createHarness();
+    const sid = 'inline-wake-held-queue-head';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'boom'));
+    h.coordinator.enqueue(sid, makeItem('q-head', 'never dispatched'));
+    await flush();
+    expect(latestProjection(h.projections).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'q-head',
+    });
+
+    h.sendToAgent.mockResolvedValueOnce(sendSuccess());
+    h.coordinator.wakeSession(sid, 'credential-switch-applied-inline');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'q-head',
+    });
+  });
+
   it('enqueue after a terminal error abandons the active-turn retry and dispatches the new message', async () => {
     const h = createHarness();
     const sid = 'enqueue-abandons-active-turn-retry';
