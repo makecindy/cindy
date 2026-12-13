@@ -26827,6 +26827,14 @@
     "fullscreen": "Plein écran"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Ligne {{line}}",
+      "invalid": "{{field}} non valide",
+      "missing": "{{field}} manquant",
+      "limit": "Limite dépassée pour {{field}}",
+      "duplicate": "{{field}} en double",
+      "more": "Autres lignes rejetées : {{count}}"
+    },
     "invalidImageReference": "La référence de cette image est invalide.",
     "requestImageAgain": "Demander de réafficher l’image",
     "requestImageAgainMessage": "Réaffiche cette image existante ({{name}}, référence : {{source}}). Vérifie le résultat d’origine de l’outil ou le fichier et utilise son adresse réelle. Ne génère pas de nouvelle image ; demande-moi d’abord si tu ne peux pas identifier l’image.",
