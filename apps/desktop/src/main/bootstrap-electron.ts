@@ -317,6 +317,7 @@ import {
   readUpdateRelaunchScheduleBusy,
 } from './updateRelaunchSafety';
 import {
+  cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
   prepare as binaryPrepare,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
@@ -7879,6 +7880,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,
     ensureRipgrepReady: ensureBundledRipgrepReady,
