@@ -50,6 +50,7 @@ async function resolveScopedMemoryDirectory(root: string, name: string): Promise
     if (!memoryRootStat.isDirectory() || memoryRootStat.isSymbolicLink()) return null;
     const realMemoryRoot = await fs.realpath(memoryRoot);
     if (!isContainedWithin(realMemoryRoot, root)) return null;
+    if (name === '') return realMemoryRoot;
 
     const scopedDir = path.join(realMemoryRoot, name);
     const scopedDirStat = await fs.lstat(scopedDir);
@@ -179,9 +180,13 @@ export async function collectLearnProfile(
       const legacyDir = memoryScopeDirName(originWorkdir);
       const scopeDirs = [{ name: canonicalDir, isLegacy: false }];
       if (legacyDir !== canonicalDir) scopeDirs.push({ name: legacyDir, isLegacy: true });
+      const seenScopeDirs = new Set<string>();
       for (const { name, isLegacy } of scopeDirs) {
         const scopedDir = await resolveScopedMemoryDirectory(root, name);
         if (!scopedDir) continue;
+        const scopeIdentity = process.platform === 'win32' ? scopedDir.toLowerCase() : scopedDir;
+        if (seenScopeDirs.has(scopeIdentity)) continue;
+        seenScopeDirs.add(scopeIdentity);
         if (isLegacy && !(await matchesStoredScopePath(scopedDir, originWorkdir))) continue;
         const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
           () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',

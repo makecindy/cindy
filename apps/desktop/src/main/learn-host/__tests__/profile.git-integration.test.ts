@@ -72,6 +72,27 @@ it.skipIf(process.platform !== 'win32')(
   },
 );
 
+it.skipIf(process.platform !== 'win32')(
+  'does not collect the same Windows scope twice when cached scope casing differs',
+  async () => {
+    await writeProject(repo, 'single canonical convention');
+    await resolveMemoryScopeKey(repo);
+
+    const profile = await collectLearnProfile(repo.toUpperCase(), () => owner);
+
+    expect(profile.block.match(/single canonical convention/g)).toHaveLength(1);
+  },
+);
+
+it.skipIf(process.platform === 'win32')('reads project memories for a filesystem-root scope', async () => {
+  await writeProject('/', 'filesystem root convention');
+
+  const profile = await collectLearnProfile('/', () => owner);
+
+  expect(profile.used).toBe(true);
+  expect(profile.block).toContain('filesystem root convention');
+});
+
 it('does not read a colliding legacy scope that belongs to a different project path', async () => {
   const unrelated = path.join(fixture, 'repo-sub');
   expect(memoryScopeDirName(unrelated)).toBe(memoryScopeDirName(sub));
