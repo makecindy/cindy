@@ -19743,7 +19743,7 @@ describe('Orca report durable recovery', () => {
     const rejected = expect(pending).rejects.toThrow('Durable input was cancelled');
     await flush();
     expect(h.coordinator.getProjection('lead')).toMatchObject({
-      queueInteractionLocks: ['durable-input:follow-up'],
+      queueInteractionLocks: [expect.stringMatching(/^durable-input:follow-up:/)],
       pendingQueue: [{ clientId: 'follow-up' }],
     });
 
