@@ -190,13 +190,26 @@ it.skipIf(process.platform === 'win32')('cleans up inside the pinned original di
 it('preserves an unrelated replacement at the temporary name', async () => {
   const f = await fixture();
   const writer = f.store.captureWriter(f.authority);
-  expect(() => writer.writeLspModeEnabled(true, () => {
+  let blocked = false;
+  const write = () => writer.writeLspModeEnabled(true, () => {
     const name = f.temps()[0];
-    if (name && fs.statSync(path.join(f.profile, name), { bigint: true }).size > 0n) {
-      fs.renameSync(path.join(f.profile, name), path.join(f.profile, 'moved'));
-      fs.writeFileSync(path.join(f.profile, name), 'replacement');
+    if (blocked || !name || fs.statSync(path.join(f.profile, name), { bigint: true }).size === 0n) return;
+    try { fs.renameSync(path.join(f.profile, name), path.join(f.profile, 'moved')); }
+    catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) throw error;
+      blocked = true;
+      return;
     }
-  })).toThrow('temporary file changed');
+    fs.writeFileSync(path.join(f.profile, name), 'replacement');
+  });
+  if (process.platform === 'win32') {
+    write();
+    expect(blocked).toBe(true);
+    expect(JSON.parse(fs.readFileSync(f.file, 'utf8'))).toEqual({ enabled: true });
+    expect(f.temps()).toEqual([]);
+    return;
+  }
+  expect(write).toThrow('temporary file changed');
   expect(fs.readFileSync(path.join(f.profile, f.temps()[0]), 'utf8')).toBe('replacement');
   expect(fs.existsSync(f.file)).toBe(false);
 });
