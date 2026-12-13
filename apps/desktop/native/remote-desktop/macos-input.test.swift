@@ -229,6 +229,18 @@ do {
     bundleId: nil
   ))
   precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.ScreensharingAgent"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.screensharing.agent"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.screensharing.daemon"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.netease.uuremote"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.netease.uuremote.server"))
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/Applications/UURemote.app/Contents/MacOS/UURemoteServer",
+    bundleId: nil
+  ))
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/Users/test/Applications/UU远程.app/Contents/MacOS/UURemoteHelper",
+    bundleId: nil
+  ))
   precondition(ExternalRemoteDesktopMatcher.matches(path: "/Applications/RustDesk.app/Contents/MacOS/rustdesk", bundleId: nil))
   precondition(!ExternalRemoteDesktopMatcher.matches(
     path: "/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input",

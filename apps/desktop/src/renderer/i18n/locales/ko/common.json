@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "이전 버전의 Cindy를 완전히 종료하세요. 그래도 인계가 끝나지 않으면 컴퓨터를 다시 시작한 뒤 다시 시도하세요.",
+    "WRITER_UPGRADE_REQUIRED": "Cindy를 업데이트한 다음 다시 열어 이 프로필을 사용하세요.",
+    "HOST_PROFILE_ADOPTED": "이 프로필은 이제 Cindy 백그라운드 서비스를 사용합니다. 이전 앱을 닫고 업데이트된 Cindy 클라이언트를 여세요.",
+    "WRITER_STILL_RUNNING": "다른 Cindy 프로세스가 이 프로필을 사용하고 있습니다. 완전히 종료한 뒤 다시 시도하세요.",
+    "HANDOVER_UNVERIFIED": "Cindy가 인계를 확인하지 못했습니다. 이전 앱을 닫고 프로필 위치를 확인한 뒤 다시 시도하세요."
+  },
   "antigravityVerification": {
     "title": "Google 계정 확인",
     "note": "QR 코드를 스캔하거나 Google 페이지를 열어 계정을 확인하세요. Antigravity에서 액세스를 확인하면 작업이 재개됩니다.",
@@ -2502,6 +2509,19 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
+      "limitedAppearance": {
+        "label": "화면 효과",
+        "mascot": "홀리데이 고양이",
+        "options": {
+          "off": "없음",
+          "christmas": "화이트 크리스마스"
+        },
+        "menu": {
+          "hideMascot": "고양이 숨기기",
+          "closeAll": "모두 끄기",
+          "openSettings": "외관 설정 열기"
+        }
+      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",
@@ -10996,10 +11016,12 @@
         "stars_one": "별 {{count}}개",
         "stars_other": "별 {{count}}개",
         "textOptional": "리뷰 내용 (선택 사항)",
+        "howWasIt": "사용해 보니 어떠셨나요?",
+        "experiencePrompt": "어떤 일에 사용하셨나요? 편리하거나 불편했던 점을 알려 주세요. (선택 사항)",
         "submit": "리뷰 제출",
         "update": "리뷰 수정",
         "cancel": "취소",
-        "action": "리뷰",
+        "action": "리뷰 쓰기",
         "distribution": "평점 분포",
         "open": "플러그인 평가",
         "collapse": "리뷰 닫기",
@@ -13942,6 +13964,7 @@
       "mask": {
         "toolAccess": "도구 권한",
         "catchup": {
+          "mentionedYou": "나를 멘션함",
           "title": "나를 멘션한 메시지",
           "me": "나",
           "markAll": "모두 읽음으로 표시",
@@ -18588,6 +18611,7 @@
       "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
+      "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
       "chooseAnotherModel": "다른 모델 선택",
       "replyFailed": "답변을 완료하지 못했습니다",
       "queuedSendRecovery": "이전 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 그대로 보낼 수 있습니다. 새 메시지를 보내면 이전 메시지를 대체합니다.",
@@ -20661,6 +20685,7 @@
         "delete": "삭제",
         "pin": "고정",
         "unpin": "고정 해제",
+        "markAsUnread": "읽지 않음으로 표시",
         "muteNotifications": "알림 끄기",
         "unmuteNotifications": "알림 켜기",
         "archived": "보관됨",
@@ -24099,7 +24124,8 @@
       "companionModel": "동반자의 자체 모델",
       "leadMemberUpdates": "리드는 이후 멤버 변경 사항을 전달받고 전체 목록도 확인할 수 있습니다",
       "viewProgress": "진행 상황 보기",
-      "retryFailed": "생성에 실패한 멤버 다시 시도"
+      "retryFailed": "생성에 실패한 멤버 다시 시도",
+      "taskComputer": "작업이 실행되는 컴퓨터"
     },
     "teamView": {
       "localComputerDescription": "로컬 · 이 컴퓨터",

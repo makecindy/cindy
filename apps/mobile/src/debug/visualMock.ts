@@ -19,7 +19,7 @@ import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
 import { attachmentPreviewFixture } from "./attachmentPreviewFixture";
 import { AUDIO_ATTACHMENT_FIXTURE, audioAttachmentFixture, audioFixtureTracks } from "./audioAttachmentFixture";
 import { githubPrVisualFixture } from './githubPrVisualFixture';
-import { groupMaskVisualFixture } from './groupMaskVisualFixture';
+import { groupMaskVisualFixture, personalMentionQaVisualFixture, subscribeMentionQaChanges } from './groupMaskVisualFixture';
 import { groupSettingsVisualFixture } from './groupSettingsVisualFixture';
 import { groupMentionVisualFixture } from './groupMentionVisualFixture';
 import { groupLinkVisualFixture } from './groupLinkVisualFixture';
@@ -652,6 +652,14 @@ export function seedVisualMockStore(): void {
     { sessionId: 'visual-automation-running', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
     { sessionId: 'visual-pending', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
   ]);
+  remoteSessionStore.applyMakerEvent('visual-running', {
+    type: 'status',
+    data: {
+      isRunning: true, status: 'Generating', tokenUsage: 1176,
+      outputTokens: 648, generationDurationMs: 18000, generationReliable: true, generationActive: true,
+      tokenSpeed: { tokens: 648, elapsedMs: 18000, rate: 42, average: 36, streaming: true, totalOutputTokens: 648 },
+    },
+  }, undefined, VISUAL_MOCK_DEVICE_ID);
   void loadVisualRealDataSnapshot().then((snapshot) => {
     seedRealDataStore(snapshot);
   });
@@ -729,7 +737,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     subscribe: async () => undefined,
     unsubscribe: async () => undefined,
     onAgentsChanged: () => () => undefined,
-    onRemoteResourceChanged: () => () => undefined,
+    onRemoteResourceChanged: subscribeMentionQaChanges,
   };
 }
 
@@ -841,6 +849,8 @@ async function visualMockInvoke<T = unknown>(
   if (execution !== undefined) return execution as T;
   const github = githubPrVisualFixture(channel, args[0]);
   if (github !== undefined) return github as T;
+  const personalMention = personalMentionQaVisualFixture(channel, args[0]);
+  if (personalMention !== undefined) return personalMention as T;
   const mask = groupMaskVisualFixture(channel, args[0]);
   if (mask !== undefined) return mask as T;
   const groupSettings = groupSettingsVisualFixture(channel, args[0]);

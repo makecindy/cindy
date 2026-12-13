@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Cierra por completo la versión anterior de Cindy. Si el traspaso sigue sin completarse, reinicia el equipo e inténtalo de nuevo.",
+    "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
+    "WRITER_STILL_RUNNING": "Otro proceso de Cindy está usando este perfil. Ciérralo por completo e inténtalo de nuevo.",
+    "HANDOVER_UNVERIFIED": "Cindy no pudo verificar el traspaso. Cierra la aplicación anterior y revisa la ubicación del perfil antes de volver a intentarlo."
+  },
   "antigravityVerification": {
     "title": "Verifica tu cuenta de Google",
     "note": "Escanea el código o abre la página de Google. La tarea continuará cuando Antigravity confirme el acceso.",
@@ -2588,6 +2595,19 @@
       },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
+      "limitedAppearance": {
+        "label": "Efectos de la interfaz",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Ninguno",
+          "christmas": "Navidad blanca"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desactivar todo",
+          "openSettings": "Abrir ajustes de apariencia"
+        }
+      },
       "appIcon": {
         "label": "Icono del Dock",
         "description": "Elige el icono que usa la app en el Dock",
@@ -11161,10 +11181,12 @@
         "stars_other": "{{count}} estrellas",
         "stars_many": "{{count}} estrellas",
         "textOptional": "Texto de la reseña (opcional)",
+        "howWasIt": "¿Cómo te fue?",
+        "experiencePrompt": "¿Para qué lo usaste? ¿Qué te resultó fácil o difícil? (opcional)",
         "submit": "Enviar reseña",
         "update": "Actualizar reseña",
         "cancel": "Cancelar",
-        "action": "Valorar",
+        "action": "Escribir reseña",
         "distribution": "Distribución de valoraciones",
         "open": "Valorar complemento",
         "collapse": "Cerrar reseña",
@@ -14132,6 +14154,7 @@
       "mask": {
         "toolAccess": "Acceso a herramientas",
         "catchup": {
+          "mentionedYou": "Te mencionaron",
           "title": "Menciones a mí",
           "me": "Yo",
           "markAll": "Marcar todo como leído",
@@ -18840,6 +18863,7 @@
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
+      "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",
       "chooseAnotherModel": "Elegir otro modelo",
       "replyFailed": "No se pudo completar la respuesta",
       "queuedSendRecovery": "Tu mensaje no se envió. Selecciona «Reintentar» para enviarlo tal cual. Si envías un mensaje nuevo, reemplazará al anterior.",
@@ -21000,6 +21024,7 @@
         "delete": "Eliminar",
         "pin": "Fijar",
         "unpin": "Desfijar",
+        "markAsUnread": "Marcar como no leído",
         "muteNotifications": "Silenciar notificaciones",
         "unmuteNotifications": "Permitir notificaciones",
         "archived": "Archivado",
@@ -24514,7 +24539,8 @@
       "companionModel": "Modelo propio del amigo",
       "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
       "viewProgress": "Ver progreso",
-      "retryFailed": "Reintentar con los miembros que no se crearon"
+      "retryFailed": "Reintentar con los miembros que no se crearon",
+      "taskComputer": "Equipo donde se ejecuta la tarea"
     },
     "teamView": {
       "localComputerDescription": "Local · Este equipo",

@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "请完全退出旧版 Cindy。如果仍无法切换，请重启电脑后重试。",
+    "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
+    "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 进程正在使用这份资料。请完全退出后重试。",
+    "HANDOVER_UNVERIFIED": "无法核实资料交接。请关闭旧版 Cindy，核对资料目录后重试。"
+  },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
     "note": "请扫码或打开 Google 页面完成验证。Antigravity 确认账号恢复后，任务会自动继续。",
@@ -2502,6 +2509,19 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
+      "limitedAppearance": {
+        "label": "界面特效",
+        "mascot": "节日猫咪",
+        "options": {
+          "off": "无",
+          "christmas": "圣诞白雪"
+        },
+        "menu": {
+          "hideMascot": "隐藏猫咪",
+          "closeAll": "关闭所有",
+          "openSettings": "前往外观设置"
+        }
+      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -10996,10 +11016,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "评价文字（选填）",
+        "howWasIt": "用起来怎么样？",
+        "experiencePrompt": "用它做了什么？哪一步顺手，或遇到了什么困难？（选填）",
         "submit": "提交评价",
         "update": "更新评价",
         "cancel": "取消",
-        "action": "评价",
+        "action": "写短评",
         "distribution": "评分分布",
         "open": "评价插件",
         "collapse": "收起评价",
@@ -13942,6 +13964,7 @@
       "mask": {
         "toolAccess": "工具权限",
         "catchup": {
+          "mentionedYou": "提到你",
           "title": "@ 我的消息",
           "me": "我",
           "markAll": "全部标为已读",
@@ -17646,8 +17669,8 @@
       "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
-        "title": "开启 Full access？",
-        "description": "Full access 会关闭工作区沙箱并跳过常规审批，Cindy 无需询问即可：",
+        "title": "开启完全访问？",
+        "description": "开启后会关闭工作区沙箱并跳过常规审批，Cindy 无需询问即可：",
         "items": {
           "files": {
             "title": "文件与文件夹",
@@ -17663,7 +17686,7 @@
           }
         },
         "note": "内置高风险操作仍会要求确认。",
-        "confirm": "开启 Full access",
+        "confirm": "开启完全访问",
         "cancel": "取消"
       },
       "attachmentRejection": {
@@ -18588,6 +18611,7 @@
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
+      "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",
       "chooseAnotherModel": "换个模型",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
@@ -20661,6 +20685,7 @@
         "delete": "删除",
         "pin": "置顶",
         "unpin": "取消置顶",
+        "markAsUnread": "标记为未读",
         "muteNotifications": "消息免打扰",
         "unmuteNotifications": "允许消息通知",
         "archived": "归档",
@@ -24099,7 +24124,8 @@
       "companionModel": "伙伴自带模型",
       "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
       "viewProgress": "查看进度",
-      "retryFailed": "重试没建成的"
+      "retryFailed": "重试没建成的",
+      "taskComputer": "任务所在电脑"
     },
     "teamView": {
       "localComputerDescription": "本机 · 这台电脑",
