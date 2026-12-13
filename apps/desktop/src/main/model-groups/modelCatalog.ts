@@ -63,7 +63,7 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
     const ref = sourceRef(s.device, s.provider);
     const facts = context?.quota(s);
     sources.set(ref, { provider_id: safeProviderId(s.provider), provider_device_id: s.device, origin: facts?.origin ?? 'unknown',
-      shared_out: facts?.shared_out ?? null, billing: facts?.billing ?? 'unknown' });
+      shared_out: facts?.shared_out ?? null });
     for (const [key, pool] of facts?.pools ?? []) pools.set(key, pool);
     members.set(id, { source: ref, agent_kind: s.agent, model: s.model, available: available ?? null,
       membership_source: evidence, billing: facts?.billing, pools: facts ? [...facts.pools.keys()] : [],

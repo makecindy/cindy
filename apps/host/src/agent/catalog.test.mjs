@@ -12,7 +12,7 @@ import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
 import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
-import { codexSource, copilotSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
+import { claudeSource, codexSource, copilotSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
 import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -350,6 +350,39 @@ test('pool billing and quota use the same selected account on local and remote d
     assert.equal(missing.billing, 'unknown');
     assert.equal(missing.reason, 'account_unavailable');
     assert.equal(missing.pools.size, 0);
+  }
+});
+
+test('members on one source retain their own billing across runtimes', () => {
+  const model = { id: 'Neon', label: 'Neon', providers: [providers[0]] };
+  const quota = s => ({ ...context.quota(s), billing: s.agent === 'codex' ? 'metered_possible' : 'subscription' });
+  const result = describeModelCatalog({ overview: { query: 'neon', offset: 0 } },
+    { ok: true, codex: [model], pi: [model] }, { ...context, quota });
+  const members = result.choices.map(choice => result.members[choice.member]);
+  assert.deepEqual(members.map(member => member.billing), ['metered_possible', 'subscription']);
+  assert.equal(members[0].source, members[1].source);
+  assert.equal(result.sources[members[0].source].billing, undefined);
+});
+
+test('Claude overage blocks the account independently of numeric windows until the authoritative reset', () => {
+  const provider = { id: 'anthropic', auth: { method: 'oauth' }, routing: {} };
+  const reset = now + 18_000_000;
+  const claude = { updatedAt: now, usingOverage: true, representativeClaim: 'five_hour',
+    fiveHour: { utilization: 92, resetsAt: reset / 1000 } };
+  const pool = { providerId: provider.id, kind: 'anthropic', accounts: [{ id: 'default', paused: false, status: 'ready', usage: { claude } }] };
+  const source = { provider: provider.id, agent: 'claude-code', model: 'claude-sonnet', label: 'Sonnet' };
+  const cached = claudeSource(provider, claude, now);
+  const accounts = subscriptionPoolRoutingAccounts(provider, pool, now);
+  const read = (at, standalone = false) => catalogQuota([], { now: at,
+    accounts: () => standalone ? null : [{ id: 'default', state: 'ready', usage: { claude } }],
+    remote: s => standalone ? [catalogStandaloneAccount(cached, s.model, at)] : catalogPoolAccounts({ accounts }, s.model, at),
+    subscription: () => cached });
+  for (const [device, standalone] of [['local', false], ['remote', false], ['local', true], ['remote', true]]) {
+    const choice = { ...source, device };
+    const facts = [...read(now, standalone)(choice).pools.values()];
+    assert.equal(facts.find(fact => fact.blocked)?.reset_at, reset);
+    assert.equal(facts.find(fact => fact.unit === 'percent')?.remaining, 8);
+    assert.equal([...read(reset + 1, standalone)(choice).pools.values()].some(fact => fact.blocked), false);
   }
 });
 

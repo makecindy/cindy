@@ -1,4 +1,5 @@
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
@@ -672,6 +673,9 @@ export function subscriptionPoolRoutingAccounts(
         ? subscriptionAccountUsageWindows(kind, account.usage, nowMs)
         : []);
       const coolingScopes = signedIn ? normalizeCoolingScopes(account.coolingScopes, nowMs) : undefined;
+      const claude = canRead && kind === 'anthropic' ? account.usage?.claude ?? null : null;
+      const limit = claudeAccountUsageLimit(claude, undefined, nowMs);
+      const updatedAtMs = codex?.updatedAtMs ?? claude?.updatedAt;
       return {
         id: account.id,
         paused: account.paused,
@@ -679,7 +683,8 @@ export function subscriptionPoolRoutingAccounts(
         windows,
         ...(codex?.codexBuckets ? { codexBuckets: codex.codexBuckets } : {}),
         ...(codex?.credits ? { codexCredits: codex.credits } : {}),
-        ...(codex?.updatedAtMs != null ? { updatedAtMs: codex.updatedAtMs } : {}),
+        ...(updatedAtMs != null ? { updatedAtMs } : {}),
+        ...(limit?.limited ? { limitResetAtMs: limit.resetAtMs } : {}),
         ...(coolingScopes ? { coolingScopes } : {}),
         ...(account.apiKey ? { payAsYouGo: true } : {}),
       };
@@ -741,6 +746,7 @@ export function claudeSource(
   snapshot: ClaudeSubscriptionUsageSnapshot | null,
   nowMs: number,
 ): MenubarSubscriptionInput {
+  const limit = claudeAccountUsageLimit(snapshot, undefined, nowMs);
   const windows: MenubarWindowInput[] = [];
   const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
     if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
@@ -766,6 +772,7 @@ export function claudeSource(
     plan: formatClaudeSubscriptionPlanLabel(snapshot?.subscriptionType, snapshot?.planTier, snapshot?.planDisplayName),
     capacityPlan: capacityPlanLabel('claude', { plan: snapshot?.subscriptionType, planTier: snapshot?.planTier, planDisplayName: snapshot?.planDisplayName }),
     windows,
+    ...(limit?.limited ? { limitResetAtMs: limit.resetAtMs } : {}),
     credits: null,
     creditsUnlimited: false,
     prepaidUsd: null,

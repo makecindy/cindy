@@ -1,6 +1,7 @@
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
@@ -25,6 +26,7 @@ export interface AccountReading {
   scope?: string;
   credits?: CodexCreditReading;
   creditsUpdatedAt?: number | null;
+  limitResetAtMs?: number | null;
   unlimited?: boolean;
   standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'windows' | 'updatedAtMs'>;
 }
@@ -55,7 +57,7 @@ export function catalogStandaloneAccount(source: MenubarSubscriptionInput, model
   return { id: 'default', state: 'catalog', ...catalogCachedWindows(source, model, now), balances: source.balances,
     ...(source.creditsUnlimited || remaining !== null
       ? { credits: { remaining, unlimited: source.creditsUnlimited === true }, creditsUpdatedAt: source.updatedAtMs } : {}),
-    unlimited: source.quotaFacts?.unlimited, standalone: source };
+    unlimited: source.quotaFacts?.unlimited, limitResetAtMs: source.limitResetAtMs, standalone: source };
 }
 
 export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string, now: number): AccountReading[] {
@@ -63,7 +65,8 @@ export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string
     const usable = !account.paused && (account.status === 'ready' || account.status === 'limited');
     return { id: account.id, state: account.paused ? 'paused' : account.status, payg: account.payAsYouGo,
       ...(usable ? { ...catalogCachedWindows({ ...account, updatedAtMs: account.updatedAtMs ?? null }, model, now),
-        credits: account.codexCredits, creditsUpdatedAt: account.updatedAtMs ?? null } : { windows: [] }),
+        credits: account.codexCredits, creditsUpdatedAt: account.updatedAtMs ?? null,
+        limitResetAtMs: account.limitResetAtMs } : { windows: [] }),
       balances: usable ? account.balances : undefined };
   });
 }
@@ -137,18 +140,23 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       return result('cindy_ai', 'balance_unavailable');
     }
     const windows = (account: AccountReading, sourceName = s.sourceName) => {
-      const { id, updated = null, state } = account;
+      const { id, updated = null } = account;
+      const usage = account.usage;
+      const liveLimit = usage?.claude ? claudeAccountUsageLimit(usage.claude, s.model, now) : null;
+      const reset = liveLimit ? liveLimit.limited ? liveLimit.resetAtMs : undefined : account.limitResetAtMs;
+      const blocked = reset === null || (reset !== undefined && reset > now);
+      const state = blocked ? 'limited' : account.state;
       if (account.payg) {
         add(id, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
         return;
       }
-      const usage = account.usage;
       const bucket = matchCodexBucketEntryForModel(usage?.codex?.buckets, s.model, now);
       const at = bucket?.[1].updatedAt ?? usage?.claude?.updatedAt ?? updated;
       const rows = usage?.codex || usage?.claude
         ? subscriptionAccountUsageWindows(usage.codex ? 'openai' : 'anthropic', usage, now, s.model)
         : account.windows ?? [];
       const before = pools.size;
+      if (blocked) add(id, 'account_limit', at, { state, blocked: true, reset_at: reset, reason: 'account_usage_limited' });
       for (const w of rows) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
         if (s.agent === 'acp') {

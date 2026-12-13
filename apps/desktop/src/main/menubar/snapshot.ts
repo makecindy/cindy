@@ -121,6 +121,7 @@ export interface MenubarSubscriptionInput {
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
+  limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   quotaFacts?: {
     unlimited?: boolean;
@@ -155,6 +156,7 @@ export interface QuotaRoutingPoolAccount {
   windows: MenubarWindowInput[];
   codexBuckets?: MenubarSubscriptionInput['codexBuckets'];
   codexCredits?: CodexCreditReading;
+  limitResetAtMs?: number | null;
   updatedAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
