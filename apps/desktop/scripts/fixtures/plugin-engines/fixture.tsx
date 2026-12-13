@@ -1,7 +1,7 @@
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import type { ProviderView } from '@cindy/model-providers';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
@@ -100,22 +100,27 @@ const byokProvider: ProviderView = {
   byokPluginInstallState: 'installed',
 };
 
-function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
+function BoundDroidPicker({ pluginOnly, available = false }: { pluginOnly: boolean; available?: boolean }) {
+  const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
       ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+      ...(available && model.id === 'claude-sonnet-droid'
+        ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }
+        : {}),
     })),
   };
   const view: PluginEngineView = {
     key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
     ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid', iconDataUrl: DROID_FIXTURE_MARK,
-    availability: pluginOnly ? {
+    availability: available ? { state: 'available' } : pluginOnly ? {
       state: 'unavailable', reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。',
     } : {
       state: 'unavailable', reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。',
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
+    ...(available ? { hostModelRouting: { protocols: ['anthropic-messages'] }, byokModelRelay: true } : {}),
     boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
   };
   return (
@@ -130,7 +135,7 @@ function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
           onModelChange={() => {}}
           onEffortChange={() => {}}
           onUnifiedSelect={() => {}}
-          pluginEngines={{ engines: [view], active: null, onSelect: () => { throw new Error('Unavailable Droid was selected'); } }}
+          pluginEngines={{ engines: [view], active, onSelect: available ? setActive : () => { throw new Error('Unavailable Droid was selected'); } }}
           remoteAgent={undefined}
         />
       </div>
@@ -373,7 +378,7 @@ void mountPage({
   }),
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
-      ? <MemoryRouter><BoundDroidPicker pluginOnly={ctx.case === 'byok-droid-not-installed'} /></MemoryRouter>
+      ? <MemoryRouter><BoundDroidPicker pluginOnly={ctx.case === 'byok-droid-not-installed'} available={ctx.case === 'byok-droid-effort'} /></MemoryRouter>
       : ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'

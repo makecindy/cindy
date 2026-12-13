@@ -1050,7 +1050,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
       models: { 'claude-code': [row('normal', 'Built-in Sonnet')] },
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
       byokPluginModels: [
-        { ...row(sonnetId, 'Bound Sonnet'), sortOrder: 1 }, row(secondId, 'Second Droid'),
+        { ...row(sonnetId, 'Bound Sonnet'), sortOrder: 1, efforts: ['low', 'high', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }, row(secondId, 'Second Droid'),
         { ...row('disabled-droid', 'Disabled Droid'), disabled: true },
       ].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
     };
@@ -1070,13 +1070,48 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(options.queryByRole('option', { name: /Disabled Droid/ })).toBeNull();
     const bound = options.getByRole('option', { name: /Bound Sonnet/ });
     expect(within(bound).getByText(sonnetId)).toBeTruthy();
+    expect(within(bound).getByText('high', { exact: true })).toBeTruthy();
+    expect(within(options.getByRole('option', { name: /Second Droid/ })).queryByText('high', { exact: true })).toBeNull();
     fireEvent.keyDown(bound, { key: 'Enter' });
     const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
     expect(flyout.queryByRole('button', { name: /Claude Code/ })).toBeNull();
-    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Factory Droid' })); });
+    const slider = flyout.getByRole('slider');
+    expect(slider.getAttribute('aria-valuetext')).toBe('high');
+    await act(async () => { fireEvent.keyDown(slider, { key: 'End' }); });
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
-      providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
+      providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId, effort: 'max',
     }));
+  });
+
+  it('uses directory levels for the plugin route of a mixed model while preserving built-in levels', async () => {
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId] } };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [{ ...row(sonnetId, 'Mixed Sonnet'), efforts: ['medium', 'max'], defaultEffort: 'medium' }] },
+      byokPluginModels: [{
+        ...row(sonnetId, 'Mixed Sonnet'), efforts: ['low', 'high', 'xhigh'], defaultEffort: 'high',
+        byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+      }],
+    };
+    const onSelect = vi.fn();
+    const providerId = pluginEngineHostRoutedProviderId(view.key, byok.id);
+    function Picker({ bound }: { bound: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={sonnetId} effort="medium" vendorKey="cc"
+        currentProviderId={byok.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: bound ? { providerId, modelId: sonnetId } : null, onSelect }}
+      />;
+    }
+    const result = render(<Picker bound={false} />);
+    showAllModels();
+    const mixed = () => screen.getByRole('option', { name: /Mixed Sonnet/ });
+    expect(within(mixed()).getByRole('button', { name: /Claude · medium/ })).toBeTruthy();
+    result.rerender(<Picker bound />);
+    fireEvent.click(within(mixed()).getByRole('button', { name: 'Customize' }));
+    const slider = await screen.findByRole('slider');
+    expect(slider.getAttribute('aria-valuetext')).toBe('high');
+    await act(async () => { fireEvent.keyDown(slider, { key: 'End' }); });
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, modelId: sonnetId, effort: 'xhigh' }));
   });
 
   it('does not restore hidden BYOK models as plugin-only rows', () => {
