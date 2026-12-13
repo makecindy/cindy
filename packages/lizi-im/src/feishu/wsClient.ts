@@ -549,6 +549,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`[feishu/wsClient] close threw: ${msg}`);
+      throw err;
     }
     S().client = null;
   }

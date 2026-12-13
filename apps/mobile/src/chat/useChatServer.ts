@@ -1340,12 +1340,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
     }
     if (action === 'stop') {
-      if (!enabled || !focused || !valid() || threadRootId) throw new Error('OWNER_CHANGED');
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
       if (input?.scope !== undefined && input.scope !== 'all') throw new Error('INVALID_PARAMS');
       const generation = accessGeneration.current;
       const current = () => valid() && stopOwnerRef.current === stopOwner && accessGeneration.current === generation;
       const operationId = (await import('expo-crypto')).randomUUID();
-      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current); } finally { if (valid()) reload(); }
+      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current, threadRootId); } finally { if (valid()) reload(); }
       return { effects: [] };
     }
     if (action === 'dissolve' || action === 'leave' || action === 'hide') {
@@ -1408,7 +1408,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
-    const inferAuthor = !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const inferAuthor = !input.quote && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);

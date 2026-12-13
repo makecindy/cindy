@@ -242,6 +242,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   let managedRipgrepPath = '';
   let savedNoProxy: string | undefined;
   let savedNoProxyLower: string | undefined;
+  const startedHandles = new Set<PiTestSessionHandle>();
 
   beforeEach(() => {
     captured.args = [];
@@ -298,7 +299,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(source.slice(rootStart)).toContain('constrainPiDestructivePathResolution');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const handle of [...startedHandles]) {
+      startedHandles.delete(handle);
+      await handle.close().catch(() => undefined);
+    }
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
     if (savedNoProxy === undefined) delete process.env.NO_PROXY; else process.env.NO_PROXY = savedNoProxy;
@@ -451,13 +456,20 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     },
   ): Promise<PiTestSessionHandle> {
     const agent = new PiAgent(buildDeps(reviewAutoPermissionAction, includeNextModel, mcp));
-    return agent.startSession({
+    const handle = await agent.startSession({
       sessionId: 's1',
       workingDir: cwd,
       model: 'm',
       ...(permissionMode ? { permissionMode: permissionMode as never } : {}),
       ...directories,
-    }) as Promise<PiTestSessionHandle>;
+    }) as PiTestSessionHandle;
+    startedHandles.add(handle);
+    const close = handle.close.bind(handle);
+    handle.close = async (closeOpts) => {
+      startedHandles.delete(handle);
+      return close(closeOpts);
+    };
+    return handle;
   }
 
   it.each(['settled', 'replaced', 'aborted'] as const)('does not enqueue an async answer after its Pi execution is %s', async (action) => {
@@ -647,7 +659,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       process.env.no_proxy = 'corp.internal';
       delete process.env.NO_PROXY;
     }
-    await start();
+    const handle = await start();
+    try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
     expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
@@ -687,6 +700,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(['local', 'remote'] as const)('passes route context to behavior flags on %s spawn', async (mode) => {
@@ -764,8 +780,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const previousLegacy = process.env.CINDY_PI_SUBAGENT_NODE;
     process.env.ELECTRON_RUN_AS_NODE = '1';
     process.env.CINDY_PI_SUBAGENT_NODE = '/Applications/Cindy.app/Contents/MacOS/Cindy';
+    let handle: PiTestSessionHandle | undefined;
     try {
-    await start();
+    handle = await start();
     expect(captured.env.CINDY_PI_SUBAGENT_NODE).toBeUndefined();
     expect(captured.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     const runRoot = captured.env.CINDY_PI_SUBAGENT_RUN_ROOT;
@@ -814,6 +831,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const stop = await waitForResponse('runner-stop');
     expect(JSON.parse(String(stop.value))).toEqual({ ok: true, confirmed: true });
     } finally {
+      await handle?.close();
       if (previousNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
       else process.env.ELECTRON_RUN_AS_NODE = previousNode;
       if (previousLegacy === undefined) delete process.env.CINDY_PI_SUBAGENT_NODE;
@@ -942,15 +960,24 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
-    const realInterval = globalThis.setInterval;
-    let tick: (() => void) | undefined;
-    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
-      if (ms === 500) {
-        tick = callback;
-        return realInterval(() => {}, 2_000_000_000);
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let scheduledPoll: { callback: () => void; ms: number; handle: ReturnType<typeof setTimeout> } | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 500 || ms === 2_000) {
+        const handle = { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+        scheduledPoll = { callback, ms, handle };
+        return handle;
       }
-      return realInterval(callback, ms, ...args);
-    }) as typeof setInterval);
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: ReturnType<typeof setTimeout>) => {
+      if (scheduledPoll?.handle === handle) {
+        scheduledPoll = undefined;
+        return;
+      }
+      return realClearTimeout(handle);
+    }) as typeof clearTimeout);
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const realScan = subagentRuns.scanPiSubagentRuns;
@@ -966,6 +993,12 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       } finally { if (root.startsWith(agentHome + path.sep)) scansFinished++; }
     });
     const pollCount = () => scan.mock.calls.filter(([root]) => root.startsWith(agentHome + path.sep)).length;
+    const fireScheduledPoll = () => {
+      const next = scheduledPoll;
+      scheduledPoll = undefined;
+      expect(next).toBeDefined();
+      next!.callback();
+    };
     let handle: PiTestSessionHandle | undefined;
     let settleMockRun: (() => void) | undefined;
     try {
@@ -974,16 +1007,15 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await flush();
       const initial = pollCount();
       expect(initial).toBeGreaterThan(0);
-      now += 500; tick!();
-      await flush();
-      expect(pollCount()).toBe(initial);
-      now += 2_000; tick!();
+      expect(scheduledPoll?.ms).toBe(2_000);
+      now += 2_000; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(initial));
       await vi.waitFor(() => expect(scansFinished).toBe(2));
       await flush();
+      expect(scheduledPoll?.ms).toBe(2_000);
       if (inFlight) {
         holdScan = true;
-        now += 2_000; tick!();
+        now += 2_000; fireScheduledPoll();
         await vi.waitFor(() => expect(releaseScan).toBeTypeOf('function'));
       }
       const afterIdle = pollCount();
@@ -1010,7 +1042,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         holdScan = false; releaseScan!();
         await vi.waitFor(() => expect(scansFinished).toBe(3));
         await flush();
-        now += 500; tick!();
+        expect(scheduledPoll?.ms).toBe(500);
+        now += 500; fireScheduledPoll();
         await vi.waitFor(() => expect(scansFinished).toBe(4));
         await flush();
       }
@@ -1018,8 +1051,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await vi.waitFor(() => expect(scansFinished).toBe(inFlight ? 4 : 3));
       await flush();
       expect(handle.listBackgroundTasks?.()).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: 'poll-wake' })]));
+      expect(scheduledPoll?.ms).toBe(500);
       const active = pollCount();
-      now += 500; tick!();
+      now += 500; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(active));
     } finally {
       holdScan = false; releaseScan?.();
@@ -1028,7 +1062,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         try { settleMockRun?.(); }
         finally { await handle?.close(); }
       } finally {
-        interval.mockRestore(); scan.mockRestore();
+        timeoutSpy.mockRestore(); clearTimeoutSpy.mockRestore(); scan.mockRestore();
       }
     }
   });

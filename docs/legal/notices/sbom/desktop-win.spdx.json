@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/1ebfe4429316a8e254a614f77e2b56c13ebacad53c99db2f4fd572bf249d1d9d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/3c9d5067ce6b9565cc20a7135f1fff74b01dd8e139f5ee1c2ec97ecafa7877b0",
   "creationInfo": {
-    "created": "2026-12-11T22:37:00Z",
+    "created": "2026-12-13T05:49:40Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -53,8 +53,8 @@
     },
     {
       "name": "Cindy agent-net WebAssembly core",
-      "SPDXID": "SPDXRef-Package-b666ad60502d8325",
-      "versionInfo": "sha256:2874bb4da0ae6b12b7436ffea33eaa56b4ce041592692bc5c925dfacd25d009c",
+      "SPDXID": "SPDXRef-Package-49fd8e47baa47ecd",
+      "versionInfo": "sha256:995d677f0088d153585b2a23616fe012fb2d5cef5206bc5564bb298d8d179a8f",
       "downloadLocation": "https://github.com/makecindy/cindy/tree/main/packages/agent-net-core",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -203,8 +203,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-9d266d022875106a",
-      "versionInfo": "1.9.1",
+      "SPDXID": "SPDXRef-Package-4425815f48d86074",
+      "versionInfo": "1.10.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10959,6 +10959,23 @@
     },
     {
       "name": "commander",
+      "SPDXID": "SPDXRef-Package-e3f4fca6827be3c1",
+      "versionInfo": "15.1.0",
+      "downloadLocation": "https://github.com/tj/commander.js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/commander@15.1.0"
+        }
+      ]
+    },
+    {
+      "name": "commander",
       "SPDXID": "SPDXRef-Package-46c524fe49c6c66b",
       "versionInfo": "7.2.0",
       "downloadLocation": "https://github.com/tj/commander.js",
@@ -10971,23 +10988,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/commander@7.2.0"
-        }
-      ]
-    },
-    {
-      "name": "commander",
-      "SPDXID": "SPDXRef-Package-e71c15049f457979",
-      "versionInfo": "8.3.0",
-      "downloadLocation": "https://github.com/tj/commander.js",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/commander@8.3.0"
         }
       ]
     },
@@ -12999,23 +12999,6 @@
     },
     {
       "name": "execa",
-      "SPDXID": "SPDXRef-Package-95a792ac9cb6ef2b",
-      "versionInfo": "4.1.0",
-      "downloadLocation": "https://github.com/sindresorhus/execa",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/execa@4.1.0"
-        }
-      ]
-    },
-    {
-      "name": "execa",
       "SPDXID": "SPDXRef-Package-e93404df4ab77e63",
       "versionInfo": "5.1.1",
       "downloadLocation": "https://github.com/sindresorhus/execa",
@@ -13640,23 +13623,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/get-proto@1.0.1"
-        }
-      ]
-    },
-    {
-      "name": "get-stream",
-      "SPDXID": "SPDXRef-Package-c433ad5e4ed02e03",
-      "versionInfo": "5.2.0",
-      "downloadLocation": "https://github.com/sindresorhus/get-stream",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/get-stream@5.2.0"
         }
       ]
     },
@@ -14405,23 +14371,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/https-proxy-agent@7.0.6"
-        }
-      ]
-    },
-    {
-      "name": "human-signals",
-      "SPDXID": "SPDXRef-Package-161abce2afe7f366",
-      "versionInfo": "1.1.1",
-      "downloadLocation": "https://github.com/ehmicky/human-signals",
-      "filesAnalyzed": false,
-      "licenseConcluded": "Apache-2.0",
-      "licenseDeclared": "Apache-2.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/human-signals@1.1.1"
         }
       ]
     },
@@ -15294,8 +15243,8 @@
     },
     {
       "name": "katex",
-      "SPDXID": "SPDXRef-Package-449725bc466fd161",
-      "versionInfo": "0.16.47",
+      "SPDXID": "SPDXRef-Package-3ad9302e89546cb3",
+      "versionInfo": "0.18.10",
       "downloadLocation": "https://github.com/KaTeX/KaTeX",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15305,7 +15254,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/katex@0.16.47"
+          "referenceLocator": "pkg:npm/katex@0.18.10"
         }
       ]
     },
@@ -15884,23 +15833,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/longest-streak@3.1.0"
-        }
-      ]
-    },
-    {
-      "name": "loudness",
-      "SPDXID": "SPDXRef-Package-907648a7d1d857c9",
-      "versionInfo": "0.4.2",
-      "downloadLocation": "https://github.com/LinusU/node-loudness",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/loudness@0.4.2"
         }
       ]
     },
@@ -19577,6 +19509,23 @@
       ]
     },
     {
+      "name": "sherpa-onnx-win-arm64",
+      "SPDXID": "SPDXRef-Package-b0915c35d386ac44",
+      "versionInfo": "1.13.8",
+      "downloadLocation": "https://github.com/csukuangfj/sherpa-onnx",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/sherpa-onnx-win-arm64@1.13.8"
+        }
+      ]
+    },
+    {
       "name": "sherpa-onnx-win-x64",
       "SPDXID": "SPDXRef-Package-5d6e174c6d9e0a2f",
       "versionInfo": "1.13.8",
@@ -21488,7 +21437,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-b666ad60502d8325"
+      "relatedSpdxElement": "SPDXRef-Package-49fd8e47baa47ecd"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -21563,7 +21512,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-9d266d022875106a"
+      "relatedSpdxElement": "SPDXRef-Package-4425815f48d86074"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24743,12 +24692,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-46c524fe49c6c66b"
+      "relatedSpdxElement": "SPDXRef-Package-e3f4fca6827be3c1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-e71c15049f457979"
+      "relatedSpdxElement": "SPDXRef-Package-46c524fe49c6c66b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25343,11 +25292,6 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-95a792ac9cb6ef2b"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-e93404df4ab77e63"
     },
     {
@@ -25529,11 +25473,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-a6d2a3906d01388a"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c433ad5e4ed02e03"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25754,11 +25693,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-82444e50e6a84a2c"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-161abce2afe7f366"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26018,7 +25952,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-449725bc466fd161"
+      "relatedSpdxElement": "SPDXRef-Package-3ad9302e89546cb3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26189,11 +26123,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-86f0a919a13a77cf"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-907648a7d1d857c9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27274,6 +27203,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-5a79f55f36b8ec3a"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b0915c35d386ac44"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useContext, useLayoutEffect } from "react";
 import {
   Keyboard,
   useWindowDimensions,
@@ -11,22 +11,31 @@ import {
   useDerivedValue,
   useSharedValue,
 } from "react-native-reanimated";
+import { subscribeAppForegroundState } from "@/platform/appForegroundState";
+import { GeometryContext } from "@/platform/geometryContext";
 import {
   iosKeyboardOverlap,
+  isForeignKeyboardEvent,
+  isOffscreenOrEmptyKeyboardFrame,
   loadDockedKeyboardHeights,
   subscribeDockedKeyboardHeights,
 } from "@/session/keyboardOverlap";
 
 export function useComposerDockKeyboardHeight() {
   const keyboard = useAnimatedKeyboard();
-  const viewport = useWindowDimensions();
+  const adaptive = useContext(GeometryContext);
+  const windowDimensions = useWindowDimensions();
+  const viewportWidth = adaptive?.width ?? windowDimensions.width;
+  const viewportHeight = adaptive?.height ?? windowDimensions.height;
   const settledHeight = useSharedValue(-1);
 
   useLayoutEffect(() => {
+    const viewport = { width: viewportWidth, height: viewportHeight };
     loadDockedKeyboardHeights();
     const overlap = (frame: KeyboardMetrics | undefined) =>
       !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport);
     let shown = Keyboard.isVisible();
+    let hiding = false;
     let lastFrame: KeyboardMetrics | undefined = shown
       ? Keyboard.metrics() ?? undefined
       : undefined;
@@ -39,37 +48,59 @@ export function useComposerDockKeyboardHeight() {
       settledHeight.value = -1;
     };
     const subscriptions = [
-      Keyboard.addListener("keyboardWillShow", () => {
+      Keyboard.addListener("keyboardWillShow", (event) => {
+        if (isForeignKeyboardEvent(event)) return;
+        hiding = false;
         shown = true;
         invalidate();
       }),
       Keyboard.addListener("keyboardWillHide", () => {
+        hiding = true;
         shown = false;
+        lastFrame = undefined;
         invalidate();
       }),
       Keyboard.addListener("keyboardDidShow", (event) => {
+        if (isForeignKeyboardEvent(event) || hiding) return;
+        if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewport)) {
+          shown = false;
+          lastFrame = undefined;
+          settledHeight.value = 0;
+          return;
+        }
         shown = true;
         settle(event);
       }),
       Keyboard.addListener("keyboardDidChangeFrame", (event) => {
+        if (isForeignKeyboardEvent(event)) return;
         if (shown) settle(event);
       }),
       Keyboard.addListener("keyboardDidHide", () => {
+        hiding = false;
         shown = false;
         lastFrame = undefined;
         settledHeight.value = 0;
       }),
     ];
+    const appStateSubscription = subscribeAppForegroundState((nextState) => {
+      if (nextState !== "active" || Keyboard.isVisible()) return;
+      hiding = false;
+      if (!shown && settledHeight.value === 0) return;
+      shown = false;
+      lastFrame = undefined;
+      settledHeight.value = 0;
+    });
     const unsubscribe = subscribeDockedKeyboardHeights(() => {
       if (lastFrame && settledHeight.value >= 0) {
         settledHeight.value = overlap(lastFrame);
       }
     });
     return () => {
+      appStateSubscription?.remove();
       unsubscribe();
       for (const subscription of subscriptions) subscription.remove();
     };
-  }, [settledHeight, viewport.width, viewport.height]);
+  }, [settledHeight, viewportWidth, viewportHeight]);
 
   return useDerivedValue(() => {
     const moving =

@@ -9,6 +9,7 @@ import {
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DL_SESSION_HANDOFF_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
@@ -16,7 +17,10 @@ import {
   ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_WORKER_ROLES_GET,
   ORCA_WORKER_ROLES_APPLY,
+  providerShareGuestPeer,
+  providerShareHostPeer,
   sharedTaskGuestPeer,
+  sharedTaskHostPeer,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   type InvokeResultPayload,
@@ -73,6 +77,8 @@ import * as subscriptions from '../subscriptions';
 import { SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { setHistoryWorkPageReader } from '../historyViewPush';
+import * as voiceConversation from '../../voice-conversation/index.js';
+import type { RemoteVoiceCallBridge } from '../../voice-conversation/remoteBridge.js';
 
 function mkClient(
   over: Partial<{
@@ -109,6 +115,55 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+it.each([
+  { name: 'current same-account device can opt into provider-share realtime', peer: 'phone', open: true, allowed: true },
+  { name: 'unknown device without an accepted link cannot opt into provider-share realtime', peer: 'unknown' },
+  { name: 'device with a stale accepted link cannot opt into provider-share realtime', peer: 'phone', open: true, stale: true },
+  { name: 'shared-task guest cannot invoke provider-share realtime', peer: sharedTaskGuestPeer('task', 'viewer', 'phone'), scoped: true },
+  { name: 'shared-task collaborator cannot invoke provider-share realtime', peer: sharedTaskGuestPeer('task', 'editor', 'phone'), scoped: true },
+  { name: 'shared-task host cannot invoke provider-share realtime', peer: sharedTaskHostPeer('task', 'phone'), scoped: true },
+  { name: 'model sharing host cannot invoke provider-share realtime', peer: providerShareHostPeer('share', 'phone'), scoped: true },
+  { name: 'model sharing guest cannot invoke provider-share realtime', peer: providerShareGuestPeer('share', 'viewer', 'phone'), scoped: true },
+])('$name', async ({ peer, open, stale, allowed = false, scoped }) => {
+  let generation = 1;
+  const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => generation };
+  __testing.setActiveClient(client as never);
+  if (open) {
+    __testing.handleLinkOpen(client as never, peer, 'open', {
+      controllerName: 'Phone', protocolVersion: 1, appVersion: '1.0.0', capabilities: [],
+    });
+    expect(client.sendLinkAccept).toHaveBeenCalled();
+  }
+  if (stale) generation++;
+  setSharedTaskDispatchHost({
+    capturePeer: () => ({
+      author: { sharedTaskId: 'task', sessionId: 'session', memberId: 'guest', accountId: 'other', displayName: 'Guest' },
+      isCurrent: () => true, authorize: () => true,
+    }),
+    peerStatus: () => 'available',
+  } as Pick<SharedTaskHost, 'capturePeer' | 'peerStatus'> as SharedTaskHost);
+  const handleInvoke = vi.fn<RemoteVoiceCallBridge['handleInvoke']>(
+    async (_peer, _request, _push, verifyController) => ({ allowed: verifyController?.() === true }),
+  );
+  const bridge = vi.spyOn(voiceConversation, 'getRemoteVoiceCallBridge')
+    .mockReturnValue({ handleInvoke } as unknown as RemoteVoiceCallBridge);
+  try {
+    const result = await runInvoke(peer, {
+      channel: DL_VOICE_CALL_CHANNEL,
+      args: [{ op: 'probe', sessionId: 'session', allowProviderShare: true }],
+    });
+    if (scoped) {
+      expect(result.ok).toBe(false);
+      expect(handleInvoke).not.toHaveBeenCalled();
+    } else {
+      expect(result).toEqual({ ok: true, result: { allowed } });
+    }
+  } finally {
+    bridge.mockRestore();
+    setSharedTaskDispatchHost(null);
+  }
 });
 
 it.each(['completed', 'error'] as const)('only sends minimal Worker activity to capable controllers (%s)', async phase => {
