@@ -20,6 +20,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     readonly asyncQueuedSend?: boolean;
     relayStalled?(deviceId?: string): void;
+    directStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
     once(event: string, listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
@@ -245,6 +246,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
+  }
+  directStalled(deviceId?: string): void {
+    if (this.closed || !deviceId) return;
+    this.worker.postMessage({ type: 'direct-stalled', deviceId });
   }
   private lastDirectoryRefreshAt = -Infinity;
   refreshDirectory(): void {
