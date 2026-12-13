@@ -1,4 +1,5 @@
-import { link, symlink, mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { link, symlink, mkdtemp, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +51,34 @@ async function setup() {
 }
 
 describe('SSH public key selection and agent admission', () => {
+  it('keeps the 4096-byte key selectable when a longer key and unrelated changes share the directory', async () => {
+    const f = await setup();
+    const boundaryPath = path.join(f.directory, 'boundary');
+    const oversizedPath = path.join(f.directory, 'oversized');
+    const boundaryContent = f.publicMarker.padEnd(4096, 'x');
+    const removed = path.join(f.directory, 'known_hosts.old');
+    const added = path.join(f.directory, 'known_hosts');
+    await writeFile(boundaryPath, 'inert private fixture');
+    await writeFile(boundaryPath + '.pub', boundaryContent);
+    await writeFile(oversizedPath, 'inert private fixture');
+    await writeFile(oversizedPath + '.pub', boundaryContent + 'x');
+    await writeFile(removed, 'inert file');
+    await utimes(f.directory, 1, 1);
+    const api = createSshKeyOperations({
+      directory: f.directory, list: listLocalSshKeys, generate: f.generate, load: f.agent,
+      captureAgent: () => () => {
+        unlinkSync(removed);
+        writeFileSync(added, 'unrelated change');
+        throw Error('fake agent offline');
+      },
+    });
+    const listed = await api.list(f.document, f.check);
+    expect(await readFile(added, 'utf8')).toBe('unrelated change');
+    expect(listed.keys.map(key => key.pubkeyPath).sort()).toEqual([boundaryPath + '.pub', f.pub].sort());
+    expect(await api.read(f.document, boundaryPath + '.pub', f.check)).toBe(boundaryContent);
+    expect(() => api.checkPublic(f.document, oversizedPath + '.pub', f.check)).toThrow('PRECONDITION_FAILED');
+  });
+
   it.each(['public file', 'directory', 'private file', 'other document'])('rejects a changed %s before loading the key', async change => {
     const f = await setup();
     expect(await f.api.read(f.document, f.pub, f.check)).toBe(f.publicMarker);
