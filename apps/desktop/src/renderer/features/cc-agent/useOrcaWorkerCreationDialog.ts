@@ -148,8 +148,8 @@ export function useOrcaWorkerCreationDialog({
   };
   const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
     if (!appendTeam || !currentEntry || viewing || archivePending.current) return;
-    const target = currentEntry.workers.find(worker =>
-      worker.workerId === workerId && isActiveWorkerStatus(worker.status));
+    const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
+    const target = existingWorkers.find(worker => worker.workerId === workerId);
     const isCurrent = () => route.current.viewVisible && route.current.open && !route.current.viewing
       && route.current.leadSessionId === leadSessionId && route.current.deviceId === deviceId
       && revision.current === currentEntry.revision && isDataOwnerGenerationCurrent(currentEntry.owner)
@@ -161,7 +161,7 @@ export function useOrcaWorkerCreationDialog({
     archivePending.current = true;
     setArchiving(true);
     try {
-      if (!await confirmWorkerArchive(confirm, t, target) || !isCurrent()) return;
+      if (!await confirmWorkerArchive(confirm, t, target, existingWorkers) || !isCurrent()) return;
       if (!await archiveOrcaWorker(leadSessionId, workerId) || !isCurrent()) return;
       const result = await refreshCreationState().catch(() => null);
       if (!isCurrent()) return;

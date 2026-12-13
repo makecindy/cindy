@@ -3,7 +3,7 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
 import type { WorkerExecutionDevice, WorkerInfo } from './hooks/workerProjectionStore';
-import { getWorkerDisplayNameWithCustomLabel, shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
 export type WorkerArchiveConfirm = (options: ConfirmOptions) => Promise<boolean>;
@@ -15,20 +15,18 @@ export function workerDeviceName(
   return device.deviceName ?? t('orca.rolePill.unknownDevice');
 }
 
-export function getWorkerArchiveDisplayName(worker: WorkerInfo, t: TFunction): string {
-  return !worker.bot?.name && !BUILTIN_WORKER_ROLES.includes(worker.role) && shouldShowWorkerLabel(worker.role, worker.label)
-    ? `${worker.role} #${worker.label}`
-    : getWorkerDisplayNameWithCustomLabel(worker, t);
+export function getWorkerArchiveDisplayName(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction): string {
+  const identity = getWorkerDisplayIdentity(worker, workers, t);
+  if (identity.label || identity.role) return identity.name;
+  return (worker.bot?.name || !BUILTIN_WORKER_ROLES.includes(worker.role)) && shouldShowWorkerLabel(worker.role, worker.label)
+    ? `${identity.name} #${worker.label}`
+    : identity.name;
 }
 
-export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction, target: WorkerInfo) {
-  const botName = target.bot?.name;
-  const name = botName && shouldShowWorkerLabel(target.role, target.label)
-    ? `${botName} #${target.label}`
-    : getWorkerArchiveDisplayName(target, t);
+export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction, target: WorkerInfo, workers: readonly WorkerInfo[]) {
   return confirm({
     title: t('newChat.collaboration.archiveWorkerConfirmTitleName', {
-      name,
+      name: getWorkerArchiveDisplayName(target, workers, t),
       defaultValue: 'Archive worker {{name}}?',
     }),
     description: target.executionDevice

@@ -21,21 +21,40 @@ export function getCustomBuiltinWorkerLabel({ role, label }: WorkerName): string
 
 export function formatWorkerTeamName(worker: WorkerName, t: TFunction): string {
   if (worker.bot?.name) return worker.bot.name;
-  const role = BUILTIN_WORKER_ROLES.includes(worker.role)
-    ? t(`orca.createWorker.templates.${worker.role}.name`)
-    : worker.role;
+  const role = workerRoleName(worker.role, t);
   const serial = workerLabelSerial(createWorkerLabel(worker.role, []), worker.label);
   return serial ? `${role} ${serial}` : role;
 }
 
-export function getWorkerDisplayName(worker: WorkerName, t: TFunction): string {
+function workerRoleName(role: string, t: TFunction): string {
+  return BUILTIN_WORKER_ROLES.includes(role) ? t(`orca.createWorker.templates.${role}.name`) : role;
+}
+
+function getWorkerDisplayName(worker: WorkerName, t: TFunction): string {
   return BUILTIN_WORKER_ROLES.includes(worker.role)
     ? formatWorkerTeamName(worker, t)
     : worker.bot?.name ?? worker.role;
 }
 
-export function getWorkerDisplayNameWithCustomLabel(worker: WorkerName, t: TFunction): string {
+function getWorkerDisplayNameWithCustomLabel(worker: WorkerName, t: TFunction): string {
   const displayName = getWorkerDisplayName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   return customLabel ? `${displayName} #${customLabel}` : displayName;
+}
+
+export function getWorkerDisplayIdentity(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction) {
+  const displayName = getWorkerDisplayName(worker, t);
+  const customLabel = getCustomBuiltinWorkerLabel(worker);
+  const nameWithCustomLabel = customLabel ? `${displayName} #${customLabel}` : displayName;
+  const namesakes = workers.filter(other =>
+    other.workerId !== worker.workerId && getWorkerDisplayNameWithCustomLabel(other, t) === nameWithCustomLabel);
+  const label = customLabel ?? (namesakes.length ? worker.label : null);
+  const role = worker.bot?.name && namesakes.length && (!label || namesakes.some(other => other.label === label))
+    ? workerRoleName(worker.role, t)
+    : null;
+  const qualifier = label ? `#${label}${role ? ` · ${role}` : ''}` : role ? `· ${role}` : null;
+  return {
+    displayName, label, role, qualifier, baseName: nameWithCustomLabel,
+    name: qualifier ? `${displayName} ${qualifier}` : displayName,
+  };
 }

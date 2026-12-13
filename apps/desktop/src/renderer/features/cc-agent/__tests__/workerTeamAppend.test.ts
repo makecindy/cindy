@@ -18,6 +18,21 @@ vi.mock('@/lib/makerTransport', async importOriginal => ({
 
 const t = ((key: string) => key) as TFunction;
 
+it('keeps the original Bot name and separate IDs in the append team snapshot', () => {
+  findById.mockReturnValue(null);
+  getVisibleMergedRemoteSessions.mockReturnValue([]);
+  const workers = ['developer', 'reviewer'].map((role): WorkerInfo => ({
+    workerId: role, sessionId: `session-${role}`, role, label: role, agent: 'pi', model: 'provider/model',
+    bot: { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' },
+    effort: null, status: 'idle', focused: false, idleSince: null,
+  }));
+  const { existingMembers } = snapshotWorkerTeamAppend('team', workers, null, t);
+  expect(existingMembers.map(({ id, name }) => ({ id, name }))).toEqual([
+    { id: 'developer', name: '审阅伙伴' },
+    { id: 'reviewer', name: '审阅伙伴' },
+  ]);
+});
+
 it('uses known dialogue workspace metadata and keeps full paths for project and remote tooltips', () => {
   const leadPath = '/projects/lead';
   const taskPath = '/local/cindy/worker-task';
