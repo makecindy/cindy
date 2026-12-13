@@ -173,9 +173,18 @@ export async function addKeyToAgent(opts: {
 
   check?.();
   const handle = await fs.open(askpassPath, 'wx', 0o700);
+  let original: fsSync.BigIntStats | undefined;
+  let reader: fs.FileHandle | undefined;
+  const matches = (stat: fsSync.BigIntStats | undefined) => original && original.ino !== 0n &&
+    stat?.isFile() && stat.dev === original.dev && stat.ino === original.ino;
+  const ownsPath = () => matches(fsSync.lstatSync(askpassPath, { bigint: true, throwIfNoEntry: false }));
   try {
+    original = await handle.stat({ bigint: true });
     check?.();
     await handle.writeFile(scriptContent);
+    reader = await fs.open(askpassPath, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0) | (fsSync.constants.O_NONBLOCK ?? 0));
+    if (!matches(await reader.stat({ bigint: true }))) throw new Error('Temporary helper changed');
+    await handle.close();
     const args = sshAddArgs(privateKeyPath);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -186,19 +195,16 @@ export async function addKeyToAgent(opts: {
     if (process.platform === 'linux' && !env.DISPLAY) env.DISPLAY = ':0';
 
     check?.();
+    if (!ownsPath()) throw new Error('Temporary helper changed');
     const result = await execFileP('ssh-add', args, { env });
     return { success: true, failureReason: null, errorHint: null, stderr: result.stderr };
   } catch (err) {
     return buildFailure(err);
   } finally {
     try {
-      const original = await handle.stat({ bigint: true });
-      await handle.truncate(0);
-      await handle.close();
-      const leaf = fsSync.lstatSync(askpassPath, { bigint: true });
-      if (original.ino !== 0n && leaf.dev === original.dev && leaf.ino === original.ino) fsSync.unlinkSync(askpassPath);
+      if (ownsPath()) fsSync.unlinkSync(askpassPath);
     } finally {
-      await handle.close();
+      await Promise.all([handle.close(), reader?.close()]);
     }
   }
 }
