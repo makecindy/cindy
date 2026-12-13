@@ -52,10 +52,11 @@ export function useRoutingAliases(
       return [brand, label, accountId && account(`${key}\0${accountId}`)].filter(Boolean).join(' · ');
     };
     const route = (id: string) => {
-      const auto = config.sourceRoutes?.find(item => item.id === id && item.auto);
+      const ownerId = config.routes.find(item => item.id === id)?.parent?.id ?? id;
+      const auto = config.sourceRoutes?.find(item => item.id === ownerId && item.auto);
       const first = auto?.sources[0];
       return first ? source({ providerId: first.providerId, agentDeviceId: first.agentDeviceId })
-        : t('modelGroups.privateRoute', { index: numbers.route(id) });
+        : t('modelGroups.privateRoute', { index: numbers.route(ownerId) });
     };
     const model = (name: string) => name.replace(/[^\s·<>@]+@[^\s·<>@]+/gu, '•••');
     return { account, source, route, model };

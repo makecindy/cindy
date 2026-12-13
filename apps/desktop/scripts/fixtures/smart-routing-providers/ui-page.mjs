@@ -50,7 +50,9 @@ export default {
     const accounts = page.locator('[data-model-group-node^="account:openai"]');
     const alias = await accounts.first().locator('span.truncate').first().innerText();
     assert.notEqual(alias, await accounts.nth(1).locator('span.truncate').first().innerText());
-    assert.ok((await page.getByTestId('model-groups-recent').innerText()).includes(alias));
+    const recentChoices = page.getByTestId('model-groups-recent');
+    assert.ok((await recentChoices.innerText()).includes(alias));
+    assert.equal(await recentChoices.getByText('OpenAI', { exact: true }).count(), 1);
     const mergedSource = page.locator('[data-model-group-node^="source:"]', { hasText: 'GPT-6-Sol · OpenAI' });
     await mergedSource.waitFor();
     await accounts.first().hover();
@@ -67,6 +69,11 @@ export default {
     assert.match(await preview.innerText(), /GPT-6-Sol/);
     await assertPrivate();
     await ui.capture('private-detail');
+    const readsBeforeReturn = await page.evaluate(() => {
+      const fixture = window.providerSourcesFixture;
+      fixture.recordDecision();
+      return fixture.calls.decisionReads;
+    });
     await privacy.click();
     await page.getByTestId('model-groups-source-route').waitFor();
     await page.getByTestId('provider-list-scroll').waitFor();
@@ -74,6 +81,10 @@ export default {
     assert.deepEqual(await page.evaluate(() => window.providerSourcesFixture.calls.commands), []);
     await privacy.click();
     await preview.getByRole('button').click();
+    await recentChoices.getByText('GPT-6-Luna', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.providerSourcesFixture.calls.decisionReads), readsBeforeReturn + 1);
+    assert.equal(await recentChoices.getByText('OpenAI', { exact: true }).count(), 2);
+    await assertPrivate();
     await privacy.click();
     await standalone('Anthropic').waitFor();
     assert.match(await routingPane.innerText(), /note-operator@example\.com/);

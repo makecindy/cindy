@@ -237,8 +237,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
   const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
-  const overview = useModelGroupsOverviewData(config, live);
-  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config, overview.graph.pools, overview.graph.remotePools);
   const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
     const byReference = new Map<string, ModelGroupCandidate[]>();
     for (const member of expandMergedSources(route, config).candidates) {
@@ -296,7 +294,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
     };
   }, [config, route, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
-  const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
+  const subpageOpen = !!(route ?? sourceRoute) || (view.kind === 'buddies' && !hideAccounts);
+  const overview = useModelGroupsOverviewData(config, live, !subpageOpen);
+  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config, overview.graph.pools, overview.graph.remotePools);
   const shownView = useRef<string | null>(null);
   const viewKey = view.kind === 'list' ? null : `${view.kind}:${view.id}`;
   useEffect(() => {

@@ -624,7 +624,7 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
   );
 }
 
-export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive?: LiveSourceQuota) {
+export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive?: LiveSourceQuota, listVisible = true) {
   const pageApi = useProvidersPageApi();
   const remoteTarget = useModelGroupsTarget();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
@@ -632,7 +632,7 @@ export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive
   const graph = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
 
   useEffect(() => {
-    if (remoteTarget) return undefined;
+    if (remoteTarget || !listVisible) return undefined;
     let cancelled = false;
     pageApi.modelGroups.decisions()
       .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
@@ -641,7 +641,7 @@ export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive
         if (!cancelled) setDecisions([]);
       });
     return () => { cancelled = true; };
-  }, [remoteTarget]);
+  }, [remoteTarget, listVisible]);
 
   return { graph, decisions };
 }
