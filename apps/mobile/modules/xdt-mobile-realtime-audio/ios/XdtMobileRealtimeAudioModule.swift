@@ -3,6 +3,7 @@ import ExpoModulesCore
 
 private let onAudioChunk = "onAudioChunk"
 private let onAudioError = "onAudioError"
+private let onCaptureRouteChange = "onCaptureRouteChange"
 private let onPlaybackLevel = "onPlaybackLevel"
 private let onPlaybackFinished = "onPlaybackFinished"
 
@@ -27,7 +28,8 @@ private func elapsedMilliseconds(since start: DispatchTime) -> Double {
 private func diagnosticPort(_ port: AVAudioSessionPortDescription) -> [String: Any] {
   var fields: [String: Any] = [
     "portType": port.portType.rawValue,
-    "hasHardwareVoiceCallProcessing": port.hasHardwareVoiceCallProcessing
+    "hasHardwareVoiceCallProcessing": port.hasHardwareVoiceCallProcessing,
+    "isSpatialAudioEnabled": port.isSpatialAudioEnabled
   ]
   if let channels = port.channels {
     fields["channelCount"] = channels.count
@@ -41,6 +43,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var recentChunks: [[String: Any]] = []
   private var captureId = ""
   private var sessionActivatedAt = 0.0
+  private var sessionActivatedUptime: UInt64?
   private var engineStartedAt = 0.0
   private var isCapturing = false
   private var allowBackgroundCapture = false
@@ -69,7 +72,9 @@ public class XdtMobileRealtimeAudioModule: Module {
   public func definition() -> ModuleDefinition {
     Name("XdtMobileRealtimeAudio")
 
-    Events(onAudioChunk, onAudioError, onPlaybackLevel, onPlaybackFinished)
+    Events(onAudioChunk, onAudioError, onPlaybackLevel, onPlaybackFinished, onCaptureRouteChange)
+
+    Function("supportsRouteDiagnostics") { true }
 
     AsyncFunction("start") { (options: [String: Any]?) in
       return try self.sessionStateQueue.sync { () -> [String: Any] in
@@ -97,6 +102,7 @@ public class XdtMobileRealtimeAudioModule: Module {
           input["setCategoryMs"] = startupTiming.setCategoryMs
           input["setActiveMs"] = startupTiming.setActiveMs
           input["captureStartMs"] = startupTiming.captureStartMs
+          input.merge(startupTiming.activationDiagnostics) { current, _ in current }
         }
         return input
       }
@@ -273,7 +279,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   }
 
   private func startCaptureLocked(options: [String: Any]?) throws
-    -> (setCategoryMs: Double, setActiveMs: Double, captureStartMs: Double)? {
+    -> (setCategoryMs: Double, setActiveMs: Double, captureStartMs: Double, activationDiagnostics: [String: Any])? {
     cancelScheduledDeactivateLocked()
     cancelInterruptionTimeoutLocked()
     if isCapturing {
@@ -302,12 +308,13 @@ public class XdtMobileRealtimeAudioModule: Module {
       throw Exception(name: "ERR_MIC_PERMISSION_DENIED", description: "Microphone permission is required for realtime voice input.")
     }
 
-    let sessionTiming: (setCategoryMs: Double, setActiveMs: Double)
+    let sessionTiming: (setCategoryMs: Double, setActiveMs: Double, activationDiagnostics: [String: Any])
     do {
       sessionTiming = try activateAudioSessionLocked(
         session,
         voiceProcessing: voiceProcessing,
-        allowCarRouteFallback: allowBackground
+        allowCarRouteFallback: allowBackground,
+        collectRouteDiagnostics: !voiceProcessing
       )
     } catch {
       scheduleDeactivateLocked()
@@ -341,7 +348,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       if !voiceProcessing {
         scheduleFirstChunkWatchdogLocked()
       }
-      return (sessionTiming.setCategoryMs, sessionTiming.setActiveMs, captureStartMs)
+      return (sessionTiming.setCategoryMs, sessionTiming.setActiveMs, captureStartMs, sessionTiming.activationDiagnostics)
     } catch {
       removeAudioSessionObservers()
       capture.stop()
@@ -371,10 +378,12 @@ public class XdtMobileRealtimeAudioModule: Module {
     _ session: AVAudioSession,
     voiceProcessing: Bool,
     allowCarRouteFallback: Bool = false,
-    forceReactivate: Bool = false
-  ) throws -> (setCategoryMs: Double, setActiveMs: Double) {
+    forceReactivate: Bool = false,
+    collectRouteDiagnostics: Bool = false
+  ) throws -> (setCategoryMs: Double, setActiveMs: Double, activationDiagnostics: [String: Any]) {
     var setCategoryMs = 0.0
     var setActiveMs = 0.0
+    var activationDiagnostics: [String: Any] = [:]
     func measure(_ elapsed: inout Double, operation: () throws -> Void) throws {
       let start = DispatchTime.now()
       defer { elapsed += elapsedMilliseconds(since: start) }
@@ -426,11 +435,22 @@ public class XdtMobileRealtimeAudioModule: Module {
           }
         }
       } else {
+        if collectRouteDiagnostics {
+          let route = session.currentRoute
+          activationDiagnostics["beforeCategoryInputs"] = route.inputs.map(diagnosticPort)
+          activationDiagnostics["beforeCategoryOutputs"] = route.outputs.map(diagnosticPort)
+        }
         try measure(&setCategoryMs) {
           try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
         }
         try? session.setPreferredIOBufferDuration(0.010)
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        if collectRouteDiagnostics {
+          let route = session.currentRoute
+          activationDiagnostics["beforeActivationInputs"] = route.inputs.map(diagnosticPort)
+          activationDiagnostics["beforeActivationOutputs"] = route.outputs.map(diagnosticPort)
+          activationDiagnostics["beforeActivationAvailableInputs"] = session.availableInputs?.map(diagnosticPort)
+        }
         do {
           try measure(&setActiveMs) { try session.setActive(true) }
         } catch {
@@ -439,13 +459,14 @@ public class XdtMobileRealtimeAudioModule: Module {
         }
         activatedMode = captureSessionMode
       }
+      sessionActivatedUptime = DispatchTime.now().uptimeNanoseconds
       previousRecordingHaptics = previousHaptics
       ownsAudioSession = true
       ownedVoiceProcessing = voiceProcessing
       ownedSessionMode = activatedMode
     }
     sessionActivatedAt = Date().timeIntervalSince1970 * 1000
-    return (setCategoryMs, setActiveMs)
+    return (setCategoryMs, setActiveMs, activationDiagnostics)
   }
 
   private func collectChunksLocked(emit: Bool) {
@@ -760,9 +781,21 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func handleAudioRouteChange(_ notification: Notification) {
     let rawReason = unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])
+    let previousRoute = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+    let currentRoute = AVAudioSession.sharedInstance().currentRoute
+    let changedAt = DispatchTime.now().uptimeNanoseconds
+    var fields: [String: Any] = [
+      "routeInputPortTypes": currentRoute.inputs.map { $0.portType.rawValue },
+      "routeOutputPortTypes": currentRoute.outputs.map { $0.portType.rawValue }
+    ]
+    fields["reason"] = rawReason
+    fields["previousInputPortTypes"] = previousRoute?.inputs.map { $0.portType.rawValue }
+    fields["previousOutputPortTypes"] = previousRoute?.outputs.map { $0.portType.rawValue }
+    let routeFields = fields
     if rawReason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
       sessionStateQueue.async { [weak self] in
         guard let self else { return }
+        self.emitCaptureRouteChangeLocked(routeFields, changedAt: changedAt)
         if self.isCapturing || self.interruptedVoiceCall {
           self.emitError("Realtime voice input microphone route became unavailable.")
         }
@@ -772,6 +805,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
     sessionStateQueue.async { [weak self] in
       guard let self else { return }
+      self.emitCaptureRouteChangeLocked(routeFields, changedAt: changedAt)
       guard self.recoveryState.shouldRecoverOnRouteChange(
         isCapturing: self.isCapturing,
         ownedVoiceProcessing: self.ownedVoiceProcessing,
@@ -783,6 +817,16 @@ public class XdtMobileRealtimeAudioModule: Module {
         countAgainstConfigLimit: true
       )
     }
+  }
+
+  private func emitCaptureRouteChangeLocked(_ routeFields: [String: Any], changedAt: UInt64) {
+    guard isCapturing, !ownedVoiceProcessing else { return }
+    var fields = routeFields
+    fields["captureId"] = captureId
+    if let sessionActivatedUptime {
+      fields["afterSessionActivationMs"] = Double(max(changedAt, sessionActivatedUptime) - sessionActivatedUptime) / 1_000_000
+    }
+    sendEvent(onCaptureRouteChange, fields)
   }
 }
 
