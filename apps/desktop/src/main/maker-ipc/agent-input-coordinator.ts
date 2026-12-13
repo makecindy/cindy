@@ -93,8 +93,12 @@ import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '.
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  acpTransientRebuildMaxAttemptsForReason,
+  autoResumeReasonForSignals,
   codexReconnectRecoveryNote,
   isContinuationOnlyAutoResumeReason,
+  isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -415,6 +419,7 @@ export interface AgentInputCoordinatorDeps {
     outputLimit?: OutputLimitDetails;
   } | undefined;
   getTurnSessionIdentity?: (sessionId: string) => object | null;
+  closeSessionForRebuild: (sessionId: string) => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
@@ -1370,6 +1375,11 @@ export class AgentInputCoordinator {
   private readonly lastQueueSnapshotJson = new Map<string, string>();
   private readonly pendingAutoResumeRecoveries = new Map<string, PendingAutoResumeRecovery>();
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
+  private readonly acpTransientRebuildRecoveries = new WeakMap<
+    NonNullable<AgentInputRecovery>,
+    { runtimeSession: object | null; freshFirstBeatCatalog?: true; excluded?: true }
+  >();
+  private readonly poisonedAcpRuntimeSessions = new WeakSet<object>();
   private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
   private readonly safetyRefusalRetryMeta = new WeakMap<AgentInputQueuedMessage, { retryClientId?: string; refusedTurnClientId?: string }>();
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
@@ -3840,8 +3850,11 @@ export class AgentInputCoordinator {
         ? codexReconnectRecoveryNote({}) : undefined);
     const directGroupOnly = recovery.kind === 'active-turn' && this.providerGroupOnlyDirectInputs.has(recovery.item);
     const recoveryReason = previousAutoResumeInfo?.reason ?? (networkWait ? state.errorReason : undefined);
+    const freshFirstBeatCatalog =
+      recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
+      this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
     const continuationOnly = opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
-      isContinuationOnlyAutoResumeReason(recoveryReason);
+      (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
     const groupRecovery = recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
     const groupRecoveryText = groupRecovery && recovery.kind === 'active-turn'
@@ -3893,7 +3906,7 @@ export class AgentInputCoordinator {
         if (usageWaitSuperseded()) {
           return { projection: this.getProjection(sessionId), outcome: 'superseded' };
         }
-      } else if (continuationOnly) {
+      } else if (continuationOnly || freshFirstBeatCatalog) {
         progressKnown = true;
       }
       if (!isSafetyRefusalRetry && (hasProgress || continuationOnly)) {
@@ -4023,6 +4036,28 @@ export class AgentInputCoordinator {
     const admittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
       : continuation ?? state.pendingQueue.find(item => item.clientId === recovery.clientId);
     if (admittedRetry) this.deps.assertQueuedInputAdmissible?.(admittedRetry);
+    if (!automatic && this.shouldCloseRuntimeForManualRetry(sessionId, state, recovery)) {
+      const runtimeBeforeClose = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+      if (runtimeBeforeClose) this.poisonedAcpRuntimeSessions.delete(runtimeBeforeClose);
+      try {
+        await this.deps.closeSessionForRebuild(sessionId);
+      } catch (err) {
+        log.warn('manual retry runtime rebuild close failed', {
+          sessionId,
+          error: errorMessage(err),
+        });
+      }
+      if (this.getState(sessionId).recovery !== recovery) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      if (opts?.expectedTailRecoveryId !== undefined
+        && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      const refreshedAdmittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
+        : continuation ?? this.getState(sessionId).pendingQueue.find(item => item.clientId === recovery.clientId);
+      if (refreshedAdmittedRetry) this.deps.assertQueuedInputAdmissible?.(refreshedAdmittedRetry);
+    }
     if (continuation) state.pendingQueue[0] = continuation;
     if (automatic && (usageWait || networkWait) && recovery.kind === 'queue-head') {
       const schedulerHead = state.pendingQueue[0];
@@ -5180,6 +5215,7 @@ export class AgentInputCoordinator {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
         this.setActiveTurnRecovery(state, directGroupOnlyItem, { failure: { ...signals, message } });
+        this.recordAcpTransientFailure(sessionId, directGroupOnlyItem, { ...signals, message }, state.recovery);
         if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
           this.safetyRefusalRecoveries.add(state.recovery);
         }
@@ -5226,6 +5262,7 @@ export class AgentInputCoordinator {
             instanceId: meta.sessionInstanceId, generation: meta.sessionTurnGeneration,
           });
         }
+        this.recordAcpTransientFailure(sessionId, item, { ...signals, message }, state.recovery);
         if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
           this.safetyRefusalRecoveries.add(state.recovery);
         }
@@ -6617,6 +6654,19 @@ export class AgentInputCoordinator {
         return appendNoteToMakerUserMessage(appendNoteToMakerUserMessage(withAppExitGuidance, recoveryNote), queueNote);
       };
       const wireUserMessage = withQueueNotes(combinedMessage);
+      const currentRuntime = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+      if (currentRuntime && this.poisonedAcpRuntimeSessions.has(currentRuntime)) {
+        this.poisonedAcpRuntimeSessions.delete(currentRuntime);
+        try {
+          await this.deps.closeSessionForRebuild(sessionId);
+        } catch (err) {
+          log.warn('poisoned ACP runtime rebuild before dispatch failed', {
+            sessionId,
+            error: errorMessage(err),
+          });
+        }
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+      }
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
@@ -9040,6 +9090,79 @@ export class AgentInputCoordinator {
     return 'kept';
   }
 
+  private recordAcpTransientFailure(
+    sessionId: string,
+    item: AgentInputQueuedMessage | null | undefined,
+    failure: InterruptedTurnErrorSignals | undefined,
+    recovery: AgentInputRecovery,
+  ): void {
+    if (!failure) return;
+    const enrichedFailure: InterruptedTurnErrorSignals = {
+      ...failure,
+      providerId: failure.providerId ?? item?.createOpts.providerId,
+    };
+    const reason = autoResumeReasonForSignals(enrichedFailure);
+    if (!isInterruptedTurnError(enrichedFailure) || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
+      if (recovery) this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession: null, excluded: true });
+      return;
+    }
+    const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+    const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    if (runtimeSession && isCatalogError) {
+      this.poisonedAcpRuntimeSessions.add(runtimeSession);
+    }
+    if (!recovery) return;
+    const hasResumeSessionId =
+      typeof item?.createOpts.resumeSessionId === 'string' &&
+      item.createOpts.resumeSessionId.length > 0;
+    const priorFreshCatalogReplay =
+      item?.autoResume === true &&
+      item.originalSyntheticTrigger !== 'continue' &&
+      item.autoResumeInfo?.reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    const freshFirstBeatCatalog =
+      isCatalogError &&
+      ((enrichedFailure.hasRecoverableSessionContext === false && !hasResumeSessionId) ||
+        priorFreshCatalogReplay);
+    this.acpTransientRebuildRecoveries.set(recovery, {
+      runtimeSession,
+      ...(freshFirstBeatCatalog ? { freshFirstBeatCatalog: true as const } : {}),
+    });
+  }
+
+  private shouldCloseRuntimeForManualRetry(
+    sessionId: string,
+    state: SessionInputState,
+    recovery: NonNullable<AgentInputRecovery>,
+  ): boolean {
+    const currentRuntime = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+    if (currentRuntime && this.poisonedAcpRuntimeSessions.has(currentRuntime)) return true;
+    const recorded = this.acpTransientRebuildRecoveries.get(recovery);
+    if (recorded) {
+      if (recorded.excluded === true) return false;
+      if (recorded.runtimeSession !== null && this.deps.getTurnSessionIdentity) {
+        return currentRuntime === recorded.runtimeSession;
+      }
+      return true;
+    }
+    const providerId =
+      recovery.kind === 'active-turn'
+        ? recovery.item.createOpts.providerId
+        : state.pendingQueue.find((item) => item.clientId === recovery.clientId)?.createOpts.providerId;
+    const observed = this.deps.getObservedCurrentTurnTerminal?.(sessionId);
+    const observedError = observed?.kind === 'error' ? observed : undefined;
+    const fallbackSignals: InterruptedTurnErrorSignals = {
+      reason: state.errorReason ?? undefined,
+      message: state.error ?? undefined,
+      providerId,
+      ...(observedError?.sdkError ? { sdkError: observedError.sdkError } : {}),
+      ...(typeof observedError?.errorStatus === 'number' ? { errorStatus: observedError.errorStatus } : {}),
+    };
+    return (
+      isInterruptedTurnError(fallbackSignals) &&
+      acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(fallbackSignals)) !== undefined
+    );
+  }
+
   private isProviderGroupPreferredError(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -9600,6 +9723,7 @@ export class AgentInputCoordinator {
     const item = recovery?.kind === 'active-turn' ? recovery.item
       : recovery?.kind === 'queue-head' ? state.pendingQueue.find(queued => queued.clientId === recovery.clientId) : null;
     if (!item) return false;
+    this.recordAcpTransientFailure(sessionId, item, signals, recovery);
     if (recovery && isSafetyRefusalTurnFailure(signals.message, signals)) {
       this.safetyRefusalRecoveries.add(recovery);
     }
@@ -10583,6 +10707,7 @@ export class AgentInputCoordinator {
         persistedFailure: true,
         failure: { ...terminalEvent.signals, message: terminalEvent.message },
       });
+      this.recordAcpTransientFailure(sessionId, active.item, { ...terminalEvent.signals, message: terminalEvent.message }, state.recovery);
       if (state.recovery && isSafetyRefusalTurnFailure(terminalEvent.message, terminalEvent.signals)) {
         this.safetyRefusalRecoveries.add(state.recovery);
       }
