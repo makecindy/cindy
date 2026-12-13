@@ -152,6 +152,8 @@ describe('matchesDeterministicUsageExhaustionText', () => {
     'Your quota has been exceeded',
     'You exceeded your current quota',
     'usage limit',
+    'usage_limit',
+    'usage_limit_reached',
     'account budget exhausted',
     'session budget exhausted',
     'usage budget has been exceeded',
@@ -310,6 +312,12 @@ describe('redactSensitiveText', () => {
       ),
     ).toEqual({ usageLimit: true });
     expect(extractNonSecretErrorSignals('{"type":"insufficient_quota"}')).toEqual({
+      usageLimit: true,
+    });
+    expect(
+      extractNonSecretErrorSignals('API Error: Request rejected (429) · {"error":{"type":"usage_limit_reached"}}'),
+    ).toEqual({ errorStatus: 429, usageLimit: true });
+    expect(extractNonSecretErrorSignals('usage_limit_reached')).toEqual({
       usageLimit: true,
     });
   });

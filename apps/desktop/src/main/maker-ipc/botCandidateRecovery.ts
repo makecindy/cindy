@@ -251,6 +251,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isModelGroupConnectionOutOfCredit(signals)
     || accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded'
     || matchesDeterministicUsageExhaustionText(message)
+    || isAccountUsageLimitReachedText(message)
     || PROVIDER_QUOTA_REASONS.has(reason) || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
     || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
     || signals.errorStatus === 401
@@ -306,6 +307,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, text);
   if (accountUsageLimit || Boolean(signals.providerGroupUsageLimit) || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
+    || isAccountUsageLimitReachedText(text)
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
