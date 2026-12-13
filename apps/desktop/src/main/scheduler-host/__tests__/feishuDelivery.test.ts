@@ -311,7 +311,8 @@ it.each([
   { replay: true, denySend: true },
 ])('distinguishes personal permissions from an earlier unresolved send (%j)', async ({ replay, denySend }) => {
   const appId = 'cli_0123456789abcdef';
-  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied', missingPermissions: ['im:chat.members:read'] });
+  const candidates = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];
+  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied', missingPermissions: candidates });
   const native = vi.fn<FeishuToolTransport['callApi']>().mockRejectedValue(refusal);
   if (replay) {
     native.mockResolvedValueOnce({ data: { is_in_chat: true } })
@@ -343,7 +344,7 @@ it.each([
       await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
       expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
     } else {
-      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId, permissions: ['im:chat.members:read'] });
+      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId, permissions: candidates });
       expect(readRunDeliveries()(runId)).toEqual({ card: 'FEISHU_99991672' });
       await expect(current.finish('result')).resolves.toContain('99991672');
     }

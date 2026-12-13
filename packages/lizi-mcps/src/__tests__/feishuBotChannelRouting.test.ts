@@ -209,7 +209,7 @@ it.each([
   ['unknown', 'cli_0123456789abcdef', null],
   ['lark', 'cli_abc/../../invalid', null],
 ])('uses only the local permission link for %s / %s', async (service, appId, origin) => {
-  const error = new PersonalFeishuCardPermissionError(service, appId, ['cardkit:card:write', 'im:message:send_as_bot']);
+  const error = new PersonalFeishuCardPermissionError(service, appId, ['cardkit:card:write']);
   const interactiveCard = vi.fn().mockRejectedValue(Object.assign(error, { url: 'https://untrusted.example/permission' }));
   const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
   try {
@@ -218,7 +218,7 @@ it.each([
     expect(result.isError).toBe(true);
     expect(message).not.toContain('untrusted.example');
     if (origin) {
-      expect(message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=cardkit%3Acard%3Awrite%2Cim%3Amessage%3Asend_as_bot&op_from=openapi&token_type=tenant)`);
+      expect(message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=cardkit%3Acard%3Awrite&op_from=openapi&token_type=tenant)`);
     } else {
       expect(message).toContain('找到当前绑定的应用');
       expect(message).not.toContain('https://');
@@ -232,7 +232,8 @@ it.each([
   ['lark', 'cli_0123456789abcdef', 'https://open.larksuite.com'],
   [undefined, undefined, undefined],
 ])('reports an unsent scheduled group card and uses the current app link for %s', async (service, appId, origin) => {
-  const interactiveCard = vi.fn().mockRejectedValue(new ScheduledFeishuGroupPermissionError(service, appId, ['im:chat.members:read']));
+  const alternatives = ['im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read', 'im:chat:readonly'];
+  const interactiveCard = vi.fn().mockRejectedValue(new ScheduledFeishuGroupPermissionError(service, appId, alternatives));
   const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
   try {
     const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
@@ -240,10 +241,12 @@ it.each([
     expect(result.isError).toBe(true);
     expect(payload).toMatchObject({
       ok: false, errorCode: 'FEISHU_99991672',
-      message: expect.stringContaining('卡片没有发出。当前机器人权限不足。飞书返回的权限项：im:chat.members:read。'),
+      message: expect.stringContaining('卡片没有发出。'),
     });
+    expect(payload.message).toContain('开通其中一项即可');
+    expect(payload.message).toContain('「获取群组信息」（im:chat:readonly）');
     if (origin) {
-      expect(payload.message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=im%3Achat.members%3Aread&op_from=openapi&token_type=tenant)`);
+      expect(payload.message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=im%3Achat%3Areadonly&op_from=openapi&token_type=tenant)`);
     } else {
       expect(payload.message).toContain('在开发者后台找到当前绑定的应用');
       expect(payload.message).not.toContain('https://');

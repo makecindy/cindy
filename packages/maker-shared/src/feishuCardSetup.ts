@@ -57,11 +57,34 @@ export function feishuPersonalPermissionsJson(): string {
   return JSON.stringify({ scopes: { tenant: FEISHU_PERSONAL_IMPORT_SCOPES, user: [] } }, null, 2);
 }
 
-export function feishuPermissionGuidance(service: unknown, appId: string | undefined, permissions: readonly string[]): string {
+// The membership preflight accepts any of these. Prefer the read-only scope in the setup guide.
+const GROUP_MEMBERSHIP_SCOPES = new Map([
+  ['im:chat:readonly', '获取群组信息'],
+  ['im:chat.group_info:readonly', '读取群组信息'],
+  ['im:chat.members:read', '获取群成员信息'],
+  ['im:chat', '获取与更新群组信息'],
+]);
+
+export function feishuPermissionGuidance(
+  service: unknown,
+  appId: string | undefined,
+  permissions: readonly string[],
+  context?: 'group-membership',
+): string {
   const scopes = [...new Set(permissions.filter(scope =>
     typeof scope === 'string' && scope.length <= 128 && /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/.test(scope)))].slice(0, 64);
-  const list = scopes.length > 0 ? '。飞书返回的权限项：' + scopes.join('、') : '';
-  const url = scopes.length > 0 ? feishuCardSetupLinks(service, appId, scopes)?.app?.permission : undefined;
+  const recommended = context === 'group-membership' && scopes.every(scope => GROUP_MEMBERSHIP_SCOPES.has(scope))
+    ? [...GROUP_MEMBERSHIP_SCOPES].find(([scope]) => scopes.includes(scope))
+    : undefined;
+  // A flat permission_violations list does not establish that every scope is required.
+  const selected = recommended ? [recommended[0]] : scopes.length === 1 ? scopes : [];
+  const url = scopes.length > 0 ? feishuCardSetupLinks(service, appId, selected)?.app?.permission : undefined;
   const action = url ? `打开[权限管理](${url})` : '在开发者后台找到当前绑定的应用，打开权限管理';
+  if (recommended) {
+    const [scope, name] = recommended;
+    const choice = scopes.length > 1 ? '开通其中一项即可，建议选择' : '请开通';
+    return `查询群成员需要群组权限。${choice}「${name}」（${scope}）。请${action}，如有提示再发布新版本。`;
+  }
+  const list = scopes.length > 0 ? '。飞书返回的权限项：' + scopes.join('、') : '';
   return `当前机器人权限不足${list}。请${action}，按该功能所需权限申请开通，如有提示再发布新版本。`;
 }

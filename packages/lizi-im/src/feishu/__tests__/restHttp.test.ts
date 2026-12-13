@@ -112,6 +112,35 @@ afterEach(() => {
   defaultHttpInstance.defaults.adapter = originalAdapter;
 });
 
+it('keeps the four permission subjects from a refused group membership check', async () => {
+  const im = createRestTestIM(true);
+  const subjects = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];
+  defaultHttpInstance.defaults.adapter = async config => {
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return { config, data: { code: 0, tenant_access_token: 'fixture-token', expire: 3600 }, status: 200, statusText: 'OK', headers: {} };
+    }
+    expect(config.method).toBe('get');
+    expect(config.url).toContain('/open-apis/im/v1/chats/oc_fixture/members/is_in_chat');
+    const data = {
+      code: 99991672,
+      msg: 'One of these scopes is required. https://untrusted.example',
+      error: { permission_violations: subjects.map(subject => ({ type: 'action_scope_required', subject })) },
+    };
+    throw Object.assign(new Error('permission denied'), { response: { status: 400, data } });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const request = im.callApi({ method: 'GET', path: '/open-apis/im/v1/chats/oc_fixture/members/is_in_chat' });
+    await expect(request).rejects.toMatchObject({
+      code: 99991672, httpStatus: 400, missingPermissions: subjects,
+      permissionApp: { service: 'feishu', appId: credentials.appId },
+    });
+    expect(inspect(await request.catch(error => error))).not.toContain('untrusted.example');
+  } finally {
+    await im.dispose();
+  }
+});
+
 it.each([
   { service: 'feishu', status: 200, redact: false },
   { service: 'lark', status: 401, redact: false },
