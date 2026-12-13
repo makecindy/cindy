@@ -21,12 +21,19 @@ export default {
     assert.equal(await fixed.locator('[data-tab-pill]').count(), 1);
     const origin = (await file.boundingBox()).x;
     const start = (await browser.boundingBox()).x;
+    const width = await browser.evaluate((pill) => pill.closest('.overflow-x-auto').clientWidth);
+    const step = Math.max(48, width * 0.8);
     await browser.hover();
     await page.mouse.wheel(0, 120);
     await page.waitForFunction((x) =>
-      document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x < x - 10, start);
+      Math.abs(document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x - x) <= 1, start - 120);
     assert.equal((await file.boundingBox()).x, origin);
-    await left.click();
+    for (let remaining = 120; remaining > 0; remaining -= step) {
+      await left.click();
+      await page.waitForFunction((x) =>
+        Math.abs(document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x - x) <= 1,
+      start - Math.max(0, remaining - step));
+    }
     await page.waitForFunction((x) =>
       document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x >= x - 1, start);
     await right.click();
