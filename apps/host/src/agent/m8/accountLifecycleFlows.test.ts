@@ -66,7 +66,8 @@ async function fixture(t: TestContext, realm: AuthRegion = 'cn') {
     realm, lease: 1, hold: 1, writable: true, reads: 0, writes: 0, captures: 0, cleared: 0, reloads: 0,
     beforeAccess: () => {}, beforeLock: () => {}, afterPublish: () => {}, beforeClear: () => {},
     beforeClient: () => {}, beforeReply: (_route: string) => {}, afterWrite: (_key: string) => {},
-    drop: new Set<string>(), badRegion: false, deletion: 'pending', attempts: 0,
+    drop: new Set<string>(), refuse: new Map<string, { status: number; code: string }>(),
+    badRegion: false, deletion: 'pending', attempts: 0,
   };
   const file = (key: string) => path.join(profileDir, key);
   const store: AuthVaultStore = {
@@ -124,6 +125,13 @@ async function fixture(t: TestContext, realm: AuthRegion = 'cn') {
     const data = JSON.parse(text || '{}');
     let result: unknown;
     const qrId = route.split('/').at(-2)!;
+    const refusal = state.refuse.get(route);
+    if (refusal) {
+      state.refuse.delete(route);
+      res.writeHead(refusal.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: refusal.code, message: 'refused' } }));
+      return;
+    }
     if (route.startsWith('/api/me/') && !accountTokens.has(req.headers.authorization?.slice(7) ?? '')) errors.push('account');
     if (route.startsWith('/api/auth/') && route !== status && route !== refresh &&
         req.headers.authorization !== 'Bearer ' + access) errors.push('resource');
@@ -470,6 +478,21 @@ test('an unknown QR outcome checks state on retry instead of submitting again', 
   assert.equal(f.count(query), 2);
 });
 
+for (const refusal of [{ status: 429, code: 'RATE_LIMITED' }, { status: 401, code: 'UNAUTHENTICATED' }]) {
+  test('a QR decision refused with ' + refusal.code + ' can be submitted again', async t => {
+    const f = await fixture(t);
+    const { handoffId: id } = await f.handoff();
+    const decision = qr + '/' + id + '/decision';
+    f.state.refuse.set(decision, refusal);
+    await declined(f.call('auth:qr-handoff:decide', [id, true]));
+    assert.equal(f.handoffs.get(id), 'claimed');
+    assert.deepEqual(await f.call('auth:qr-handoff:decide', [id, true]), { success: true });
+    assert.equal(f.count(decision), 2);
+    assert.equal(f.count(qr + '/' + id + '/state'), 0);
+    assert.equal(f.handoffs.get(id), 'approved');
+  });
+}
+
 test('same-account hold after QR decision preserves the committed result', async t => {
   const f = await fixture(t);
   const { handoffId: id } = await f.handoff();
@@ -659,6 +682,34 @@ test('another document cannot replace the only receipt while deletion awaits its
   await second;
   assert.equal(f.count(challenge), 1);
   assert.equal(f.state.cleared, 1);
+});
+
+test('another document cannot replace a sent receipt that still awaits reconciliation', async t => {
+  const f = await fixture(t);
+  const input = await f.deletion();
+  const saved = f.store.read(ACCOUNT_DELETION_RECEIPT_KEY);
+  f.state.drop.add(remove);
+  f.state.drop.add(status);
+  await declined(f.call('auth:account-deletion:confirm', [input]));
+  f.state.drop.clear();
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge', [], f.b),
+    { success: false, code: 'ACCOUNT_DELETION_PENDING' });
+  assert.equal(f.count(challenge), 1);
+  assert.equal(f.store.read(ACCOUNT_DELETION_RECEIPT_KEY), saved);
+  assert.deepEqual(await f.call('auth:account-deletion:confirm', [input]), { success: true, value: pending });
+  assert.equal(f.count(remove), 1);
+  assert.equal(f.state.cleared, 1);
+});
+
+test('a refused confirmation releases the receipt for another document', async t => {
+  const f = await fixture(t);
+  const input = await f.deletion();
+  f.state.refuse.set(remove, { status: 400, code: 'INVALID_CODE' });
+  await declined(f.call('auth:account-deletion:confirm', [input]));
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge', [], f.b), { success: true });
+  assert.equal(f.count(challenge), 2);
+  assert.equal(f.count(remove), 1);
+  assert.equal(f.state.cleared, 0);
 });
 
 test('early profile retirement cannot submit a QR decision', async t => {

@@ -66,6 +66,10 @@ function ambiguous(error: unknown) {
   return error instanceof AuthApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(error.code);
 }
 
+function refused(error: unknown) {
+  return error instanceof AuthApiError && !ambiguous(error) && error.statusCode >= 400 && error.statusCode < 500;
+}
+
 function sameAccount(a: Owner, b: Account) {
   return a.id === b.id && a.epoch === b.epoch && a.realm === b.realm && a.passportId === b.passportId;
 }
@@ -109,7 +113,7 @@ function activeVault(store: AuthVaultStore, account: Account) {
   return vault;
 }
 
-function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: Account) {
+function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: Account, deletionPendingElsewhere: () => boolean) {
   const { realm, passportId, epoch } = account;
   const store = guardedStore(ports.store);
   let contactGeneration = 0;
@@ -231,7 +235,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
         result = await auth.confirmAccountDeletion(access, { ...input, acknowledged: true, receiptToken: item.receipt });
       } catch (error) {
         if (!ambiguous(error)) {
-          if (error instanceof AuthApiError && error.statusCode >= 400 && error.statusCode < 500) item.dispatched = false;
+          if (refused(error)) item.dispatched = false;
           throw error;
         }
       }
@@ -320,7 +324,12 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
             const access = token();
             assertLifecycleWriteCurrent();
             submitted.set(id, approve);
-            await auth.decideQrHandoff(access, id, approve);
+            try {
+              await auth.decideQrHandoff(access, id, approve);
+            } catch (error) {
+              if (refused(error)) submitted.delete(id);
+              throw error;
+            }
           }, () => state(id), () => current(deliver));
           return { success: true };
         } catch (error) { return { success: false, code: lifecycleFailureCode(error) }; }
@@ -328,11 +337,11 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
     },
     deletion: {
       async requestChallenge() {
-        if (challenge?.dispatched) reject('ACCOUNT_DELETION_PENDING');
+        if (challenge?.dispatched || deletionPendingElsewhere()) reject('ACCOUNT_DELETION_PENDING');
         const issued = await client().requestAccountDeletionChallenge(token());
         return ports.withVaultLock(async () => {
           assertLifecycleWriteCurrent();
-          if (challenge?.dispatched) reject('ACCOUNT_DELETION_PENDING');
+          if (challenge?.dispatched || deletionPendingElsewhere()) reject('ACCOUNT_DELETION_PENDING');
           activeVault(store, account);
           store.write(ACCOUNT_DELETION_RECEIPT_KEY, serializeAccountDeletionReceiptRecord(realm, issued.receiptToken, passportId));
           challenge = { id: issued.challengeId, receipt: issued.receiptToken, dispatched: false };
@@ -354,6 +363,10 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
 
   return {
     generation: () => contactGeneration,
+    deletionPending() {
+      if (!challenge?.dispatched) return false;
+      return parseAccountDeletionReceiptRecord(store.read(ACCOUNT_DELETION_RECEIPT_KEY))?.receiptToken === challenge.receipt;
+    },
     async invoke(channel: Channel, args: readonly unknown[]) {
       if (channel === 'auth:contact-change:cancel') {
         operation().write();
@@ -397,8 +410,10 @@ export function createAccountLifecycleFlows(ports: LifecycleFlowPorts) {
       }
       controller.abort();
     }
+    const pendingElsewhere = () => [...connections.values()].some(slots =>
+      [...slots.values()].some(other => other !== slot && other.flows.deletionPending()));
     const slot: Slot = {
-      document, retired: controller.signal, account, flows: createDocumentFlows(ports, registered, account), retire,
+      document, retired: controller.signal, account, flows: createDocumentFlows(ports, registered, account, pendingElsewhere), retire,
     };
     records.set(name, slot);
     connections.set(connection, records);
