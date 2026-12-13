@@ -1392,6 +1392,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "networkRoundTrip": "Waktu bolak-balik {{value}} ms",
     "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
@@ -12795,6 +12796,14 @@
       "styleTweaksSubmitting": "Mengirim komentar…",
       "styleReset": "Reset",
       "styleTextLabel": "Teks",
+      "bookmarks": {
+        "title": "Markah saya",
+        "add": "Tambahkan markah",
+        "edit": "Edit markah",
+        "remove": "Hapus markah",
+        "empty": "Buka halaman dan klik ☆ di bilah alamat untuk menambahkan markah.",
+        "failed": "Tidak dapat mengakses markah. Coba lagi."
+      },
       "moreTools": "Lainnya",
       "openInSystemBrowser": "Buka di browser sistem",
       "copyLink": "Salin tautan",

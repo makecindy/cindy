@@ -1381,6 +1381,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "networkRoundTrip": "往復時間 {{value}} ms",
     "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
@@ -12748,6 +12749,14 @@
       "styleTweaksSubmitting": "コメントを送信中…",
       "styleReset": "リセット",
       "styleTextLabel": "テキスト",
+      "bookmarks": {
+        "title": "マイブックマーク",
+        "add": "ブックマークに追加",
+        "edit": "ブックマークを編集",
+        "remove": "削除",
+        "empty": "ページを開き、アドレスバーの ☆ をクリックしてブックマークに追加します。",
+        "failed": "ブックマークにアクセスできません。もう一度お試しください。"
+      },
       "moreTools": "その他",
       "openInSystemBrowser": "システムブラウザで開く",
       "copyLink": "リンクをコピー",

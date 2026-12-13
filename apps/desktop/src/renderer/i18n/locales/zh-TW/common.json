@@ -1381,6 +1381,7 @@
     "directConnection": "電腦直連",
     "videoRelay": "伺服器影片中繼",
     "screenshotRelay": "伺服器截圖中繼",
+    "networkRoundTrip": "網路往返 {{value}} ms",
     "packetLoss": "封包遺失 {{value}}",
     "shortcut": {
       "open": "開啟遠端桌面",
@@ -12748,6 +12749,14 @@
       "styleTweaksSubmitting": "正在提交評論…",
       "styleReset": "重置",
       "styleTextLabel": "文字",
+      "bookmarks": {
+        "title": "我的書籤",
+        "add": "加入書籤",
+        "edit": "編輯書籤",
+        "remove": "移除書籤",
+        "empty": "開啟網頁後，點選網址列的 ☆ 加入書籤。",
+        "failed": "無法讀寫書籤，請重試。"
+      },
       "moreTools": "更多",
       "openInSystemBrowser": "在系統瀏覽器開啟",
       "copyLink": "複製連結",

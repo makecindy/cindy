@@ -1411,6 +1411,7 @@
     "directConnection": "Direto para o computador",
     "videoRelay": "Relay de vídeo do servidor",
     "screenshotRelay": "Relay de capturas de ecrã do servidor",
+    "networkRoundTrip": "Ida e volta {{value}} ms",
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir ambiente de trabalho remoto",
@@ -12914,6 +12915,14 @@
       "styleTweaksSubmitting": "A enviar comentário…",
       "styleReset": "Repor",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Os meus favoritos",
+        "add": "Adicionar aos favoritos",
+        "edit": "Editar favorito",
+        "remove": "Remover dos favoritos",
+        "empty": "Abra uma página e clique em ☆ na barra de endereços para a adicionar aos favoritos.",
+        "failed": "Não foi possível aceder aos favoritos. Tente novamente."
+      },
       "moreTools": "Mais",
       "openInSystemBrowser": "Abrir no navegador do sistema",
       "copyLink": "Copiar ligação",

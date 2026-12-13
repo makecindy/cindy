@@ -339,7 +339,9 @@ export function RemoteDesktopViewerWindow() {
             : `${Math.round(state.receiveRate / 1000)} KB/s`}
       </span>
       {state.latency !== null && (
-        <span className="remote-viewer-latency"> · {Math.round(state.latency)} ms</span>
+        <span className="remote-viewer-latency">
+          {' · '}{t('remoteDesktop.networkRoundTrip', { value: Math.round(state.latency) })}
+        </span>
       )}
       {quality && <span className="remote-viewer-quality"> · {quality}</span>}
     </span>

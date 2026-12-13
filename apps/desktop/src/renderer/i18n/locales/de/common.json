@@ -1393,6 +1393,7 @@
     "directConnection": "Direkt zum Computer",
     "videoRelay": "Videoübertragung über Server",
     "screenshotRelay": "Screenshot-Übertragung über Server",
+    "networkRoundTrip": "Paketumlaufzeit {{value}} ms",
     "packetLoss": "Paketverlust {{value}}",
     "shortcut": {
       "open": "Remotedesktop öffnen",
@@ -12811,6 +12812,14 @@
       "styleTweaksSubmitting": "Kommentar wird gesendet…",
       "styleReset": "Zurücksetzen",
       "styleTextLabel": "Text",
+      "bookmarks": {
+        "title": "Meine Lesezeichen",
+        "add": "Lesezeichen hinzufügen",
+        "edit": "Lesezeichen bearbeiten",
+        "remove": "Entfernen",
+        "empty": "Öffne eine Seite und klicke in der Adressleiste auf ☆, um sie zu speichern.",
+        "failed": "Zugriff auf Lesezeichen fehlgeschlagen. Versuche es erneut."
+      },
       "moreTools": "Mehr",
       "openInSystemBrowser": "Im Systembrowser öffnen",
       "copyLink": "Link kopieren",
