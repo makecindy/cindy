@@ -230,7 +230,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const tabId = await openGroupThreadTab({ groupId: 'g-stale', rootId: 'root-stale', focusMessageId: 'reply' });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, {
       userInitiated: true,
-      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number) },
+      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number), focusReadingIntent: expect.any(Number) },
     });
   });
 

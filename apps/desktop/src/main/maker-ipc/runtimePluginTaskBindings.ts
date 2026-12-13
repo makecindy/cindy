@@ -13,9 +13,10 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
 import { readCompanionPayloadTargets } from './companionPayloadPluginScope.js';
+import { companionPayloadPlugins } from './companionPayloadPluginsCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
-import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
+import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
 import { createTaskRuntimePlugins } from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
@@ -177,46 +178,26 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
   return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown, scope: unknown = 'main') => {
     assertCaller(caller);
     const owner = captureDataOwnerBroadcastScope();
+    const generation = ownerGeneration();
     const db = getCurrentDbClientSnapshot();
     const assertCurrent = () => {
-      if (!db || db !== getCurrentDbClientSnapshot() || db.userId !== activeDataOwnerId()
+      if (generation !== ownerGeneration() || !db || db !== getCurrentDbClientSnapshot() || db.userId !== activeDataOwnerId()
         || isOwnerBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) {
         throwIpcError('PRECONDITION_FAILED', 'Account changed');
       }
     };
-    assertCurrent();
-    if (typeof botId !== 'string' || !botId || botId.length > 256) {
-      throwIpcError('INVALID_PARAMS', 'Invalid companion id');
-    }
-    if (scope !== 'main' && scope !== 'delegations') {
-      throwIpcError('INVALID_PARAMS', 'Invalid companion plugin scope');
-    }
-    let change: { pluginId: string; enabled: boolean; target: string | null } | undefined;
-    if (pluginId !== undefined || enabled !== undefined) {
-      if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256 || typeof enabled !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'Invalid plugin permission');
-      }
-      const target = capturePluginTarget(pluginId);
-      if (enabled && (!target || resolveGhostControlPointPlugin('will-model-request', pluginId) !== pluginId)) {
-        throwIpcError('INVALID_PARAMS', 'Expected an installed plugin instance id');
-      }
-      change = { pluginId, enabled, target };
-    }
-    const [bot] = await db!.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
-      .where(and(eq(botProfiles.id, botId), ne(botProfiles.status, 'archived'))).limit(1);
-    assertCurrent();
-    if (!bot) throwIpcError('NOT_FOUND', 'Companion not found');
-    if (change) {
-      const { pluginId, enabled, target } = change;
-      await setCompanionPayloadPlugin(botId, pluginId, enabled, () => {
-        assertCurrent();
-        if (capturePluginTarget(pluginId) !== target) {
-          throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
-        }
-      }, scope);
-      assertCurrent();
-    }
-    return Object.keys(readCompanionPayloadGrants(botId, scope));
+    return companionPayloadPlugins({
+      assertCurrent() { assertCaller(caller); assertCurrent(); },
+      botExists: async id => {
+        const [bot] = await db!.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+          .where(and(eq(botProfiles.id, id), ne(botProfiles.status, 'archived'))).limit(1);
+        return !!bot;
+      },
+      capturePluginTarget,
+      resolvePlugin: id => resolveGhostControlPointPlugin('will-model-request', id),
+      set: setCompanionPayloadPlugin,
+      read: readCompanionPayloadGrants,
+    }, botId, pluginId, enabled, scope);
   };
 }
 
