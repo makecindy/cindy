@@ -84,6 +84,7 @@ function BookmarkEditor({
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
+        data-cancel-address-edit=""
         align="end"
         className="p-3"
         aria-label={t('rightSidebar.browser.bookmarks.edit')}
@@ -235,6 +236,7 @@ function BookmarkTile({
       <Tip text={item.title} controlledOpen={open ? false : undefined} resetHoverOnControlChange side="bottom">
         <button
           type="button"
+          data-cancel-address-edit=""
           className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-3 text-left text-13 hover:bg-sidebar-item-hover active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           onClick={(event) => {
             event.preventDefault();

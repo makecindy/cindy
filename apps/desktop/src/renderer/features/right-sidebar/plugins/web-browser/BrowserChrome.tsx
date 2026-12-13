@@ -97,32 +97,11 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const moreMenuHiddenCloseRef = useRef(false);
     const moreMenuPointerFocusRef = useRef<HTMLElement | null>(null);
-    const handleMoreMenuOpenChange = useCallback(
-      (open: boolean) => {
-        if (open) moreMenuHiddenCloseRef.current = false;
-        setMoreMenuOpen(open);
-      },
-      [],
-    );
-    useLayoutEffect(() => {
-      if (!visible) {
-        moreMenuHiddenCloseRef.current = true;
-        handleMoreMenuOpenChange(false);
-      }
-    }, [visible, handleMoreMenuOpenChange]);
-
     const [editing, setEditing] = useState(false);
     const [editingValue, setEditingValue] = useState('');
     const inputRef = useRef<HTMLInputElement | null>(null);
     const addressButtonRef = useRef<HTMLButtonElement>(null);
     const suppressNextBlurSubmitRef = useRef(false);
-
-    useLayoutEffect(() => {
-      if (!visible) {
-        suppressNextBlurSubmitRef.current = true;
-        setEditing(false);
-      }
-    }, [visible]);
 
     useLayoutEffect(() => {
       if (editing && visible) {
@@ -163,15 +142,40 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       suppressNextBlurSubmitRef.current = true;
     }, []);
 
+    const cancelEdit = useCallback(() => {
+      ignoreNextBlurSubmit();
+      exitEdit();
+    }, [ignoreNextBlurSubmit, exitEdit]);
+
+    const handleMoreMenuOpenChange = useCallback((open: boolean) => {
+      if (open) {
+        moreMenuHiddenCloseRef.current = false;
+        cancelEdit();
+      }
+      setMoreMenuOpen(open);
+    }, [cancelEdit]);
+
+    useLayoutEffect(() => {
+      if (!visible) {
+        moreMenuHiddenCloseRef.current = true;
+        handleMoreMenuOpenChange(false);
+        cancelEdit();
+      }
+    }, [visible, handleMoreMenuOpenChange, cancelEdit]);
+
     const handleBlur = useCallback(
       (e: React.FocusEvent<HTMLInputElement>) => {
         if (!visible || suppressNextBlurSubmitRef.current) {
           suppressNextBlurSubmitRef.current = false;
           return;
         }
+        if (e.relatedTarget?.closest('[data-cancel-address-edit]')) {
+          exitEdit();
+          return;
+        }
         submitValue(e.currentTarget.value);
       },
-      [submitValue, visible],
+      [exitEdit, submitValue, visible],
     );
 
     const handleKey = useCallback(
@@ -187,11 +191,10 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           }
         } else if (e.key === 'Escape') {
           e.preventDefault();
-          ignoreNextBlurSubmit();
-          exitEdit();
+          cancelEdit();
         }
       },
-      [ignoreNextBlurSubmit, submitValue, exitEdit],
+      [cancelEdit, ignoreNextBlurSubmit, submitValue],
     );
 
     const currentUrl = bookmarkUrl(url);

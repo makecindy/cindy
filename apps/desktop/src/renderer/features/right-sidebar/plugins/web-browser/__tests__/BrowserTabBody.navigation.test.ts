@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import type { WebviewTag } from 'electron';
@@ -714,6 +714,41 @@ describe('BrowserTabBody navigation', () => {
         }
       } finally {
         outside.remove();
+        localStorage.removeItem(key);
+      }
+    },
+  );
+
+  it.each(['open', 'edit'] as const)(
+    'does not navigate to an address draft when you %s a start-page bookmark',
+    async (action) => {
+      const user = userEvent.setup();
+      const url = 'https://example.com/';
+      const key = 'xdt:browserBookmarks:v1:none';
+      localStorage.setItem(key, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const patchState = vi.fn(({ url: nextUrl }: { url: string }) => {
+        view.rerender(renderBrowserTab(nextUrl, patchState));
+      });
+      const view = render(renderBrowserTab('about:blank', patchState));
+      try {
+        await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
+        const address = screen.getByRole('textbox');
+        await waitFor(() => expect(document.activeElement).toBe(address));
+        await user.clear(address);
+        await user.type(address, 'draft.example');
+        const tile = screen.getByRole('button', { name: 'Example' });
+        if (action === 'open') {
+          await user.click(tile);
+          expect(browserNavigate.mock.calls).toEqual([[url]]);
+          expect(document.activeElement).toBe(screen.getByRole('button', { name: url }));
+        } else {
+          await act(async () => { fireEvent.contextMenu(tile); });
+          const editor = await screen.findByRole('dialog');
+          await waitFor(() => expect(editor.contains(document.activeElement)).toBe(true));
+          expect(browserNavigate).not.toHaveBeenCalled();
+        }
+      } finally {
         localStorage.removeItem(key);
       }
     },

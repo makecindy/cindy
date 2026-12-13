@@ -224,6 +224,24 @@ it('opens a saved site through More and isolates it across accounts', async () =
   expect(navigate).toHaveBeenCalledWith('https://example.org/');
 });
 
+it('opens a saved bookmark from More without submitting the address draft', async () => {
+  vi.stubGlobal('CSS', { escape: (value: string) => value });
+  const user = userEvent.setup();
+  const navigate = vi.fn();
+  render(<BrowserChrome {...props} onNavigate={navigate} />);
+  await user.click(button('add'));
+  await user.click(screen.getByRole('button', { name: props.url }));
+  const address = screen.getByRole('textbox');
+  await waitFor(() => expect(document.activeElement).toBe(address));
+  await user.clear(address);
+  await user.type(address, 'draft.example');
+
+  await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'rightSidebar.browser.bookmarks.title' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Example' }));
+  expect(navigate.mock.calls).toEqual([['https://example.org/']]);
+});
+
 it('keeps the star empty on failed storage writes', async () => {
   render(<BrowserChrome {...props} />);
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
