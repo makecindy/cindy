@@ -9,6 +9,7 @@ import { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
+import { activePoolCooldowns } from '../provider-group/cooling.js';
 import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
 import { claudeSource, pluginEngineUsageWindows, codexCreditReading, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
 import { DAILY_SOFT_LIMIT_FACTOR, type CodexCreditReading, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
@@ -29,6 +30,7 @@ export interface AccountReading {
   credits?: CodexCreditReading;
   creditsUpdatedAt?: number | null;
   limitResetAtMs?: number | null;
+  coolingScopes?: Record<string, number>;
   unlimited?: boolean;
   standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'updatedAtMs' | 'routingAgent' | typeof PROVIDER_QUOTA_REF>;
 }
@@ -68,7 +70,7 @@ export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string
     return { id: account.id, state: account.paused ? 'paused' : account.status, payg: account.payAsYouGo,
       ...(usable ? { ...catalogCachedWindows({ ...account, updatedAtMs: account.updatedAtMs ?? null }, model, now),
         credits: account.codexCredits, creditsUpdatedAt: account.updatedAtMs ?? null,
-        limitResetAtMs: account.limitResetAtMs } : { windows: [] }),
+        limitResetAtMs: account.limitResetAtMs, coolingScopes: account.coolingScopes } : { windows: [] }),
       balances: usable ? account.balances : undefined };
   });
 }
@@ -80,6 +82,7 @@ export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSu
     const usage = usable ? a.usage : null;
     const cached = pool?.accounts.find(item => item.id === a.id && !item.paused);
     return { id: a.id, state: !usable ? 'unavailable' : a.usable ? 'ready' : 'limited',
+      coolingScopes: usable ? a.coolingScopes ?? cached?.coolingScopes : undefined,
       updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(usage, now) : usable ? cached?.windows : [],
       balances: usage?.balances?.map(b => ({ amount: Number(b.amount), currency: b.currency })) };
   }) ?? null;
@@ -123,6 +126,13 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       pools.set(catalogRef(account_ref, key), { account_ref, updated_at: updated, status, ...facts,
         ...(stale ? { remaining: null, reason: 'expired' } : {}) });
     };
+    const addCooldowns = (account: string, scopes?: Record<string, number>) => {
+      if (!scopes) return;
+      const model = s.agent === 'acp' ? s.model : s.model.replace(/^chatgpt\//, '');
+      for (const { scope, retryAt } of activePoolCooldowns(scopes, model, now)) {
+        add(account, ['cooldown', scope], null, { state: 'limited', blocked: true, retry_at: retryAt, reason: 'account_cooldown' });
+      }
+    };
     if (view && (view.connected === false || view.suspended || view.removed || view.subscriptionPoolAlias))
       return result('unknown', 'unavailable');
     if (gateway) {
@@ -159,6 +169,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       const reset = liveLimit ? liveLimit.limited ? liveLimit.resetAtMs : undefined : account.limitResetAtMs;
       const blocked = reset === null || (reset !== undefined && reset > now);
       const { state } = account;
+      const before = pools.size;
+      addCooldowns(ref, account.coolingScopes);
       if (account.payg) {
         add(ref, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
         return;
@@ -168,7 +180,6 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       const rows = usage?.codex || usage?.claude
         ? subscriptionAccountUsageWindows(usage.codex ? 'openai' : 'anthropic', usage, now, s.model)
         : account.windows ?? [];
-      const before = pools.size;
       if (blocked) {
         const accountLimit = claude && claudeAccountUsageLimit(claude, undefined, now);
         const scope = liveLimit?.limited && (!accountLimit?.limited || accountLimit.resetAtMs !== liveLimit.resetAtMs)
@@ -229,7 +240,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         if (row.routing && !row.routing.models.includes(s.model)) return;
         const id = String(index);
         if (row.state === 'unlimited') {
-          windows({ id, state: row.state, updated: row.updatedAt, unlimited: true });
+          windows({ id, state: row.state, updated: row.updatedAt, unlimited: true, coolingScopes: row.routing?.coolingScopes });
           return;
         }
         if (row.state !== 'ready') {
@@ -239,9 +250,12 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         if (row.balance) add(accountRef(id), 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
           limit: row.balance.total, reset_at: row.balance.resetsAt });
         if (row.windows.length || !row.balance) {
-          windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({
-            ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
-          })) }, received?.sourceName ?? s.sourceName);
+          windows({ id, state: row.state, updated: row.updatedAt, coolingScopes: row.routing?.coolingScopes,
+            windows: row.windows.map(w => ({
+              ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
+            })) }, received?.sourceName ?? s.sourceName);
+        } else {
+          addCooldowns(accountRef(id), row.routing?.coolingScopes);
         }
       });
       return result('shared', info.quota.partial ? 'partial' : undefined);

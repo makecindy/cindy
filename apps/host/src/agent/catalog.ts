@@ -18,10 +18,11 @@ export async function hostCatalogContext(query: CatalogQuery, sessionId: string,
     if (!ref || ref.apiKey) return;
     const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true }).catch(() => null);
     if (!pool || !pool.configured) return;
-    pools.set(view.id, pool.accounts.map(a => ({
-      id: a.id, state: a.paused ? 'paused' : a.status, payg: Boolean(a.apiKey),
-      usage: !a.paused && (a.status === 'ready' || a.status === 'limited') ? a.usage : null,
-    })));
+    pools.set(view.id, pool.accounts.map(a => {
+      const usable = !a.paused && (a.status === 'ready' || a.status === 'limited');
+      return { id: a.id, state: a.paused ? 'paused' : a.status, payg: Boolean(a.apiKey),
+        ...(usable ? { usage: a.usage, coolingScopes: a.coolingScopes } : {}) };
+    }));
   }));
   return { providers, visibility: getModelVisibilityOverride, config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
     activity: await activity, defaults: await catalogDefaults(sessionId).catch(() => ({ reason: 'default_unavailable' })),

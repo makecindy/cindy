@@ -5,7 +5,7 @@ import { getModelVisibilityOverride } from '../maker-host/model-visibility-mirro
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { isAccessRevokedByPeer } from '../device-link/index.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
-import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
+import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage, readSubscriptionPoolAccountCoolingScopes } from '../subscription-accounts/runtime.js';
 import { readClaudeAccountQuotaClear, readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
 import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { catalogActivity, catalogDefaults } from './catalogActivity.js';
@@ -50,6 +50,7 @@ export async function desktopCatalogContext(query: CatalogQuery, sessionId: stri
         return live?.map(a => {
           const usable = !a.paused && a.usable && (!a.supportedModelIds || a.supportedModelIds.has(s.model.replace(/^chatgpt\//, '')));
           return { id: a.id, state: usable ? 'ready' : 'unavailable', payg: Boolean(a.apiConnectionId),
+            coolingScopes: usable ? readSubscriptionPoolAccountCoolingScopes(s.provider, a.id, now) : undefined,
             usage: usable && !a.apiConnectionId ? readCachedSubscriptionPoolUsage(s.provider, a.id) : null };
         }) ?? null;
       },

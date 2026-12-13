@@ -505,6 +505,44 @@ test('Claude scoped blockers retain their target across choices and reuse the gl
   assert.deepEqual([...new Set(Object.values(common).map(blocker => blocker.ref))], [common[haiku].ref]);
 });
 
+test('projected account cooldowns follow model scope and leave numeric windows intact', () => {
+  const provider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth' }, routing: {} };
+  const model = 'gpt-6.3-astra';
+  const accountRetry = now + 60_000;
+  const modelRetry = now + 120_000;
+  const reset = now + 18_000_000;
+  const usage = { codex: { buckets: { codex: { primary: { usedPercent: 20, resetsAt: reset / 1000, windowMinutes: 300 }, updatedAt: now } } } };
+  const coolingScopes = { '': accountRetry, [`model:${model}`]: modelRetry, 'model:expired': now - 1 };
+  const account = { id: 'private-account', paused: false, status: 'ready', coolingScopes, usage };
+  const remote = { deviceId: 'remote', providerId: provider.id,
+    accounts: subscriptionPoolRoutingAccounts(provider, { providerId: provider.id, kind: 'openai',
+      accounts: [account, { ...account, id: 'paused', paused: true }] }, now) };
+  const request = { provider: provider.id, device: 'remote', agent: 'codex', model };
+  const blockers = result => [...result.pools].filter(([, fact]) => fact.blocked);
+  const query = (at, source = request) => catalogQuota([], { now: at, accounts: () => null,
+    remote: s => catalogPoolAccounts(remote, s.model, at) })(source);
+  const initial = query(now);
+  assert.deepEqual(blockers(initial).map(([, fact]) => [fact.reason, fact.retry_at, fact.reset_at]),
+    [['account_cooldown', accountRetry, undefined], ['account_cooldown', modelRetry, undefined]]);
+  assert.deepEqual(blockers(query(now, { ...request, model: 'chatgpt/' + model })), blockers(initial));
+  assert.deepEqual(blockers(query(now, { ...request, model: 'expired' })), [blockers(initial)[0]]);
+  assert.deepEqual(blockers(query(accountRetry)), [blockers(initial)[1]]);
+  assert.deepEqual(blockers(query(modelRetry)), []);
+  assert.deepEqual([...initial.pools.values()].filter(row => row.unit === 'percent').map(row => [row.remaining, row.reset_at]),
+    [[80, reset]]);
+  const shared = { sourceName: 'Shared', insights: {
+    capabilities: { quota: true }, status: { quota: 'ready' },
+    quota: { accounts: [{ state: 'ready', updatedAt: now, windows: [],
+      routing: { models: [model], coolingScopes }, balance: { currency: 'USD', remaining: 5, total: 10 } }] },
+  } };
+  const readShared = allowed => catalogQuota([], { now, accounts: () => null,
+    received: () => ({ ...shared, insights: { ...shared.insights, capabilities: { quota: allowed } } }),
+  })({ ...request, device: 'share:peer' });
+  assert.deepEqual(blockers(readShared(true)).map(([, fact]) => fact.retry_at), [accountRetry, modelRetry]);
+  assert.deepEqual(blockers(readShared(false)), []);
+  assert.doesNotMatch(JSON.stringify([...initial.pools]), /private-account/);
+});
+
 test('project activity reads usage metadata only and excludes shared, private and expired rows', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-catalog-activity-'));
   configureAppDataDir(root);
@@ -520,26 +558,30 @@ test('project activity reads usage metadata only and excludes shared, private an
       CREATE INDEX idx_messages_created_at ON messages(created_at,id);
       CREATE TABLE shared_task_events(session_id);
       INSERT INTO shared_task_events VALUES ('shared')`);
-    for (const id of ['desktop', 'scheduled-in-desktop', 'scheduler', 'manual-in-scheduler', 'shared', 'bot', 'dialogue', 'old']) {
+    for (const id of ['desktop', 'scheduled-in-desktop', 'scheduler', 'manual-in-scheduler', 'shared', 'bot', 'dialogue', 'old', 'marked-goal', 'unattributed-goal']) {
       const source = id === 'bot' ? id : id.endsWith('scheduler') ? 'scheduler' : 'desktop';
-      const automated = id === 'scheduler' || id === 'scheduled-in-desktop';
+      const automation = id === 'marked-goal' ? { kind: 'goal' }
+        : id === 'scheduler' || id === 'scheduled-in-desktop' ? { kind: 'scheduler', runId: 'secret-run' } : null;
       db.prepare('INSERT INTO sessions(id,model,source,workspace_kind) VALUES (?,?,?,?)')
         .run(id, 'later-selection', source, id === 'dialogue' ? id : 'project');
       db.prepare('INSERT INTO messages(session_id,created_at,agent_meta) VALUES (?,?,?)')
         .run(id, now - (id === 'old' ? 9 * 86400000 : 10), JSON.stringify({
-          ...(automated ? { origin: { kind: 'scheduler', runId: 'secret-run' } } : {}),
+          ...(automation ? { origin: automation } : {}),
           turnUsageDetails: {
-            model: id === 'scheduled-in-desktop' ? 'Neon' : id === 'manual-in-scheduler' ? 'Opus' : 'Astra',
+            model: ({ 'scheduled-in-desktop': 'Neon', 'manual-in-scheduler': 'Opus',
+              'marked-goal': 'Fable', 'unattributed-goal': 'Mythos' })[id] ?? 'Astra',
             inputTokens: 50, outputTokens: 10, providerId: 'xd', providerName: 'secret', billingSource: 'cindy-ai',
-            actualAmounts: [{ currency: automated ? 'USD' : 'CNY', kind: 'actual-cost', approximate: false, amount: 1 }],
+            actualAmounts: [{ currency: automation ? 'USD' : 'CNY', kind: 'actual-cost', approximate: false, amount: 1 }],
           },
         }));
     }
     const result = await catalogActivity({ scenario: 'project', days: 7 }, now);
-    assert.equal(result.samples, 4);
-    assert.deepEqual(result.cindy_ai_local, { tokens: 240, actual_cost: { USD: 2, CNY: 2 }, coverage: 'attributed_only_excludes_estimates' });
-    assert.deepEqual(result.frequent.filter(item => item.origin === 'automation').map(item => item.model).sort(), ['Astra', 'Neon']);
-    assert.deepEqual(result.frequent.filter(item => item.origin === 'desktop').map(item => item.model).sort(), ['Astra', 'Opus']);
+    assert.equal(result.samples, 6);
+    assert.equal(result.unattributed_samples, 3);
+    assert.deepEqual(result.cindy_ai_local, { tokens: 360, actual_cost: { USD: 3, CNY: 3 }, coverage: 'attributed_only_excludes_estimates' });
+    assert.deepEqual(result.frequent.filter(item => item.origin === 'automation').map(item => item.model).sort(), ['Astra', 'Fable', 'Neon']);
+    assert.deepEqual(result.frequent.filter(item => item.origin === 'unknown').map(item => item.model).sort(), ['Astra', 'Mythos', 'Opus']);
+    assert.equal(result.frequent.some(item => item.origin === 'desktop'), false);
     assert.doesNotMatch(JSON.stringify(result), /secret|later-selection|explicit_switch/);
     const routed = ['xai', 'fixture-alternate'].map(id => pluginEngineHostRoutedProviderId('_root__grok-acp:grok', id));
     db.prepare('UPDATE sessions SET provider_id = ? WHERE id = ?').run(routed[0], 'desktop');
@@ -548,7 +590,7 @@ test('project activity reads usage metadata only and excludes shared, private an
     }), 'desktop');
     assert.equal((await catalogDefaults('desktop')).task.provider_id, routed[0]);
     const all = await catalogActivity({ scenario: 'all', days: 30 }, now);
-    assert.equal(all.samples, 6);
+    assert.equal(all.samples, 8);
     assert.deepEqual(all.frequent.filter(item => item.model === 'grok').map(item => [item.provider_id, item.count]), routed.map(id => [id, 1]));
   } finally {
     clearCurrentDbClient(client);

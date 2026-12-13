@@ -52,11 +52,13 @@ function summarizeActivity(rows: ActivityRow[], bindings: ReadonlyMap<string, Mo
   const costs = new Map<string, number>();
   let tokens = 0;
   let samples = 0;
+  let unattributedSamples = 0;
   for (const row of rows.slice(0, MAX_ROWS)) {
     const details = normalizeTurnUsageDetails(JSON.parse(row.details));
     if (!details) continue;
     samples++;
-    const origin = row.automated ? 'automation' : 'desktop';
+    const origin = row.automated ? 'automation' : 'unknown';
+    if (!row.automated) unattributedSamples++;
     const agent = row.agentKind === 'cc' ? 'claude-code' : row.agentKind;
     const usage = details.perModelTokens?.length ? details.perModelTokens : [details];
     for (const part of usage) {
@@ -79,9 +81,9 @@ function summarizeActivity(rows: ActivityRow[], bindings: ReadonlyMap<string, Mo
     const change = peekSessionRouteChange(row.id);
     const source = row.providerId ? sourceRef(row.agentDeviceId ?? 'local', row.providerId) : undefined;
     if (binding && binding.at >= since && binding.at <= now && targetMatchesPickedKey(binding.pickedKey, row)) {
-      count({ evidence: 'route_binding', origin, model_group: binding.selection.id, source, agent_kind: agent, model: row.model }, binding.at);
+      count({ evidence: 'route_binding', model_group: binding.selection.id, source, agent_kind: agent, model: row.model }, binding.at);
     }
-    if (!row.automated && change?.by === 'user' && change.to.agentKind === agent && change.to.providerId === row.providerId && change.to.model === row.model
+    if (change?.by === 'user' && change.to.agentKind === agent && change.to.providerId === row.providerId && change.to.model === row.model
       && change.to.agentDeviceId === row.agentDeviceId && Date.parse(change.at) >= since && Date.parse(change.at) <= now) {
       count({ evidence: 'explicit_switch', source, model: row.model, agent_kind: agent }, Date.parse(change.at));
     }
@@ -90,7 +92,7 @@ function summarizeActivity(rows: ActivityRow[], bindings: ReadonlyMap<string, Mo
   const recent = [...entries].sort((a, b) => b.last_at - a.last_at)[0];
   const selected = new Set([recent, ...['explicit_switch', 'route_binding'].map(kind => entries.find(e => e.facts.evidence === kind)), ...entries]);
   return { from: since, to: now, scenario, scope: 'local_desktop_and_scheduler_excluding_shared', samples,
-    incomplete: rows.length > MAX_ROWS || entries.length > 10, sparse: samples < 5,
+    unattributed_samples: unattributedSamples, incomplete: rows.length > MAX_ROWS || entries.length > 10, sparse: samples < 5,
     evidence: 'assistant_usage_rows_and_latest_confirmed_bindings_or_switches_only',
     frequent: [...selected].filter(e => e !== undefined).slice(0, 10).map(e => ({ ...e.facts, count: e.count, last_at: e.last_at })),
     cindy_ai_local: { tokens: tokens || null, actual_cost: costs.size ? Object.fromEntries(costs) : null,
