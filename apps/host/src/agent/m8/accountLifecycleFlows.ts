@@ -124,9 +124,9 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
   const decide = createLifecycleQrDecisions(deliver);
   const submitted = new Map<string, boolean>();
 
-  function client() {
-    const options = ports.clientOptions(realm);
-    if (options.region !== realm) reject();
+  function client(region: AuthRegion = realm) {
+    const options = ports.clientOptions(region);
+    if (options.region !== region) reject();
     return new CindyAuthClient({
       ...options,
       fetch(url, init) {
@@ -231,8 +231,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
 
   function reservedReceipt() {
     const saved = parseAccountDeletionReceiptRecord(store.read(ACCOUNT_DELETION_RECEIPT_KEY));
-    return saved?.version === 2 && saved.realm === realm && saved.authIdentity === passportId &&
-      reserved.has(saved.receiptToken) ? saved.receiptToken : undefined;
+    return saved && reserved.has(saved.receiptToken) ? saved : undefined;
   }
 
   async function confirm(input: { challengeId: string; code: string }) {
@@ -266,6 +265,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
     deliver();
     if (item.cancelled || receiptFor(input.challengeId) !== item) reject();
     item.confirmed = result;
+    reserved.delete(item.receipt);
     return result;
   }
 
@@ -358,9 +358,9 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
       async requestChallenge() {
         const held = reservedReceipt();
         if (held) {
-          const observed = await client().getAccountDeletionStatus(held).catch(() => null);
+          const observed = await client(held.realm).getAccountDeletionStatus(held.receiptToken).catch(() => null);
           if (observed?.status !== 'cancelled') reject('ACCOUNT_DELETION_PENDING');
-          reserved.delete(held);
+          reserved.delete(held.receiptToken);
         }
         const issued = await client().requestAccountDeletionChallenge(token());
         return ports.withVaultLock(async () => {

@@ -741,6 +741,36 @@ test('a sent receipt stays reserved after its document retires until cancellatio
   assert.equal(f.state.cleared, 0);
 });
 
+test('another account cannot replace a sent receipt that still awaits reconciliation', async t => {
+  const f = await fixture(t);
+  const input = await f.deletion();
+  const saved = f.store.read(ACCOUNT_DELETION_RECEIPT_KEY);
+  f.state.drop.add(remove);
+  f.state.drop.add(status);
+  await declined(f.call('auth:account-deletion:confirm', [input]));
+  f.state.drop.clear();
+  f.login('B');
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge'),
+    { success: false, code: 'ACCOUNT_DELETION_PENDING' });
+  assert.equal(f.count(challenge), 1);
+  assert.equal(f.store.read(ACCOUNT_DELETION_RECEIPT_KEY), saved);
+  f.state.deletion = 'cancelled';
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge'), { success: true });
+  assert.partialDeepStrictEqual(parseAccountDeletionReceiptRecord(f.store.read(ACCOUNT_DELETION_RECEIPT_KEY)),
+    { version: 2, authIdentity: 'passport-B' });
+  assert.equal(f.count(remove), 1);
+});
+
+test('a confirmed deletion leaves the next account free to request a challenge', async t => {
+  const f = await fixture(t);
+  const input = await f.deletion();
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:confirm', [input]), { success: true });
+  f.login('B');
+  assert.partialDeepStrictEqual(await f.call('auth:account-deletion:request-challenge'), { success: true });
+  assert.equal(f.count(challenge), 2);
+  assert.equal(f.count(status), 0);
+});
+
 test('a refused confirmation releases the receipt for another document', async t => {
   const f = await fixture(t);
   const input = await f.deletion();
