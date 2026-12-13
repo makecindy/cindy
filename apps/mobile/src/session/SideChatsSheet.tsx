@@ -15,7 +15,6 @@ import type { SideChatCloseOutcome } from './sideChatClose';
 import type { RemoteSession } from './types';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** This picker owns selection and closing; the existing task page owns every editor. */
 export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAvailable = true, onClose, onCreate, onSelect, onCloseSideChat, readPending }: {
   visible: boolean;
   session: RemoteSession;

@@ -1,28 +1,8 @@
 // @vitest-environment jsdom
-/**
- * chatSessionFileContext.test.ts — 会话文件来源抽象 + Context 契约。
- * ---------------------------------------------------------------------------
- * 锁三件事:
- *  1. sessionFileOrigin 纯函数的判定优先级(deviceId > remoteHostId > local 单例)。
- *  2. ChatSessionFileContext 的 provider/consumer 语义:聊天流外 = local 默认值;
- *     deviceId 迟到注册(origin-injection race)时 context 更新必须穿透 React.memo
- *     触发消费者重渲——这是远程会话媒体不裂图的关键前提。
- *  3. gallery 改写同源契约:collectSessionImageSrcs 的输出必须与渲染侧
- *     rewriteToRemoteMedia(url, deviceId) 逐条一致,否则 ImageLightbox 的
- *     `sessionImages.includes(src)` 匹配失效(计数错 / 翻图退化)。
- *     回复正文图(Markdown / 组件图)同理:任务画廊按产品规则
- *     docs/product-rules/attachment-preview.md(2026-11-24 定稿)跨回合收录,
- *     从真实 MarkdownRenderer 点开必须落在画廊里的对应位置。最小失败输入:改动前
- *     回复图点开只有单张(无计数),代码块示例图若被计入则总数错。渲染时地址会变的
- *     回复图(URL 转码、引用式写法、任务目录内查找)另有一例,见该用例注释。
- *     Tier: unit/DOM(jsdom,真实 MarkdownRenderer + ImageLightbox)。
- */
 import React, { memo } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 
-// 可控的 remoteProjectsStore 假件:deviceMap 模拟 sessionId→deviceId 注册,
-// notify() 模拟 store 更新广播(origin-injection race 的"迟到注册"时刻)。
 const storeMock = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const deviceMap = new Map<string, string>();
@@ -42,9 +22,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   },
   getSessionDeviceId: (sessionId: string) => storeMock.deviceMap.get(sessionId),
 }));
-// Component answers key their view state by the signed-in user.
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
-// UserMessage's message actions are not under test here.
 vi.mock('../components/chat/useForkAtMessage', () => ({
   useForkAtMessage: () => async () => {},
   textToTiptapDoc: () => null,
@@ -92,7 +70,6 @@ describe('sessionFileOrigin(纯函数)', () => {
     expect(resolveSessionFileOrigin(undefined, 'host-1')).toEqual({ kind: 'ssh', remoteHostId: 'host-1' });
     expect(resolveSessionFileOrigin(undefined, null)).toBe(LOCAL_FILE_ORIGIN);
     expect(resolveSessionFileOrigin(undefined, undefined)).toBe(LOCAL_FILE_ORIGIN);
-    // 空串视为"无该维度"(与既有 `deviceId ? … : undefined` 判定口径一致)。
     expect(resolveSessionFileOrigin('', '')).toBe(LOCAL_FILE_ORIGIN);
   });
 
@@ -110,7 +87,6 @@ describe('sessionFileOrigin(纯函数)', () => {
       kind: 'device',
       deviceId: 'd',
     });
-    // device 不依赖 workdir(OSS 中转取任意绝对路径)。
     expect(toRemoteMediaOrigin({ kind: 'device', deviceId: 'd' }, '')).toEqual({
       kind: 'device',
       deviceId: 'd',
@@ -120,13 +96,11 @@ describe('sessionFileOrigin(纯函数)', () => {
       remoteHostId: 'h',
       workdir: '/remote/wd',
     });
-    // ssh 无 workdir → 无法算 relPath,按不可改写处理。
     expect(toRemoteMediaOrigin({ kind: 'ssh', remoteHostId: 'h' }, '')).toBeUndefined();
     expect(toRemoteMediaOrigin(LOCAL_FILE_ORIGIN, '/wd')).toBeUndefined();
   });
 });
 
-/** 消费者探针:渲染当前 context 的 origin 摘要。 */
 function OriginProbe() {
   const { origin, sessionId, workingDir } = useChatSessionFile();
   const label =
@@ -138,7 +112,6 @@ function OriginProbe() {
   return React.createElement('div', { 'data-testid': 'probe' }, `${label}|${sessionId ?? '-'}|${workingDir}`);
 }
 
-/** memo 包裹的中间层:验证 context 更新穿透 React.memo(props 恒等)。 */
 const MemoBarrier = memo(function MemoBarrier() {
   return React.createElement(OriginProbe);
 });
@@ -184,8 +157,6 @@ describe('ChatSessionFileContext', () => {
     expect(screen.getByTestId('probe').textContent).toBe('device:dev-7|s3|/wd');
   });
 
-  // 远程归属注入前 origin 暂时是 local;拿 workingDir 查本机文件系统的能力若只看 origin,
-  // 会把远端路径交给本机搜索。localConfirmed 只认会话视图确认过的本机归属。
   it.each([
     ['已确认本机', 'c1', null, null, undefined, true],
     ['归属尚未解析', 'c2', undefined, null, undefined, false],
@@ -235,14 +206,12 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
       rewriteToRemoteMediaOrigin('xdt-image://sess/a.png', origin),
       rewriteToRemoteMediaOrigin('xdt-image://sess/up.png', origin),
     ]);
-    // 改写确实发生(不是 no-op),防止两侧同时退化成原样输出而契约空转。
     expect(out[0]).toMatch(/^cindy-remote-media:\/\//);
   });
 
   it('ssh 远程会话:cache-id 型 xdt-image:// 不改写(远端取不到,保持本机语义)', () => {
     const origin: RemoteMediaOrigin = { kind: 'ssh', remoteHostId: 'h1', workdir: '/remote/wd' };
     const out = collectSessionImageSrcs(items, origin).map((g) => g.src);
-    // 与渲染侧同一改写函数 → gallery src 匹配契约天然成立;此处锁 ssh 白名单语义。
     expect(out).toEqual([
       rewriteToRemoteMediaOrigin('xdt-image://sess/a.png', origin),
       rewriteToRemoteMediaOrigin('xdt-image://sess/up.png', origin),
@@ -351,8 +320,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     ]);
   });
 
-  // 依据：GLB/GLTF 预览图点开走 3D 查看器，不是看图器；进画廊会让翻页翻到一张静态海报。
-  // 缺口：工具产出与插件卡片回锚两条收集路径此前都不看 modelFile。
   it('3D 模型预览图不进任务画廊，非 GLB/GLTF 模型的预览图照常进', () => {
     const model = (format: string) => ({
       provider: 'cindy' as const,
@@ -433,7 +400,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
         resolveInWorkspace: false,
       },
     );
-    // 代码块里的示例图、仍在输出的回复不进画廊。
     expect(gallery.map((image) => image.src)).toEqual([uploaded, before, after]);
 
     render(
@@ -459,9 +425,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     expect(screen.getByText('bug.png')).toBeTruthy();
   });
 
-  // 渲染时地址会变的回复图：URL 被转码、引用式写法、相对任务目录写的路径（画廊在
-  // 历史加载时、目录查找完成前就已建好）。最小失败输入：`![web](https://example.com/图片.png)`
-  // 点开只有单张；`[r]:` 引用图不在画廊；翻到 `out/b.png` 显示直接拼接的坏地址。
   it('地址被改写或需在任务目录查找的回复图，点开与翻页都落在任务画廊', async () => {
     const resolvePathBatch = vi.fn(async ({ hrefs }: { hrefs: string[] }) =>
       Object.fromEntries(
@@ -523,7 +486,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
       expect(screen.getByText('3 / 4')).toBeTruthy();
       next();
       expect(screen.getByText('4 / 4')).toBeTruthy();
-      // The viewer resolves the entry in the task folder, as the reply does.
       await waitFor(() =>
         expect(document.querySelector('.modal-panel img')?.getAttribute('src')).toBe(
           toLocalFileUrl('/work/sub/out/b.png'),
@@ -535,8 +497,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     }
   });
 
-  // PR #12724 review：同一条用户消息里上传了同一张图两次，点第二张要从第二张开始。
-  // 经真实 UserMessage 与任务画廊。最小失败输入：两张同址上传，点第二张显示「1 / 2」。
   it('用户消息里重复的上传图从点开的那一张开始', () => {
     const repeated = `cindy-media://blobs/${'u'.repeat(64)}.png`;
     const images = [
@@ -586,8 +546,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     expect(screen.getByText('2 / 2')).toBeTruthy();
   });
 
-  // PR #12724 review：3D 模型预览图不进任务画廊，渲染端给同一行重复图编号时也必须跳过它，
-  // 否则编号与画廊错位。最小失败输入：同址的 GLB 预览图后跟两张普通图，点第一张显示 2 / 2。
   it('工具产出里重复的图跳过 3D 模型预览图编号，从点开的那一张开始', () => {
     const shared = `cindy-media://blobs/${'s'.repeat(64)}.png`;
     const item: RenderItem = {
@@ -637,9 +595,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     expect(openAt('tool-image-3')).toBe('2 / 2');
   });
 
-  // PR #12724 review：收进已完成工作时间线的回复被插件卡片替换后，卡片仍在时间线里显示，
-  // 卡片图要进任务画廊、被替换的正文图不进，且与前面普通回复的图按时间线顺序排列。
-  // 最小失败输入：画廊漏收卡片图；或卡片图排在前一条回复的图之前。
   it('工作时间线里替换回复的插件卡片图按时间线顺序进任务画廊', () => {
     const cardImage = `cindy-media://blobs/${'c'.repeat(64)}.png`;
     const replyImage = `cindy-media://blobs/${'r'.repeat(64)}.png`;
@@ -676,10 +631,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     expect(gallery.map((image) => image.src)).toEqual([earlierImage, cardImage]);
   });
 
-  // PR #12724 review：画廊只收回复实际显示的图。伙伴开场选项列表显示成按钮、不渲染正文，
-  // 其中的图片语法不进画廊。最小失败输入：选项 `![hidden](B)` 让画廊多出 B。
-  // PR #12724 review：组件里的 cindy-media 图地址被截断时，回复显示「图片地址无效」提示而不是图，
-  // 画廊与渲染端共用 isInvalidRichImageSource。最小失败输入：截断地址的组件图被收进画廊。
   it('组件里地址无效的 cindy-media 图不进任务画廊', () => {
     const valid = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const reply = [
@@ -731,10 +682,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     expect(gallery.map((image) => image.src)).toEqual([shown]);
   });
 
-  // PR #12724 review：同一回复里重复出现的图要从点开的那一处开始；查看器里一张还没写出
-  // 的相对路径图，文件写到原位置后要重新加载，不能停在失败态。最小失败输入：回复依次
-  // 是 A、B、A，点最后的 A 显示「1 / 3」；两个相同的组件图块点第二个显示「1 / 2」；
-  // `out/c.png` 加载失败后文件出现，失败提示不消失。
   it('重复图从点开处开始，查看器里后写出的文件会重新加载', async () => {
     const blob = (char: string) => `cindy-media://blobs/${char.repeat(64)}.png`;
     const [a, b] = ['a', 'b'].map(blob);
@@ -773,7 +720,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
                   content,
                   workingDir: '/work',
                   currentSessionId: 'task',
-                  // As AssistantMessage passes the reply's client id.
                   galleryMessageKey: 'r',
                 }),
               ),
@@ -782,7 +728,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
         );
       };
 
-      // Two component blocks with the identical image node: same text, different sections.
       const imageBlock = (src: string) =>
         '```cindy-ui\n' +
         JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'same' } }) +
@@ -805,7 +750,6 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
       fireEvent.error(viewerImage());
       expect(screen.getByText(i18n.t('chat.media.imageMissing'))).toBeTruthy();
 
-      // The file is written where the reply said; the next check finds it.
       const now = Date.now();
       vi.spyOn(Date, 'now').mockImplementation(() => now + 3_000);
       resolvePathBatch.mockResolvedValue({

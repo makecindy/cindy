@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
-// - 生产入口与可观察结果:openPluginTaskTab 对真实 store 的写入(任务桶里的页签、激活页签、可见性请求)。
-// - Bug / 规则依据:同一任务里每个插件实例至多一个任务页;不同任务各有自己的一份;
-//   全局页签在前时,打开的任务页要请求露出(实机:全局「模拟器」挡住了刚开的任务页)。
-// - 现有覆盖缺口:新入口。最小失败输入:同一插件在同一任务里连开两次。
-// - tier:unit。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetStore, addTab, ensureHydrated, getBucket } from '../../store';
+import { registerEmbeddedSidebarHost } from '../embeddedSidebarHost';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
 import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs, setActiveGlobalTabId, subscribeRevealSessionTab } from '../../globalTabs';
 import { __resetTabGroupsForTest, getGroupActiveTabId, setTabGroup } from '../../tabGroups';
@@ -59,8 +55,6 @@ const taskTabs = (sessionId: string) =>
   getBucket(sessionId).tabs.filter((tab) => tab.kind === 'plugin-task').map((tab) => tab.state);
 
 describe('openPluginTaskTab', () => {
-  // D2: sender route success means delivery or queueing, while only the receiver's store can accept the tab.
-  // Existing routing coverage does not exercise the same Host event across those two stages. tier: unit.
   it.each(['routed', 'queued'] as const)('records the original event in the accepting window after %s', async route => {
     const previous = getDataOwnerGeneration();
     setDataOwnerGeneration('tab-owner', 1);
@@ -80,7 +74,6 @@ describe('openPluginTaskTab', () => {
     }
   });
 
-  // D2: the minimum negative input is a rejected insert or a queued event from the previous owner.
   it('does not record failed task tabs or successful opens from a superseded owner', async () => {
     const previous = getDataOwnerGeneration();
     setDataOwnerGeneration('tab-owner', 1);
@@ -99,8 +92,6 @@ describe('openPluginTaskTab', () => {
     }
   });
 
-  // Named global pages must be created and activated by the actual sidebar host,
-  // not merely persisted by its main-window mirror. Real tab owner/approval; tier: unit.
   it.each(['attached', 'routed', 'stale-context'] as const)('opens global named pages through the sidebar owner: %s', async route => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
       approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3,
@@ -119,8 +110,6 @@ describe('openPluginTaskTab', () => {
     expect(getActiveGlobalTabId()).toBe(route === 'attached' ? target!.id : previous.id);
     if (route !== 'attached') expect(target).toBeUndefined();
   });
-  // PR #12676: the selected worktree may differ from the task's original /repo.
-  // Exercise the sidebar router and tab state; static input is readable without context approval.
   it.each([true, false])('opens the selected worktree only with task context permission (%s)', async allowed => {
     installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
       manifest: { schemaVersion: 3, id: 'sim', name: 'Sim', kind: 'chip', entry: 'main.js', version: '1',
@@ -134,7 +123,24 @@ describe('openPluginTaskTab', () => {
     await openPluginUiView('sim', 'board', 'task-1');
     expect(taskTabs('task-1')).toEqual([{ instanceId: 'sim', resourceViewId: 'board', resourceInput: {} }]);
   });
-  // 同一实例的不同资源有独立身份；重复打开沿原任务桶更新参数，不产生新页。
+  it('keeps an embedded task on its own computer while another consumer holds the host route', async () => {
+    const releaseDetail = registerEmbeddedSidebarHost('remote-child', 'local-partner', 'other-mac');
+    const releasePlugin = registerEmbeddedSidebarHost('remote-child', 'local-partner', 'other-mac');
+    try {
+      releaseDetail();
+      await openPluginTaskTab('remote-child', 'sim');
+      const target = { instanceId: 'sim', targetSessionId: 'remote-child', targetDeviceId: 'other-mac' };
+      expect(taskTabs('local-partner')).toEqual([target]);
+      expect(routeSidebarCommand).toHaveBeenLastCalledWith(
+        { type: 'open-plugin-task', sessionId: 'local-partner', ...target }, { userInitiated: true });
+    } finally {
+      releaseDetail();
+      releasePlugin();
+    }
+    await openPluginTaskTab('remote-child', 'sim');
+    expect(taskTabs('remote-child')).toEqual([{ instanceId: 'sim' }]);
+  });
+
   it('opens named task resources through the original owner and updates their input in place', async () => {
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'one', resourceInput: { selected: 'a' } });
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'two' });
@@ -146,8 +152,6 @@ describe('openPluginTaskTab', () => {
     expect(routeSidebarCommand).toHaveBeenLastCalledWith({ type: 'open-plugin-task', sessionId: 'task-1',
       instanceId: 'sim', resourceViewId: 'one', resourceInput: { selected: 'b' } }, { userInitiated: true });
   });
-  // #9496 discussion_r4533414901：省略 input 重开应清空旧参数；已有用例只覆盖显式更新。
-  // unit：真实任务桶与持久化回执；最小输入为 { selected: 'a' } 后不传 input。
   it('clears omitted input when reopening a named task page', async () => {
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'one', resourceInput: { selected: 'a' } });
     const firstId = getBucket('task-1').tabs[0].id;
@@ -157,8 +161,6 @@ describe('openPluginTaskTab', () => {
     expect(taskTabs('task-1')).toEqual([expected]);
     expect(rows.get(firstId)?.state).toEqual(expected);
   });
-  // PR #6939 discussion_r4357791816：先开页、后挂载目标任务时不能丢失选中。
-  // unit：无 Shell 订阅，验证真实任务桶与全局/组激活位；保留其他组与弹出窗口选择。
   it.each(['same-group', 'other-group', 'popped-out', 'passive'] as const)(
     'selects the target before its shell mounts without disturbing unrelated views: %s',
     async (state) => {
@@ -181,7 +183,6 @@ describe('openPluginTaskTab', () => {
     },
   );
 
-  // 弹出窗口自己的激活位与主窗任务桶不同；即使桶已激活目标也必须送选中请求。
   it('reveals an existing popped-out tab without stealing native focus', async () => {
     await openPluginTaskTab('task-1', 'sim');
     const tab = getBucket('task-1').tabs[0];

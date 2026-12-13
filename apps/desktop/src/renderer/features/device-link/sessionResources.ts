@@ -23,7 +23,6 @@ const action = z.object({
   confirmation: z
     .object({ title: text, body: text.optional(), confirmLabel: text.optional() })
     .optional(),
-  // This surface does not advertise forms. Never submit an action with omitted fields.
   fields: z.array(z.unknown()).max(0).optional(),
 });
 const block = z

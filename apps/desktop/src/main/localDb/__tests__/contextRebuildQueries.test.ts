@@ -1,8 +1,3 @@
-/**
- * The two reads context recovery makes before it rebuilds a task: the latest user message it will
- * replay, and the latest rebuild marker. The desktop and the Node Host share them, so they live in
- * a module without Electron; these cases pin the rows each one picks and how it parses them.
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

@@ -8,11 +8,9 @@ import {
 } from './plugin-events.js';
 import { isManagedWebhookSource } from './webhook-formats.js';
 
-/** Host policy, not user-configurable: bursts from one push collapse and wake at most once per gap. */
 export const SCHEDULE_WEBHOOK_LIMITS = {
   debounceMs: 15_000,
   minGapMs: 5 * 60_000,
-  /** Plugin events (e.g. IM/chat replies) use a shorter 15s cooldown instead of 5m. */
   pluginMinGapMs: 15_000,
   retryMs: 30_000,
   batchEvents: 20,
@@ -21,21 +19,16 @@ export const SCHEDULE_WEBHOOK_LIMITS = {
 } as const;
 
 export interface ScheduleWebhookEndpointState {
-  /** Local trigger identity; optional for queue files from earlier versions. */
   endpointId?: string;
   pending: ScheduleWebhookEvent[];
-  /** Still recoverable until the durable run hands off to actual execution. */
   preparing?: { events: ScheduleWebhookEvent[]; omitted: number; firstPendingAt?: number };
-  /** Events merged into the pending batch but dropped from its detail list. */
   omitted: number;
   firstPendingAt?: number;
   lastStartedAt?: number;
   lastReceivedAt?: number;
   received: number;
   ignored: number;
-  /** Number of webhook-triggered runs handed off in the current maxRuns budget window. */
   dispatched?: number;
-  /** Timestamp when dispatched reached webhookTrigger.maxRuns. */
   limitReachedAt?: number;
   receipts: Record<string, number>;
 }
@@ -48,20 +41,15 @@ export interface ScheduleWebhookQueueState {
 type RetryBatch = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
   endpointId?: string;
   previousStartedAt?: number;
-  /** The handoff's write and the values it replaced: a deferral undoes exactly that write. */
   handoff?: { startedAt: number; dispatched: number; previousStartedAt?: number; previousDispatched?: number };
 };
 
 export interface ScheduleWebhookQueueDeps {
   load(): Promise<ScheduleWebhookQueueState>;
-  /** Must be durable before it resolves: delivery is acknowledged after this. */
   save(state: ScheduleWebhookQueueState): Promise<void>;
   getSchedule(id: string): Promise<Schedule | null>;
   isBusy(id: string): boolean;
-  /** Await onRunCreated after persisting the run and before dispatch. A rejected
-   * handoff must prevent dispatch. `deferred` means no effects and permits retry. */
   fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: () => Promise<void>): Promise<{ deferred?: boolean }>;
-  /** Called once after the Nth run finishes handoff when webhookTrigger.maxRuns is reached. */
   onMaxRunsReached?(id: string, info: { maxRuns: number; dispatched: number }): void | Promise<void>;
   now(): number;
   onError?(message: string, detail: Record<string, unknown>): void;
@@ -71,7 +59,6 @@ export type ScheduleWebhookAcceptResult = 'queued' | 'duplicate' | 'ignored' | '
 
 const emptyEndpoint = (): ScheduleWebhookEndpointState => ({ pending: [], omitted: 0, received: 0, ignored: 0, receipts: {} });
 
-/** The configured name of an event, either `event` or `event.action`. */
 export function scheduleWebhookEventMatches(allowed: readonly string[] | undefined, event: Pick<ScheduleWebhookEvent, 'event' | 'action'>): boolean {
   if (!allowed?.length) return true;
   return allowed.includes(event.event) || (event.action !== undefined && allowed.includes(`${event.event}.${event.action}`));
@@ -79,7 +66,6 @@ export function scheduleWebhookEventMatches(allowed: readonly string[] | undefin
 
 function matchesTrigger(trigger: Schedule['webhookTrigger'], event: ScheduleWebhookEvent): boolean {
   const source = trigger?.source;
-  // Plugin events only ever match plugin sources, and only from the plugin the user chose.
   if (source?.preset === 'plugin') return pluginEventMatches(source.sources, event);
   if (event.source !== undefined) return false;
   if (!scheduleWebhookEventMatches(trigger?.events, event)) return false;
@@ -87,7 +73,6 @@ function matchesTrigger(trigger: Schedule['webhookTrigger'], event: ScheduleWebh
     return source.repositories.some(repo => repo.toLowerCase() === event.repository?.toLowerCase())
       && (source.number === undefined || event.number === source.number);
   }
-  // An address-based sender narrowed to one item (e.g. a specific GitLab issue).
   if (source && 'number' in source && source.number !== undefined) {
     return event.number === source.number && event.repository?.toLowerCase() === source.repository;
   }
@@ -115,17 +100,11 @@ function canReceive(
     && !hasReachedMaxRuns(schedule, endpoint);
 }
 
-/**
- * Durable per-schedule doorbell. An accepted event survives restart until its run starts; a started
- * run is not replayed, because the host cannot prove it produced no external side effects.
- */
 export class ScheduleWebhookQueue {
   private state: ScheduleWebhookQueueState = { endpoints: {} };
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly running = new Set<string>();
   private readonly cancelled = new Set<string>();
-  // A known no-effects deferral may outlive a failed restore write. Retain it
-  // until the next successful transaction, without replaying started runs on restart.
   private readonly retries = new Map<string, RetryBatch>();
   private writes: Promise<unknown> = Promise.resolve();
   private stopped = true;
@@ -162,7 +141,6 @@ export class ScheduleWebhookQueue {
     return { lastReceivedAt, received, ignored, dispatched, ...(limitReachedAt !== undefined ? { limitReachedAt } : {}) };
   }
 
-  /** Reachability only (ping, or an event outside the filter); kept in memory until the next save. */
   touch(id: string): void {
     (this.state.endpoints[id] ??= emptyEndpoint()).lastReceivedAt = this.deps.now();
   }
@@ -171,7 +149,6 @@ export class ScheduleWebhookQueue {
     return (await this.acceptBatch(id, [event]))[0]!;
   }
 
-  /** Match a plugin event against untruncated fields before persisting its bounded doorbell copy. */
   async acceptPlugin(
     id: string,
     plugin: string,
@@ -221,11 +198,9 @@ export class ScheduleWebhookQueue {
     return result;
   }
 
-  /** Details, receipts and upstream omitted counts form one durable admission. */
   async acceptBatch(id: string, events: ScheduleWebhookEvent[], omitted = 0, expectedEndpointId?: string): Promise<ScheduleWebhookAcceptResult[]> {
     if (this.stopped) throw new Error('schedule webhook queue is stopped');
     const results = await this.mutate(async state => {
-      // Read after earlier writes finish, not from the host's asynchronous cache.
       const schedule = await this.deps.getSchedule(id);
       const now = this.deps.now();
       const endpointId = schedule?.webhookTrigger?.endpointId;
@@ -262,7 +237,6 @@ export class ScheduleWebhookQueue {
     return results;
   }
 
-  /** Called when a schedule was deleted or its trigger removed. */
   async forget(id: string): Promise<void> {
     if (this.running.has(id)) this.cancelled.add(id);
     if (!this.state.endpoints[id]) return;
@@ -273,7 +247,6 @@ export class ScheduleWebhookQueue {
     this.retries.delete(id);
   }
 
-  /** Discard queued/in-flight events when a schedule pauses, keeping counters (e.g. dispatched / limitReachedAt) visible. */
   async discardQueued(id: string): Promise<void> {
     if (this.running.has(id)) this.cancelled.add(id);
     const timer = this.timers.get(id);
@@ -288,7 +261,6 @@ export class ScheduleWebhookQueue {
     });
   }
 
-  /** Reset the maxRuns counter when a paused schedule resumes or its maxRuns budget is updated. */
   async resetDispatched(id: string): Promise<void> {
     const endpoint = this.state.endpoints[id];
     if (!endpoint && !this.running.has(id)) return;
@@ -308,7 +280,6 @@ export class ScheduleWebhookQueue {
     endpoint.omitted += excess;
   }
 
-  /** Eviction instead of rejection: a forgotten receipt costs at most one extra coalesced wake. */
   private pruneReceipts(endpoint: ScheduleWebhookEndpointState, now: number): void {
     const live = Object.entries(endpoint.receipts).filter(([, at]) => now - at < SCHEDULE_WEBHOOK_LIMITS.receiptTtlMs);
     const kept = live.length > SCHEDULE_WEBHOOK_LIMITS.receiptsPerSchedule
@@ -318,8 +289,6 @@ export class ScheduleWebhookQueue {
   }
 
   private mutate<T>(change: (state: ScheduleWebhookQueueState) => T | Promise<T>): Promise<T> {
-    // Serialize read/modify/save, not just writes: failures must leave both the
-    // committed state and later arrivals intact, without rollback over a newer event.
     const write = this.writes.catch(() => undefined).then(async () => {
       const snapshot = structuredClone(this.state);
       const retries = [...this.retries];
@@ -328,8 +297,6 @@ export class ScheduleWebhookQueue {
         if (!endpoint || endpoint.endpointId !== batch.endpointId) continue;
         endpoint.preparing ??= batch;
         this.restorePreparing(endpoint);
-        // Roll back only the handoff's own write. A resetDispatched (resume, maxRuns edit) or
-        // another write after it is newer and must survive the deferral.
         const { handoff } = batch;
         if (handoff) {
           if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
@@ -384,10 +351,7 @@ export class ScheduleWebhookQueue {
       const batch: RetryBatch | undefined = await this.mutate(state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
-        // Earlier queue files have no identity; retain their existing recovery
-        // behavior. Newly accepted batches always retain their own route id.
         endpoint.endpointId ??= schedule?.webhookTrigger?.endpointId;
-        // A previous preparation failed, or the process exited before handoff.
         this.restorePreparing(endpoint);
         if (!canReceive(schedule, this.deps.now(), endpoint) || endpoint.endpointId !== schedule.webhookTrigger?.endpointId) {
           this.discardPending(endpoint);
@@ -396,8 +360,6 @@ export class ScheduleWebhookQueue {
         const itemScoped = !!schedule.webhookTrigger?.source && 'number' in schedule.webhookTrigger.source
           && schedule.webhookTrigger.source.number !== undefined;
         if (isManagedWebhookSource(schedule.webhookTrigger?.source) || itemScoped) {
-          // Recheck restored data too: earlier test builds persisted unscoped
-          // github.reconcile markers that must never bypass selected filters.
           const retained = endpoint.pending.filter(event => matchesTrigger(schedule.webhookTrigger, event));
           endpoint.ignored += endpoint.pending.length - retained.length;
           endpoint.pending = retained;
@@ -423,8 +385,6 @@ export class ScheduleWebhookQueue {
       let discarded = false;
       try {
         const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async () => {
-          // Remote refresh and run persistence may outlive the earlier check.
-          // Re-read at the durable handoff, before the caller can dispatch.
           const latest = await this.deps.getSchedule(id);
           const accepted = await this.mutate(state => {
             const current = state.endpoints[id];
@@ -472,11 +432,6 @@ export class ScheduleWebhookQueue {
     }
   }
 
-  /**
-   * Commit limitReachedAt and drop pending events only after fire() confirms non-deferred execution
-   * and live schedule/counter state still satisfies maxRuns (protecting against concurrent
-   * maxRuns edits, resume/resetDispatched, or deferred retries).
-   */
   private async finalizeMaxRuns(
     id: string,
     endpointId: string | undefined,

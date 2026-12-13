@@ -3,9 +3,6 @@ import type { LiziMcpProvider, LiziMcpSessionContext } from '@cindy/mcps';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { HostServiceCatalog, createHostServiceToolExecutor } from '../hostServiceCatalog.js';
 
-// Item 28, unit: discover the actual supplied services, never just a manifest
-// promise. Existing gateway tests only exercised individual calls. Minimal
-// inputs are one supplied browser and a helper lacking history handlers.
 const context: LiziMcpSessionContext = { agentKind: 'claude-code', workingDir: '' };
 function provider(name: string, tools: Array<{ name: string; category: string }>, enabled = () => true) {
   const execute = vi.fn(async () => ({ content: [] }));
@@ -17,9 +14,6 @@ function provider(name: string, tools: Array<{ name: string; category: string }>
 }
 
 describe('Host service discovery', () => {
-  // Unit, performance regression: registering providers at startup built MCP
-  // runtimes even without a discovery consumer. One unused provider suffices;
-  // the existing cases started by discovering services and missed this path.
   it('does not construct or probe unused providers and caches metadata until replacement', () => {
     const enabled = vi.fn(() => true);
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], enabled);
@@ -42,7 +36,6 @@ describe('Host service discovery', () => {
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], () => enabled);
     const catalog = new HostServiceCatalog();
     expect(catalog.replace([browser.value])).toBe(false);
-    // Once discovery has a consumer, retain change notifications and live defaults.
     catalog.list(context);
     expect(catalog.replace([{ ...browser.value }])).toBe(false);
     enabled = false;
@@ -50,8 +43,6 @@ describe('Host service discovery', () => {
     expect(catalog.replace([browser.value])).toBe(false);
   });
 
-  // GitHub discovery must map the group to the helper registry. Gateway-only
-  // coverage misses a missing discovery map entry even when the call works.
   it('reflects supplied handlers and live enablement without executing tools or retaining a runtime', () => {
     let enabled = true;
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], () => enabled);

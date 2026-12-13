@@ -55,8 +55,6 @@ afterEach(() => {
 });
 
 describe('createOrcaIdleReleaseWatcher', () => {
-  // Unit #11060 review: automatic acknowledgement can fail teardown before the
-  // watcher first sees the instance. Retry its teardown, never an unrelated error.
   it.each(['watcher', 'acknowledgement'] as const)('retries teardown failed by %s without affecting a replacement', async (origin) => {
     let closing = origin === 'acknowledgement';
     const original = { getStatus: () => 'error', hasStartedClosing: () => closing } as Session;
@@ -78,8 +76,6 @@ describe('createOrcaIdleReleaseWatcher', () => {
     await expect(close('worker-session-1')).resolves.toBe(false);
     expect(closeSessionIfCurrent).toHaveBeenLastCalledWith(replacement, 'requested', { onlyIfIdle: true });
   });
-  // #11042 (unit): a foreground-idle worker may still own native background work;
-  // previous coverage only modeled foreground activity and queued user input.
   it.each(['native-work', 'probe-failed', 'close-refused', 'new-turn'] as const)(
     'retains the runtime/release marker on %s and releases after it settles', async (kind) => {
       const { deps, session, watcher } = createDeps();

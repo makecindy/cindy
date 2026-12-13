@@ -2,14 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * Same-owner access-token refresh must not bounce the renderer to /login.
- *
- * 2026-08-20: packaged 0.1.56 logged `r:tapdb logout` →
- * `App session is switching` → `LocalDbGate` remount every ~55 minutes. The
- * trigger was `withCloudOwnerCommit` broadcasting `snapshotLoggedOutAuthState()`
- * during Ghost projection repair on a stable cloud owner.
- */
 describe('same-owner token refresh keeps the signed-in shell', () => {
   const authSource = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(
     /\r\n/g,
@@ -35,7 +27,6 @@ describe('same-owner token refresh keeps the signed-in shell', () => {
     expect(body.indexOf('notifyRendererAuthBoundaryPending();')).toBeLessThan(
       body.indexOf('releaseBoundary = beginAppSessionBoundary();'),
     );
-    // The unguarded call that remounted the shell every refresh cycle.
     expect(body).not.toContain(
       'prepareTransition: async ({ ownerChanged }) => {\n        notifyRendererAuthBoundaryPending();',
     );

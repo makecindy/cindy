@@ -25,20 +25,51 @@ type PendingLocalDeltaBroadcast = {
   isOwnerScopeCurrent: (scope: OwnerScope) => boolean;
 };
 
-function sameTurnOrigin(a: unknown, b: unknown): boolean {
+const MAX_TURN_ORIGIN_COMPARE_DEPTH = 4;
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function sameTurnOriginValue(a: unknown, b: unknown, depth: number): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  try {
-    return JSON.stringify(a) === JSON.stringify(b);
-  } catch {
-    return false;
+  if (depth >= MAX_TURN_ORIGIN_COMPARE_DEPTH) return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameTurnOriginValue(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  let leftDefinedCount = 0;
+  for (const key in left) {
+    if (!hasOwn.call(left, key)) continue;
+    const leftVal = left[key];
+    if (leftVal === undefined) continue;
+    leftDefinedCount += 1;
+    const rightVal = right[key];
+    if (leftVal !== rightVal) {
+      if (!hasOwn.call(right, key)) return false;
+      if (!sameTurnOriginValue(leftVal, rightVal, depth + 1)) return false;
+    } else if (!hasOwn.call(right, key)) {
+      return false;
+    }
+  }
+  let rightDefinedCount = 0;
+  for (const key in right) {
+    if (!hasOwn.call(right, key)) continue;
+    if (right[key] !== undefined) rightDefinedCount += 1;
+  }
+  return leftDefinedCount === rightDefinedCount;
 }
 
-/**
- * Text/thinking deltas from different subagents or reply targets share a sessionId
- * and are distinguished by `agentMeta` routing fields. Never coalesce across them.
- */
+export function sameTurnOrigin(a: unknown, b: unknown): boolean {
+  return sameTurnOriginValue(a, b, 0);
+}
+
 function sameAgentMetaRouting(
   a: Record<string, unknown> | undefined,
   b: Record<string, unknown> | undefined,
@@ -50,19 +81,6 @@ function sameAgentMetaRouting(
   );
 }
 
-/**
- * Bounded 8ms coalescer for local Electron `maker:event` streaming text/thinking deltas.
- * Keeps native 120Hz cadence while preventing micro-chunk IPC storms from saturating
- * structured-clone + renderer IPC dispatch.
- *
- * Ordering & isolation invariants:
- * - Always captures an `OwnerScope` at enqueue time and validates it on flush; cleared on
- *   account/owner boundary invalidation so buffered deltas never cross account boundaries.
- * - Any non-delta `maker:event`, `local-db:messages:*` write, or session clear/delete
- *   flushes or discards the session's pending delta synchronously before sending.
- * - A single message deletion only discards that row's pending delta; other messages
- *   in the same session are flushed first so newer output is not lost.
- */
 export class LocalMakerDeltaBatcher {
   private readonly pending = new Map<string, PendingLocalDeltaBroadcast>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -270,10 +288,6 @@ export class LocalMakerDeltaBatcher {
     }
   }
 
-  /**
-   * Deleting one row must not swallow a newer message's buffered delta: flush other
-   * identities and drop only the rows being deleted.
-   */
   discardMessages(sessionId: string, messageIds: ReadonlySet<string>): void {
     const entry = this.pending.get(sessionId);
     if (!entry) return;

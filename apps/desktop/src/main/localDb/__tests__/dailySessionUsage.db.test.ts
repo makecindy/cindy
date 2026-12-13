@@ -5,7 +5,8 @@ import type { DbTransport } from '../client/DbTransport';
 
 const state = vi.hoisted(() => ({ db: null as unknown }));
 vi.mock('../client/current.js', () => ({ getDbClient: () => ({ drizzle: state.db, query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) }) }));
-import { buildAutoUsageProfile, readLocalAutoUsageSamples } from '../../model-groups/autoUsageProfile';
+import { clearSessionRuntimeControlState, recordSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl';
+import { autoUsageCandidateWeight, buildAutoUsageProfile, readLocalAutoUsageSamples } from '../../model-groups/autoUsageProfile';
 import { localDayKey } from '../dailySpend';
 import { getSessionUsageSince, getUsageTaskMeta } from '../dailySessionUsage';
 
@@ -36,6 +37,7 @@ beforeEach(() => {
     INSERT INTO daily_session_usage VALUES
       ('2026-09-01', 'old', 5, 1), ('2026-09-01', 'gone', 6, 1),
       ('2026-09-25', 'recent', 7, 1), ('2026-09-25', 'gone', 8, 1);
+    ALTER TABLE sessions ADD COLUMN orca_role TEXT;
   `);
   const transport: DbTransport = {
     async send<R>(_op: string, args: unknown): Promise<R> {
@@ -98,8 +100,6 @@ it('adds auxiliary usage only to its real non-deleted task, including receipt-on
   expect(result.tasks.some(task => task.sessionId === 'unused')).toBe(true);
 });
 
-// DB tier: the routing reader must feed each day to the profile. Two days of
-// usage on one task used to collapse into the most recent day and its weight.
 it('builds the Auto profile with the original days and volume of an ongoing task', async () => {
   const earlier = new Date(2026, 9, 19, 12).getTime();
   const later = new Date(2026, 9, 26, 12).getTime();
@@ -117,4 +117,24 @@ it('builds the Auto profile with the original days and volume of an ongoing task
   const profile = buildAutoUsageProfile(samples, now);
   expect(profile.activeDays).toBe(2);
   expect(profile.byModel.get('gpt-5.5')?.weight).toBeCloseTo(0.4 * (1 + Math.log10(6)) + 1 + Math.log10(2));
+});
+
+it('counts only an explicit foreground switch as a preference, once per task', async () => {
+  const now = new Date(2026, 9, 27, 12).getTime();
+  sqlite.prepare("UPDATE sessions SET updated_at = ?, source = 'desktop' WHERE id = 'old'").run(now);
+  const to = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', agentDeviceId: null };
+  const change = { at: new Date(now).toISOString(), from: { ...to, model: 'prior' }, to };
+  const weight = async () => autoUsageCandidateWeight(
+    buildAutoUsageProfile(await readLocalAutoUsageSamples(now - 86_400_000, now), now), to,
+  );
+  try {
+    recordSessionRuntimeRouteChange('old', { ...change, by: 'model-group' });
+    expect(await weight()).toBe(0);
+    recordSessionRuntimeRouteChange('old', { ...change, by: 'user' });
+    expect(await weight()).toBe(1);
+    sqlite.exec("UPDATE sessions SET orca_role = 'worker' WHERE id = 'old'");
+    expect(await weight()).toBe(0);
+  } finally {
+    clearSessionRuntimeControlState('old');
+  }
 });

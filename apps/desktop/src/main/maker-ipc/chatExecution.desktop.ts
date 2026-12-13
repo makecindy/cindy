@@ -35,7 +35,7 @@ export function desktopChatExecutionPorts(
     assistantSessionStore: () => chatServerAssistantSessions(baseUrl, selfId(), current),
     storedReply: (...args) => readPersistedReplyText(...args),
     inputSender: (...args) => (deps.readInputSenderTask ?? readPersistedInputSenderTask)(...args),
-    registerToolAuthority: (sessionId, authority) => registerGroupToolAuthority(sessionId, authority),
+    registerToolAuthority: (sessionId, authority, clientId) => registerGroupToolAuthority(sessionId, authority, clientId),
     denyTool: () => new GroupToolAuthorizationError(),
     groupBotSettings: createGroupBotSettingsPort(),
   };

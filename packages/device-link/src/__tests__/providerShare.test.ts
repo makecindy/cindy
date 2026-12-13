@@ -20,17 +20,12 @@ const frame = (dst: string): Envelope => ({ v: PROTOCOL_VERSION, kind: 'invoke',
 const BOTH = { sharedTask: true, providerShare: true };
 const TOKEN = 'a'.repeat(43);
 
-// G8 / unit: public SDK parsing is the local aggregation boundary. A malformed
-// retention budget must not create an unbounded membership lease. Existing list
-// parsing cases had no freshness metadata; minimal input is an empty list + budget.
 it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, 120_001])('rejects an invalid membership continuity budget (%s)', async remainingMs => {
   const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
     request: async () => ({ shares: [], shareBudgets: [{ shareId: 'share-1', remainingMs }] }) });
   await expect(api.listOwned()).rejects.toThrow('Invalid provider share budget');
 });
 
-// Local receipt crosses the real SDK parser, then changes under its consumer.
-// Serializing a roster must still yield only rows, never executable metadata.
 it('preserves a revocable local authority receipt without serializing it', async () => {
   let current = true;
   const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
@@ -43,7 +38,6 @@ it('preserves a revocable local authority receipt without serializing it', async
 });
 
 describe('provider share local handles', () => {
-  // Unit: cross-account catalogs must not reveal enterprise membership via the built-in palette or uploaded SVG.
   it('removes organization branding from shared catalogs while preserving ordinary brands', async () => {
     const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
     const enterprise = { id: 'byok-test', source: 'organization', name: 'Team provider', logoKind: 'openai-spectrum', customIcon: '<svg/>' };
@@ -217,8 +211,6 @@ describe('provider share received catalogs', () => {
 });
 
 describe('provider share identity scrubbing', () => {
-  // provider-sharing.md §6: org/membership suffixes must not cross accounts.
-  // Existing cases covered subscription identities, not Cindy AI membership names.
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])('removes membership identity from shared labels and catalogs: %s', async (name) => {
     const { scrubProviderShareLabel, scrubSharedProviderCatalog, parseProviderShareReceivedCatalogs } = await import('../providerShareCatalog.js');
     const provider = { id: 'xd', name, logoKind: 'xd' };
@@ -231,7 +223,7 @@ describe('provider share identity scrubbing', () => {
     }] });
     expect(entry?.providerLabel).toBe('Cindy AI');
     expect(entry?.catalog).toEqual({ providers: [{ id: 'xd', name: 'Cindy AI' }] });
-    expect(provider.name).toBe(name); // Same-account presentation is not mutated.
+    expect(provider.name).toBe(name);
     expect(provider.logoKind).toBe('xd');
   });
 
@@ -243,7 +235,6 @@ describe('provider share identity scrubbing', () => {
     expect(scrubProviderShareLabel('My Gateway')).toBe('My Gateway');
     const provider = {
       id: 'openai-2', name: 'OpenAI · alice@corp.com', connected: true,
-      // The guest still uses this original shared connection, not the owner's whole account pool.
       subscriptionPoolAlias: true,
       subscriptionPoolTarget: 'private-pool-target',
       subscriptionAccountKeys: ['private-owner-identity-key'],
@@ -253,7 +244,6 @@ describe('provider share identity scrubbing', () => {
     };
     expect(scrubSharedProvider(provider)).toEqual({ id: 'openai-2', name: 'OpenAI', connected: true });
     expect(JSON.stringify(scrubSharedProviderCatalog({ providers: [provider], providerOrder: ['openai-2'] }))).not.toContain('alice');
-    // 供应商组摘要列着组内电脑，只给同账号电脑。
     expect(scrubSharedProvider({ id: 'anthropic', name: 'Anthropic', group: { members: [{ label: 'Mini' }] } }))
       .toEqual({ id: 'anthropic', name: 'Anthropic' });
   });
@@ -270,9 +260,6 @@ describe('provider share identity scrubbing', () => {
     expect(readProviderShareGroupSize(null)).toBeNull();
   });
 
-  // provider-groups.md §6 / provider-sharing.md §5.1 (2026-11-02): the sharer's group still places tasks on
-  // other members when its own login is down, so guests (desktop, phone, scheduled checks) must not drop the
-  // whole shared group from the model list because the group computer's own copy reports connected: false.
   it.each([
     ['a shared group whose own login is down stays selectable', { groupSize: 3, connected: false }, true],
     ['a plain share keeps its own connection state', { connected: false }, false],
@@ -314,7 +301,6 @@ describe('provider share identity scrubbing', () => {
   it('keeps the computer-wide running count out of shared catalogs', async () => {
     const { scrubSharedProvider } = await import('../providerShareCatalog.js');
     const { readProviderRunningTurns } = await import('../providerGroup.js');
-    // 那台的总数含分享者本人与其他受邀者的任务，只给同账号电脑。
     expect(scrubSharedProvider({ id: 'anthropic', runningTurns: 5, guestRunning: 1 }))
       .toEqual({ id: 'anthropic', guestRunning: 1 });
     expect(readProviderRunningTurns({ runningTurns: 0 })).toBe(0);
@@ -332,7 +318,6 @@ describe('provider share identity scrubbing', () => {
     const truncated = `OpenAI · ${longName}`.slice(0, 50);
     expect(truncated.includes('@')).toBe(false);
     expect(scrubProviderShareLabel(truncated)).toBe('OpenAI');
-    // 序号保留：同一台电脑分享的两个同类账号分得清。
     expect(scrubProviderShareLabel(`${truncated} (2)`)).toBe('OpenAI (2)');
     expect(scrubProviderShareLabel(`Claude · ${longName}`.slice(0, 50))).toBe('Claude');
     expect(scrubProviderShareLabel('Grok · bob')).toBe('Grok');
@@ -353,7 +338,6 @@ describe('provider share identity scrubbing', () => {
     expect(scrubProviderShareLabel('bob work key', ['bob@x.io'])).toBe('work key');
     expect(scrubProviderShareLabel('Gr+ok (a.b)', ['a.b'])).toBe('Gr+ok');
     expect(scrubProviderShareLabel('Kimi', ['jo@x.io'])).toBe('Kimi');
-    // 用户名部分按整词匹配：不把「OpenAI」里的 open 删掉。
     expect(scrubProviderShareLabel('OpenAI', ['open@x.io'])).toBe('OpenAI');
     expect(scrubProviderShareLabel('Claude Max', ['max@x.io'])).toBe('Claude');
     expect(scrubProviderShareLabel('Claude bob＠corp.com')).toBe('Claude');

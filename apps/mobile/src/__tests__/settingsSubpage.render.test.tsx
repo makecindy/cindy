@@ -47,6 +47,11 @@ vi.mock('@/platform/chrome/NativeChromeBackButton', async () => {
 vi.mock('@/session/SettingsGroupRows', () => ({ SettingsCardFill: { Provider: ({ children }: any) => children }, SettingsGroup: ({ children }: { children: React.ReactNode }) =>
   h.showAdjustment && React.Children.toArray(children).some(child =>
     React.isValidElement<{ id?: string }>(child) && child.props.id === 'visibility') ? children : null, ActionInfoRow: () => null, useSettingsRowStyles: () => ({}) }));
+vi.mock('@/session/SessionHeaderNativeControls', async () => {
+  const { createElement: el } = await import('react');
+  return { SessionHeaderNativeBlur: ({ height }: { height: number }) => el('div', { 'data-testid': 'settings.headerBlur', 'data-height': height }) };
+});
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.palettes[h.mode], mode: h.mode }), useThemedStyles: (fn: any) => fn(tokens.palettes[h.mode]) };
@@ -136,9 +141,10 @@ describe('SettingsSubpage', () => {
       act(() => root.render(React.cloneElement(page)));
       const native = host.querySelector('header[data-native-transparent="true"]')!;
       expect(native.contains(byTestID('settings.voice.title'))).toBe(true);
-      expect(native.getAttribute('data-native-fill')).toBe(fill ?? 'transparent');
-      expect(native.hasAttribute('data-native-material')).toBe(selected !== 'none');
+      expect(native.getAttribute('data-native-fill')).toBe('transparent');
+      expect(native.hasAttribute('data-native-material')).toBe(false);
       expect(native.querySelector('[data-fill]')).toBeNull();
+      expect(Boolean(byTestID('settings.headerBlur'))).toBe(selected !== 'none');
     }
   });
 
@@ -182,7 +188,6 @@ describe('SettingsSubpage', () => {
 
   it('renders as the wide-window detail column without touching the native header', () => {
     act(() => root.render(<SettingsPaneProvider value>{page}</SettingsPaneProvider>));
-    // The split screen owns navigation and wallpaper; the column only draws its title row.
     expect(h.nativeHeaders).toEqual([]);
     expect(byTestID('wallpaper')).toBeNull();
     expect(byTestID('settings.pane.back')).toBeNull();

@@ -30,13 +30,11 @@ import { useComposerWebViewRecovery } from '@/session/useComposerWebViewRecovery
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 
 export interface ComposerRichInputHandle {
-  /** WebView read barrier; validates the caller's scope before acknowledging the draft. */
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number): void;
-  /** Apply a document and place the caret where possible without opening the keyboard. */
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number): void;
   blur(): void;
   focus(): void;
@@ -49,10 +47,8 @@ export interface ComposerRichInputProps {
   document: ComposerDocument;
   editable?: boolean;
   height: number;
-  /** Resize follows the UI thread without an RN render or WebView reload. */
   animatedHeight?: SharedValue<number>;
   hidden?: boolean;
-  /** Hide the native insertion caret while dictation supplies visible text. */
   caretHidden?: boolean;
   maxHeight: number;
   onBlur?: () => void;
@@ -62,7 +58,6 @@ export interface ComposerRichInputProps {
   onPasteImages?: (uris: string[]) => void;
   onPasteImagesLoadFailed?: () => void;
   onPasteImagesLoading?: (count: number) => void;
-  /** 文字滚到了哪一端；按在文字上上下拖动时据此决定滚动还是调高输入框。 */
   onScrollEdgeChange?: (edge: ComposerTextScrollEdge) => void;
   opticalPadding?: boolean;
   placeholder: string;
@@ -72,7 +67,6 @@ export interface ComposerRichInputProps {
 }
 
 interface PendingImagePaste {
-  // Acceptance belongs to this start event, not to props when FileReader finishes.
   deliver: ComposerRichInputProps['onPasteImages'];
   fail: ComposerRichInputProps['onPasteImagesLoadFailed'];
   expectedCount: number;
@@ -80,7 +74,6 @@ interface PendingImagePaste {
   urisByIndex: Map<number, string>;
 }
 
-/** Editable WebView wrapper; the native side only accepts the semantic protocol above. */
 const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(
   function ComposerRichInput({
     accessibilityHint,
@@ -123,7 +116,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
     const pendingImagePasteOrderRef = useRef<string[]>([]);
     const pastedImageFileSequenceRef = useRef(0);
-    /** 尚未交接给附件上传 hook 的 WebView 粘贴缓存文件。 */
     const pendingPastedImageFilesRef = useRef(new Set<string>());
     const disposedRef = useRef(false);
     const snapshotSequenceRef = useRef(0);
@@ -208,8 +200,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }, [inject, recovery.onInteraction]);
     const handleTouchStart = useCallback(() => {
       if (hidden || !editable) return;
-      // Healthy touches keep WebKit's native caret/selection behavior. A dead
-      // page cannot consume the touch, so focus its replacement once ready.
       if (recovery.onInteraction()) pendingFocusRef.current = true;
     }, [editable, hidden, recovery.onInteraction]);
     const applyDocument = useCallback((value: ComposerDocument, focusAfter = false, caret?: { nodeIndex: number; offset: number }) => {
@@ -226,9 +216,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }, [inject, rejectSnapshot]);
 
     useEffect(() => {
-      // A native edit may advance again before React commits its previous
-      // snapshot. Echoes acknowledge that edit; they must not reset the DOM
-      // or caret to an older value. External replacements still apply below.
       if (localDocumentsRef.current.delete(document)) return;
       const signature = JSON.stringify(document);
       if (signature === webSignatureRef.current) return;
@@ -258,7 +245,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             ? { start: saved.start, end: saved.end, ...(saved.atomRange ? { atomRange: saved.atomRange } : {}) }
             : { start: draft.length, end: draft.length };
         },
-        // Cache the dictated range without focusing the hidden editor (which opens the keyboard).
         rememberSelection: (draft, selection) => {
           selectionRef.current = { draft, ...selection };
         },
@@ -270,8 +256,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           webSignatureRef.current = JSON.stringify(value);
           applyDocument(value, true, composerCaretPosition(value, offset));
         },
-        // Restores the caret only if the editor is already focused; otherwise
-        // getSelection keeps the remembered insertion point until the user taps it.
         applyDocumentAndSetSelection: (value, offset) => {
           webSignatureRef.current = JSON.stringify(value);
           applyDocument(value, false, composerCaretPosition(value, offset));
@@ -294,11 +278,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           }
           inject(`window.cindyComposer.insertNode(${JSON.stringify(node)});`);
         },
-        // 注意:曾有过 setSelectionToEnd: focusEditor 的别名——web 侧 placeCaretAtEnd
-        // 必须 root.focus(),而 keyboardDisplayRequiresUserAction={false} 让任何程序化
-        // focus 都会弹软键盘。「只挪选区不聚焦」在这个 WebView 编辑器上不成立,需要
-        // caret 在末尾的调用方请显式用 focus / applyDocumentAndSetSelectionToEnd,
-        // 并自行承担弹键盘的语义。
       };
       if (typeof forwardedRef === 'function') forwardedRef(handle);
       else forwardedRef.current = handle;
@@ -346,7 +325,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           .sort(([left], [right]) => left - right)
           .map(([, uri]) => uri);
         if (uris.length > 0 && batch.deliver) {
-          // 所有权在调用前转交上传 hook；后续成功 / 失败 / 取消由其负责清理。
           for (const uri of uris) pendingPastedImageFilesRef.current.delete(uri);
           batch.deliver(uris);
         } else {
@@ -364,9 +342,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       return () => {
         disposedRef.current = true;
         rejectSnapshot();
-        // sessionId 原地换代时 ComposerRichInput 会重挂载。旧实例的异步图片写盘即使
-        // 随后落定，也不能再沿旧闭包调用新任务的 onPasteImages / load-failed；先摘掉
-        // 批次登记，settlePastedImage 会把迟到结果视为已作废。
         pendingImagePastesRef.current.clear();
         pendingImagePasteOrderRef.current = [];
         const pendingUris = [...pendingPastedImageFilesRef.current];
@@ -422,7 +397,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             );
           })
           .catch(() => {
-            // Keep the stable short-id placeholder when the target is unavailable.
           });
       });
     }, [inject, resolveSessionLinkLabel, generation, currentGeneration]);
@@ -441,8 +415,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         const pending = pendingDocumentRef.current;
         pendingDocumentRef.current = null;
         if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret);
-        // A reloaded page starts at id 0; restore the latest accepted draft and
-        // synchronize its id through the same path, without replaying focus.
         else applyDocument(webDocumentRef.current.document);
         const pendingNodeInsertions = pendingNodeInsertionsRef.current;
         pendingNodeInsertionsRef.current = [];
@@ -462,8 +434,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (message.type === 'snapshot' && pending.requestId !== message.requestId) return;
           if (message.type === 'hidden-snapshot' && (message.capturedAt < pending.startedAt
             || message.documentId !== pending.documentId)) return;
-          // Cancellation can restore the caller's draft before its next render.
-          // Reject before touching editor state or invoking the persistence callback.
           if (pending.isCurrent?.() === false) { rejectSnapshot(); return; }
           if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }
         }
@@ -541,14 +511,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
-    // Android: a gesture that takes over (dragging the composer taller) only stops
-    // forwarding touches to native children; the WebView never sees ACTION_CANCEL and
-    // finishes the stale touch as a tap / scroll. Registering its frame as a native
-    // view lets RNGH send that cancel. UIKit already cancels touches on iOS.
     const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);
     return (
-      // WebView's imperative ref is a command handle, not a Fabric host ref.
-      // Animate its native View container and let the WebView fill that frame.
       <GestureDetector gesture={touchGesture}>
       <Animated.View style={[styles.frame, heightStyle, { opacity: hidden ? 0 : 1 }]}
         onTouchStart={handleTouchStart}>
@@ -559,21 +523,9 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         onRenderProcessGone={recovery.onTerminated}
         accessibilityHint={accessibilityHint}
         accessibilityLabel={accessibilityLabel}
-        // hidden 期间(语音听写)把整棵子树从无障碍树里摘掉。opacity: 0 只影响视觉与
-        // hitTest,读屏焦点仍能落到这个不可见的 textbox 上;而它的 focus 已不再停止听写
-        // (停听写只认覆盖层的真实触摸),读屏用户会卡在一个「按了没反应」的输入框里。
-        // iOS 用 accessibilityElementsHidden,Android 用 importantForAccessibility,
-        // 两端都要给,少一个就会在该平台留下幽灵焦点。
         accessibilityElementsHidden={hidden}
         importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
         allowFileAccess={false}
-        // iOS 给 WKWebView 里的可编辑区域挂一条系统表单导航条(上一项 / 下一项 /
-        // 完成),iOS 26 起画成键盘上方的独立浮动胶囊。composer 只有这一个字段,
-        // 前后导航恒为禁用态,整条对用户没有任何价值却占掉一行。RN TextInput
-        // 没有这条,所以只有会话页这个富文本输入框会出现。
-        //
-        // 仅 iPhone:iPad 上同一个 accessory view 承载撤销 / 重做 / 粘贴等真实
-        // 编辑能力(本 app app.json 声明了 supportsTablet),清掉是功能回退。
         hideKeyboardAccessoryView={Platform.OS === 'ios' && !Platform.isPad}
         javaScriptEnabled
         keyboardDisplayRequiresUserAction={false}
@@ -620,7 +572,6 @@ const styles = StyleSheet.create({
   },
 });
 
-/** Older installed native builds retain the existing editor until their next native update. */
 export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(function ComposerRichInput(props, ref) {
   return nativeComposerAvailable ? <ComposerNativeInput {...props} ref={ref} /> : <ComposerWebInput {...props} ref={ref} />;
 });

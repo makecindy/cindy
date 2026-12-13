@@ -13,14 +13,12 @@ export function trimPluginPages<T>(pages: Map<number, T>, limit: number, range?:
   const keys = [...pages.keys()];
   if (range) {
     const distance = (index: number) => Math.max(range.first - index, index - range.last, 0);
-    // Match the rebuild policy: drop the earlier insertion first on ties.
     keys.reverse().sort((a, b) => distance(a) - distance(b));
   } else {
     keys.reverse();
   }
   for (const key of keys.slice(limit)) pages.delete(key);
 }
-// Browse All with the same bounded batch as the publisher tabs; searches stay compact.
 export function pluginCatalogPageLimit(scope: string, query: string) {
   return (scope === 'public' || scope === 'all') && !query.trim() ? 100 : PLUGIN_PAGE_SIZE;
 }
@@ -84,18 +82,48 @@ export function pluginBrowserKey(ownerKey: string, catalogKey: string, query = '
   return JSON.stringify([pluginCatalogPageLimit(scope, query), ownerKey, catalogKey, query.trim(), scope]);
 }
 
-/** Plain IPC values only; keep unchanged projections referentially stable. */
-export function samePluginValue(a: unknown, b: unknown): boolean {
-  const content = (key: string, value: unknown) => {
-    if (!value || typeof value !== 'object') return value;
-    if ('sha256' in value && 'mimeType' in value && 'sizeBytes' in value) {
-      const hasThumbnail = 'thumbnailUrl' in value && Boolean(value.thumbnailUrl);
-      return { ...value, url: undefined, expiresAt: undefined, thumbnailUrl: hasThumbnail };
+function isPluginIconRecord(value: Record<string, unknown>): boolean {
+  return 'sha256' in value && 'mimeType' in value && 'sizeBytes' in value;
+}
+
+function samePluginFieldValue(key: string, a: unknown, b: unknown): boolean {
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) {
+      if (!samePluginFieldValue('', a[index], b[index])) return false;
     }
-    if (key === 'usageStatistics') return { ...value, asOf: undefined };
-    return value;
-  };
-  return a === b || JSON.stringify(a, content) === JSON.stringify(b, content);
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const iconRecord = isPluginIconRecord(left) && isPluginIconRecord(right);
+  if (iconRecord && Boolean(left.thumbnailUrl) !== Boolean(right.thumbnailUrl)) return false;
+  const ignoreAsOf = key === 'usageStatistics';
+  const ignoreField = (field: string) =>
+    (ignoreAsOf && field === 'asOf') ||
+    (iconRecord && (field === 'url' || field === 'expiresAt' || field === 'thumbnailUrl'));
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  let leftCount = 0;
+  for (const field of leftKeys) {
+    if (ignoreField(field)) continue;
+    if (left[field] === undefined) continue;
+    leftCount++;
+    if (!samePluginFieldValue(field, left[field], right[field])) return false;
+  }
+  let rightCount = 0;
+  for (const field of rightKeys) {
+    if (ignoreField(field)) continue;
+    if (right[field] === undefined) continue;
+    rightCount++;
+  }
+  return leftCount === rightCount;
+}
+
+export function samePluginValue(a: unknown, b: unknown): boolean {
+  return samePluginFieldValue('', a, b);
 }
 export type MarketIconCache = Map<string, NonNullable<PluginMarketItem['icon']>>;
 
@@ -136,7 +164,6 @@ export function mergePluginItems(previous: PluginMarketItem[], next: PluginMarke
     const existing = old.get(item.pluginId);
     const previousIcon = existing?.icon;
     const icon = item.icon;
-    // Retain the signed address so Chromium can reuse the same image cache key.
     const reusable = (!iconCache || item.sourceType !== 'server') && !renewIcons && previousIcon && icon &&
       samePluginValue(previousIcon, icon) && Date.parse(previousIcon.expiresAt) > Date.now();
     if (!existing || !samePluginValue(existing, item)) return reusable ? { ...item, icon: previousIcon } : item;

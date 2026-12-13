@@ -56,8 +56,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-capture-test-') as temp:
         assert select.select([r], [], [], 8)[0], 'Xvfb did not start'
         number = os.read(r, 128).decode().strip(); os.close(r)
         assert number.isdigit(), server.stderr.read().decode()
-        # No cursor theme: Xlib keeps core font cursors, which carry no name
-        # until the test assigns one, so every shape assertion is deterministic.
         os.environ.update(DISPLAY=':' + number, XAUTHORITY=str(auth), XDG_SESSION_TYPE='x11',
                           XCURSOR_PATH=temp, XCURSOR_THEME='cindy-none')
         os.environ.pop('WAYLAND_DISPLAY', None)
@@ -101,8 +99,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-capture-test-') as temp:
         first = frame()
         size, pixel = pixels(first['jpeg'])
         assert size == (400, 300), size
-        # The pointer is at (150, 150) inside the rectangle. A cursor drawn into
-        # the picture would put black/white glyph pixels around its hotspot.
         for y in range(130, 171, 2):
             for x in range(130, 171, 2):
                 assert all(abs(a - b) <= 16 for a, b in zip(pixel(x, y), BACKGROUND)), (x, y, pixel(x, y))
@@ -110,7 +106,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-capture-test-') as temp:
         assert cursor['visible'] is True and cursor['shape'] == 'text', cursor
         assert abs(cursor['x'] - 150 / 399) < 1e-4 and abs(cursor['y'] - 150 / 299) < 1e-4, cursor
         assert cursor['png'].startswith('iVBORw0KGgo') and len(cursor['png']) <= 65536
-        # Desktop points: the helper was told the display scale is 2.
         assert 0 < cursor['width'] <= 128 and cursor['hotX'] <= cursor['width'], cursor
 
         X.XWarpPointer(display, 0, root, 0, 0, 0, 0, 20, 20); X.XSync(display, False)

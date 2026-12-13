@@ -13,9 +13,6 @@ import path from 'node:path';
 import type { PiPackageMutationRequest } from '../../../shared/piPackages.js';
 import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
 
-// Windows 未开启 Developer Mode / 无 Create Symbolic Link 权限时，文件 symlink
-// 会返回 EPERM；目录 junction 不受此限制，但本文件的竞态用例必须替换单个文件。
-// 探测真实 OS 能力，避免把权限差异误报成产品回归。
 function canCreateFileSymlink(): boolean {
   const probeRoot = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-package-file-link-probe-'));
   const link = path.join(probeRoot, 'link');
@@ -31,9 +28,6 @@ function canCreateFileSymlink(): boolean {
 
 const canLinkFile = canCreateFileSymlink();
 
-// Peer Mains publish change tokens with an atomic rename. A plain writeFile
-// truncates first, and the directory watcher can observe that empty moment as
-// a missing token, which a recovery test would then count as a token edge.
 function writePeerToken(tokenPath: string, contents: string): void {
   atomicWriteFileSync(tokenPath, contents);
 }
@@ -374,8 +368,6 @@ describe('Pi package executable-code boundary', () => {
     runtime.listOutput = `${entries.join('\n')}\n`;
 
     const store = await import('../pi-package-store.js');
-    // 本用例只验证超长元数据的截断与总量上限；固定时钟，避免慢速 runner 触发
-    // 单包检查时限后降级成 inspection-limit 投影（名称即来源、不截断）。
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     let result: Awaited<ReturnType<typeof store.listPiPackages>>;
     try {
@@ -709,7 +701,6 @@ describe('Pi package executable-code boundary', () => {
       expect(result.packageRoots).toEqual([]);
       await vi.waitFor(() => expect(lockRuntime.calls).toHaveLength(1));
       expect(lockRuntime.calls[0]).toMatchObject({ label: 'pi-package-mutation', waitMs: 0 });
-      // Native loading is independent of both advisory analysis and its write.
       await expect(store.resolveManagedPiNativePackagePaths()).resolves.toEqual([root]);
     } finally {
       release();
@@ -797,11 +788,6 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
-  // 测试价值：生产入口 resolveManagedPiPackageResources；用户看到的是相邻新对话不再重付整树扫描。
-  // Bug 依据：旧 INSPECTION_CACHE_MS=1s 使间隔超过 1 秒的每次启动都重扫约 8s 的包树。
-  // 覆盖缺口：既有缓存用例只验证同一时刻的并发合并，未验证时间前进后的复用。
-  // 最小失败输入：一个 skill-only 包；fake clock 前进 2 秒（旧 TTL 已过期，新 TTL 仍有效）。
-  // tier：unit（进程内 fake clock，无真实等待）。
   it('reuses a completed inspection across startups inside the longer cache window', async () => {
     const { root } = await createSkillOnlyPackage('npm:long-lived-inspection');
     const store = await import('../pi-package-store.js');
@@ -823,11 +809,6 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
-  // 测试价值：生产入口 resolveManagedPiPackageResources；peer Main 改包后下一次启动必须看到新状态。
-  // Bug 依据：单纯延长 TTL 会把 token 变化后的旧包元数据继续用于 30 秒（审批/加载视图陈旧）。
-  // 覆盖缺口：既有 token 用例只验证监听器通知，未验证缓存命中路径上的代次校验。
-  // 最小失败输入：一个 skill-only 包；一次 atomic token 写入，时间不前进（仍在 TTL 内）。
-  // tier：unit（进程内 fake 包列表，真实临时目录 token 文件）。
   it.each([
     ['runtime', 'cindy-package-runtime-change-token', 'runtime:peer-edge\n'],
     ['view', 'cindy-package-view-change-token', 'view:peer-edge\n'],
@@ -852,11 +833,6 @@ describe('Pi package executable-code boundary', () => {
     expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
   });
 
-  // 测试价值：生产入口 resolveManagedPiPackageResources；扫描期间发生的改动不能让旧结果变成新代次的缓存。
-  // Bug 依据：在途扫描跨过 token edge 后若按旧代次写缓存，后续启动会一直读到包改动前的元数据。
-  // 覆盖缺口：既有在途用例只测等待计时，没有在等待期间制造 token edge。
-  // 最小失败输入：一个 skill-only 包；在 manifest 读取被 gate 住时写一次 token，结束后删回原状态。
-  // tier：unit（进程内 fs.open gate + 真实临时目录 token 文件，无真实等待）。
   it('does not cache an inspection that finished after a token edge', async () => {
     const { root } = await createSkillOnlyPackage('npm:inflight-token-edge');
     const canonicalRoot = await fs.realpath(root);
@@ -884,8 +860,6 @@ describe('Pi package executable-code boundary', () => {
       await expect(first).resolves.toMatchObject({ packageRoots: [canonicalRoot] });
       expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
 
-      // Restore the original token state: a cache written under the old
-      // identity would now be a hit, while a stale result must re-inspect.
       await fs.rm(tokenPath, { force: true });
       const second = await store.resolveManagedPiPackageResources({
         startupTraceId: 'fedcba9876543210',
@@ -1759,9 +1733,6 @@ describe('Pi package executable-code boundary', () => {
       if (path.resolve(String(args[0])) === path.resolve(canonicalPackageFile)) {
         packageRealpathCalls += 1;
       }
-      // A fresh direct-file inspection resolves the root twice, compatibility
-      // resolves the entry twice, and fingerprinting starts with the fifth
-      // package-file realpath. Replace only after that realpath has returned.
       if (!replaced && packageRealpathCalls === 5) {
         replaced = true;
         await fs.rm(packageFile);
@@ -2166,8 +2137,6 @@ describe('Pi package executable-code boundary', () => {
       promptTemplates: [ancestorPrompt],
       packageRoots: [ancestorRoot, descendantRoot],
     }, snapshotRoot, {
-      // The ancestor tree itself has six entries. Copying the descendant as a
-      // second package root must therefore hit the shared aggregate limit.
       maxEntries: 6,
       maxBytes: 1024 * 1024,
       maxDurationMs: 10_000,
@@ -2214,9 +2183,6 @@ describe('Pi package executable-code boundary', () => {
 
     const store = await import('../pi-package-store.js');
     const snapshotRoot = path.join(runtime.userData, 'aggregate-package-budget');
-    // 聚合上限的投影只留在内存（不落盘），listPiPackages 只能在 1 秒检查缓存内读到它；
-    // 缓存过期后的重新检查会按磁盘状态重置投影。慢速 Windows runner 上快照阶段会跨过
-    // 这 1 秒（#9850），所以固定时钟，让本用例只验证条目预算，不受耗时影响。
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     let snapshot: Awaited<ReturnType<typeof store.resolveManagedPiPackageResources>>;
     let listed: Awaited<ReturnType<typeof store.listPiPackages>>;
@@ -2406,7 +2372,7 @@ describe('Pi package executable-code boundary', () => {
       snapshotUnavailablePackages: Array<{ retryAfterEpochMs?: number }>;
     };
     expect(state.snapshotUnavailablePackages).toHaveLength(1);
-    Object.assign(state, { version: 4 }); // Earlier PR builds wrote this version.
+    Object.assign(state, { version: 4 });
     delete state.snapshotUnavailablePackages[0]!.retryAfterEpochMs;
     await fs.writeFile(statePath, JSON.stringify(state));
 
@@ -2448,9 +2414,6 @@ describe('Pi package executable-code boundary', () => {
       snapshotUnavailablePackages: Array<{ snapshotBudget?: string }>;
     };
     expect(state.snapshotUnavailablePackages).toHaveLength(1);
-    // States written before the budget was recorded carry no marker. Raising the
-    // limits must retry the package instead of reusing the old failure for the
-    // rest of its six-hour window, while approvals and disabled sources stay.
     delete state.snapshotUnavailablePackages[0]!.snapshotBudget;
     await fs.writeFile(statePath, JSON.stringify(state));
 
@@ -2485,7 +2448,7 @@ describe('Pi package executable-code boundary', () => {
       packageRoots: [],
     });
 
-    await store.listPiPackages(); // Wait for the optional background cache write.
+    await store.listPiPackages();
     const statePath = path.join(
       runtime.userData,
       'pi-package-home',
@@ -2511,9 +2474,6 @@ describe('Pi package executable-code boundary', () => {
           ? { snapshotRoot: path.join(runtime.userData, 'inspection-limit-second-snapshot') }
           : { startupTraceId: 'fedcba9876543210' }),
       });
-      // The durable negative identity includes one bounded package.json digest
-      // so in-place upgrades invalidate it. Reuse must still avoid walking,
-      // fingerprinting, or copying the package tree.
       const openedPaths = await Promise.all(openSpy.mock.calls.map(async ([candidate]) => (
         path.resolve(await fs.realpath(String(candidate)))
       )));
@@ -2581,11 +2541,6 @@ describe('Pi package executable-code boundary', () => {
     ]);
   });
 
-  // 测试价值：生产入口 listPiPackages；用户看到同一 npm resolver 树上的健康邻居是否出现 inspection-limit。
-  // Bug 依据：本机 context-mode/pi-web-access/pi-fff 的三个提示；旧指纹对每个普通文件做 5 次 realpath，累计超过 10s。
-  // 现有覆盖缺口：已有预算用例只注入显式超时，未覆盖共享树中正常文件数量触发的累计超时。
-  // 最小失败输入：两个共享 npm 根的小包，fake clock 把每次 realpath 记为 60ms；旧实现每个普通文件多 5 次 realpath，必然降级。
-  // tier：unit（进程内 fake clock / fs 计数，无真实等待）。
   it('keeps healthy npm siblings available while fingerprinting a shared resolver tree', async () => {
     const npmRoot = path.join(runtime.userData, 'pi-package-home', 'npm');
     const nodeModulesRoot = path.join(npmRoot, 'node_modules');
@@ -2775,9 +2730,6 @@ describe('Pi package executable-code boundary', () => {
       await fs.writeFile(deepPayload, Buffer.from('.'));
       now += 24 * 60 * 60 * 1_000;
 
-      // Root directory metadata is not a content identity. Pin it to the value
-      // captured for the failed installation so this regression stays
-      // deterministic on filesystems that happen to touch directory timestamps.
       lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => (
         path.resolve(String(target)) === canonicalRoot
           ? stableRootStat
@@ -2877,8 +2829,6 @@ describe('Pi package executable-code boundary', () => {
   );
 
   it('does not run a skipped descendant extension from an unverified ancestor snapshot', async () => {
-    // The aggregate snapshot warning lives in the 30-second inspection cache.
-    // Control only Date so slow CI cannot expire it during real filesystem I/O.
     const now = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
@@ -2932,8 +2882,6 @@ describe('Pi package executable-code boundary', () => {
       snapshot = await store.resolveManagedPiPackageResources({
         snapshotRoot,
         snapshotLimits: {
-          // The ancestor tree has nine entries. Its nested extension root is
-          // skipped when the same tree is encountered as the next package.
           maxEntries: 9,
           maxBytes: 1024 * 1024,
           maxDurationMs: 10_000,
@@ -2954,9 +2902,6 @@ describe('Pi package executable-code boundary', () => {
         { source: descendantRoot, enabled: true, warning: 'inspection-limit' },
       ],
     });
-    // After the 30-second cache expires, a fresh inspection clears this
-    // transient warning without disabling either native package or changing
-    // the returned snapshot.
     vi.setSystemTime(now + 31_000);
     const refreshed = await store.listPiPackages();
     expect(refreshed.packages).toMatchObject([
@@ -2997,8 +2942,6 @@ describe('Pi package executable-code boundary', () => {
         });
         expect(listener).not.toHaveBeenCalled();
 
-        // Wall-clock exhaustion depends on current machine load. It fails this
-        // session closed but must not become a durable package disable.
         nowSpy.mockReturnValue(now + 2_000);
         await expect(store.listPiPackages()).resolves.toMatchObject({
           packages: [{ source, enabled: true }],
@@ -4106,14 +4049,11 @@ describe('Pi package executable-code boundary', () => {
         );
       });
 
-      // Recover the old legacy baseline while runtime observation stays down.
       legacyReadBlocked = false;
       writePeerToken(legacyToken, 'runtime:old\n');
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Simulate another Main publishing only the runtime edge while its legacy
-      // mirror write fails. The legacy file intentionally stays on the old token.
       writePeerToken(runtimeToken, 'runtime:peer-edge\n');
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -4171,8 +4111,6 @@ describe('Pi package executable-code boundary', () => {
         expect.objectContaining({ tokenKind: 'runtime', failureCategory: 'io-failure' }),
       ));
 
-      // Legacy is absent, so its successful read established a valid null
-      // recovery baseline before another Main publishes only the runtime edge.
       writePeerToken(runtimeToken, 'runtime:peer-only-after-null\n');
       runtimeReadBlocked = false;
       writePeerToken(runtimeToken, 'runtime:peer-only-after-null\n');
@@ -4308,8 +4246,6 @@ describe('Pi package executable-code boundary', () => {
         timeout: 2_000,
       });
       expect(listener.mock.calls.filter(([origin]) => origin === 'external-runtime')).toHaveLength(1);
-      // Keep runtime observation down for another poll. The already-notified
-      // legacy edge must not become a new recovery comparison baseline.
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(listener.mock.calls.filter(([origin]) => origin === 'external-runtime')).toHaveLength(1);
@@ -4505,7 +4441,6 @@ describe('Pi package executable-code boundary', () => {
     const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (target, flags, mode) => {
       const tokenPath = path.resolve(String(target));
       if (!tokenPaths.delete(tokenPath)) return originalOpen(target, flags, mode);
-      // Exercise slow initial I/O: a 50 ms sleep must not stand in for readiness.
       // real-wait: inject slow initial filesystem I/O before the observer establishes its baseline.
       await new Promise((resolve) => setTimeout(resolve, 100));
       const handle = await originalOpen(target, flags, mode);
@@ -4520,7 +4455,6 @@ describe('Pi package executable-code boundary', () => {
     }) as typeof fs.open);
     const unsubscribe = store.onPiPackagesChanged(listener);
     try {
-      // All three baseline values must be captured before publishing the peer edge.
       await vi.waitFor(() => expect(initialReadsClosed.size).toBe(3));
       expect(listener).not.toHaveBeenCalled();
       await fs.writeFile(path.join(tokenDir, filename), `${nextToken}\n`);
@@ -4565,8 +4499,6 @@ describe('Pi package executable-code boundary', () => {
 
   it('does not let an immediate view publication overwrite a peer runtime invalidation', async () => {
     const { source } = await createPackage();
-    // Keep this race on the directory-watch path. A missing package home is
-    // only observed by the 2 s fallback poll, which would equal the wait below.
     await fs.mkdir(path.join(runtime.userData, 'pi-package-home'), { recursive: true });
     const firstStore = await import('../pi-package-store.js');
     const listener = vi.fn();
@@ -4581,8 +4513,6 @@ describe('Pi package executable-code boundary', () => {
       await secondStore.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'view-after-runtime-snapshot'),
         snapshotLimits: {
-          // Deterministic limits publish a durable advisory view. Duration
-          // failures remain transient and intentionally do not publish one.
           maxEntries: 1,
           maxBytes: 1024 * 1024,
           maxDurationMs: 10_000,
@@ -4609,10 +4539,6 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
-  // CI #6656 / job 129924709772: a queued token event from the old directory
-  // can observe the first new token before the 2 s fallback poll reattaches.
-  // The real-OS case below cannot force that event ordering. Unit: keep real
-  // token files and the public subscription, control only fs.watch callbacks.
   it('reattaches on a queued token event from a replaced directory before notifying peers', async () => {
     const callbacks: Array<(event: 'rename', name: string) => void> = [];
     const watchSpy = vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
@@ -4636,7 +4562,6 @@ describe('Pi package executable-code boundary', () => {
       await fs.rm(home, { recursive: true, force: true });
       await fs.mkdir(home, { recursive: true });
       publish('after');
-      // This is the old handle's queued token event, not a directory-name event.
       callbacks[0]!('rename', tokenName);
       await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
       expect(watchSpy).toHaveBeenCalledTimes(2);
@@ -4651,9 +4576,6 @@ describe('Pi package executable-code boundary', () => {
   });
 
   it('reattaches the directory watcher after the package home is replaced', async () => {
-    // Replacing the watched directory leaves a handle bound to the old one on
-    // some platforms without an 'error' event. The fallback poll must replace it,
-    // otherwise every later peer change waits for the 2 s poll.
     const home = path.join(runtime.userData, 'pi-package-home');
     await fs.mkdir(home, { recursive: true });
     const store = await import('../pi-package-store.js');
@@ -4669,10 +4591,6 @@ describe('Pi package executable-code boundary', () => {
       publishPeerRuntimeToken('before-replace');
       await waitForNotifications(1, 1_500);
 
-      // On a loaded runner, token reads started by the old handle's events can
-      // finish after the directory is recreated and the next token is written,
-      // while the reattach attempt already failed on the missing directory.
-      // Hold those reads back so that ordering happens on every run.
       const open = fs.open.bind(fs);
       const slowTokenReads = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
         if (String(args[0]).includes('change-token')) await new Promise((resolve) => setTimeout(resolve, 40));
@@ -4681,15 +4599,12 @@ describe('Pi package executable-code boundary', () => {
       try {
         await fs.rm(home, { recursive: true, force: true });
         await fs.mkdir(home, { recursive: true });
-        // The first edge may arrive through events still queued on the old handle
-        // or through the fallback poll, depending on the platform.
         publishPeerRuntimeToken('first-after-replace');
       } finally {
         slowTokenReads.mockRestore();
       }
       await waitForNotifications(2, 5_000);
 
-      // The watcher is reattached, so the next edge must not wait for the poll.
       publishPeerRuntimeToken('second-after-replace');
       await waitForNotifications(3, 1_000);
     } finally {
@@ -5135,11 +5050,6 @@ describe('Pi package executable-code boundary', () => {
         },
       }));
       if (oversized) {
-        // A sparse file crosses the production snapshot byte budget without
-        // creating 10,000 directory entries. The previous entry-limit fixture
-        // timed out on Windows due to filesystem setup rather than the code
-        // under test, while this still exercises the same inspection quarantine.
-        // Keep in step with DEFAULT_SNAPSHOT_LIMITS.maxBytes.
         const paddingFile = path.join(root, 'unused-padding.bin');
         await fs.writeFile(paddingFile, '');
         await fs.truncate(paddingFile, 256 * 1024 * 1024 + 1);
@@ -5260,18 +5170,10 @@ describe('Pi package executable-code boundary', () => {
     )).resolves.toMatchObject({ affectedPackage: { source, enabled: true } });
   });
 
-  // 测试价值：生产入口 resolveManagedPiPackageResources；用户可观察到换目录攻击是否把包外文件带入会话快照。
-  // Bug／规则依据：PR #12975 的 P2 review：父目录在遍历中换成外部 symlink 后，单文件身份比较仍一致，会在目录稳定性检查前读到包外内容。
-  // 现有覆盖缺口：已有 symlink 用例只覆盖文件条目本身越界，不覆盖已 canonical 的父目录在子文件 lstat 时发生替换。
-  // 最小失败输入：包内 data 子树在子文件 lstat 时改成指向包外同名文件的目录 junction；旧实现会打开包外文件。
-  // tier：unit（进程内 fs 时序注入，无真实等待）。
   it('rejects a parent replaced by a symlink before reading its children', async () => {
     const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-pkg-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-outside-'));
     roots.push(packageRoot, outsideRoot);
-    // The walker lstats and opens realpath-canonical paths, while mkdtemp keeps
-    // os.tmpdir()'s spelling. macOS TMPDIR (/var → /private/var) and Windows
-    // junctions make those differ, so inject and observe canonical paths.
     const canonicalPackageRoot = await fs.realpath(packageRoot);
     const dataDir = path.join(canonicalPackageRoot, 'data');
     const payload = path.join(dataDir, 'payload.txt');
@@ -5311,8 +5213,6 @@ describe('Pi package executable-code boundary', () => {
       return stat;
     });
     const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-      // The swapped junction keeps the original child path, so detect the
-      // read by that path rather than the hidden target.
       if (path.resolve(String(args[0])) === payload) {
         payloadOpens.push(String(args[0]));
       }
@@ -5761,7 +5661,7 @@ describe('Pi package executable-code boundary', () => {
     });
     const store = await import('../pi-package-store.js');
     await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
-    await store.listPiPackages(); // Drain optional cache persistence before cleanup.
+    await store.listPiPackages();
     const events = loggerRuntime.info.mock.calls
       .filter(([message]) => message === 'pi startup stage')
       .map(([, fields]) => fields as Record<string, unknown>);
@@ -5775,10 +5675,6 @@ describe('Pi package executable-code boundary', () => {
     ]);
   });
 
-  // Regression (unit tier): Windows perf report CN-FFWA-VSGT — packages without
-  // Pi runtime peerDependencies must not spawn `pi --version`, concurrent
-  // read-only `pi list` probes coalesce into one spawn, and fingerprinting
-  // small files must size read buffers to each file rather than 256 KiB each.
   it('avoids redundant pi --version spawns, coalesces concurrent list probes, and bounds small-file fingerprint buffers', async () => {
     const { root } = await createPackage();
     await fs.writeFile(path.join(root, 'empty.txt'), '');
@@ -5787,9 +5683,6 @@ describe('Pi package executable-code boundary', () => {
 
     const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
     try {
-      // Hold the first `pi list` child open until the concurrent caller has
-      // finished its pre-list token stats and attached to inFlightPackageList,
-      // avoiding OS-dependent microtask races on fast Linux tmpfs.
       runtime.holdListCommand = true;
       let onListSpawned!: () => void;
       const listSpawned = new Promise<void>((resolve) => {
@@ -5824,7 +5717,6 @@ describe('Pi package executable-code boundary', () => {
       } finally {
         statSpy.mockRestore();
       }
-      // Drain microtasks so resolveManagedPiNativePackagePaths joins inFlightPackageList.
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       runtime.holdListCommand = false;
@@ -5834,7 +5726,6 @@ describe('Pi package executable-code boundary', () => {
       expect(nativePaths).toEqual([root]);
       expect(runtime.spawns.filter(({ args }) => args[0] === 'list')).toHaveLength(1);
       expect(runtime.spawns.some(({ args }) => args.includes('--version'))).toBe(false);
-      // None of the tiny fixture files (< 1 KiB) should trigger a 256 KiB allocUnsafe.
       expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
     } finally {
       runtime.holdListCommand = false;
@@ -5968,12 +5859,6 @@ describe('native Pi core management', () => {
   });
 });
 
-// 测试价值：生产入口 mutatePiPackage(set-enabled) 写入的审批指纹；并发读取后指纹仍逐字节等于
-// 改动前串行实现算出的固定值，包内任一字节变化则指纹变化。
-// Bug 依据：并发 I/O 若按完成顺序 update hash，会把 10,918 文件的审批身份打乱，导致合法包被误判漂移。
-// 覆盖缺口：旧用例只断言指纹是 64 位 hex，未钉住编码与排序；既有 token/缓存用例不触碰哈希顺序。
-// 最小失败输入：固定模式的多层目录 + 字典序与创建序不同的 7 个文件；一次子文件内容替换。
-// tier：unit（临时目录真实文件，进程内 fake pi list，无外部进程）。
 describe('Pi package fingerprint ordering', () => {
   const SORTED_EXTRAS: Array<[string, string]> = [
     ['a.txt', 'alpha\n'],
@@ -5984,8 +5869,6 @@ describe('Pi package fingerprint ordering', () => {
     ['dir-a/nested/d.txt', 'delta\n'],
     ['dir-b/e.txt', 'echo\n'],
   ];
-  // Both values were produced by the pre-concurrency implementation on this
-  // exact tree (modes/separator are part of the approval identity).
   const GOLDEN = process.platform === 'win32'
     ? 'f796212cf78487ac79c916f5f8fe7d5cf1a6b9435f442e1e24e692873ccbfc5d'
     : '6d9c8a36f9dd70facb03d551788c8e18a44ebd938c34329eb6b55e5e4574b88b';
@@ -6037,11 +5920,6 @@ describe('Pi package fingerprint ordering', () => {
     expect(await approvedFingerprint(source)).not.toBe(GOLDEN);
   });
 
-  // 测试价值：同上生产入口；强制字典序首个文件最后完成，并统计同时在途的 fs.open。
-  // Bug 依据：按完成顺序写 hash 或放开并发上限都会在此失败；现有 golden 用例没有乱序时序。
-  // 覆盖缺口：既有指纹用例都是串行完成，不能区分「并发 I/O + 有序提交」与「无序提交」。
-  // 最小失败输入：同一目录 16 个文件，门控第 1 个的 open 直到第 8 个已 open；两棵内容相同的树。
-  // tier：unit（进程内 fs.open spy + 门控，无真实等待）。
   it('commits out-of-order concurrent reads in sorted order with at most 8 in-flight opens', async () => {
     const raceExtras = Array.from({ length: 16 }, (_, index) => [
       `race/${String(index).padStart(2, '0')}.txt`,
@@ -6049,8 +5927,6 @@ describe('Pi package fingerprint ordering', () => {
     ] as [string, string]);
     const first = await createFingerprintPackage('npm:fingerprint-race-baseline', raceExtras);
     const second = await createFingerprintPackage('npm:fingerprint-race-gated', raceExtras);
-    // The source string is approval metadata, not tree content: keep both
-    // manifests byte-identical so their fingerprints must match.
     const manifest = await fs.readFile(path.join(first.root, 'package.json'));
     await fs.writeFile(path.join(second.root, 'package.json'), manifest);
 
@@ -6067,12 +5943,9 @@ describe('Pi package fingerprint ordering', () => {
     const baseline = await approvedFingerprint(first.source);
 
     const originalOpen = fs.open.bind(fs);
-    // The production walker opens realpath-canonical paths, while both roots come
-    // from mkdtemp(os.tmpdir()). macOS TMPDIR (/var → /private/var) and Windows
-    // junctions make those spellings differ, so compare canonical paths.
     const canonicalSecondRoot = await fs.realpath(second.root);
     const firstFile = path.join(canonicalSecondRoot, 'race', '00.txt');
-    const lastFile = path.join(canonicalSecondRoot, 'race', '07.txt'); // last of the first 8-way wave
+    const lastFile = path.join(canonicalSecondRoot, 'race', '07.txt');
     let active = 0;
     let maxActive = 0;
     let gated = false;
@@ -6082,7 +5955,6 @@ describe('Pi package fingerprint ordering', () => {
     const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
       active += 1;
       maxActive = Math.max(maxActive, active);
-      // Give every task in the wave a chance to enter before the cheap open.
       await new Promise<void>((resolve) => setImmediate(resolve));
       try {
         const openedPath = path.resolve(String(args[0]));
@@ -6116,10 +5988,6 @@ describe('Pi package fingerprint ordering', () => {
     expect(await approvedFingerprint(second.source)).toBe(baseline);
   });
 
-  // 测试价值：直接测指纹预算入口，修复普通文件不计数导致空文件目录绕过条目上限。
-  // Bug 依据：旧实现只在 visit 中计数，wave 里的文件子项直接提交，24 个空文件仍算 1 项。
-  // 覆盖缺口：golden/乱序用例不覆盖预算边界。
-  // 最小失败输入：24 个空文件 + maxEntries=10；tier：unit（真实临时目录）。
   it('counts ordinary files, including empty ones, against the entry budget', async () => {
     const root = path.join(runtime.userData, 'fingerprint-entry-budget');
     await fs.mkdir(root, { recursive: true });
@@ -6136,10 +6004,6 @@ describe('Pi package fingerprint ordering', () => {
     });
   });
 
-  // 测试价值：证明字节预算在读取前预留，而不是整批缓冲后才记账。
-  // Bug 依据：旧实现让 8 个并发文件各自通过 256 MiB 检查，先缓冲再超限。
-  // 覆盖缺口：乱序用例只测顺序，不测预算。
-  // 最小失败输入：2 个 3 MiB 文件 + maxBytes=4 MiB；tier：unit（真实临时目录 + fs.open spy）。
   it('reserves file bytes before opening so the byte budget rejects early', async () => {
     const root = path.join(runtime.userData, 'fingerprint-byte-budget');
     await fs.mkdir(root, { recursive: true });
@@ -6166,10 +6030,6 @@ describe('Pi package fingerprint ordering', () => {
     }
   });
 
-  // 测试价值：证明并发读取仍存在，但按字节分批，缓冲区不会随文件数线性增长。
-  // Bug 依据：旧的 8 路按文件计数并发会同时缓冲 5 个 3 MiB 文件。
-  // 覆盖缺口：上面的 byte 用例只证明提前失败，不证明正常路径的缓冲上限。
-  // 最小失败输入：5 个 3 MiB 文件 + 8 MiB 在途上限（最多 2 个同时在途）；tier：unit。
   it('bounds buffered bytes while keeping file reads concurrent', async () => {
     const root = path.join(runtime.userData, 'fingerprint-inflight-budget');
     await fs.mkdir(root, { recursive: true });
@@ -6205,12 +6065,6 @@ describe('Pi package fingerprint ordering', () => {
     }
   });
 
-  // 测试价值：直接测生产入口 fingerprintPiPackageTree；文件在读取期间被追加时，
-  // 必须在预留字节处停止并由 after stat 拒绝，不再缓冲新增内容。
-  // Bug 依据：Greptile 在 #13048 指出读取循环按 before.size 预留预算却读到 EOF。
-  // 覆盖缺口：上面的 byte / in-flight 用例只覆盖打开前的预算，不覆盖打开后文件增长。
-  // 最小失败输入：512 KiB 文件在第一次 read 后被追加 1 MiB；旧实现会读到 1.5 MiB。
-  // tier：unit（进程内 fs.open spy，无真实等待）。
   it('stops at the reserved size when a file grows during fingerprinting', async () => {
     const root = path.join(runtime.userData, 'fingerprint-growing-file');
     await fs.mkdir(root, { recursive: true });

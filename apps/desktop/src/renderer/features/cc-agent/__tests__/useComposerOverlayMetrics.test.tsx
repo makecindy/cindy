@@ -52,7 +52,6 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  // Observer callbacks run outside act in the app; model the real runtime scheduling.
   previousActEnvironment = (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
 });
 
@@ -64,9 +63,6 @@ afterEach(() => {
 });
 
 describe('useComposerOverlayMetrics', () => {
-  // Unit: a mutation burst must not force synchronous layout per React commit.
-  // Previous tests covered resize alone; one child insertion with unchanged size
-  // needs a resize observation, then the resulting metrics still commit pre-paint.
   it('defers mutation measurements to the browser resize phase instead of forcing layout', () => {
     const overlay = makeOverlay();
     const height = vi.spyOn(overlay, 'offsetHeight', 'get');
@@ -76,7 +72,6 @@ describe('useComposerOverlayMetrics', () => {
     resizeObserved = [];
     for (let i = 0; i < 4; i++) mutationCallback!();
     expect(height).not.toHaveBeenCalled();
-    // Re-observing is what yields the deferred notification for equal-size moves.
     expect(resizeObserved.filter(target => target === overlay)).toHaveLength(4);
     overlayHeight = 272;
     for (const callback of resizeCallbacks) callback();
@@ -91,7 +86,6 @@ describe('useComposerOverlayMetrics', () => {
   it('commits a resized overlay inside the observer callback, before the next paint', () => {
     render(<Probe overlay={makeOverlay()} />);
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = false;
-    // The running-status row appears: the overlay grows by one row.
     overlayHeight = 272;
     for (const callback of resizeCallbacks) callback();
     expect(latest?.overlayHeight).toBe(272);

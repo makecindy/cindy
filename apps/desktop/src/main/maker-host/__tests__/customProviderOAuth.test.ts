@@ -1,10 +1,3 @@
-/**
- * 自定义供应商 OAuth 形态（用户自行扩展订阅授权供应商）单测：
- *   - buildUserProvider：oauth 配置 → auth 透传 + 路由策略 oauth-token（apiKey 形态不变）；
- *   - validateCustomProviderConfig：oauth 描述符校验（必填 / https / 端口）与 apiKey 互斥；
- *   - provider-service：oauth 形态 user 供应商连接态 = genericOAuthConnected（不再恒 true）。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { buildUserProvider, type CustomProviderConfig } from '@cindy/model-providers';
@@ -175,7 +168,6 @@ describe('mergeDiscoveredModelsIntoConfig（发现资料刷新并保留用户字
       { id: 'm2', name: 'M2' },
       { id: '', name: 'bad' },
     ]);
-    // 新发现的 m2 排在已有 m1 之前。
     expect(merged?.runtimes['claude-code']?.models).toEqual([
       { id: 'm2', name: 'M2', discoveredMetadata: { name: 'M2' } },
       {
@@ -185,7 +177,6 @@ describe('mergeDiscoveredModelsIntoConfig（发现资料刷新并保留用户字
         discoveredMetadata: { name: 'OVERRIDE-IGNORED' },
       },
     ]);
-    // 原配置不被就地修改（纯函数）。
     expect(BASE.runtimes['claude-code']?.models).toEqual([{ id: 'm1', name: 'M1' }]);
 
     expect(
@@ -217,16 +208,10 @@ describe('parseModelsListResponse contextWindow 提取(#386)', () => {
           { id: 'a', context_length: 1_048_576 },
           { id: 'b', name: 'B', context_window: 262144.9 },
           { id: 'c', max_context_length: 131072 },
-          // Anthropic 兼容端点的字段口径(与 model-discovery/anthropic.ts 对齐,review P1)。
           { id: 'f', max_input_tokens: 200_000 },
           { id: 'd', context_length: -5 },
           { id: 'e' },
-          // 0 < v < 1 会通过 v > 0 但 Math.floor 取整成 0——按取整后的值校验
-          // 才不会漏这个区间(review P2)。
           { id: 'g', context_length: 0.5 },
-          // 超出安全整数范围的异常值同样要拒绝,否则落盘后 Main 的正数校验会
-          // 因超界拒绝整份供应商配置,内置 OAuth 发现分支则会把这个失真值当
-          // 真实窗口注入目录(review P2)。
           { id: 'h', context_length: 1e20 },
         ],
       }),

@@ -27,15 +27,12 @@ import {
   taskMoveErrorCode,
 } from './sidebar/taskMoveClient';
 
-/** While a move waits or runs, read it often enough to show progress; otherwise rarely. */
 const ACTIVE_POLL_MS = 2_000;
 const IDLE_POLL_MS = 10_000;
 
-/** Observe only mounted task details, never idle sidebar rows. */
 export function useTaskMigrationStatus(session: Session) {
   const [status, setStatus] = useState<TaskMigrationView | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  // Reset for a different task/source, not a change in connection readiness.
   useEffect(() => {
     setStatus(null);
   }, [session.id, session.deviceLinkDeviceId, session.remoteHostId]);
@@ -62,7 +59,6 @@ export function useTaskMigrationStatus(session: Session) {
         next = await requestTaskMove(session, { action: 'status', sessionId: session.id });
         if (canPoll(generation)) setStatus(next);
       } catch {
-        /* Old or disconnected hosts keep their existing connection UI. */
       }
       if (!canPoll(generation)) return;
       if (
@@ -79,11 +75,8 @@ export function useTaskMigrationStatus(session: Session) {
       online = nextOnline;
       connectionGeneration += 1;
       clearTimeout(timer);
-      // Retain the last snapshot so a transient disconnect cannot unmount an open dialog.
       if (online) void refresh(connectionGeneration);
     };
-    // Local mode has a machine ID but no relay identity. Observe readiness before
-    // querying task-copy, and let pushes win over a delayed initial snapshot.
     const offStatus = window.electronAPI.deviceLink.onStatusChanged(({ status }) => {
       receivedStatusPush = true;
       updateConnection(status === 'online');
@@ -94,7 +87,6 @@ export function useTaskMigrationStatus(session: Session) {
         const state = await window.electronAPI.deviceLink.getState();
         if (!receivedStatusPush) updateConnection(state.linkStatus === 'online');
       } catch {
-        // Retry only the readiness read if bootstrap failed; never assume online.
         if (current() && !receivedStatusPush)
           timer = setTimeout(() => void readConnection(), 10_000);
       }
@@ -110,12 +102,10 @@ export function useTaskMigrationStatus(session: Session) {
     session.deviceLinkDeviceId,
     session.deviceLinkConnectionStatus,
     session.remoteHostId,
-    // A pushed move state (moving → moved, or released) reads the details again at once.
     session.taskMove?.state,
     refreshKey,
   ]);
   const refresh = useCallback(() => setRefreshKey((value) => value + 1), []);
-  // Started from the task menu: show "waiting for this turn" now, not at the next idle poll.
   useEffect(() => {
     const onChanged = (event: Event) => {
       if ((event as CustomEvent<unknown>).detail === session.id) refresh();
@@ -143,10 +133,6 @@ export function taskMoveBannerKind(
   return null;
 }
 
-/**
- * Where a task stands on its way to another computer, on the task it leaves: waiting for its turn
- * to end, moving, moved (read-only, open it there), or failed (still here, try again).
- */
 export function TaskMoveBanner({
   session,
   className,
@@ -200,7 +186,6 @@ export function TaskMoveBanner({
   const retry = () => run(() => requestTaskMove(session, { action: 'retry', sessionId: session.id }));
   const errorText = (code: string) =>
     t(`taskMigration.errors.${code}`, { defaultValue: t('taskMigration.failed', { code }) });
-  // Which file blocked the move, or how much room it needed, when the source says.
   const errorDetail =
     [
       status?.errorPath ? t('taskMigration.errorPath', { path: status.errorPath }) : '',

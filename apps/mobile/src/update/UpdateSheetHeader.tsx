@@ -20,10 +20,6 @@ export interface UpdateSheetHeaderProps {
   badgeTestID?: string;
 }
 
-/**
- * 方案 A 统一底部更新 / 公告卡头部：48pt Cindy 图标 + 标题 + 可选渠道角标（如 TestFlight）+ 版本/日期副标题。
- * 与 AndroidUpdateSheet 及 MobileUpdateNoticeSheet 共享，保证 6 态视觉完全一致。
- */
 export function UpdateSheetHeader({
   title,
   subtitle,

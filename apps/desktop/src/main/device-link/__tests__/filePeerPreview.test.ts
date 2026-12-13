@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：经 `requestFilePeer` + `registerFilePeerIpc`（`file-peer:host:read` 与
- *   `stream-read`）驱动真实 `sharp` PNG→WebP 预览转码，验证字节缩减、分块重组一致、EOF/断连清理、
- *   小图/动图/失败/超时/变大回退原文件，以及有界缓存、渲染输入与已打开文件的一致性。
- * - Bug／规则依据：航班弱网下 `filePeer` 直读 482 KB 原图 PNG 绕过已有 `sharp` 缩略图能力耗时 47s；
- *   按 `docs/dev-rules/protocol-compatibility.md`（filePeer 图片预览缩略图）实现 opt-in 预览与平滑降级。
- * - 现有覆盖缺口：`filePeer.test.ts` 只覆盖原文件与 range 读取，未覆盖 `open.preview` 转码、回退与缓存边界。
- * - 最小失败输入：对同一张需转码的 PNG 发起预览，在渲染完成后变更账号或关闭连接；
- *   旧请求必须失败且不登记缓存或 ticket。大图内容变更但 stat 不变时不得命中旧预览；
- *   渲染期间文件缩小时，原图回退须按新大小和版本可读完。
- * - tier：unit（真实 `sharp` 编码，进程内 mock Electron/IPC，超时与 TTL 用假时钟）。
- */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -67,6 +54,9 @@ vi.mock('../../remote-desktop/captureWindow', () => ({
       this.liveContents = null;
     }
     assertSender() {}
+    retiringSender() {
+      return false;
+    }
     registered() {}
   },
 }));
@@ -81,6 +71,10 @@ import {
   createImagePreviewCache,
   THUMB_RENDER_TIMEOUT_MS,
 } from '../chatThumbnail';
+import {
+  __videoCompatTesting,
+  setDesktopWebmTranscoder,
+} from '../videoCompatCacheCore';
 
 async function createPatternedPng(width: number, height: number): Promise<Buffer> {
   const sharp = getSharp();
@@ -88,7 +82,6 @@ async function createPatternedPng(width: number, height: number): Promise<Buffer
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const idx = (y * width + x) * 3;
-      // Deterministic high-frequency pattern so PNG stays well above 100 KiB while WebP compresses compactly.
       raw[idx] = (x * 7 + y * 3 + ((x ^ y) & 0x3f)) & 0xff;
       raw[idx + 1] = (x * 5 + y * 11 + (((x * y) >> 3) & 0x3f)) & 0xff;
       raw[idx + 2] = (x * 13 + y * 2 + ((x + y) & 0x7f)) & 0xff;
@@ -114,7 +107,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     })
       .png()
       .toBuffer();
-    // Minimal valid GIF89a header padded above 16 KiB so only MIME gating skips transcoding.
     gifBytes = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(FILE_PEER_CHUNK_BYTES + 256, 1)]);
   });
 
@@ -213,7 +205,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
       expect(meta.format).toBe('webp');
       expect(meta.width).toBe(1024);
       expect(meta.height).toBe(768);
-      // Ticket handle and preview buffer must be released after EOF.
       expect(__filePeerTesting.openSourceCount()).toBe(0);
     },
   );
@@ -280,7 +271,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
         if (mode === 'throw') throw new Error('sharp decode failed');
         if (mode === 'larger-than-source') return Buffer.alloc(largePngBytes.byteLength + 100, 1);
         return new Promise<Buffer | null>(() => {
-          /* hangs past soft render timeout */
         });
       });
       const { connection } = (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as {
@@ -325,7 +315,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(Buffer.isBuffer(renderer.mock.calls[0]?.[0]) && renderer.mock.calls[0][0].equals(largePngBytes)).toBe(true);
     await drainAllChunks(connection, first.ticket);
 
-    // Second open with identical path/mtime/size/maxWidth hits LRU cache without re-running sharp.
     const second = (await requestFilePeer('mobile-1', {
       action: 'open',
       connection,
@@ -334,11 +323,9 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     })) as { ticket: string; size: number; preview?: boolean };
     expect(second.preview).toBe(true);
     expect(renderer).toHaveBeenCalledTimes(1);
-    // Closing mid-transfer releases the open ticket without leaking.
     await requestFilePeer('mobile-1', { action: 'close', connection });
     expect(__filePeerTesting.openSourceCount()).toBe(0);
 
-    // Different maxWidth misses cache and renders its own entry.
     const conn2 = (
       (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as { connection: string }
     ).connection;
@@ -351,7 +338,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(renderer).toHaveBeenCalledTimes(2);
     expect((await drainAllChunks(conn2, resized.ticket)).toString('utf8')).toBe('webp-512');
 
-    // Overwriting the file invalidates cache via new size/version.
     await writeFile(largePngPath, Buffer.concat([largePngBytes, Buffer.from([1, 2, 3, 4])]));
     const updated = (await requestFilePeer('mobile-1', {
       action: 'open',
@@ -362,7 +348,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(renderer).toHaveBeenCalledTimes(3);
     await drainAllChunks(conn2, updated.ticket);
 
-    // Account/owner switch wipes preview cache.
     mock.currentOwner = {};
     const conn3 = (
       (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as { connection: string }
@@ -376,7 +361,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(renderer).toHaveBeenCalledTimes(4);
     await drainAllChunks(conn3, afterSwitch.ticket);
 
-    // Full teardown clears cache.
     stopFilePeers();
     expect(__filePeerTesting.previewCache.size()).toBe(0);
   });
@@ -483,7 +467,6 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(cache.size()).toBe(2);
     expect(cache.bytes()).toBe(10);
 
-    // Touch 'a' so 'b' becomes LRU, then inserting 'c' (4 bytes) evicts 'b'.
     expect(cache.get('a')).toBeDefined();
     expect(cache.set('c', Buffer.alloc(4, 3))).toBe(true);
     expect(cache.get('b')).toBeUndefined();
@@ -491,15 +474,69 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(cache.get('c')).toBeDefined();
     expect(cache.bytes()).toBe(10);
 
-    // Single entry larger than maxBytes is rejected without wiping existing cache.
     expect(cache.set('huge', Buffer.alloc(11, 9))).toBe(false);
     expect(cache.size()).toBe(2);
 
-    // TTL sweeps expired entries automatically.
     now += 5_000;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(cache.size()).toBe(0);
     expect(cache.bytes()).toBe(0);
     cache.clear();
+  });
+
+  it('serves videoCompat mp4 chunks and ranges over filePeer even when transcoded MP4 is larger than original WebM maxBytes', async () => {
+    const webmPath = path.join(dir, 'drizzle-cross.webm');
+    const rawWebm = Buffer.from('tiny-webm-source');
+    const mp4Payload = Buffer.alloc(FILE_PEER_CHUNK_BYTES + 512, 0x42);
+    await writeFile(webmPath, rawWebm);
+
+    __videoCompatTesting.reset();
+    __videoCompatTesting.setFfmpegBinary(null);
+    setDesktopWebmTranscoder(async (_input, output) => {
+      await writeFile(output, mp4Payload);
+    });
+    mock.resolve.mockResolvedValue({
+      absPath: webmPath,
+      mimeType: 'video/webm',
+      uploadExtHint: '.webm',
+      maxBytes: rawWebm.byteLength,
+    });
+
+    try {
+      const { connection } = (await requestFilePeer('mobile-1', {
+        action: 'offer',
+        sdp: 'v=0',
+      })) as { connection: string };
+
+      const opened = (await requestFilePeer('mobile-1', {
+        action: 'open',
+        connection,
+        url: `xdt-file://local/?path=${encodeURIComponent(webmPath)}`,
+        videoCompat: 'mp4',
+      })) as { ticket: string; size: number; mimeType: string; version: string };
+      expect(opened.mimeType).toBe('video/mp4');
+      expect(opened.size).toBe(mp4Payload.byteLength);
+      expect(opened.version).toMatch(/^[a-f0-9]{64}$/);
+
+      const fullReceived = await drainAllChunks(connection, opened.ticket);
+      expect(fullReceived.equals(mp4Payload)).toBe(true);
+      expect(__filePeerTesting.openSourceCount()).toBe(0);
+
+      const ranged = (await requestFilePeer('mobile-1', {
+        action: 'open',
+        connection,
+        url: `xdt-file://local/?path=${encodeURIComponent(webmPath)}`,
+        videoCompat: 'mp4',
+        range: { start: 100, end: 199, version: opened.version },
+      })) as { ticket: string; size: number; mimeType: string; version: string };
+      expect(ranged.size).toBe(100);
+      expect(ranged.version).toBe(opened.version);
+      const rangeReceived = await drainAllChunks(connection, ranged.ticket);
+      expect(rangeReceived.equals(mp4Payload.subarray(100, 200))).toBe(true);
+      expect(__filePeerTesting.openSourceCount()).toBe(0);
+    } finally {
+      __videoCompatTesting.reset();
+      setDesktopWebmTranscoder(null);
+    }
   });
 });

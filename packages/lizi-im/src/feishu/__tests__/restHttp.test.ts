@@ -1,10 +1,3 @@
-/**
- * The real FeishuIM send path uses the SDK to acquire a token, then to send or read history.
- * Existing Host loopbacks replace FeishuIM and cannot observe SDK errors.
- * Minimal inputs are a rejected token exchange, a rejected history read and
- * an uncertain thread opener;
- * SDK HTTP uses an in-memory Axios adapter (unit tier, no network).
- */
 import { inspect } from 'node:util';
 import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -67,8 +60,6 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     );
     rejectSend = false;
     await expect(im.sendText('ou_receiver', 'test')).resolves.toMatchObject({ messageId: 'om_safe' });
-    // The SDK may have sent the opener before timing out. Do not fall back
-    // into the group channel while the outcome of that write is unknown.
     await expect(runInScope(im.scope, () => openThread('om_uncertain'))).resolves.toEqual({ kind: 'unconfirmed' });
     expect(replyUuids).toEqual(['om_uncertain', 'om_uncertain', 'om_uncertain']);
     const timeout = await im.replyText('om_uncertain', 'test').catch((error: unknown) => error);
@@ -76,7 +67,6 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
-    // Unit: transport redaction must preserve only the confirmed CardKit denial, for HTTP and business errors.
     for (const [status, code, subject, missing] of [
       [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
       [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
@@ -96,9 +86,6 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
 });
 
 
-// The SDK-backed cases below cover early token rejection, which the mocked
-// outbound tests cannot reproduce. The minimum input is one cached token and
-// one rejection. Unit tier: the Axios adapter uses no sockets or real profiles.
 function createRestTestIM(redactRestErrors: boolean, log = vi.fn()) {
   return createFeishuIM({
     secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
@@ -283,8 +270,6 @@ it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token wit
   }
 });
 
-// A truthy, non-string token used to leave the shared exchange settled but
-// uncached. The existing rejected-exchange case never returns a success body.
 it('rejects a malformed token before reading history and recovers on the next read', async () => {
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
@@ -325,6 +310,67 @@ it('rejects a malformed token before reading history and recovers on the next re
     expect(historyBearers).toEqual(['Bearer ' + token, 'Bearer ' + token]);
     const diagnostics = inspect({ error, logs: appendLog.mock.calls }, { depth: null });
     for (const canary of [secret, rawBody, token]) expect(diagnostics).not.toContain(canary);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it('enforces requestGuard assertCurrent and propagates abort signal to Feishu HTTP requests', async () => {
+  let valid = true;
+  const controller = new AbortController();
+  const secret = 'synthetic_guard_secret_canary';
+  const im = createFeishuIM({
+    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
+    paths: { feishuMediaDir: '' },
+    httpPostForm: async () => { throw new Error('Unexpected form request'); },
+  }, {
+    ipc: false,
+    redactRestErrors: true,
+    requestGuard: {
+      signal: controller.signal,
+      assertCurrent() {
+        controller.signal.throwIfAborted();
+        if (!valid) throw new Error('FEISHU_GUARD_EXPIRED');
+      },
+    },
+  });
+  let messages = 0;
+  let observedSignal: AbortSignal | undefined;
+  const inflightEntered = Promise.withResolvers<void>();
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    const signal = config.signal as AbortSignal | undefined;
+    expect(signal).toBeDefined();
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: 'fixture-guard-token', expire: 3600 });
+    }
+    messages += 1;
+    if (messages === 1) return ok({ code: 0, data: { message_id: 'om_first' } });
+    observedSignal = signal;
+    inflightEntered.resolve();
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('canceled: ' + secret), { name: 'CanceledError', code: 'ERR_CANCELED', config }));
+      }, { once: true });
+    });
+  };
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: secret }));
+    await expect(im.sendText('ou_receiver', 'first')).resolves.toMatchObject({ messageId: 'om_first' });
+    valid = false;
+    await expect(im.sendText('ou_receiver', 'blocked')).rejects.toThrow('FEISHU_GUARD_EXPIRED');
+    expect(messages).toBe(1);
+    valid = true;
+    const inflight = im.sendText('ou_receiver', 'inflight');
+    await inflightEntered.promise;
+    controller.abort();
+    const abortError = await inflight.catch((err: unknown) => err);
+    expect(observedSignal?.aborted).toBe(true);
+    expect(abortError).toMatchObject({ code: 'ERR_CANCELED', message: 'Feishu platform request failed' });
+    expect(inspect(abortError, { depth: 8 })).not.toContain(secret);
+    await expect(im.sendText('ou_receiver', 'after-abort')).rejects.toThrow();
+    expect(messages).toBe(2);
   } finally {
     await im.dispose();
   }

@@ -1,13 +1,3 @@
-/**
- * Where an agent's message leads and whose files it talks about.
- *
- * - Open: the sender row's open icon goes to the sender. A Worker of the Lead showing the message
- *   is selected in the collaboration panel; anything else opens the sender's task (on its own
- *   device when the host stamped `device::task`). No sender task → no icon.
- * - Files: paths in the report are the sender's. They resolve on the sender's device against the
- *   sender's working directory, never against the receiving task's same-named local paths. When
- *   the sender's directory is not known yet, relative paths stay unresolved.
- */
 import { useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
@@ -52,7 +42,6 @@ function senderTarget(sender: MessageSender): SenderTarget | null {
   };
 }
 
-/** The Lead's Worker this sender is: its local task, or the real task on its execution device. */
 export function findSenderWorker(workers: readonly WorkerInfo[], target: SenderTarget | null): WorkerInfo | undefined {
   if (!target) return undefined;
   return workers.find((worker) =>
@@ -62,10 +51,6 @@ export function findSenderWorker(workers: readonly WorkerInfo[], target: SenderT
   );
 }
 
-/**
- * The file context an agent's message body renders in. Pure: callers pass what the host knows
- * about the sender's directory (`senderWorkingDir`, null when unknown).
- */
 export function agentSenderFileContext(
   host: ChatSessionFileContextValue,
   target: SenderTarget | null,
@@ -97,7 +82,6 @@ function useSenderWorkers(hostSessionId: string | undefined): readonly WorkerInf
   );
 }
 
-/** The sender task's directory as this device knows it; null when it is not known (yet). */
 function useSenderWorkingDir(target: SenderTarget | null, hostDeviceId: string | undefined, worker: WorkerInfo | undefined): string | null {
   const localDir = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
@@ -123,12 +107,9 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   const viewerDeviceId = useOptionalAuthDeviceId();
   const host = useChatSessionFile();
   const target = useMemo(() => senderTarget(sender), [sender]);
-  // Only a Worker's message can point into the Lead's collaboration panel.
   const workers = useSenderWorkers(sender.kind === 'worker' ? hostSessionId : undefined);
   const worker = sender.kind === 'worker' ? findSenderWorker(workers, target) : undefined;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId) ?? originDeviceId(host.origin);
-  // A Worker on another computer reports through a local proxy task with no directory: its files are
-  // on the execution device, in the real task there.
   const execution = worker?.executionDevice;
   const fileTarget = useMemo(
     () => (execution ? { sessionId: execution.remoteSessionId, deviceId: execution.deviceId } : target),

@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 `beginDbMigrationStartupProgress`、`backupDb` 与 `runMigrations`
- *   在启动迁移期间向 Splash 发布的真实阶段与进度快照（backing-up → migrating → finalizing → null），
- *   小库快速备份后进入同步 SQL 迁移前也必然先冲刷 `migrating` 事件循环，以及失败时必然清理状态避免遮挡致命错误页。
- * - Bug／规则依据：大库升级迁移前全量备份阻塞启动超过 20s 却无 UI 进度反馈；小库快速备份后若同步 SQL 慢迁移
- *   阻塞主线程，也不能因主线程定时器被饿死而漏显进度（小库防闪烁延迟由渲染进程独立计时）。
- * - 现有覆盖缺口：相邻 `dbSlimmingStartupState.test.ts` 仅覆盖数据库瘦身进度，`backup.test.ts`
- *   与 `migrationReplay.test.ts` 未覆盖迁移启动进度发布、`backupDb` 进度回调及同步 SQL 前的事件循环冲刷。
- * - 最小失败输入：1 条待执行迁移（含同步 SQL 探针与非法 SQL）及小库/大库字节数边界。
- * - tier：unit（临时目录内真实 SQLite + 进程内状态订阅）。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

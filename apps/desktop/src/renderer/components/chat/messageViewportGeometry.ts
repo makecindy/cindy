@@ -1,7 +1,3 @@
-/** Fade cleanup only removes opacity/color animation hooks (globals.css).
- * Require the renderer's word key and an exact removal: other classes, text,
- * styles and batched layout changes must still invalidate row geometry.
- */
 function stripWordFadeStyleProps(raw: string | null): string {
   if (!raw) return '';
   return raw.replace(/--wf-[a-z-]+:\s*[^;]+;?/gi, '').replace(/\s+/g, '');
@@ -23,9 +19,6 @@ function isCompletedFade(record: MutationRecord): boolean {
     before.filter(name => name !== 'stream-word').join(' ') === Array.from(element.classList).join(' ');
 }
 
-/** Geometry is rebuilt on structural/width changes, and patched for dirty rows.
- * Scrolling only queries the ordered numeric offsets; it never scans row DOM.
- */
 export function findViewportRange(tops: readonly number[], bottoms: readonly number[], top: number, bottom: number) {
   let lo = 0, hi = bottoms.length;
   while (lo < hi) {
@@ -48,6 +41,7 @@ export class MessageViewportGeometry {
   bottoms: number[] = [];
   origin = 0;
   private sizes: number[] = [];
+  private rowIndices = new Map<HTMLElement, number>();
   private gaps: number[] = [];
   private dirty = new Set<HTMLElement>();
   private structure = true;
@@ -65,8 +59,8 @@ export class MessageViewportGeometry {
   }
 
   resize(row: HTMLElement, height?: number) {
-    const index = this.rows.indexOf(row);
-    if (index >= 0 && (height == null || Math.abs(height - this.sizes[index]) > 0.01)) this.dirty.add(row);
+    const index = this.rowIndices.get(row);
+    if (index !== undefined && (height == null || Math.abs(height - this.sizes[index]) > 0.01)) this.dirty.add(row);
   }
 
   mutations(records: MutationRecord[], items: HTMLElement) {
@@ -88,14 +82,14 @@ export class MessageViewportGeometry {
       const rows = Array.from(items.children) as HTMLElement[];
       const keys = rows.map(row => row.dataset.renderItemKey ?? '');
       if (keys.length !== this.keys.length || keys.some((key, i) => key !== this.keys[i])) this.full = true;
-      const old = new Set(this.rows), next = new Set(rows);
-      for (const row of old) if (!next.has(row)) { this.observer?.unobserve(row); this.dirty.delete(row); }
-      for (const row of rows) if (!old.has(row)) { this.dirty.add(row); this.observer?.observe(row); }
+      const next = new Map<HTMLElement, number>();
+      for (let i = 0; i < rows.length; i++) next.set(rows[i], i);
+      for (const row of this.rowIndices.keys()) if (!next.has(row)) { this.observer?.unobserve(row); this.dirty.delete(row); }
+      for (const row of rows) if (!this.rowIndices.has(row)) { this.dirty.add(row); this.observer?.observe(row); }
+      this.rowIndices = next;
       this.rows = rows; this.keys = keys; this.structure = false;
     }
     const width = root.clientWidth, itemsWidth = items.clientWidth, itemsHeight = items.clientHeight;
-    // A container resize without a row notification may be a stylesheet/font
-    // change. Keep the full measurement fallback for this uncommon path.
     this.full ||= this.width !== width || this.itemsWidth !== itemsWidth ||
       (this.itemsHeight !== itemsHeight && this.dirty.size === 0);
     const boxes = new Map<number, DOMRect>();
@@ -104,8 +98,6 @@ export class MessageViewportGeometry {
       if (!result) { result = this.rows[index].getBoundingClientRect(); boxes.set(index, result); }
       return result;
     };
-    // A header before items can resize without changing any indexed row or
-    // the items box. Refresh the origin independently of cached row sizes.
     this.origin = this.rows.length ? box(0).top + root.scrollTop - root.getBoundingClientRect().top : 0;
     if (!this.full && !this.dirty.size) return;
     const changed: number[] = [];
@@ -113,8 +105,6 @@ export class MessageViewportGeometry {
     if (this.full) { this.sizes = []; this.gaps = []; }
     for (const i of changed) {
       box(i);
-      // Capture margins/gaps as well as heights. Measuring immediate neighbors
-      // prevents a changed row wrapper from invalidating later numeric offsets.
       if (i > 0) box(i - 1);
       if (i + 1 < this.rows.length) box(i + 1);
     }

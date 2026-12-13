@@ -20,7 +20,6 @@ export default function AddAccountScreen() {
   const fromQr = qrSessionId > 0;
 
   useEffect(() => {
-    // 新的外部扫码在当前页覆盖旧流时，解除上一次取消的防抖锁。
     closeStartedRef.current = false;
   }, [qrSessionId]);
 
@@ -35,9 +34,6 @@ export default function AddAccountScreen() {
 
   useEffect(
     () => () => {
-      // Android 系统返回键可以直接移除路由。取消动作必须从卸载路径兜底，
-      // 让验证码校验、账号选择等迟到结果在提交前失效；不在此处盲清
-      // qrAddAccountSession，以免 <Stack key={accountGeneration}> 重建时冲掉扫码来源。
       if (flowFinishedRef.current || closeStartedRef.current) return;
       void auth.cancelAddAccount().catch(() => undefined);
     },
@@ -55,7 +51,6 @@ export default function AddAccountScreen() {
         const isFromQr = closingQrSessionId > 0;
         void auth.cancelAddAccount().then(
           () => {
-            // 如果取消在途时又有新扫码深链接管，不得关闭新扫码页或清除新会话标记。
             if (getQrAddAccountSessionId() !== closingQrSessionId) {
               closeStartedRef.current = false;
               return;

@@ -1,4 +1,3 @@
-// No credentials, model calls or private examples belong in this module.
 export const key = (value) => String(value).trim().replace(/\s+/g, ' ').toLowerCase();
 
 export function validateCorpus(corpus) {
@@ -89,8 +88,6 @@ export function validResponse(response) {
   );
 }
 
-// A correct term with a wrong alias contributes a term TP and an alias FP.
-// Accepted alternatives are a single semantic target, not multiple recall targets.
 export function scoreActions(sample, actions = []) {
   const terms = new Map();
   const pairs = new Set();

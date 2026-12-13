@@ -29,16 +29,6 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 
 const log = createLogger('host-idle-release');
 
-/**
- * The desktop's idle-runtime release (register.ts: the Claude, Codex and Pi watchers) for one
- * owner's input runtime: ordinary local tasks idle for 30 minutes (Claude: the
- * claude-idle-release.json override in the profile root) release their runtime, and the next send
- * resumes the native session. Same watchers, same gates and the same send lock as the desktop.
- *
- * The desktop's facts arrive as ports: whether the turn is still settling (the desktop's
- * isSessionTurnPendingCompletion; the Host executor's running turn), whether an Agent interaction
- * is pending, and whether a credential switch waits for the task's turn to end.
- */
 export function createHostIdleRelease(deps: {
   coordinator: IdleReleaseInputCoordinator;
   getMaker(): Maker | null | undefined;
@@ -46,11 +36,9 @@ export function createHostIdleRelease(deps: {
   hasPendingInteraction(sessionId: string): boolean;
   hasPendingCredentialSwitch?(sessionId: string): boolean;
   readClaudeMinutes(): number;
-  /** Tests only: the clocks the watchers read (the desktop's performance.now and Date.now). */
   clock?: { monotonic(): number; wall(): number };
 }) {
   const { coordinator } = deps;
-  const monotonic = deps.clock ? () => deps.clock!.monotonic() : () => performance.now();
   const wall = deps.clock ? () => deps.clock!.wall() : Date.now;
   const maker = () => {
     const current = deps.getMaker();
@@ -78,7 +66,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -94,7 +82,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -110,7 +98,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -128,11 +116,8 @@ export function createHostIdleRelease(deps: {
   });
 
   return {
-    /** Starts the watchers once this owner's agent runtime is ready. */
     start() { pi.start(); claude.start(); codex.start(); pluginEngine.start(); },
-    /** Stops them before the owner's runtime is disposed (shutdown, sign-out, account switch). */
     stop() { claude.stop(); codex.stop(); pluginEngine.stop(); pi.stop(); },
-    /** One scan of each watcher, for tests. */
     async scanNow() { await claude.scanNow(); await codex.scanNow(); await pluginEngine.scanNow(); await pi.scanNow(); },
   };
 }

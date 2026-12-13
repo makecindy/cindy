@@ -1,10 +1,3 @@
-/**
- * 中转的持久状态:中转身份、本人账号与所有者公钥、设备档案(只存凭证哈希,另存拥有者签发的设备证书)、
- * 媒体签名密钥。
- *
- * 单个 JSON 文件,原子写入(临时文件 + rename,权限 0600)。结构变化(加入、移除、改名、
- * 自报信息变化)立即排队保存;lastSeenAt 只在断开时更新,避免每次心跳写盘。
- */
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -15,7 +8,6 @@ import { createSecret, hashSecret, isSha256Hex } from './credentials';
 import { RelayError } from './errors';
 
 export const STATE_FILE = 'relay-state.json';
-/** 2:加入设备签名(所有者公钥 + 每台设备的证书)。schema 1 的数据不再接受,需重新开启中转。 */
 const STATE_SCHEMA = 2;
 
 export const DEVICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -29,11 +21,8 @@ export interface StoredDevice {
   deviceId: string;
   role: DeviceRole;
   credentialHash: string;
-  /** 拥有者签发的设备证书:其他设备据此核对这台设备发出的消息。 */
   cert: RelayDeviceCert;
-  /** 设备在 hello 里自报的名字。 */
   reportedName: string;
-  /** 用户改过的名字;null = 用自报名。 */
   customName: string | null;
   platform: string | null;
   appVersion: string | null;
@@ -54,20 +43,13 @@ interface RelayStateFile {
 
 export interface InitializeRelayInput {
   dataDir: string;
-  /** 中转的展示名,加入页与设置页显示。 */
   name: string;
-  /** 所有者电脑登录的 Cindy 账号 ID;hello-ack.userId 原样返回,加入时用于防误操作。 */
   ownerUserId: string;
-  /** 所有者电脑与官方登录相同的设备 ID。 */
   ownerDeviceId: string;
   ownerDeviceName: string;
-  /** 所有者电脑凭证的 SHA-256;明文只留在所有者电脑。 */
   ownerCredentialHash: string;
-  /** 中转 ID 由所有者电脑生成(UUID):用户证书要签进这个 ID。 */
   relayId: string;
-  /** 所有者公钥;私钥只留在所有者电脑。 */
   ownerPublicKey: string;
-  /** 用户给自己签发的设备证书。 */
   ownerCert: unknown;
   now?: number;
 }
@@ -83,7 +65,6 @@ function isValidUserId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_USER_ID_LENGTH;
 }
 
-/** 首次创建中转状态。已存在时拒绝,避免覆盖已有设备档案。 */
 export async function initializeRelay(input: InitializeRelayInput): Promise<{ relayId: string }> {
   const name = normalizeName(input.name);
   const ownerDeviceName = normalizeName(input.ownerDeviceName);
@@ -195,7 +176,6 @@ export class RelayStore {
     for (const device of state.devices) this.index(device);
   }
 
-  /** 读取已初始化的状态;缺失或损坏时明确失败,不自动重建(重建会让所有已加入设备失效)。 */
   static async open(dataDir: string, onSaveError: (error: unknown) => void): Promise<RelayStore> {
     const file = path.join(dataDir, STATE_FILE);
     let text: string;
@@ -270,12 +250,10 @@ export class RelayStore {
     return [...this.devices.values()];
   }
 
-  /** 全部设备证书(由用户私钥签名,中转无法伪造)。 */
   certificates(): RelayDeviceCert[] {
     return this.list().map((device) => device.cert);
   }
 
-  /** 加入审批通过:新设备入档,或同一设备重新加入时替换凭证(旧凭证立即失效)。 */
   admitMember(input: {
     deviceId: string;
     credentialHash: string;
@@ -336,7 +314,6 @@ export class RelayStore {
     this.saveTimer.unref?.();
   }
 
-  /** 把挂起的修改写盘;串行执行,保证后写覆盖先写。 */
   flush(): Promise<void> {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);

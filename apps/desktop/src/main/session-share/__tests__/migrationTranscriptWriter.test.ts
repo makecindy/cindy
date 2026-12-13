@@ -13,7 +13,6 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-/** Deliver `bytes` in fixed-size chunks so lines and characters straddle chunk boundaries. */
 const chunked = (bytes: Buffer, size: number) =>
   Readable.from(
     (function* () {

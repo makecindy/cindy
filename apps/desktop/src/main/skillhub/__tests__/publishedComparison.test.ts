@@ -146,9 +146,6 @@ describe('published content comparison', () => {
   });
 
   it('accepts 2,000 packaged files with directories and symlinks, but rejects an extra file', async () => {
-    // Exercise both production walkers at the real quota without thousands of
-    // disk operations competing with other unit workers. The golden test above
-    // verifies the same pack/compare contract against real filesystem handles.
     const files = new Map<string, Buffer>([
       [path.join(root, 'SKILL.md'), Buffer.from(fixture[0].base64, 'base64')],
       ...Array.from({ length: 1_999 }, (_, index): [string, Buffer] =>

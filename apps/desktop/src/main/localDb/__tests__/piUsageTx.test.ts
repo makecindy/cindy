@@ -10,8 +10,6 @@ const migrateHarness = require('../../../../drizzle/scripts/0167_token_usage_har
   run: (db: Database.Database) => void;
 };
 
-// #8887, db tier: unlike turn-only coverage, verifies durable duplicate receipts,
-// rollback and delayed pricing through the production named transaction.
 describe('Pi request usage transaction', () => {
   let db: Database.Database;
   beforeEach(() => {
@@ -45,7 +43,6 @@ describe('Pi request usage transaction', () => {
   const write = (...rows: PiUsageWrite[]) => tx(db, { name: 'usage.recordPiUsage', args: rows });
   const total = () => db.prepare('SELECT total_token_usage AS tokens, total_cost_amount AS cost FROM sessions').get();
 
-  // DB tier: two native currencies on one session must survive an interleaved receipt replay.
   it.each([true, false])('keeps both currencies when the approximate USD receipt arrives first: %s', approximateFirst => {
     const first = receipt({ amount: 2.5, currency: 'USD', actualCost: true, approximate: approximateFirst });
     const second = receipt({ receiptId: 'pi:2', amount: 7, currency: 'CNY', actualCost: true });
@@ -65,7 +62,7 @@ describe('Pi request usage transaction', () => {
     const checkpoint = db.serialize();
     db.close();
     db = new Database(checkpoint);
-    write(receipt(), priced); // New consumer after reconnect uses only durable receipts.
+    write(receipt(), priced);
     expect(total()).toEqual({ tokens: 154, cost: 0.2 });
     expect(db.prepare('SELECT * FROM daily_token_attribution').all()).toEqual([{
       day: '1970-01-01', provider: 'xd', billing_source: 'cindy-ai', model: 'model-a', harness: 'pi',
@@ -75,8 +72,6 @@ describe('Pi request usage transaction', () => {
       .toEqual({ input_tokens: 100, cost_amount: 0.2 });
   });
 
-  // #9030 P2, db: resolving a message-only estimate must leave the pending
-  // queue, including after restart, without adding spend or repeating tokens.
   it('finalizes a non-ledgerable estimate without retaining pending data or spend', () => {
     const pending = receipt({ pricingPayload: '{"version":1}' });
     write(pending);
@@ -135,8 +130,6 @@ describe('Pi request usage transaction', () => {
     expect(db.prepare('SELECT priced FROM pi_usage_receipts').get()).toEqual({ priced: 1 });
   });
 
-  // #9030 P1: simulate termination after the token transaction, before pricing.
-  // The old identity-only receipt could not be reconstructed after reopening.
   it('retains pending facts across reopen and clears them only with a successful money commit', () => {
     const payload = JSON.stringify({ receipt: { id: 'pi:1', model: 'model-a' }, day: '2026-11-05' });
     write(receipt({ pricingPayload: payload }));

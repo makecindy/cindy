@@ -1,7 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { isIP } from 'node:net';
 
-/** Local IM ingress, shared by connections using the same listener. No cloud or scheduler. */
 export class LocalWebhookReceiver {
   private server: Server | null = null;
   private starting: Promise<void> | null = null;
@@ -55,7 +54,6 @@ export class LocalWebhookReceiver {
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
         catch { res.writeHead(400).end(); return; }
         if (this.routes.get(req.url ?? '') !== route) { res.writeHead(410).end(); return; }
-        // The route resolves only after the receipt is durable.
         await route.receive(body);
         res.writeHead(202).end();
       } catch { if (!res.headersSent) res.writeHead(503).end(); }

@@ -8,7 +8,11 @@ import type { TabKindHostContext } from '../../../types';
 import type { TerminalState } from '../index';
 import type { XtermEntry } from '../lib/xtermPool';
 
-const poolMocks = vi.hoisted(() => ({ getOrCreateXterm: vi.fn(), detachXterm: vi.fn(), getXtermExit: vi.fn(() => null), setXtermExit: vi.fn(), onXtermExit: vi.fn(() => () => undefined), restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id), attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params) }));
+const poolMocks = vi.hoisted(() => ({
+  receiveXtermData: (entry: { terminal: { write(chunk: string): void } }, event: { chunk: string }) => entry.terminal.write(event.chunk),
+  receiveXtermExit: () => true,
+  getOrCreateXterm: vi.fn(), detachXterm: vi.fn(), getXtermExit: vi.fn(() => null), setXtermExit: vi.fn(), onXtermExit: vi.fn(() => () => undefined), restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id), attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params),
+}));
 vi.mock('../lib/xtermPool', () => poolMocks);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -19,8 +23,6 @@ import { installAppearancePresenter, presentAppearance } from '@/appearance/Appe
 import { applyFontSettings } from '@/hooks/useFontSettings';
 import { WallpaperSettingsProvider } from '@/hooks/useWallpaperSettings';
 
-// Keep the pre-feature defaults literal: deriving these expectations from the
-// production constant would fail to catch an accidental change to old terminals.
 const ORIGINAL_FAMILY = '"SF Mono", Menlo, Monaco, "Cascadia Code", "Courier New", monospace';
 const originalFontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
 
@@ -71,8 +73,6 @@ function installBridge() {
       return () => exitListeners.delete(listener);
     }),
   };
-  // A detached renderer exposes only this read surface. No FontSettingsProvider
-  // or settings write methods are installed in this harness.
   const appearanceSettings = {
     getSync: vi.fn(() => ({ ...snapshot })),
     onChanged: vi.fn((listener: Listener) => {
@@ -120,8 +120,6 @@ function makeEntry() {
   const fitAddon = {
     fit: vi.fn(() => {
       fitSamples.push({ fontFamily: terminal.options.fontFamily, fontSize: terminal.options.fontSize });
-      // Deliberately responsive to the public font option. This checks that the
-      // PTY receives the size *after* the new font was applied, not stale cols.
       terminal.cols = Math.max(1, Math.floor(width / (terminal.options.fontSize * 0.6)));
       terminal.rows = Math.max(1, Math.floor(height / (terminal.options.fontSize * 1.2)));
     }),
@@ -147,7 +145,6 @@ const runningState: TerminalState = {
 
 async function flushWork() {
   await act(async () => {
-    // Drain finite promise / animation-frame work without timers or real I/O.
     for (let step = 0; step < 8; step += 1) {
       await Promise.resolve();
       const pending = [...frames.values()];
@@ -227,9 +224,6 @@ afterEach(() => {
 });
 
 describe('TerminalTabBody terminal font preferences', () => {
-  // Complete-theme contract: xterm must measure only after the common presenter
-  // registers the packaged FontFace. Existing tests load system fonts only.
-  // Unit, real TerminalTabBody/presenter, deferred browser font decode.
   it('waits for packaged terminal fonts before selecting and measuring them', async () => {
     const family = `CindyTheme_${'b'.repeat(64)}`, decode = deferred<FontFace>();
     let face!: FontFace;
@@ -250,7 +244,7 @@ describe('TerminalTabBody terminal font preferences', () => {
         <TerminalTabBody state={runningState} ctx={ctx} active />
       </WallpaperSettingsProvider>);
       await flushWork();
-      expect(appearanceListeners.size).toBe(2); // Existing wallpaper and terminal readers only.
+      expect(appearanceListeners.size).toBe(2);
       const entry = entries.get(ctx.tabId)!;
       expect(entry.terminal.options.fontFamily).toBe(ORIGINAL_FAMILY);
       expect(loadFonts.mock.calls.some(([query]) => String(query).includes(family))).toBe(false);
@@ -280,7 +274,7 @@ describe('TerminalTabBody terminal font preferences', () => {
       const entry = entries.get(ctx.tabId)!;
       expect(entry.terminal.options.fontFamily).toBe(ORIGINAL_FAMILY);
       expect(entry.terminal.options.fontSize).toBe(13);
-      expect(api.appearanceSettings.getSync).toHaveBeenCalledTimes(3); // Wallpaper + terminal render/effect; Presenter reuses startup snapshot.
+      expect(api.appearanceSettings.getSync).toHaveBeenCalledTimes(3);
       expect(appearanceListeners.size).toBe(2);
       expect(loadPluginFont).not.toHaveBeenCalled();
       expect(document.querySelector('[data-cindy-appearance]')).toBeNull();
@@ -367,7 +361,6 @@ describe('TerminalTabBody terminal font preferences', () => {
     const originalSize = { ...entry.lastSize };
     await notifyResize();
 
-    // Collapsed sidebars can keep nonzero layout dimensions during transitions.
     expect(entry.terminal.options.fontSize).toBe(13);
     expect(entry.fitAddon.fit).not.toHaveBeenCalled();
     expect(entry.lastSize).toEqual(originalSize);
@@ -498,7 +491,7 @@ describe('TerminalTabBody terminal font preferences', () => {
 
     await broadcast({ terminalFamily: 'Older Mono', terminalSize: 16 });
     await broadcast({ terminalFamily: 'Newer Mono', terminalSize: 21 });
-    newer.resolve([]); // [] is valid for locally installed system fonts.
+    newer.resolve([]);
     await flushWork();
     const entry = entries.get(ctx.tabId)!;
     expect(entry.terminal.options.fontFamily).toContain('Newer Mono');
@@ -544,8 +537,6 @@ describe('TerminalTabBody terminal font preferences', () => {
       const entry = entries.get(ctx.tabId)!;
       let ptySize = { ...entry.lastSize };
       let ptyRunning = false;
-      // The main process ignores resize after exit, and restart starts with its
-      // last running dimensions rather than the renderer's newly fitted grid.
       api.terminal.resize.mockImplementation(async (_id, cols, rows) => {
         if (ptyRunning) ptySize = { cols, rows };
       });
@@ -730,7 +721,7 @@ describe('TerminalTabBody terminal font preferences', () => {
     await broadcast({ terminalFamily: 'Slow Mono', terminalSize: 22 });
     const entry = entries.get(ctx.tabId)!;
     view.unmount();
-    entry.terminal.dispose(); // The plugin disposes the pooled instance on close.
+    entry.terminal.dispose();
     const optionsBeforeClose = { ...entry.terminal.options };
     entry.fitAddon.fit.mockClear();
     api.terminal.resize.mockClear();

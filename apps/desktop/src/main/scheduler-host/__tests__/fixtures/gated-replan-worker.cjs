@@ -1,5 +1,3 @@
-// Load the production worker, then interpose only on delivery of scheduling CAS
-// writes. Reads, claims, terminal run writes and all SQL execution stay real.
 const { parentPort, workerData } = require('node:worker_threads');
 const path = require('node:path');
 require(path.join(path.dirname(workerData.dbPath), 'bundle', 'dbWorker.js'));
@@ -21,7 +19,7 @@ parentPort.on('message', async (req) => {
   }
   if (req.op === 'blockWorker') {
     parentPort.postMessage({ id: req.id, ok: true });
-    Atomics.wait(req.args.gate, 0, 0, 5000); // Also unblock teardown if the test fails.
+    Atomics.wait(req.args.gate, 0, 0, 5000);
     return;
   }
   if (req.op === 'releaseReplans') {

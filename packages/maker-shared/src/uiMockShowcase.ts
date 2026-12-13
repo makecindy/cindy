@@ -1,7 +1,6 @@
 import type { RichAnswerKind } from "./richAnswer";
 import type { UiMockProject, UiMockTask } from "./uiMock";
 
-/** Synthetic, bilingual project for repeatable full-client screenshots. No real user data. */
 type Locale = "zh" | "en";
 type Node = {
   id: string;

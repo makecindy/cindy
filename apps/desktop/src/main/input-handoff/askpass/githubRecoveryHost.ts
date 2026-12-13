@@ -10,7 +10,6 @@ import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { readGhostSecret } from '../../secrets/providerSecretStore.js';
 import { createGithubAuthRecovery } from './githubRecovery.js';
 
-/** Reuse each approved plugin's gh-cli -> same-instance PAT credential precedence. */
 export const resolveGithubAuthRecovery = createGithubAuthRecovery({
   ownerKey: () => {
     const owner = getActiveAppSession();
@@ -27,7 +26,6 @@ export const resolveGithubAuthRecovery = createGithubAuthRecovery({
   connected: async (ghost, isCurrent) => {
     const secrets = ghost.manifest.network?.secrets?.filter((secret) =>
       secret.source === 'gh-cli' && secret.inject.hosts?.includes('api.github.com')) ?? [];
-    // Unknown/custom credential contracts are left to the plugin itself.
     if (secrets.length !== 1 || !isCurrent()) return false;
     const instanceId = installedGhostStoragePart(ghost);
     const result = await githubConnection({

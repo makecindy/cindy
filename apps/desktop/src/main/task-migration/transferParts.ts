@@ -5,7 +5,6 @@ import { pipeline } from 'node:stream/promises';
 import type { MigrationFile, MigrationFileRef } from '@cindy/device-link';
 import { assertDiskCapacity } from './resources';
 
-/** Segments reuse the existing attachment transport and its per-object limits. */
 export async function sendParts(
   file: string,
   maxPartBytes: number,
@@ -23,7 +22,6 @@ export async function sendParts(
       const length = Math.min(maxPartBytes, size - offset);
       await assertDiskCapacity([{ path: directory, bytes: length }]);
       const part = path.join(directory, 'part');
-      // Copying a part can take a while for multi-GB files; cancellation stops it too.
       await pipeline(
         createReadStream(file, { start: offset, end: offset + length - 1 }),
         createWriteStream(part, { flags: 'wx', mode: 0o600 }),

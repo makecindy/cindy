@@ -26,7 +26,6 @@ afterEach(async () => {
 });
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -141,7 +140,6 @@ describe('materializeLocalMarkdownImages', () => {
 
 describe('materializeLocalMarkdownImageRefs', () => {
   it('keeps imported images in place for card channels and captions the rest', async () => {
-    // Feishu / Telegram / Discord cards previously dropped local image paths entirely.
     const materialize = vi.fn(async () => '前文\n![预览](cindy-media://blobs/a.png)\n![失败](/tmp/gone.png)\n后文');
     expect(
       await materializeLocalMarkdownImageRefs(

@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Host 加载共享桌面模块时用的同一条 Node 加载链（tsx + raw loader），外加
- *   scripts/check-e2e-imports.mjs 的 Electron 导入守卫；不另造加载方式。
- * - 依据／缺口：4G-3b-1 把自定义供应商增删改事务抽到 providerMutationCore.ts，供 3b-2 的 Host
- *   直接复用。providerHandlers.ts 不能在纯 Node 下加载（经密文存储走到 Electron，经
- *   shared/endpoints.ts 读构建期才注入的端点清单）；*Core.ts 守卫只查直接 import，查不到传递依赖。
- * - 最小失败输入：核心模块任一传递依赖引入 electron 或 shared/endpoints.ts。
- * - 反向对照：同一加载链加载 providerHandlers.ts 报出 Electron 导入链，加载 endpoints.ts 失败，
- *   证明这条检查确实能看见两类阻塞。
- * - tier：子进程加载检查；隔离 HOME 与临时目录，不联网、不读凭证、不启动 Electron。
- */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
 
-/** Load one module the way check-e2e-imports.mjs does for the acceptance scripts. */
 function load(t: TestContext, specifier: string) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-core-load-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

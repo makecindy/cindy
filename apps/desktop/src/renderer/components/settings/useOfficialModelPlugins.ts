@@ -31,8 +31,6 @@ type CatalogCache = {
   releaseTimer?: ReturnType<typeof setTimeout>;
 };
 
-// One bounded renderer-memory catalog. Endpoint realm switches advance the owner generation;
-// the client version is fixed for this process, so neither can reuse a previous context's result.
 let active: CatalogCache | undefined;
 
 function publish(cache: CatalogCache, snapshot: Snapshot) {
@@ -62,8 +60,6 @@ subscribeDataOwnerGeneration(() => {
 function cacheFor(owner: DataOwnerGeneration, locale: string): CatalogCache {
   const api = window.electronAPI?.pluginMarket;
   if (active?.owner !== owner || active.locale !== locale || active.api !== api) {
-    // Retire the previous view without notifying React during render. Its effect
-    // cleanup releases it; the next Main read supersedes any old discovery work.
     active = { owner, locale, api, snapshot: EMPTY, updatedAt: null, ids: new Set(),
       cursors: new Set(), total: null, failedCursor: null, revision: 0, users: 0, lastRefreshAt: { current: 0 }, lastFirstPageReadAt: null, refreshRequested: false, listeners: new Set() };
   }
@@ -95,7 +91,6 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
   publish(cache, { ...cache.snapshot, loading: true, failed: false });
   const pending = cache.api.officialModelPlugins(cursor).then(page => {
     if (!current()) return;
-    // A refreshed first page replaces the whole batch, including old pagination state.
     const items = new Map((cursor ? cache.snapshot.items : []).map(item => [item.pluginId, item]));
     if (!cursor) {
       cache.ids.clear();
@@ -125,7 +120,6 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
       cache.total = null;
     }
     publish(cache, { ...(discard ? EMPTY : cache.snapshot), failed: true, loading: false });
-    // A deployment can replace cursor formats. Restart once from the first page.
     if (cursor && code === 'PLUGIN_LIST_CHANGED') {
       cache.refreshRequested = true;
       cache.pending = undefined;
@@ -135,7 +129,6 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
     if (cache.pending?.promise !== pending) return;
     cache.pending = undefined;
     if (cache.refreshRequested && current()) {
-      // Only a successful first page refreshes the cached batch.
       if (cursor || cache.snapshot.failed) return read(cache, 'refresh');
       cache.refreshRequested = false;
     }
@@ -144,7 +137,6 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
   return pending;
 }
 
-// Reconnect also invalidates a snapshot retained while the picker is closed.
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     const cache = active;
@@ -156,7 +148,6 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/** A freshly opened detail can invalidate a stale discovery entry without caching installation facts. */
 export function invalidateOfficialModelPlugin(owner: DataOwnerGeneration, pluginId: string, item?: OfficialModelPlugin) {
   const cache = active;
   if (!cache || cache.owner !== owner || !isDataOwnerGenerationCurrent(owner)) return;
@@ -189,8 +180,6 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     const refreshWhenShown = () => {
       if (!isWindowShown()) return;
       if (cache.refreshRequested) void read(cache, 'refresh');
-      // A focus event can claim the shared throttle while the native window is hidden.
-      // Restore on either visibility signal using the last actual first-page request.
       else if (cache.lastFirstPageReadAt === null || Date.now() - cache.lastFirstPageReadAt >= 30_000) void read(cache, 'open');
     };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(hidden => {
@@ -203,7 +192,6 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
       cache.users--;
       if (cache.users) return;
       cancel(cache);
-      // Retain only completed data while the picker is closed; no background reads.
       releaseWhenIdle(cache);
     };
   }, [enabled, cache]);

@@ -12,6 +12,7 @@ describe('group runtime failure diagnostics', () => {
     ['overloaded_error', 'UPSTREAM_OVERLOADED'],
     ['the private queue is overloaded', 'RUNTIME_ERROR'],
     ['[PI_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
+    ['[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
     ['[MODEL_NOT_FOUND] private route', 'MODEL_UNAVAILABLE'],
     ['[INVALID_TOKEN] private token', 'AUTH_REQUIRED'],
     ['[RATE_LIMIT_EXCEEDED] private response', 'RATE_LIMITED'],
@@ -31,6 +32,7 @@ describe('group runtime failure diagnostics', () => {
 
   it.each([
     [{ message: '[PI_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
+    [{ message: '[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
     [{ code: 'INVALID_TOKEN', message: 'private response' }, 'AUTH_REQUIRED'],
     [{ reason: 'rate_limit_error', message: 'private response' }, 'RATE_LIMITED'],
     [{ code: 'ECONNRESET', message: 'private endpoint' }, 'NETWORK_ERROR'],
@@ -49,7 +51,6 @@ describe('group runtime failure diagnostics', () => {
     [{ sdkError: 'rate_limit', message: 'ExceededBudget', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'model_not_found' }, 'MODEL_UNAVAILABLE'],
     [{ code: 'NO_MODEL', message: 'private preparation details' }, 'MODEL_UNAVAILABLE'],
-    // #6835: unit classification must recover wrapped capacity reasons without publishing diagnostics.
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details' }, 'REMOTE_DEVICE_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details' }, 'REMOTE_TOTAL_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] private preparation details' }, 'RUNTIME_ERROR'],

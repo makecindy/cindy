@@ -11,10 +11,6 @@ interface LegacyGhostRecoveryIpcDeps<Event> {
   retry(): Promise<LegacyGhostRecoveryStatus>;
 }
 
-/**
- * Small injectable IPC boundary: both channels accept zero renderer payload
- * and authenticate the sender before reading or moving any local data.
- */
 export function createLegacyGhostRecoveryIpcHandlers<Event>(
   deps: LegacyGhostRecoveryIpcDeps<Event>,
 ) {

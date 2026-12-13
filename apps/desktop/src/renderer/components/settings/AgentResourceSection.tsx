@@ -1,13 +1,5 @@
 import { agentResourceSettings } from './AgentResourceSection.settings-search';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
-/**
- * AgentResourceSection — Agent 资源占用设置(命令并发上限/进程优先级/工具链限核)。
- *
- * 三档预设(全速/均衡/后台)只是三个底层字段的组合快捷方式,不单独持久化档位名;
- * 字段与任何预设组合都不匹配时,预设条不高亮(= 自定义状态)。
- * 均衡档的并发值按本机核数派生,换机器后读出的旧值可能不再匹配预设 —— 属预期,
- * 显示为自定义即可,不做迁移。
- */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,16 +20,8 @@ type PresetId = 'full' | 'balanced' | 'background';
 
 const MAX_CONCURRENT_CAP = 64;
 
-/** 档位提示的全部取值(含 activePreset 为 null 时的 custom);顺序即 DOM 叠放顺序。 */
 const PRESET_HINT_KEYS = ['full', 'balanced', 'background', 'custom'] as const;
 
-/** 数字输入复用标准 Input md 档，设置封装保留旧局部主题覆盖，原生步进器不自绘。 */
-
-/**
- * 均衡档并发值:本机核数的一半,至少 2(与 main 侧 toolchain-thread-cap 的口径一致),
- * 且不超过 IPC 校验上限 —— 超高核数工作站(>128 核)算出的值若越过 cap,首个 IPC 写
- * 会被硬拒,预设应用直接失败(bot review P1)。
- */
 function balancedConcurrency(): number {
   const cores =
     typeof navigator !== 'undefined' && navigator.hardwareConcurrency
@@ -79,16 +63,8 @@ export function AgentResourceSection() {
   const settingsRevision = useAppSettingsRevision('agent-resources');
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Wire | null>(null);
-  // 预设三键写入的 in-flight 闸:防并发点击交错出"杂交档位"落盘。
   const [applyingPreset, setApplyingPreset] = useState(false);
-  // 并发上限输入框的本地草稿:一切编辑中间态(清空、"10"删掉首位剩"0"等)都
-  // 只进草稿,blur/Enter 才校验提交 —— 任何 onChange 即写盘的变体都会把中间值
-  // 瞬态落成"0=不限"并放行排队命令(bot review 连续四轮触碰同一根因,改为
-  // 提交制一次收口)。
   const [maxDraft, setMaxDraft] = useState<string | null>(null);
-  // 写序号:每次以写类 IPC 响应落地 settings 时 +1。失败回读的 GET 是异步的,
-  // 且发起后操作闸已解除 —— 期间用户的成功修改不能被迟到的旧 GET 快照覆盖,
-  // 回读响应只在序号未前进时生效(bot review P1)。
   const writeSeqRef = useRef(0);
 
   const applyServerState = (next: Wire) => {
@@ -103,7 +79,6 @@ export function AgentResourceSection() {
         if (s && typeof s.maxConcurrentCommands === 'number') setSettings(s);
       })
       .catch(() => {
-        // 读失败时按默认态渲染,写路径仍可用(main 侧会兜底校验)
         setSettings({
           maxConcurrentCommands: 0,
           processPriority: 'normal',
@@ -121,11 +96,6 @@ export function AgentResourceSection() {
 
   const activePreset = useMemo(() => (settings ? matchPreset(settings) : null), [settings]);
 
-  /**
-   * 写失败后从 main 重新拉权威状态,替换乐观值 —— UI 与磁盘不留分叉。
-   * 迟到守卫:发起后若有新的写响应落地(写序号前进),本次回读结果作废,
-   * 不覆盖用户随后的成功修改。
-   */
   const refetchAuthoritative = () => {
     const seqAtIssue = writeSeqRef.current;
     void window.electronAPI.maker
@@ -137,22 +107,21 @@ export function AgentResourceSection() {
   };
 
   const persist = (key: SettingKey, value: number | string | boolean) => {
-    if (applyingPreset) return; // 预设三键序列在途时所有控件已禁用,这里兜底防交错
+    if (applyingPreset) return;
     setSettings((prev) => (prev ? { ...prev, [key]: value, isCustomized: true } : prev));
     void window.electronAPI.maker
       .agentResourceSettingsSet(key, value)
       .then((next) => applyServerState(next))
       .catch(() => {
-        // IPC 错误统一显示本地化文案,不透出原始异常(可能含内部路径)
         toast.error(t('settings.agentResource.saveFailed'));
         refetchAuthoritative();
       });
   };
 
   const applyPreset = async (id: PresetId) => {
-    if (applyingPreset) return; // 三键序列非原子,靠 in-flight 闸禁止交错
+    if (applyingPreset) return;
     setApplyingPreset(true);
-    setMaxDraft(null); // 预设接管并发值,废弃输入框草稿
+    setMaxDraft(null);
     const values = presetValues(id);
     setSettings((prev) => (prev ? { ...prev, ...values } : prev));
     try {
@@ -170,7 +139,6 @@ export function AgentResourceSection() {
       );
       applyServerState(next);
     } catch {
-      // 中途失败 = 只落了部分字段;拉回权威状态,不让乐观值假装写成功了
       toast.error(t('settings.agentResource.saveFailed'));
       refetchAuthoritative();
     } finally {
@@ -178,9 +146,6 @@ export function AgentResourceSection() {
     }
   };
 
-  // 取数时序契约(engineering-conventions §7):本地 IPC 数据毫秒级到达,获取期间
-  // 界面不发生变化、不做 loading 态 —— 瞬时占位行会在数据到达时被更高的控件顶开,
-  // 造成后续 section 可见位移。
   if (!settings) return null;
 
   return (
@@ -206,7 +171,6 @@ export function AgentResourceSection() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function AgentResourceSectionView({
   settings,
   activePreset,
@@ -226,7 +190,6 @@ export function AgentResourceSectionView({
   setMaxDraft: (value: string | null) => void;
   persist: (key: SettingKey, value: number | string | boolean) => void;
   reset: () => void;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -237,8 +200,6 @@ export function AgentResourceSectionView({
       title={t('settings.agentResource.title')}
       action={
         headingStatus ??
-        // min-h 锁住标题行高度:DefaultOverrideControls 未自定义时返回 null,若不预留
-        // 高度,首次改动让「已自定义」+ 恢复按钮(30px)出现会把整段往下顶,列表抖一下。
         <div className="flex min-h-[30px] items-center">
           <DefaultOverrideControls
             isCustomized={Boolean(settings.isCustomized)}
@@ -253,18 +214,10 @@ export function AgentResourceSectionView({
       </p>
 
       <SettingsCard>
-        {/* 预设条:三个字段的组合快捷方式;都不匹配 = 自定义,均不高亮。
-            这行提示随档位变化,四语长度差异极大(en full 162 字符 vs custom 53),会在不同
-            行数间跳变、把下方各行顶动。防抖靠下面的 grid 叠放 —— 四段提示占同一格,容器
-            高度恒等于四者中最高的一段,与窗口宽度和语言都无关(固定 min-height 只是下限,
-            长文案照样会溢出撑高)。因为与宽度无关,提示就留在左列、不必独占整行,分段控件
-            才能像同卡其它行一样相对「标签 + 说明」整块垂直居中。 */}
         <SettingsRow
           className="cindy-segmented-row"
           title={<span id={agentResourceSettings.preset.targetId}>{t(agentResourceSettings.preset.titleKey)}</span>}
           hint={
-            // 四段提示全部常挂载、叠在同一个 grid 格里,只有当前档位那段可见(其余
-            // visibility:hidden —— 不进无障碍树、不可聚焦,但仍参与撑高)。
             <span className="grid">
               {PRESET_HINT_KEYS.map((key) => {
                 const shown = (activePreset ?? 'custom') === key;
@@ -292,7 +245,6 @@ export function AgentResourceSectionView({
           }
         />
 
-        {/* 并发命令上限 */}
         <SettingsRow
           title={
             <label id={agentResourceSettings.maxConcurrent.targetId} htmlFor={maxInputId}>
@@ -311,9 +263,6 @@ export function AgentResourceSectionView({
               value={maxDraft ?? String(settings.maxConcurrentCommands)}
               onChange={setMaxDraft}
               onBlur={() => {
-                // 唯一提交点(DESIGN §14.3:Settings 单行编辑器 Enter 不得提交):
-                // 仅 0..64 的整数且与当前值不同才写盘;非法/未变草稿作废,
-                // 回显权威值(clamp 会绕过 main 侧硬拒语义,一律拒绝不改写)
                 const text = (maxDraft ?? '').trim();
                 setMaxDraft(null);
                 if (!/^\d+$/.test(text)) return;
@@ -328,7 +277,6 @@ export function AgentResourceSectionView({
           }
         />
 
-        {/* 进程优先级 */}
         <SettingsRow
           className="cindy-segmented-row"
           title={<span id={agentResourceSettings.priority.targetId}>{t(agentResourceSettings.priority.titleKey)}</span>}
@@ -344,7 +292,6 @@ export function AgentResourceSectionView({
           }
         />
 
-        {/* 工具链限核 */}
         <SettingsRow
           title={<span id={agentResourceSettings.capThreads.targetId}>{t(agentResourceSettings.capThreads.titleKey)}</span>}
           hint={t(agentResourceSettings.capThreads.descriptionKey)}

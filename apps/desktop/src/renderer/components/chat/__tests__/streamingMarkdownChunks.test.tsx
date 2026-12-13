@@ -24,8 +24,6 @@ import {
 
 afterEach(cleanup);
 
-// 用户截图回归（unit）：真实 MarkdownRenderer 以前只认识 ASCII 列表符号。
-// 最小输入是引用块中的一项有序列表和一个缩进的 ◦ 子项，无论回复是否仍在生成都应保留层级。
 it.each([false, true])('renders pasted mixed list markers in a quote (streaming: %s)', (isStreaming) => {
   const content = [
     '整理后的消息：',
@@ -71,8 +69,6 @@ it('does not split a loose pasted list while streaming or change literal bullets
   expect(container.querySelectorAll('pre')[1]?.textContent).toContain('• 缩进代码');
 });
 
-// PR #15508: the first parse cannot see a Unicode parent nor Mobile's em-space indentation.
-// Exercise the renderer, not the normalizer, so the result must be a real nested list.
 it.each([
   { content: '• 父项\n\n    ◦ 子项', selector: '.msg-markdown > ul', line: 3 },
   { content: '• 父项\n\n\u2003◦ 子项', selector: '.msg-markdown > ul', line: 3 },
@@ -214,7 +210,6 @@ describe('splitStreamingMarkdownChunks', () => {
   });
 
   it('块级 HTML 出现时保留整篇解析上下文；多个标题照常分片', () => {
-    // 标题 id 由渲染后统一分配（见下方「流式标题 id」），多标题长文不必整篇重解析。
     expect(splitStreamingMarkdownChunks('# Same\n\nbody\n\n# same').length).toBeGreaterThan(1);
 
     for (const htmlBlock of [
@@ -223,11 +218,64 @@ describe('splitStreamingMarkdownChunks', () => {
       '<?instruction\n\nvalue?>\n\nafter',
       '<![CDATA[hidden\n\ncontent]]>\n\nafter',
       '<!DOCTYPE html>\n\nafter',
+      '<script>\nconst x = 1;\n\nconst y = 2;\n</script>\n\nafter',
+      '<table>\n<tr><td>a</td></tr>\n</table>\n\nafter',
     ]) {
       expect(splitStreamingMarkdownChunks(htmlBlock)).toEqual([
         { start: 0, content: htmlBlock },
       ]);
     }
+  });
+
+  it('常见内联 HTML 标签与泛型写法不触发整篇退化，仍按顶层空行分片', () => {
+    for (const inlineHtml of [
+      '# Section 1\n\n<br/>\n\n# Section 2',
+      '# Section 1\n\n<span>inline text</span>\n\n# Section 2',
+      '# Section 1\n\n<kbd>Ctrl</kbd> + <kbd>K</kbd>\n\n# Section 2',
+      '# Section 1\n\n<strong>Note:</strong> details\n\n# Section 2',
+      '# Section 1\n\n<sub>2</sub> + <sup>3</sup>\n\n# Section 2',
+      '# Section 1\n\n<a href="https://example.com">link</a>\n\n# Section 2',
+      '# Section 1\n\n<img src="https://example.com/a.png" alt="a" />\n\n# Section 2',
+      '# Section 1\n\n<T> represents a generic parameter\n\n# Section 2',
+    ]) {
+      const chunks = splitStreamingMarkdownChunks(inlineHtml);
+      expect(chunks.length, inlineHtml).toBeGreaterThan(1);
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe(inlineHtml);
+    }
+  });
+
+  it('跟踪 CommonMark 第 7 类独占行 HTML 块，避免把块内反引号误判为围栏拆散引用链接', () => {
+    const type7Cases = [
+      '[guide]\n\n<span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n</span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n<span class="note" data-x=\'1\'>\n~~~\n\n[guide]: https://example.com',
+      '# Heading\n<span>\n```\n\n[guide]\n\n[guide]: https://example.com',
+    ];
+    for (const markdown of type7Cases) {
+      expect(splitStreamingMarkdownChunks(markdown), markdown).toEqual([
+        { start: 0, content: markdown },
+      ]);
+      const streamingView = render(<MarkdownRenderer content={markdown} isStreaming workingDir="" />);
+      const staticView = render(<MarkdownRenderer content={markdown} isStreaming={false} workingDir="" />);
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        'https://example.com',
+      );
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        staticView.container.querySelector('a')?.getAttribute('href'),
+      );
+      streamingView.unmount();
+      staticView.unmount();
+    }
+
+    const type7WithoutDef = '# Section 1\n\n<span>\n```\n\n# Section 2';
+    const splitAfterType7 = splitStreamingMarkdownChunks(type7WithoutDef);
+    expect(splitAfterType7.length).toBeGreaterThan(1);
+    expect(splitAfterType7.map((chunk) => chunk.content).join('')).toBe(type7WithoutDef);
+
+    const cannotInterruptParagraph = 'Paragraph\n<span>\n```\n[guide]: https://example.com\n```\n\nAfter';
+    const splitWithRealFence = splitStreamingMarkdownChunks(cannotInterruptParagraph);
+    expect(splitWithRealFence.length).toBeGreaterThan(1);
+    expect(splitWithRealFence.map((chunk) => chunk.content).join('')).toBe(cannotInterruptParagraph);
   });
 });
 
@@ -345,36 +393,21 @@ describe('StreamingMarkdownChunk', () => {
     expect(state.sourceStateByKey.size).toBeGreaterThan(1);
     for (const key of completedKeys) state.timeline.settled.add(key);
 
-    // 引用式链接定义会反向影响前文，晚到时整篇回退解析。
     view.rerender(<Harness markdown={`${initial}\n\n[guide]: https://example.com\n\nSecond`} />);
 
     const secondFrame = Array.from(
       view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'),
     );
-    const byKey = new Map(secondFrame.map((span) => [span.dataset.wfKey!, span]));
-    expect(completedKeys.every((key) => byKey.has(key))).toBe(true);
-    expect(completedKeys.every((key) => !byKey.get(key)!.classList.contains('stream-word'))).toBe(
-      true,
-    );
-    expect(secondFrame.filter((span) => span.classList.contains('stream-word'))).toHaveLength(1);
-    expect(secondFrame.at(-1)?.textContent).toBe('Second');
+    expect(view.container.textContent).toContain('First');
+    expect(view.container.textContent).toContain('stable prefix');
+    expect(view.container.textContent).toContain('live tail');
+    expect(secondFrame).toHaveLength(1);
+    expect(secondFrame[0]?.classList.contains('stream-word')).toBe(true);
+    expect(secondFrame[0]?.textContent).toBe('Second');
     expect(state.sourceStateByKey.size).toBe(1);
   });
 });
 
-/**
- * 流式标题 id 的回归（docs/design-rules/chat-surfaces.md「Stream pacing」；不变量见 streamingHeadingIds.ts）。
- *
- * 测试价值
- * - 生产入口与可观察结果：真实 MarkdownRenderer，流式（分片解析）与终版（整篇解析）
- *   渲染出的标题 id 列表必须完全相同——文内锚点、目录链接在流式期间不指错。
- * - Bug／规则依据：PR #12892 review 两次报出分片后 id 与终版不一致：引用／列表里的
- *   标题、`$$` 公式块里的 `#` 行。根因是从源码猜标题；现在 id 来自真实解析结果。
- * - 现有覆盖缺口：分片切分用例只看切分边界，不看渲染后的 id。
- * - 最小失败输入：`# Same\n\n$$\n# Same\n$$\n\nbody\n\n# Same\n\ntail`，按源码预置
- *   计数时流式 id 多出一个 -1 后缀。
- * - tier：unit（jsdom）。
- */
 describe('流式标题 id（MarkdownRenderer）', () => {
   const headingIds = (root: ParentNode) =>
     Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'), (heading) => heading.id);
@@ -404,7 +437,6 @@ describe('流式标题 id（MarkdownRenderer）', () => {
   it('多标题长文分片解析，各种标题写法下 id 都与终版整篇解析一致', () => {
     expect(renderedIds(CASES[0], false)).toEqual(['same', 'bold-code-heading', 'same-1', 'same-2', 'bold-code-heading-1']);
     for (const markdown of CASES) {
-      // 确实走了分片（否则一致是平凡的）。
       expect(splitStreamingMarkdownChunks(normalizeMarkdownRendererContent(markdown)).length, markdown).toBeGreaterThan(1);
       const finalIds = renderedIds(markdown, false);
       expect(finalIds.length, markdown).toBeGreaterThan(0);
@@ -424,7 +456,6 @@ describe('流式标题 id（MarkdownRenderer）', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.map((c) => c.content).join('')).toBe(fencedMarkdown);
 
-    // 围栏外的真实 HTML 块或引用链接定义（含行首内联反引号串之后）仍需整篇上下文。
     const outsideHtml = '# Section 1\n\n<div class="raw">hello</div>\n\n# Section 2';
     expect(splitStreamingMarkdownChunks(outsideHtml)).toHaveLength(1);
     const outsideRefAfterInlineCode = '[link][ref]\n\n```inline```\n\n[ref]: https://example.com';

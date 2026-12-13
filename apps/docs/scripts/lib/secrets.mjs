@@ -1,6 +1,3 @@
-// Detects and redacts workflow credentials and common secret patterns before
-// automated guide output can be written to disk, uploaded, or published.
-
 export class SecretLeakError extends Error {
   constructor() {
     super('Automated guide output rejected: detected credential or secret material.');

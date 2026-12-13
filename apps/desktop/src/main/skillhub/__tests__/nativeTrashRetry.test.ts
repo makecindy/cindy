@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runHostSkillhubUninstallRequest } from '../nativeTrash';
 
-// A legacy cleanup retry that needs a fresh confirmation must report the fresh
-// uninstall's real outcome. Failure it catches: a cancel, a restored trash failure
-// or a new cleanup receipt shown as "cleanup complete" without a refresh.
 describe('runHostSkillhubUninstallRequest', () => {
   it.each([
     ['a clean removal', { success: true }, true],

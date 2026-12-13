@@ -1,4 +1,3 @@
-/** Shared extension fallback for authorized direct files and OSS media exports. */
 const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -26,7 +25,6 @@ const MIME_BY_EXT: Record<string, string> = {
   json: 'application/json',
 };
 
-/** Bare lowercase extension; an authoritative MIME from the resolver takes precedence. */
 export function mimeOf(ext: string): string {
   return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 }

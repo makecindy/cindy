@@ -3,10 +3,6 @@ import ExpoModulesCore
 import Foundation
 import onnxruntime_objc
 
-/// Runs the speaker filter models (Silero VAD and the voiceprint model) with
-/// ONNX Runtime. All feature extraction and gating logic lives in shared
-/// TypeScript; this module only loads the two models and runs float32
-/// tensors through them, one call at a time on its own serial queue.
 public class CindySpeakerOnnxModule: Module {
   private let queue = DispatchQueue(label: "com.xdtmaker.speakeronnx", qos: .userInitiated)
   private var env: ORTEnv?
@@ -16,7 +12,6 @@ public class CindySpeakerOnnxModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindySpeakerOnnx")
 
-    /// Loads (or keeps) both models. Same paths as last time is a no-op.
     AsyncFunction("loadModels") { (vadPath: String, embeddingPath: String) in
       try self.queue.sync {
         let wanted = ["vad": vadPath, "embedding": embeddingPath]
@@ -41,9 +36,6 @@ public class CindySpeakerOnnxModule: Module {
       }
     }
 
-    /// `packed` holds the little-endian float32 data of every input, in the
-    /// order of `names`, each sized by its `dims`. Returns, per output, its
-    /// dims and its float32 data as base64.
     AsyncFunction("run") { (model: String, names: [String], dims: [[Int]], packed: Data) -> [String: [String: Any]] in
       try self.queue.sync {
         guard let session = self.sessions[model] else {
@@ -87,7 +79,6 @@ public class CindySpeakerOnnxModule: Module {
       }
     }
 
-    /// Hex SHA-256 of a downloaded model file, read in chunks.
     AsyncFunction("sha256File") { (path: String) -> String in
       guard let handle = FileHandle(forReadingAtPath: path) else {
         throw SpeakerOnnxException("cannot open file")

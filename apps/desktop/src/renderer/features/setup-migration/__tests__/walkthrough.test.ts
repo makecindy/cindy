@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit, "Go through the list" order (docs/product-rules/new-device-setup-migration.md §1): the
- * walkthrough starts at the first pending item and moves past items that were finished meanwhile
- * (a key saved on its page counts as done). New behavior: no existing coverage. Minimal input: three
- * items, the second finished while the first was open.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -38,8 +32,6 @@ describe('setup checklist walkthrough', () => {
   });
 });
 
-// Missing coverage from the two-device run: it clicked Skip, not Done/next.
-// Render the production bar and persist one manual completion through its IPC API (unit).
 it('persists Done/next and advances through the real button without marking skipped items', async () => {
   let checklist = [item('a'), item('b')];
   const dismiss = vi.fn(async ({ id }: { id: string }) => {

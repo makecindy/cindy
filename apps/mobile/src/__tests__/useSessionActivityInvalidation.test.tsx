@@ -7,10 +7,6 @@ import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistory
 import { resolveSessionMessageEmptyState, type MessageHistoryRead } from '@/session/sessionEmptyState';
 import zhMessages from '@/i18n/locales/zh-CN/message.json';
 
-// #6527: exercise the production hook through React mount and dependency updates.
-// AST callback tests bypassed effects and stale closures; a signature change with
-// attention already true is the smallest missed input. Unit/jsdom is separate
-// from the Node sync tests because only these cases need React DOM and effects.
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: Array<() => void> = [];
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
@@ -71,9 +67,6 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
 }
 
 describe('useSessionActivityInvalidation', () => {
-  // #6527 notification review, unit/jsdom: activity-only cases never changed the
-  // visit. A new notification plus a ready empty cache must stay unknown before
-  // a successful read, including on the first mount and after reconnect.
   it.each(['cold-open', 'new-visit'])('invalidates cached empty history for a notification %s', (entry) => {
     const h = mountActivity(true, entry === 'cold-open' ? 'notification-1' : null);
     if (entry === 'new-visit') {
@@ -141,9 +134,6 @@ describe('useSessionActivityInvalidation', () => {
   });
 });
 
-// Android stall regression (Lycidas 2026-11): the open task's page re-rendered on every running
-// step because its signature carried compactDetail. Steps without attention must not change it;
-// with attention the detail still distinguishes a new completed turn. Tier: unit.
 it('ignores running step text but keeps it while the task needs attention', () => {
   const running = (compactDetail: string) => ({ sessionId: 's1', phase: 'running' as const, compactDetail, attention: false });
   expect(sessionActivitySignature(running('Reading a'))).toBe(sessionActivitySignature(running('Editing b')));

@@ -25,18 +25,6 @@ import {
   type ShortcutMakerClient,
 } from '../shortcutExecution';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：覆盖 iOS Shortcuts / Action Button 的目录投影（buildShortcutCatalogSnapshot）、
- *   意图解析与自动开麦令牌（shortcutIntent）、后台静默任务/伙伴消息/进度与余量查询（executeShortcutBackgroundRequest）
- *   以及前台导航/语音开麦/伙伴语音通话调度（executeShortcutForegroundAction）。
- * - Bug／规则依据：新增 iOS Shortcuts 与 iPhone Action 键完整一期能力；覆盖任务优先级对齐灵动岛、
- *   附件暂存无论成功失败必清理、离线/未登录/空输入 fail-closed 边界。
- * - 现有覆盖缺口：仓库此前无任何 Shortcuts / Action Button 相关代码或单测。
- * - 最小失败输入：离线指定电脑、空内容请求、带附件发送失败、过期 auto-voice 令牌、等待授权 vs 运行中混排会话。
- * - tier：unit（纯内存依赖注入，无网络、无真实磁盘、无真实等待，单文件 <1s）。
- */
-
 function makeDevice(overrides: Partial<DeviceView> & { deviceId: string }): DeviceView {
   return {
     name: overrides.deviceId,

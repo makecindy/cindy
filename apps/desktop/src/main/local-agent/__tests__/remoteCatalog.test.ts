@@ -1,8 +1,5 @@
-/** Unit: production directory reader with device-link responses, no accounts or network.
- * Protects the missing remote/share choices, model access and account-switch fence. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ devices: [] as unknown[], shares: [] as unknown[], invoke: vi.fn(), api: vi.fn() }));
-// This catalog fixture has no signed-in owner or persisted disable preferences.
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }) }));
 vi.mock('../../device-link/index.js', () => ({ deviceLinkApiBase: 'https://example.invalid', remoteBackgroundInvoke: mock.invoke }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({ getReceivedShares: () => mock.shares }));
@@ -23,8 +20,6 @@ function setup() {
   mock.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result: channel === 'maker:list-available-agents' ? ['pi'] : { providers: [provider, { ...provider, id: 'private', remoteInvocationEnabled: false }] } }));
 }
 describe('application remote catalog', () => {
-  // PR #7697: /models must use the same group projection as the model picker.
-  // One online group hides a device/share member; losing the owner exposes them.
   it('collapses online group members and restores them when their group is unavailable', async () => {
     setup();
     mock.devices.push({ deviceId: 'member', name: 'member', online: true, remoteControlEnabled: true });
@@ -43,9 +38,6 @@ describe('application remote catalog', () => {
       engine: 'pi', model: 'm', efforts: [], images: false, isDefault: true }];
     expect(await remoteLocalAgentModels(() => true, { openai: local }, localModels)).toEqual([]);
   });
-  // PR #7697 / 4401270755: a configured group is not necessarily a usable
-  // /models entry. Existing tests only covered a reachable local group.
-  // Unit: missing local connection, runtime, or model must retain remote choices.
   it.each(['disconnected', 'engine-missing', 'model-missing', 'available'] as const)(
     'only hides members represented by an available local choice (%s)', async state => {
       setup();

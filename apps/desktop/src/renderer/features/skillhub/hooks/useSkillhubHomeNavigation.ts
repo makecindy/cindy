@@ -16,7 +16,6 @@ interface SkillhubNavigationState {
   skillhubHome?: HomeViewState;
 }
 
-/** Keep list state on the history entry so both detail Back and browser Back restore it. */
 export function useSkillhubHomeNavigation(navigationLocation?: Location) {
   const currentLocation = useLocation();
   const location = navigationLocation ?? currentLocation;
@@ -30,7 +29,6 @@ export function useSkillhubHomeNavigation(navigationLocation?: Location) {
   const query = typeof navState?.skillhubHome?.query === 'string' ? navState.skillhubHome.query : search.get('q') ?? '';
 
   const updateHomeState = useCallback((patch: Partial<HomeViewState>) => {
-    // Replace the current entry: typing or changing tabs must not add Back steps.
     navigate(`${location.pathname}${location.search}${location.hash}`, {
       replace: true,
       state: { ...location.state, skillhubHome: { catalogTab, query, ...patch } },
@@ -55,7 +53,6 @@ export function useSkillhubHomeNavigation(navigationLocation?: Location) {
   };
 
   const replaceLocalSkill = (skill: Parameters<typeof buildLocalSkillRoute>[0]) => {
-    // A rename replaces the current detail, retaining both its source and list filters.
     navigate(withSkillDetailReturn(buildLocalSkillRoute(skill), skillDetailReturnRoute(search, navState?.from === '/skillhub/market' ? '/skillhub/market' : '/skillhub/local')), { replace: true, state: location.state });
   };
 

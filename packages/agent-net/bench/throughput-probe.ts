@@ -1,19 +1,3 @@
-/**
- * 经中转吞吐的瓶颈定位（docs/agent-net-session-plan.md 第 7 节第 7 项）。
- *
- * 同一条限速线路上，被控端向控制端传 1 MiB，两种走法对照：
- *  - deviceLink：今天的生产路径，DeviceLinkClient 的可靠传输回传一条 invoke 结果；
- *  - raw：绕过 Device Link，把同样 1 MiB 作为一帧直接写进 Agent-Net 连接。
- * raw 快、deviceLink 慢，瓶颈在 Device Link 的发送控制；两个都慢，瓶颈在 Agent-Net 核心或中转路径。
- * worker（Desktop 独立线程 + Main 代理）与 portable（当前线程）各跑一遍，区分线程间转发的开销。
- *
- * 每 100 ms 采样：被控端上行的线路字节、被控端 socket 缓冲字节、Device Link 发往对端的待确认队列与阻塞原因、
- * 核心的往返与带宽估计（portable 读完整统计，worker 只能读往返）。
- *
- * 运行（仓库根目录）：
- *   pnpm --filter @cindy/agent-net run prepare-core
- *   ELECTRON_RUN_AS_NODE=1 pnpm exec electron --import tsx packages/agent-net/bench/throughput-probe.ts [--profiles unshaped,fast,slow] [--modes worker,portable] [--reps 2] [--out probe.json]
- */
 import { readFile, writeFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
@@ -36,14 +20,12 @@ interface Sample {
   packetsSent: number | null;
 }
 
-/** down：被控端发、控制端收；up：控制端发、被控端收。 */
 type Direction = 'down' | 'up';
 const sender = (direction: Direction) => direction === 'down'
   ? { role: 'host' as const, peer: 'b-controller', receiverRole: 'controller' as const }
   : { role: 'controller' as const, peer: 'a-host', receiverRole: 'host' as const };
 const senderWire = (f: Fixture, direction: Direction) => direction === 'down' ? f.meters.hostUp.bytes : f.meters.controllerUp.bytes;
 
-/** 只读诊断：私有字段，不改任何状态。采样的是发送一方。 */
 function sample(f: Fixture, direction: Direction, t0: number, wireBase: number): Sample {
   const side = sender(direction);
   const socket = f.socket(side.role) as unknown as {
@@ -80,7 +62,6 @@ function sample(f: Fixture, direction: Direction, t0: number, wireBase: number):
   };
 }
 
-/** `--taps`：传输期间每 500 ms 发一个小的交互请求（和基线一样），看小消息会不会拖慢大传输。 */
 const WITH_TAPS = process.argv.includes('--taps');
 
 async function transfer(f: Fixture, kind: 'deviceLink' | 'raw', direction: Direction) {
@@ -167,16 +148,13 @@ async function main() {
   const modes = (argument('--modes') ?? 'worker,portable').split(',') as SocketMode[];
   const reps = Number(argument('--reps') ?? 2);
   const directions = (argument('--directions') ?? 'down').split(',') as Direction[];
-  /** `--cold <kind>`：每个网络只传一次，单独看冷连接；`--prelude <秒>`：传之前先只发小请求这么久，模拟连接上长时间只有零散消息。 */
   const coldKind = argument('--cold') as 'deviceLink' | 'raw' | undefined;
   const preludeMs = Number(argument('--prelude') ?? 0) * 1000;
-  /** `--after-reverse`：冷连接上先在反方向用 Device Link 传一次 1 MiB，再测这一次（复现基线里 down 之后紧跟 up）。 */
   const afterReverse = process.argv.includes('--after-reverse');
   const module = await WebAssembly.compile(await readFile(new URL('../../agent-net-core/dist/core.wasm', import.meta.url)));
   const results: unknown[] = [];
   for (const profile of profiles) {
     for (const mode of modes) {
-      // 每个方向单独建网络：两个方向的核心连接、拥塞状态互不影响，各自从冷连接起步。
       for (const direction of directions) {
         if (coldKind) {
           for (let rep = 1; rep <= reps; rep++) {
@@ -205,7 +183,6 @@ async function main() {
         const f = await setup(profile, module, mode);
         try {
           for (let rep = 1; rep <= reps; rep++) {
-            // 先传的一方要从冷连接起步（拥塞窗口和带宽估计还没涨上来），所以每轮交换先后。
             const order = rep % 2 === 1 ? (['deviceLink', 'raw'] as const) : (['raw', 'deviceLink'] as const);
             for (const kind of order) {
               await sleep(1000);

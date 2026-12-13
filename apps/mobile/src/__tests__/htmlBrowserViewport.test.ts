@@ -49,7 +49,6 @@ describe('page-local viewport contract', () => {
     run();
     expect((window as any).cindyViewport.availableTop).toBe(0);
     new Function(browserViewportScrollScript(0, -60))();
-    // Rotation back to portrait can retain the old landscape offset of -60.
     run();
     expect((window as any).cindyViewport.availableTop).toBe(62);
     new Function(browserViewportScrollScript(10, 250))();

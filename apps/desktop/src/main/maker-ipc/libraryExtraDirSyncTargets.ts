@@ -21,7 +21,6 @@ export function createLibraryExtraDirSyncCoalescer<Result>() {
   };
 }
 
-/** Keep revocation/rebuilt runtimes, without rewriting every dormant task on focus. */
 export function libraryExtraDirSyncTargets(
   rows: ReadonlyArray<{ id: string; extraDirs: string | null }>,
   liveIds: ReadonlySet<string>,
@@ -39,12 +38,9 @@ export function libraryExtraDirSyncTargets(
         targets.add(row.id);
       }
     } catch {
-      // Preserve normal validation for malformed legacy grant data.
       targets.add(row.id);
     }
   }
-  // Runtime lifetime is independent of DB visibility/status. A live archived or
-  // hidden task must still revoke its old Library slot when focus changes.
   for (const id of liveIds) targets.add(id);
   if (focused) targets.add(focused);
   return targets;

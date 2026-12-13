@@ -14,7 +14,6 @@ export interface GithubLoginOptions {
 }
 
 export interface GithubSetupInternalStartOptions extends GithubSetupStartOptions {
-  /** When false (background auto-start from connect_account), skip downloading/installing gh. */
   allowInstall?: boolean;
 }
 
@@ -43,9 +42,6 @@ const isChallengeReadyOrTerminal = (state: GithubSetupState): boolean =>
   || state.phase === 'error'
   || state.phase === 'cancelled';
 
-/** One host-owned operation shared by all local windows. Closing a dialog does
- * not lose the device code or stop an installation. Cancellation waits for the
- * child to exit before another operation may start. */
 export class GithubSetup {
   private state: GithubSetupState = { phase: 'idle' };
   private controller?: AbortController;
@@ -62,7 +58,6 @@ export class GithubSetup {
       try {
         listener(this.snapshot());
       } catch {
-        /* listener errors never break setup state transitions */
       }
     }
   }
@@ -176,7 +171,6 @@ export class GithubSetup {
         signal.throwIfAborted();
         this.setState({ phase: 'authorizing', ...meta });
         const loginMode: GithubSetupMode = mode === 'refresh' && alreadyAuthenticated ? 'refresh' : 'login';
-        // loginWithGh spawns synchronously. Recheck after looking up the active gh account.
         beforeDispatch?.();
         await this.deps.login(
           binary,
@@ -222,7 +216,6 @@ export function checkGhBinary(binary: string, expected?: string, signal?: AbortS
   });
 }
 
-/** Parse only the documented device-code line. Never forward raw CLI output. */
 export function deviceCodeFromOutput(output: string): string | undefined {
   return /(?:one-time code:\s*|One-time code \()([A-Z0-9]{4}-[A-Z0-9]{4})(?=[\s)]|$)/.exec(
     output,
@@ -237,10 +230,6 @@ export function loginWithGh(
 ): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    // Pipes make gh noninteractive: it prints the code and URL and polls GitHub,
-    // without opening a browser or prompting for Enter/SSH/git configuration.
-    // Refresh keeps existing scopes and git protocol (SSH/HTTPS) intact while issuing a
-    // new OAuth token authorized for SAML SSO organizations.
     const args =
       options?.mode === 'refresh'
         ? ['auth', 'refresh', '--hostname', 'github.com']
@@ -277,7 +266,6 @@ export function loginWithGh(
         });
     };
     child.stderr.on('data', read);
-    // Drain stdout too, but do not store or expose it (may contain sensitive data).
     child.stdout.resume();
     const stop = () => {
       child.kill();
@@ -310,7 +298,6 @@ export function createGithubSetup(connected: () => void, install?: SetupDeps['in
   return new GithubSetup({
     resolveBinary: resolveGhBinary,
     available: (binary, signal) => checkGhBinary(binary, undefined, signal),
-    // Token reads use the active account; stale secondary accounts must not block setup.
     authenticated: (binary, signal) => checkGhAccount(binary, undefined, signal),
     login: loginWithGh,
     connected,

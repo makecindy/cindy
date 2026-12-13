@@ -5,8 +5,6 @@ import { enableGhostCardTaskAutoArchive } from '../../../src/renderer/cindy-brai
 import { mountPage, ctx, subscription } from '../../ui-page/harness';
 import cards from './cards.json';
 
-// HTML snapshots emitted by cindy-github's renderPrCard; actual host canvas,
-// PR provider, state filling and archive hints run unchanged.
 const sessionId = 'pr-task-archive-preview';
 const refs = [
   { id: 'host', owner: 'makecindy', repo: 'cindy', prNumber: 9213 },

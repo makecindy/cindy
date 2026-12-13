@@ -135,7 +135,6 @@ describe('NativeVideoPlayer', () => {
 
     act(() => player.emit('statusChange', { status: 'readyToPlay' }));
     expect(hint()).toBeNull();
-    // Sampling stops with the hint; no timers left behind.
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -1,13 +1,3 @@
-/**
- * 活体集成测试 —— 用真实订阅凭证(本机 ~/.codex/auth.json)打真实 chatgpt.com/backend-api/codex,
- * 验证「Anthropic 请求 → 翻译 → 上游 → 翻译回 Anthropic SSE」全链路。
- *
- * handler 以 compat-proxy `localHandler` 同形态被调用;本文件用一个最小 HTTP harness 模拟
- * 引擎侧(收 body → JSON.parse → handle({parsedBody, ctx, res, prefs}))——与 desktop host
- * 的接线逐字段一致(prefs 闭包传入,无伪 header)。
- *
- * 默认跳过(不联网、不依赖凭证);需要时:BRIDGE_LIVE=1 pnpm --filter @cindy/anthropic-responses-bridge test
- */
 import { createServer, type Server } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +7,6 @@ import { createResponsesHandler, type BridgeSessionPrefs, type ResponsesBridgeHa
 
 const LIVE = process.env.BRIDGE_LIVE === '1';
 
-/** 只含 codex(chatgpt/)provider 的 handler —— 读本机 ~/.codex/auth.json 的订阅 token。 */
 function makeCodexHandler(): ResponsesBridgeHandler {
   const j = JSON.parse(fs.readFileSync(`${os.homedir()}/.codex/auth.json`, 'utf8'));
   const accessToken = j.tokens.access_token as string;
@@ -27,7 +16,6 @@ function makeCodexHandler(): ResponsesBridgeHandler {
       {
         prefix: 'chatgpt/',
         upstreamBase: 'https://chatgpt.com/backend-api/codex',
-        // 与 anthropic-responses-bridge-host 的 codexProviderConfig 对齐:Fast = priority tier。
         fastServiceTier: 'priority',
         buildHeaders: async ({ sessionId }) => ({
           authorization: `Bearer ${accessToken}`,
@@ -42,7 +30,6 @@ function makeCodexHandler(): ResponsesBridgeHandler {
   });
 }
 
-/** 最小 harness:模拟 compat-proxy 引擎把请求交给 localHandler(per-request prefs 由测试指定)。 */
 function startHarness(handler: ResponsesBridgeHandler, prefs?: BridgeSessionPrefs): Promise<{ url: string; close: () => Promise<void> }> {
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -74,7 +61,6 @@ function startHarness(handler: ResponsesBridgeHandler, prefs?: BridgeSessionPref
   });
 }
 
-/** 解析 Anthropic SSE 文本流为事件对象数组。 */
 function parseAnthropicSse(text: string): Array<{ event: string; data: Record<string, unknown> }> {
   const out: Array<{ event: string; data: Record<string, unknown> }> = [];
   for (const chunk of text.split('\n\n')) {
@@ -85,7 +71,6 @@ function parseAnthropicSse(text: string): Array<{ event: string; data: Record<st
     try {
       out.push({ event: evLine.slice(6).trim(), data: JSON.parse(dataLine.slice(5).trim()) });
     } catch {
-      /* skip */
     }
   }
   return out;
@@ -190,13 +175,6 @@ describe.skipIf(!LIVE)('bridge live e2e (chatgpt codex, handler 形态)', () => 
     }
   }, 60000);
 
-  /**
-   * 非流式 fallback 的活体验证 —— Claude Code 的 stream watchdog 触发后会以 stream:false
-   * 重试同一轮,并期待一个完整的 Anthropic Message JSON。这里直接构造该请求,不必复现卡顿。
-   *
-   * 它同时验证一个关键假设:**chatgpt.com/backend-api/codex 是否接受 stream:false**。
-   * 若上游拒收(4xx),说明桥不该把 stream 透传给上游,而应恒请求 SSE、只改下游表示。
-   */
   for (const model of ['chatgpt/gpt-5.5', 'chatgpt/gpt-5.6-sol']) {
     it(`非流式 fallback:${model} + stream:false → 完整 Anthropic Message JSON`, async () => {
       const harness = await startHarness(makeCodexHandler());
@@ -216,7 +194,6 @@ describe.skipIf(!LIVE)('bridge live e2e (chatgpt codex, handler 形态)', () => 
         console.log(`[${model}] 非流式 status:`, res.status, '| content-type:', res.headers.get('content-type'));
         console.log(`[${model}] 非流式正文:`, bodyText.slice(0, 1200));
         expect(res.status).toBe(200);
-        // 下游必须是 JSON,不能是 SSE —— 这正是截图里 CLI 判 malformed 的原因。
         expect(res.headers.get('content-type')).toContain('application/json');
         const msg = JSON.parse(bodyText) as Record<string, unknown>;
         expect(msg.type).toBe('message');

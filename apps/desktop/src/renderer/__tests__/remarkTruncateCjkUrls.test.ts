@@ -1,16 +1,5 @@
-/**
- * remarkTruncateCjkUrls.test.ts
- * ---------------------------------------------------------------------------
- * 回归测试：确保 remarkTruncateCjkUrls 插件能正确把 GFM autolink literal
- * 误吞的 CJK / 全角字符从 href 里切出来，同时不碰显式 markdown link。
- *
- * 插件是 unified plugin，接收 mdast 树并原地修改。测试直接构造 AST 调用
- * 插件函数，避免依赖 `remark` 解析器（项目未显式安装）。
- */
-
 import { describe, it, expect } from 'vitest';
 
-// GitLab MR URL fixture(边界/截断逻辑对 gitlab.com 适用)
 const GITLAB_MR_URL = `https://gitlab.com/acme/app/-/merge_requests/42`;
 import type { Root, Link, Text, Paragraph } from 'mdast';
 import { unified } from 'unified';
@@ -18,7 +7,6 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkTruncateCjkUrls from '../components/chat/remarkTruncateCjkUrls';
 
-/** 构造一棵最小 mdast 树：一个 paragraph 里放一个 autolink literal 节点 */
 function autolinkTree(url: string): Root {
   const text: Text = {
     type: 'text',
@@ -38,7 +26,6 @@ function autolinkTree(url: string): Root {
   return { type: 'root', children: [para] };
 }
 
-/** 构造显式 markdown link `[label](url)` 的 AST */
 function explicitLinkTree(label: string, url: string): Root {
   const text: Text = {
     type: 'text',
@@ -102,7 +89,6 @@ function markdownWrappedAutolinkTree(marker: string, url: string): Root {
   return { type: 'root', children: [para] };
 }
 
-// 拿到插件返回的 transformer 函数
 const transform = (remarkTruncateCjkUrls as () => (tree: Root) => void)();
 
 function firstParagraphChildren(markdown: string): Paragraph['children'] {
@@ -130,7 +116,6 @@ function valuesFromMarkdown(markdown: string): string[] {
 }
 
 describe('remarkTruncateCjkUrls', () => {
-  // ── 应该截断的场景 ──
 
   it('URL + 全角括号中文：https://x.com/foo（说明）', () => {
     const tree = autolinkTree('https://x.com/foo（说明）');
@@ -215,12 +200,7 @@ describe('remarkTruncateCjkUrls', () => {
     expect(tail.value).toBe('！wow');
   });
 
-  // ── 截断后还要剥掉残留的尾部 ASCII 标点（GFM trailing punctuation）──
-
   it('加粗包裹 URL 紧跟括号：…/pull/90**(完整 → 剥掉 **(', () => {
-    // 原文 `**https://github.com/x/r/pull/90**(完整 feature 模板)`：闭合 **
-    // 因不构成 right-flanking 退化为字面文本，GFM autolink 把 `**(完整` 一并
-    // 吞进 URL。CJK 切断后必须把残留的 `**(` 也剥进 tail。
     const tree = autolinkTree('https://github.com/makecindy/cindy/pull/90**(完整');
     transform(tree);
     const para = tree.children[0] as Paragraph;
@@ -687,8 +667,6 @@ describe('remarkTruncateCjkUrls', () => {
     expect(link.url).toBe('https://x.com/foo');
     expect(tail.value).toBe(';');
   });
-
-  // ── 不应该截断的场景 ──
 
   it('纯 ASCII URL 不动：https://example.com/path/to/page', () => {
     const tree = autolinkTree('https://example.com/path/to/page');

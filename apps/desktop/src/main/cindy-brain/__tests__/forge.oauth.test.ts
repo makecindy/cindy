@@ -1,8 +1,3 @@
-/**
- * FORGE_GUIDE · OAuth 章节存在性(规则 24 最低闸):手册是意识作者的唯一
- * 教材,oauth 凭证契约(source:'oauth' / oauth 详单 / /oauth 通道 / authAccount)
- * 的关键描述必须在场——校验改了手册没跟上,AI 会按旧规则写出过不了校验的包。
- */
 import { describe, expect, it } from 'vitest';
 
 import { FORGE_GUIDE } from '../forge.js';
@@ -61,9 +56,7 @@ describe('FORGE_GUIDE · oauth 凭证章节', () => {
     for (const marker of [
       '"brokerBounce"',
       '"scopeDelimiter"',
-      // §2 样例:双地址弹跳回调的两个路径字段。
       '"callbackPath"',
-      // 拒装原因清单:成套声明与路径形状约束。
       'brokerBounce 没和 tokenBroker +',
       'redirectPort 成套声明或路径不是 / 开头的站内绝对路径',
     ]) {
@@ -80,7 +73,6 @@ describe('FORGE_GUIDE · oauth 凭证章节', () => {
     ]) {
       expect(FORGE_GUIDE).toContain(marker);
     }
-    // Guard the public region union, not the Markdown example's whitespace.
     expect(FORGE_GUIDE).toMatch(/region:\s*'cn'\s*\|\s*'global'/);
   });
 });

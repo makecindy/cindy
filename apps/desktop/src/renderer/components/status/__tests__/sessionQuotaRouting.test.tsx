@@ -1211,6 +1211,36 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('shows child usage under its model without an unrecorded remainder', () => {
+    const providerId = 'byok-openai-codex';
+    const message = {
+      clientId: 'parent-with-child', role: 'assistant', content: '', turnMoney: usd(3),
+      turnUsageDetails: {
+        providerId, billingSource: 'provider', model: 'served-main',
+        inputTokens: 400, outputTokens: 60, cacheReadTokens: 60, cacheCreateTokens: 0,
+        totalTokens: 520, cacheHitRate: 60 / 460,
+        perModelTokens: [
+          { providerId, billingSource: 'provider', model: 'served-main', inputTokens: 100,
+            outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 },
+          { providerId, billingSource: 'provider', model: 'served-child', inputTokens: 300,
+            outputTokens: 40, cacheReadTokens: 50, cacheCreateTokens: 0 },
+        ],
+        perModelCost: [
+          { providerId, billingSource: 'provider', model: 'served-main', money: usd(1) },
+          { providerId, billingSource: 'provider', model: 'served-child', money: usd(2) },
+        ],
+      },
+    } as ChatMessage;
+    const summary = buildProviderConsumptionSummary({ messages: [message],
+      sessionUsage: taskOverview(usd(3)), sessionTokens: 520, currentProviderId: providerId,
+      currentModelId: 'served-child', t: mockT });
+    expect(summary?.segments.map(({ label }) => label)).not.toContain(mockT('usageCost.unknownModel'));
+    expect(summary?.segments).toMatchObject([
+      { role: 'current', costText: '$2.00', tokensText: '390' },
+      { role: 'previous', costText: '$1.00', tokensText: '130' },
+    ]);
+  });
+
   it('publishes money only when the ledger and normalized task overview agree', () => {
     const oldEstimate = usd(5);
     const turnUsageDetails = {
@@ -1244,7 +1274,6 @@ describe('sessionQuotaRouting projections', () => {
       { initialProps },
     );
 
-    // Either side can arrive first. Raw historical values must not replace the corrected overview.
     rerender({ costDetails: rawRows, sessionUsage: null });
     expect(result.current.consumptionSummary).toBeNull();
     rerender({ costDetails: null, sessionUsage });
@@ -1378,7 +1407,6 @@ describe('sessionQuotaRouting projections', () => {
   });
 
   it('reconstructs fallback notice and per-harness consumption from persisted agent_switch boundaries across CC -> ACP -> Pi', () => {
-    // Simulates an app restart where runtimeLastRouteChange is null and legacy ACP turns lack providerId.
     const messages = [
       {
         role: 'assistant',
@@ -1410,7 +1438,6 @@ describe('sessionQuotaRouting projections', () => {
       {
         role: 'assistant',
         turnUsageDetails: {
-          // Legacy pre-upgrade ACP message with no providerId/providerName
           model: 'gemini-3.1-pro',
           inputTokens: 80_000,
           outputTokens: 5_000,
@@ -1520,7 +1547,6 @@ describe('sessionQuotaRouting projections', () => {
     expect(grouped).toHaveLength(1);
     expect(buildProviderConsumptionSummary({ ...inputs, costDetails: grouped })).toEqual(beforeLedger);
 
-    // Keep charges that don't come from assistant receipts in the ledger.
     const media: UsageCostRow = { category: 'additional', model: 'image-model', providerId: currentId, money: usd(2) };
     expect(buildProviderConsumptionSummary({
       ...inputs, costDetails: [...grouped, media], sessionUsage: taskOverview(usd(12)),
@@ -1529,7 +1555,6 @@ describe('sessionQuotaRouting projections', () => {
       { label: 'First account', costText: '$1.00', sharePercent: 8 },
     ]);
 
-    // Incomplete or contradictory receipts cannot change the ledger's attribution.
     for (const outcome of [
       buildProviderConsumptionSummary({ ...inputs, costDetails: grouped, historyComplete: false }),
       buildProviderConsumptionSummary({

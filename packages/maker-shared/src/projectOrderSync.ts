@@ -9,11 +9,9 @@ export interface SyncedProjectOrderOwnerStamp {
 
 export interface SyncedProjectOrderSnapshot {
   authoritative: boolean;
-  /** false = 被控端没有这个接口,控制端应回退到自己的混排。缺省视为 true。 */
   available: boolean;
   manualProjectOrder: string[];
   projectOrder: SyncedProjectOrderMode;
-  /** 被控端当前 data owner。APPLY 必须原样带回;缺省表示旧主机/不可用快照。 */
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
 
@@ -85,11 +83,6 @@ export function parseSyncedProjectOrderSnapshot(value: unknown): SyncedProjectOr
   };
 }
 
-/**
- * 列表、拖拽、菜单勾选共用这一份结果。
- * 不要再用 hostCustom ? custom : viewer.projectOrder 这类捷径——
- * 查看端 custom + 单机 host activity 会把菜单勾成自定义、列表却按活动排。
- */
 export function resolveDisplayedProjectOrder(
   scope: ProjectOrderWriteScope,
   hostSnapshot: SyncedProjectOrderSnapshot | undefined,
@@ -111,7 +104,6 @@ export function resolveDisplayedProjectOrder(
   return { projectOrder: 'activity', manualProjectOrder: [] };
 }
 
-/** GET 在途时若已收到更新推送 / APPLY 结果,丢弃过期 GET,避免旧快照盖住新顺序。 */
 export function createProjectOrderFetchFence() {
   let seq = 0;
   const invalidatedAt = new Map<string, number>();
@@ -133,7 +125,6 @@ export function localHostSeedOwnerKey(stamp: SyncedProjectOrderOwnerStamp): stri
   return `${stamp.dataOwnerId ?? ''}:${stamp.ownerGeneration}`;
 }
 
-/** 只在该 owner 还没成功写入过、且查看端确实有本机自定义序时播种。失败不得记成功。 */
 export function shouldSeedLocalHostProjectOrder(
   snapshot: SyncedProjectOrderSnapshot,
   seed: { custom: boolean; keys: readonly string[] } | undefined,
@@ -144,10 +135,6 @@ export function shouldSeedLocalHostProjectOrder(
   return !seededOwners.has(localHostSeedOwnerKey(snapshot.ownerStamp));
 }
 
-/**
- * 按折叠键对齐手动序:prev 里对得上的项保留相对顺序,拼写改用 active 侧原样。
- * Windows 首次写入的小写键因此能对上主机 `C:/Work/App`。
- */
 export function reconcileManualProjectOrder(
   prev: readonly string[],
   activeKeys: readonly string[],
@@ -186,10 +173,6 @@ export function isHostProjectOrderReachable(
   return snapshot?.available !== false;
 }
 
-/**
- * 项目顺序推送的代际门禁。控制端只收当前账号、且不比该设备已见过的更新更旧的帧。
- * 旧主机没带 stamp 时,在该设备证明自己会打 stamp 之前仍放行。
- */
 export function shouldAcceptHostProjectOrderPush(input: {
   controllerDataOwnerId: string | null;
   incoming: SyncedProjectOrderOwnerStamp | undefined;
@@ -230,13 +213,11 @@ function ipcCodeFromUnknown(error: unknown): string | undefined {
   return undefined;
 }
 
-/** 只有被控端明确没有这个通道才降级到查看端账本。超时 / 掉线要重试。 */
 export function isHostProjectOrderChannelMissing(error: unknown): boolean {
   const code = ipcCodeFromUnknown(error);
   return code !== undefined && HOST_PROJECT_ORDER_MISSING_CHANNEL_CODES.has(code);
 }
 
-/** 被控端够不到时,读写都走控制端自己的混排。 */
 export function projectOrderWriteLedger(
   scope: ProjectOrderWriteScope,
   snapshot: SyncedProjectOrderSnapshot | undefined,
@@ -250,8 +231,6 @@ export function isHostLocalProjectKey(key: string): boolean {
 }
 
 function isWindowsStyleProjectPath(value: string): boolean {
-  // 只按明确形态识别 Windows:盘符(`C:/` 或 `C:\`)或 UNC 前缀(`\\` / `//`)。
-  // 不能用 `includes('\\')`——POSIX 路径里的反斜杠是合法文件名,会被误判成分隔符而错误合并项目键。
   return /^[a-z]:[\\/]/i.test(value) || value.startsWith('\\\\') || value.startsWith('//');
 }
 
@@ -264,10 +243,6 @@ function stripTrailingProjectSlashes(path: string): string {
   return path.slice(0, end);
 }
 
-/**
- * 与两端项目分组同一套折径:Windows 正斜杠+小写,worktree 折到 base repo。
- * POSIX 路径里的反斜杠是文件名,不得先改写成分隔符。
- */
 export function normalizeProjectOrderPath(path: string): string {
   const trimmed = path.trim();
   const windows = isWindowsStyleProjectPath(trimmed);
@@ -290,7 +265,6 @@ export function foldProjectOrderKey(key: string): string {
   return trimmed;
 }
 
-/** 被控端正本只收本机项目。混排里的 `device:` 键不得写进这份列表。 */
 export function hostLocalProjectKeysOnly(keys: unknown): string[] {
   return normalizeSyncedProjectOrderList(keys).filter(isHostLocalProjectKey);
 }
@@ -299,7 +273,6 @@ export type ProjectOrderWriteScope =
   | { kind: 'viewer' }
   | { kind: 'host'; deviceId: string | null };
 
-/** `selection === 'all'` 或勾了多台 → 当前客户端自己的混排；只勾一台 → 那台被控端正本。 */
 export function resolveProjectOrderWriteScope(
   selection: 'all' | readonly string[] | null | undefined,
   localSentinel: string,
@@ -317,7 +290,6 @@ export function projectOrderLedgerForScope(scope: ProjectOrderWriteScope): Proje
   return scope.kind === 'viewer' ? 'viewer' : 'host';
 }
 
-/** 单机切回按时间/优先级时,不得把混排的手动模式一起关掉。 */
 export function shouldPersistViewerSortAfterHostActivity(viewerIsManual: boolean): boolean {
   return !viewerIsManual;
 }
@@ -326,7 +298,6 @@ export function deviceProjectKeyPrefix(deviceId: string): string {
   return `${DEVICE_PREFIX}${encodeURIComponent(deviceId)}:`;
 }
 
-/** 被控端 `local:/path` → 控制端 `device:<id>:/path`。Windows 路径按首页同一规则折叠。 */
 export function remapHostProjectKeyToController(deviceId: string, hostKey: string): string | null {
   const trimmed = hostKey.trim();
   if (!trimmed) return null;
@@ -340,7 +311,6 @@ export function remapHostProjectKeyToController(deviceId: string, hostKey: strin
   return null;
 }
 
-/** 控制端 `device:<id>:/path` → 被控端 `local:/path`。已知主机键按折叠值还原大小写。 */
 export function remapControllerProjectKeyToHost(
   deviceId: string,
   controllerKey: string,

@@ -5,6 +5,7 @@ import { assertPluginTaskResult, isPluginTaskPermissionAllowed, PluginTaskError 
 import { createOrcaLifecycleService, type OrcaLifecycleDeps } from '../orcaLifecycleService.js';
 import { startOrcaTeamWithPermissionGate } from '../orcaStartTeamPermissionGate.js';
 import { captureTaskActionGuard } from '../taskActionAuthorization.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 
 vi.mock('../../maker-host/codex-credential-switch.js', () => ({ isCredentialModeSwitchBusyError: () => false }));
 
@@ -48,8 +49,6 @@ describe('plugin team active-task admission', () => {
     await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
     expect(f.create).toHaveBeenCalledOnce();
   });
-  // Guard regression #7615: the real startTeam handler must admit an Auto task
-  // under either equal Auto or higher Full access defaults; hidden/equal coverage missed this input.
   it.each(['auto', 'bypassPermissions'])('starts an Auto task within %s defaults', async permissionMode => {
     const f = fixture('active', 'active', true, permissionMode);
     await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
@@ -57,9 +56,6 @@ describe('plugin team active-task admission', () => {
   });
 });
 
-// Evaluation permission modes (2026-12-06): Full access coordinators may now start a team within the
-// plugin's Full access setting, and a team-only Worker permission never exceeds the coordinator. Before,
-// every non-Auto coordinator was rejected; minimal failing input: Full access task + Full access ceiling. Unit.
 describe('plugin team permission levels', () => {
   it.each([
     { taskMode: 'bypassPermissions', ceiling: 'bypassPermissions', worker: undefined, ok: true },
@@ -73,7 +69,6 @@ describe('plugin team permission levels', () => {
     const f = fixture('active', 'active', true, ceiling, taskMode, worker);
     if (ok) {
       await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
-      // The team-only choice reaches the lifecycle and never rewrites the global Worker preference.
       expect(f.start).toHaveBeenCalledWith('task', worker, expect.any(Function), undefined, false);
     } else {
       await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -135,6 +130,76 @@ describe('public start_team Full access admission', () => {
   );
 });
 
+describe('saved-team start checks the Desktop preference at the write', () => {
+  const preferenceWriteStart = source.indexOf('  const applyWorkerPermissionModePreference =');
+  const preferenceWrite = source.slice(preferenceWriteStart, source.indexOf('\n  };', preferenceWriteStart) + '\n  };'.length);
+  const start = source.slice(source.indexOf('  const startOrcaTeamForCaller ='), source.indexOf('  const pluginPermissionRequests ='));
+  const wired = ts.transpileModule(`${preferenceWrite}
+${start}
+return { run: startOrcaTeamForCaller, applyPreference: applyWorkerPermissionModePreference };`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  it.each([
+    { resetDuringValidation: true, confirmedUpgrade: false, writes: 0, ok: false },
+    { resetDuringValidation: false, confirmedUpgrade: false, writes: 0, ok: true },
+    { resetDuringValidation: true, confirmedUpgrade: true, writes: 1, ok: true },
+  ])('starts with confirmation=$confirmedUpgrade and a concurrent reset=$resetDuringValidation', async ({
+    resetDuringValidation, confirmedUpgrade, writes, ok,
+  }) => {
+    let preference: 'auto' | 'bypassPermissions' = confirmedUpgrade ? 'auto' : 'bypassPermissions';
+    const epoch = {};
+    const revisionChecked = vi.fn(async () => true);
+    const setPreference = vi.fn(({ workerPermissionMode }) => { preference = workerPermissionMode; });
+    const broadcast = vi.fn();
+    const create = vi.fn(async () => ({ id: 'team', leadSessionId: 'lead' }));
+    const teamDefault = vi.fn();
+    const request = vi.fn();
+    const bindings = {
+      getCurrentDbClientSnapshot: () => epoch,
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      isAppSessionBoundaryPending: () => false,
+      getActiveTeamByLead: async () => null,
+      assertLeadCollabProjectEnabled: async () => 'codex',
+      getWorkerPermissionModeFromCreationPrefs: () => preference,
+      setWorkerCreationPrefsCache: setPreference,
+      broadcastToAllWindows: broadcast,
+      MAKER_PUSH: { WORKER_CREATION_PREFS_APPLY: 'prefs:apply' },
+      orcaWorkerPermissionConfirmBridge: { request },
+      throwIpcError,
+      orcaLifecycleService: {
+        startTeam(params: Parameters<ReturnType<typeof createOrcaLifecycleService>['startTeam']>[0], check?: () => Promise<void>) {
+          return createOrcaLifecycleService({
+            getActiveTeamByLead: async () => {
+              await Promise.resolve();
+              if (resetDuringValidation) preference = 'auto';
+              return null;
+            },
+            getWorkerPermissionMode: () => preference,
+            setWorkerPermissionMode: applyPreference,
+            createActiveTeam: create,
+            setTeamWorkerPermissionMode: teamDefault,
+            setSessionOrcaRole: vi.fn(), clearKnownNonOrcaSession: vi.fn(), setLeadVendorOptions: vi.fn(),
+          } as unknown as OrcaLifecycleDeps).startTeam(params, check);
+        },
+      },
+    };
+    const { run, applyPreference } = new Function(...Object.keys(bindings), wired)(...Object.values(bindings));
+    const result = await run('lead', 'bypassPermissions', undefined, undefined, undefined, {
+      assertCurrent() {}, checkRevision: revisionChecked, confirmedUpgrade,
+    });
+    expect(revisionChecked).toHaveBeenCalledOnce();
+    expect(result).toMatchObject(ok ? { ok: true, workerPermissionMode: 'bypassPermissions' } : { ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(preference).toBe(ok ? 'bypassPermissions' : 'auto');
+    expect(setPreference).toHaveBeenCalledTimes(writes);
+    expect(broadcast).toHaveBeenCalledTimes(writes);
+    expect(request).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(ok ? 1 : 0);
+    if (ok) expect(teamDefault).toHaveBeenCalledWith('team', 'bypassPermissions');
+    else expect(teamDefault).not.toHaveBeenCalled();
+  });
+});
+
 describe('plugin team activation uses the native lifecycle compensation', () => {
   const helper = source.slice(source.indexOf('  const startOrcaTeamForCaller ='), source.indexOf('  const pluginPermissionRequests ='));
   const wired = ts.transpileModule(`${helper}\n${js}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -148,10 +213,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
     await exercise(true, stage, change);
   });
 
-  // Evaluation permission modes (2026-12-06): through the real startTeam branch, helper, gate and
-  // lifecycle, a plugin's team-only Worker choice is stored on the team while the user's global
-  // Full access preference stays untouched, with no extra Worker confirmation. Gap: only the
-  // no-choice path was covered. Minimal failing input: workerPermissionMode 'auto', preference Full. Unit.
   it.each([
     { coordinator: 'auto', requested: 'auto', live: undefined, existing: false, downgrade: false },
     { coordinator: 'bypassPermissions', requested: 'auto', live: undefined, existing: false, downgrade: false },
@@ -213,8 +274,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
 
   async function exercise(existing: boolean, stage: typeof stages[number], change: typeof changes[number]) {
     let epoch = {}, unavailable = false, authorized = true, teamActive = existing;
-    // PR #7824: the real plugin startTeam + lifecycle must preserve a user's
-    // Full access default. Earlier Auto-only fixtures hid the global preference write (unit).
     let workerPreference: 'auto' | 'bypassPermissions' = 'bypassPermissions';
     const cfg = { permissionMode: 'auto', workingDir: '/answer' };
     let role: 'lead' | null = existing ? 'lead' : null;
@@ -234,7 +293,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       if (change === 'disabled') authorized = false;
       if (change === 'revoked' || change === 'storage') unavailable = true;
       if (change === 'account') epoch = {};
-      // Status/permission checks must not rely on a test-provided revision change.
     };
     const service = { get: vi.fn(async () => {
       if (unavailable || task.status === 'deleted') throw new PluginTaskError('TASK_NOT_FOUND', 'Unavailable');

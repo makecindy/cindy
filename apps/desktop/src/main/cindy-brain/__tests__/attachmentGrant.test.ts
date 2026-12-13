@@ -1,9 +1,3 @@
-/**
- * attachmentGrant.test.ts — 用户图片过户单测(纯 DI,无 Electron)。
- * 覆盖:happy path 记账链路(blob 入账 + 人工/工具交接引用 + 指纹返回)、
- * 地址解析失败整批拒且零副作用、张数上限、空批直通、落库中途失败报错。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { GrantPolicyError, grantAttachmentsToGhost, type AttachmentGrantDeps } from '../attachmentGrant';
@@ -43,7 +37,6 @@ describe('grantAttachmentsToGhost', () => {
       let current = true;
       const { deps, writeBlob, recordBlob, addRef } = makeDeps({ isCurrent: () => current });
       const original = deps[phase];
-      // 包装具体异步边界，模拟等待期间切 Plan/权限代次。
       Object.assign(deps, {
         [phase]: async (...args: unknown[]) => {
           const result = await (original as (...params: unknown[]) => unknown)(...args);
@@ -115,7 +108,6 @@ describe('grantAttachmentsToGhost', () => {
 
   it('工具出生附件使用独立 ghost-tool-grant，避免旧版误当人工永久授权', async () => {
     const { deps, addRef } = makeDeps({
-      // 异步 resolveImageUrl(接线层查账后附带出生);会话内生成图 = tool。
       resolveImageUrl: async () => ({
         absPath: '/blobs/aa/x.jpg',
         mimeType: 'image/jpeg',
@@ -158,7 +150,7 @@ describe('grantAttachmentsToGhost', () => {
 describe('grantAttachmentsToGhost — 解析层带 buffer 时的字节穿透', () => {
   it('resolveImageUrl 返回 buffer 时不再二次读盘,落仓用的正是该字节(防确认后换文件)', async () => {
     const t1Bytes = new Uint8Array([9, 9, 9]);
-    const readFile = vi.fn(async () => new Uint8Array([1, 2, 3])); // 盘上"已被换"的字节
+    const readFile = vi.fn(async () => new Uint8Array([1, 2, 3]));
     const { deps, writeBlob } = makeDeps({
       resolveImageUrl: () => ({ absPath: '/outside/a.png', mimeType: 'image/png', buffer: t1Bytes }),
       readFile,

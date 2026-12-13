@@ -24,7 +24,9 @@ function fixture() {
   const disposeDocument = vi.fn();
   const readCard = vi.fn(async () => record);
   const writeCard = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, readCard,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, readCard,
     writeCard, authorizeTool: async () => {}, sendMessage: async () => {},
     connection: () => connection, disposeDocument });
   hosts.push(host);
@@ -42,8 +44,6 @@ async function initialize(host: McpAppsHost, viewId: string) {
   await vi.advanceTimersByTimeAsync(0);
 }
 describe('MCP App open cancellation', () => {
-  // UI extension contract: independently opened resources share the real Host,
-  // never fabricate a task/card or replay a tool to obtain a document (unit).
   it('opens an authorized resource without reading or writing a tool card', async () => {
     const f = fixture();
     const document = await f.host.openResource('renderer:1', null, f.binding, {});
@@ -219,7 +219,6 @@ describe('MCP App open cancellation', () => {
     await expect(f.host.open('renderer:1', 'task', 'card', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
 
     const cleanup = f.host.releaseCaller('renderer:1');
-    // No sweep, asynchronous iframe teardown or connection shutdown may delay reuse.
     expect(f.disposeDocument).toHaveBeenCalledTimes(16);
     for (const document of old) {
       expect(f.disposeDocument).toHaveBeenCalledWith(document.viewId);
@@ -307,8 +306,6 @@ describe('MCP App open cancellation', () => {
   });
 });
 
-// Host chrome / unit: independent resource metadata and real initialization.
-// The preference hides only the Host button; App display-mode permission is unchanged.
 it.each([
   { button: undefined, modes: ['inline', 'fullscreen'], visible: true },
   { button: false, modes: ['inline', 'fullscreen'], visible: false },

@@ -15,7 +15,6 @@ export interface AggregatedBalanceItem {
   key: string;
   source: Source;
   deviceName?: string;
-  /** True when multiple computers report the same non-account-wide balance id. */
   disambiguateDevice: boolean;
 }
 
@@ -67,8 +66,6 @@ function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
   if (scopeDiff !== 0) return scopeDiff;
   const dailyDiff = Number(b.snapshot.usage.daily.length > 0) - Number(a.snapshot.usage.daily.length > 0);
   if (dailyDiff !== 0) return dailyDiff;
-  // Rank strictly by timezone-independent UTC timestamps (`generatedAtMs` reflects when the
-  // desktop generated the usage snapshot, unlike local `usage.days` labels or quota `updatedAtMs`).
   const generatedDiff = b.snapshot.generatedAtMs - a.snapshot.generatedAtMs;
   if (generatedDiff !== 0) return generatedDiff;
   const receivedDiff = b.receivedAtMs - a.receivedAtMs;
@@ -76,16 +73,6 @@ function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
   return (b.snapshot.updatedAtMs ?? 0) - (a.snapshot.updatedAtMs ?? 0);
 }
 
-/**
- * Pure projection of a v2 `UsageWidgetStore` into the "All computers" foreground view:
- * - Preserves each computer's own local subscription plans in its own section so identical
- *   provider IDs with distinct OAuth accounts on different machines are never merged.
- * - Drops a `remote:<peerId>:<localId>` mirror card only when `<peerId>`'s own snapshot already
- *   contains `<localId>`, keeping mirrors for offline peers or newly added plans missing from a
- *   stale peer cache (deduplicated across multiple mirrors by freshest reading).
- * - Deduplicates cloud-shared (`share:*`) plans and account-wide Cindy balance by freshest reading.
- * - Selects a single Token usage card preferring `usage.scope === 'all'` and the newest timestamp.
- */
 export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllComputersUsageView {
   if (!store) {
     return {
@@ -128,8 +115,6 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
     }
   }
 
-  // Exact local subscription IDs present on each computer's own snapshot, so `remote:<peer>:<id>`
-  // is dropped only when `<peer>` actually carries `<id>` itself.
   const localSubscriptionIdsByDevice = new Map<string, Set<string>>();
   for (const entry of snapshotEntries) {
     const ids = new Set<string>();
@@ -141,9 +126,6 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
     localSubscriptionIdsByDevice.set(entry.deviceId, ids);
   }
 
-  // Cloud-shared (`share:<id>`) and uncovered remote mirror (`remote:<peer>:<id>`) subscriptions
-  // represent the same upstream source when multiple computers report the identical id; prefer a
-  // live (`!stale`) reading over a retained stale copy before comparing snapshot freshness.
   const dedupedOwner = new Map<string, { deviceId: string; stale: boolean; freshness: number; receivedAtMs: number }>();
   for (const entry of snapshotEntries) {
     const freshness = snapshotFreshness(entry.snapshot);
@@ -190,8 +172,6 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
     ? [...snapshotEntries].sort(compareTokenCardCandidate)[0]!
     : null;
 
-  // Account-wide Cindy balances deduplicate preferring live (`!stale`) and freshest snapshot;
-  // other balance sources stay per computer and carry the device name when ids collide.
   const accountBalances = new Map<string, { source: Source; stale: boolean; freshness: number; receivedAtMs: number; order: number }>();
   const deviceBalances: { deviceId: string; deviceName: string; source: Source; order: number }[] = [];
   const deviceBalanceCount = new Map<string, number>();

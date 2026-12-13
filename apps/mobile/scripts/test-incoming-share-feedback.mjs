@@ -1,5 +1,3 @@
-// Executes the generated Swift launch/feedback methods with deterministic UIKit
-// and clock doubles. Requires Swift; no simulator or signing is needed.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,8 +18,6 @@ function runPhase(phase, command, args, timeout) {
     );
     return true;
   } catch (error) {
-    // Compilation doubles as the capability check: a separate --version process
-    // can time out before the real test starts. Only a missing compiler may skip.
     if (phase === "compile" && error.code === "ENOENT") {
       console.error("[share-feedback] SKIP compile (swiftc not found)");
       process.exitCode = 77;
@@ -273,8 +269,6 @@ const dir = mkdtempSync(join(tmpdir(), "cindy-share-feedback-test-"));
 try {
   const file = join(dir, "main.swift");
   writeFileSync(file, harness);
-  // Allow cold Swift compilation extra headroom on shared CI runners. Keep the
-  // behavior executable's budget short: its clock and callbacks are simulated.
   if (runPhase("compile", "swiftc", [file, "-o", join(dir, "test")], 120_000)) {
     runPhase("execute", join(dir, "test"), [], 10_000);
   }

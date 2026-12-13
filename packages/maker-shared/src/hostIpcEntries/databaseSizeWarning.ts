@@ -17,7 +17,6 @@ const STATUS_RESULT: HostIpcSchema = {
   },
 };
 
-/** Database size warning settings and measurement. Sorted by channel. */
 export const DATABASE_SIZE_WARNING_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'database-size-warning:get-settings',

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
-// Load the same production catalog in Node and in the browser, without a stale ID snapshot.
 const bundled = await build({ entryPoints: [fileURLToPath(new URL('./cases.ts', import.meta.url))], bundle: true, platform: 'node', format: 'esm', write: false });
 const { cases, presets, bindInput, retainedPreset } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 export default {
@@ -94,7 +93,6 @@ export default {
     }
     const apiKeyChoice = page.getByRole('button', { name: await ui.t('settings.providers.wizard.useApiKey'), exact: true });
     if (await apiKeyChoice.count()) await apiKeyChoice.click();
-    // Direct wizard cases cover each template even when its address is shared by plans.
     const key = page.locator('input[type=password]');
     if (await key.count()) await key.fill(preset.id.startsWith('xiaomi') && preset.id.includes('token-plan') ? 'tp-ui-fixture' : 'fake-ui-key');
     for (const runtime of Object.values(preset.runtimes)) {
@@ -106,20 +104,16 @@ export default {
     await page.getByRole('button', { name: await ui.t('settings.providers.wizard.next'), exact: true }).click();
     const finish = page.getByRole('button', { name: await ui.t('settings.providers.wizard.finish'), exact: true });
     await finish.waitFor();
-    // The catalog response is fixed; selecting it uses the real model picker, not state injection.
     let selectedModelId = 'ui-catalog-probe';
     if (retained) {
       selectedModelId = 'deepseek-v4-flash-vision-exp';
       await page.getByText('DeepSeek V4 Flash Vision Exp', { exact: true }).click();
     } else if (['opencode-go', 'moonshot-kimi-cn', 'moonshot-kimi-global', 'agnes'].includes(preset.id)) {
-      // A shared cross-protocol inventory cannot assign an unknown ID to every engine.
-      // Exercise saving a catalog member supported by all of this template's runtimes.
       const model = preset.runtimes.pi.models.find(m => Object.values(preset.runtimes).every(rt => rt.models.some(row => row.id === m.id)));
       assert.ok(model);
       selectedModelId = model.id;
       const row = page.getByText(model.name, { exact: true });
       await row.click();
-      // Direct entry preselects recommendations; address handoff starts with no selected models.
       if (item.kind === 'wizard') await row.click();
     } else await page.getByText('UI catalog probe', { exact: true }).click();
     await ui.capture('models');

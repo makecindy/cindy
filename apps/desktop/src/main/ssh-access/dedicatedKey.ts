@@ -1,11 +1,3 @@
-/**
- * This computer's dedicated SSH key for the person's own devices (decision 7, 2026-11-26): one ed25519 key per
- * owner, made by Cindy and kept only under Cindy's data directory (`owners/<owner>/ssh-access/id_ed25519` and
- * `id_ed25519.pub`), never one of the person's own keys. It is unencrypted so the terminal alias works without a
- * prompt; the directory is 0700 and the private file 0600, and a looser mode found on disk is tightened before use
- * (OpenSSH refuses a private key others can read). The private key never leaves this computer: only the public key
- * is sent, to the person's own devices when enrolling.
- */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,7 +10,6 @@ export const DEDICATED_KEY_FILE = 'id_ed25519';
 export interface DedicatedKey {
   privateKeyPath: string;
   publicKeyPath: string;
-  /** Canonical `ssh-ed25519 <base64>`. */
   publicKey: string;
   fingerprint: string;
 }
@@ -43,7 +34,6 @@ async function tighten(file: string, mode: number): Promise<void> {
   if ((stat.mode & 0o777 & ~mode) !== 0) await fs.chmod(file, mode);
 }
 
-/** The existing key pair, or null when either half is missing or the public half is not a single ed25519 key. */
 export async function loadDedicatedKey(dir: string): Promise<DedicatedKey | null> {
   const { privateKeyPath, publicKeyPath } = paths(dir);
   if (!(await regularFile(privateKeyPath)) || !(await regularFile(publicKeyPath))) return null;
@@ -66,7 +56,6 @@ async function replaceFile(file: string, content: string, mode: number): Promise
   }
 }
 
-/** Makes a new key pair, replacing any previous one (the private half first, so a crash never pairs it wrongly). */
 export async function createDedicatedKey(
   dir: string,
   generate: (comment: string) => Promise<OpenSshKeyPair>,

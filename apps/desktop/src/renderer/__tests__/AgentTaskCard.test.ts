@@ -4,7 +4,8 @@ import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       if (key === 'chat.agentTask.provider.claude') return 'Claude Code';
@@ -49,9 +50,7 @@ const { getWorkflowProgressForMock } = vi.hoisted(() => ({
   getWorkflowProgressForMock: vi.fn().mockResolvedValue(null),
 }));
 const { stopAgentTaskForMock, reportStopFailureMock, canManageMock } = vi.hoisted(() => ({
-  // 共享任务访客(房主保留后台任务管理权)用 guest- 前缀模拟。
   canManageMock: vi.fn((sessionId: string) => !sessionId.startsWith('guest-')),
-  // 默认按本机路由:落到 window.electronAPI.maker.stopAgentTask(与真实实现的本机分支一致)。
   stopAgentTaskForMock: vi.fn((sessionId: string, taskId: string) =>
     (
       window as unknown as {
@@ -77,11 +76,6 @@ vi.mock('@/lib/backgroundTaskStopFailure', () => ({
 import { AgentTaskCard } from '@/components/chat/AgentTaskCard';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
 
-/**
- * 面板入口的 affordance 判据是「本会话的右栏 bucket 通过当前交互可达」，由路由
- * 主实例或可见 split pane 经 SessionNavigationModeProvider 声明（见
- * useSidebarPanelReachable）。默认 fail closed：没声明 = 打不开 = 不给假入口。
- */
 const withPanelHost = (
   hostSessionId: string,
   element: React.ReactElement,
@@ -200,7 +194,6 @@ describe('AgentTaskCard', () => {
     expect(container.textContent).not.toContain('Cindy subagent launched');
   });
 
-  // subagent-model-chip --------------------------------------------------------
   const modelChip = (container: HTMLElement) =>
     container.querySelector('[data-agent-task-model-chip="true"]');
 
@@ -258,7 +251,11 @@ describe('AgentTaskCard', () => {
     expect(modelChip(container)).toBeNull();
   });
 
-  it('renders PI thinking from the durable task update', () => {
+  it.each([
+    ['off', 'effortLevels.off'],
+    ['medium', 'effortLevels.medium'],
+    [undefined, 'effortLevels.unknown'],
+  ])('renders the observed Pi thinking level %s', (observedThinking, expected) => {
     const { container } = render(
       React.createElement(AgentTaskCard, {
         update: {
@@ -267,10 +264,22 @@ describe('AgentTaskCard', () => {
           status: 'running',
           taskType: 'pi_subagent',
           reasoningEffort: 'high',
+          observedThinking,
         },
       }),
     );
-    expect(modelChip(container)?.textContent).toBe('effortLevels.high');
+    expect(modelChip(container)?.textContent).toBe(expected);
+  });
+
+  it('restores observed Pi thinking from the tool row after live updates are cleared', async () => {
+    const { mapServerMessages } = await import('@/lib/makerChatStore');
+    const [toolCall] = mapServerMessages([{
+      clientId: 'pi-row', role: 'tool_use', toolUseId: 'pi-1',
+      content: { toolName: 'cindy_subagent', input: { thinking: 'high' } },
+      agentMeta: { observedThinking: 'low' },
+    } as Parameters<typeof mapServerMessages>[0][number]]);
+    const { container } = render(React.createElement(AgentTaskCard, { toolCall }));
+    expect(modelChip(container)?.textContent).toBe('effortLevels.low');
   });
 
   it('does not present a Claude Agent request model as the actual model', () => {
@@ -330,7 +339,6 @@ describe('AgentTaskCard', () => {
     expect(modelChip(container)).toBeNull();
   });
 
-  // bash-task-card + 停止按钮 ---------------------------------------------------
   const stopButton = (container: HTMLElement) =>
     container.querySelector<HTMLButtonElement>('[data-agent-task-stop="true"]');
 
@@ -355,7 +363,6 @@ describe('AgentTaskCard', () => {
       expect(container.textContent).toContain('chat.agentTask.provider.shell');
       const btn = stopButton(container);
       expect(btn).not.toBeNull();
-      // stop 的 finally(setStopping)在微任务里落地,await 到位避免 act 泄漏警告。
       await act(async () => {
         btn!.click();
         await Promise.resolve();
@@ -490,7 +497,6 @@ describe('AgentTaskCard', () => {
     );
     expect(stopButton(noSession.container)).toBeNull();
 
-    // 共享任务访客没有后台任务管理权:不给停止入口。
     const sharedGuest = render(
       React.createElement(AgentTaskCard, {
         sessionId: 'guest-session',
@@ -571,7 +577,6 @@ describe('AgentTaskCard', () => {
     expect(openSubagentsTabMock).not.toHaveBeenCalled();
   });
 
-  // workflow-card:整卡 = 后台任务面板入口 -------------------------------------
   const headerButton = (container: HTMLElement) =>
     container.querySelector<HTMLButtonElement>('button[aria-label="chat.agentTask.openInPanel"]');
 
@@ -594,7 +599,6 @@ describe('AgentTaskCard', () => {
     );
     const btn = headerButton(container);
     expect(btn).not.toBeNull();
-    // workflow 卡不是展开 toggle:无 aria-expanded。
     expect(btn!.hasAttribute('aria-expanded')).toBe(false);
     act(() => {
       btn!.click();
@@ -633,12 +637,9 @@ describe('AgentTaskCard', () => {
   });
 
   it('falls back to the expand toggle when sessionId or taskId is missing on a workflow card', () => {
-    // 历史重载 workflow 卡(无 live taskId / sessionId):面板侧无该任务数据,
-    // 入口模式退回传统展开交互,description/summary 仍就地可读,不做假入口。
     openBackgroundTasksTabMock.mockClear();
     const { container } = render(
       React.createElement(AgentTaskCard, {
-        // sessionId 缺失 → 不是面板入口,而是可展开卡。
         update: {
           provider: 'claude-code',
           taskId: 'wf-1',
@@ -648,7 +649,6 @@ describe('AgentTaskCard', () => {
         },
       }),
     );
-    // 无面板入口按钮,但有展开 toggle(aria-expanded 存在)。
     expect(headerButton(container)).toBeNull();
     const toggleBtn = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
     expect(toggleBtn).not.toBeNull();
@@ -660,8 +660,6 @@ describe('AgentTaskCard', () => {
   });
 
   it('corrects a restored workflow card to the file terminal status (failed not painted green)', async () => {
-    // tool_result 只是启动回执(失败也存在):历史卡不得据此断言 completed,
-    // 与面板列表行同源读 wf 文件终态修正。
     getWorkflowProgressForMock.mockResolvedValueOnce({
       runId: 'wf_hist1',
       status: 'failed',
@@ -690,8 +688,6 @@ describe('AgentTaskCard', () => {
   });
 
   it('recovers the panel-entry task id from the tool result on history reload', () => {
-    // 重载后 update 清空,但持久化 tool_result 里有 CLI 任务 id —— 卡片必须仍是
-    // 面板入口(与面板 listSessionTasks 的提取同源,focusTaskId 才配得上)。
     openBackgroundTasksTabMock.mockClear();
     const { container } = render(
       withPanelHost(
@@ -738,16 +734,12 @@ describe('AgentTaskCard', () => {
         }),
       ),
     );
-    // useExpandedBlockMemory mock 恒为 expanded=true,仍不得渲染展开区内容。
     expect(container.textContent).not.toContain('WORKFLOW_DESCRIPTION_HIDDEN');
     expect(container.textContent).not.toContain('WORKFLOW_SUMMARY_HIDDEN');
     expect(container.querySelector('[aria-expanded]')).toBeNull();
   });
 
   it('falls back to the expand toggle in embedded hosts where the panel bucket is invisible', () => {
-    // 协同 worker 面板 / workdir-browse 窄 rail:右栏显示的是别的会话(这里 lead),
-    // 往本会话 bucket 写 tab 用户看不到 —— 必须退回展开区,不给「点了没反应」的
-    // 假入口,也不能因为面板入口化就在这些宿主里彻底没有详情可读。
     openBackgroundTasksTabMock.mockClear();
     const { container } = render(
       withPanelHost(
@@ -864,7 +856,6 @@ describe('AgentTaskCard', () => {
         },
       }),
     );
-    // 普通卡头部仍是展开 toggle,不触发面板。
     const toggleBtn = normal.container.querySelector<HTMLButtonElement>('button[aria-expanded]');
     expect(toggleBtn).not.toBeNull();
     act(() => {

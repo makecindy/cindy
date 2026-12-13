@@ -7,6 +7,7 @@ import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/s
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type {
   CloudComputerListResult, CloudComputerMachine, CloudComputerPowerResult, CloudComputerReconnectResult,
+  CloudHostUpdateOperation, CloudHostUpdateResult, CloudHostUpdateStatusResult,
 } from '../../../desktop/src/shared/cloudComputer.js';
 import {
   captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps,
@@ -31,7 +32,6 @@ export interface CloudComputerDeps {
   };
 }
 
-/** Forward only the entry fields consumed by the window's Console link parser. */
 function projectEntry(raw: unknown): CloudComputerEntry {
   if (!raw || typeof raw !== 'object') return { enabled: false };
   const { enabled, membershipId, organizationId, url, canAdd, computer } = raw as Partial<CloudComputerEntry>;
@@ -88,8 +88,6 @@ export function cloudComputerIpcBindings({ cloudComputer: deps }: CloudComputerD
     try {
       return await action();
     } catch (error) {
-      // A lost receipt can follow a successful remote action. Preserve known
-      // rejections, and let the operator reconcile the state before retrying.
       if ((error instanceof ServerApiError && (error.statusCode === 0
         || (error.statusCode >= 200 && error.statusCode < 300) || error.statusCode >= 500))
         || (isIpcError(error) && error.code === 'INTERNAL')) {
@@ -105,6 +103,10 @@ export function cloudComputerIpcBindings({ cloudComputer: deps }: CloudComputerD
     'device-link:cloud-computer-power': ([payload], ctx) => write(() => api(ctx, true).power(payload)),
     'device-link:cloud-computer-reconnect': ([payload], ctx) =>
       write(() => api(ctx, true).reconnect((payload as { computerId: string }).computerId)),
+    'device-link:cloud-computer-host-update-status': ([payload], ctx) =>
+      api(ctx).hostUpdateStatus((payload as { computerId: string }).computerId),
+    'device-link:cloud-computer-host-update': ([payload], ctx) =>
+      write(() => api(ctx, true).requestHostUpdate(payload)),
   };
 }
 
@@ -150,5 +152,18 @@ export const CLOUD_COMPUTER_RESULT_FIELDS = {
   },
   'device-link:cloud-computer-reconnect': {
     result: { expiresAt: 'required' } satisfies ResultFields<CloudComputerReconnectResult>,
+  },
+  'device-link:cloud-computer-host-update-status': {
+    result: {
+      supported: 'required', available: 'required', reason: 'required', latest: 'required', operation: 'required',
+    } satisfies ResultFields<CloudHostUpdateStatusResult>,
+    'result.latest': { version: 'required' } satisfies ResultFields<NonNullable<CloudHostUpdateStatusResult['latest']>>,
+    'result.operation': {
+      id: 'required', status: 'required', fromVersion: 'required', toVersion: 'required', message: 'required',
+      requestedAt: 'required', finishedAt: 'required',
+    } satisfies ResultFields<CloudHostUpdateOperation>,
+  },
+  'device-link:cloud-computer-host-update': {
+    result: { id: 'required', status: 'required' } satisfies ResultFields<CloudHostUpdateResult>,
   },
 } as const satisfies HostIpcResultFields;

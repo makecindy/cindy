@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// 一条命令把当前 worktree 的手机版跑到 iOS 模拟器上:选设备 → 开机 → Metro → 原生包 → 启动 → 身份核对。
-// 可重复运行(比如设备闲置关机后)。进度写 stderr,stdout 最后一行固定是结果 JSON,失败时含 code 与 next。
-//
-// 用法(仓库根):
-//   pnpm mobile:sim:up                        # Global,自动选设备和端口
-//   pnpm mobile:sim:up -- --mock              # 免登录的 UI 模拟数据
-//   pnpm mobile:sim:up -- --device "iPhone Air" / --udid <UDID> / --port 8082 / --region=cn
-//   pnpm mobile:sim:up -- --takeover          # 用户明确同意中断 8081 上的其他任务时才用
-//
-// 不做:--clean、卸载、新建或删除设备、安装系统工具。个人常用机型可设 CINDY_MOBILE_SIM_DEVICE。
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
@@ -64,14 +54,12 @@ const ENTRY_BUNDLED = /\biOS Bundled\b.*\bindex\.js\b/;
 const log = (message) => console.error(`[sim:up] ${message}`);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-// 启动和编译的输出可能带凭证,和 Metro 日志一样放系统临时目录,不放进 worktree;成功后删掉。
 let runDir = null;
 function runFile(name) {
   runDir ??= mkdtempSync(join(tmpdir(), "cindy-sim-up-"));
   return join(runDir, name);
 }
 
-/** sim-start records each launch's private Metro log in the ownership record. */
 function metroLogPath(port) {
   const path = readMetroOwner(port)?.metroLogPath;
   return typeof path === "string" && existsSync(path) ? path : null;
@@ -98,7 +86,6 @@ function listDevices(deviceSet) {
   ).flat();
 }
 
-/** The device's installed apps live on disk, so this also works while it is shut down. */
 function hasApp(device, bundleId) {
   const root = join(device.dataPath ?? "", "Containers/Bundle/Application");
   if (!existsSync(root)) return false;
@@ -172,14 +159,12 @@ async function bootDevice(deviceSet, udid) {
   try {
     simctl(deviceSet, ["boot", udid], 120_000);
   } catch (error) {
-    // Booting an already booted device only means another caller got there first.
     if (!/current state: Booted/.test(String(error.stderr)))
       throw new Error(String(error.stderr || error.message).trim());
   }
   simctl(deviceSet, ["bootstatus", udid, "-b"], 300_000);
 }
 
-/** RunningBoard's latest state for the app since `since` (ms), as logged by SpringBoard. */
 function appVisibility(deviceSet, udid, bundleId, since) {
   const start = new Date(since - 1_000);
   const pad = (value) => String(value).padStart(2, "0");
@@ -220,10 +205,8 @@ function logTail(path) {
     : "";
 }
 
-/** Metro must outlive this command, so it runs detached; its own log is kept by sim-start. */
 async function startMetro({ port, takeover, region, mock }) {
   const path = runFile(`sim-start-${port}.log`);
-  // 重启或接管时旧 Metro 在新 Metro 就绪前仍会应答 /status,所以以归属记录换了新进程为准。
   const previousPid = readMetroOwner(port)?.pid ?? null;
   const fd = openSync(path, "a");
   const args = [
@@ -265,12 +248,10 @@ async function startMetro({ port, takeover, region, mock }) {
         replaced &&
         (await response.text()).includes("packager-status:running")
       ) {
-        // Metro keeps writing here, duplicating its own log; unlinking frees it when Metro exits.
         rmSync(path, { force: true });
         return;
       }
     } catch {
-      // Not listening yet.
     }
   }
   throw new Error(
@@ -314,7 +295,6 @@ function runWhoami({ udid, port, region, mock }) {
   }
 }
 
-/** Output goes to stderr and a log file; the failure classifier also needs it in memory. */
 function runRebuild({ udid, region, mock }) {
   const logPath = runFile("rebuild.log");
   const file = createWriteStream(logPath);
@@ -461,7 +441,6 @@ try {
       listDevices,
       hasApp,
       readJsLocation,
-      // 探测失败按有人在用处理,宁可多问一次也不打断别的任务。
       isPortListening: (port) => {
         const listeners = inspectMetroListeners([port]);
         return !listeners.healthy || Boolean(listeners.pids[port]);
@@ -475,7 +454,6 @@ try {
           60_000,
         );
       },
-      // Without --terminate-running-process launch only brings the running app forward.
       activate: (deviceSet, udid, bundleId) => {
         simctl(deviceSet, ["launch", udid, bundleId], 60_000);
       },

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '../JoinSharedTaskDialog';
 import { SharedTaskDialog } from '../SharedTaskDialog';
+import { SettingsSearchNavigationContext } from '@/components/settings/SettingsSearchNavigation';
+import { sharedTasksSettings } from '@/components/settings/SharedTasks.settings-search';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
@@ -213,6 +215,26 @@ it('keeps settings tabs keyboard accessible when switching between owned and joi
   expect(document.activeElement).toBe(joinedTab);
   fireEvent.keyDown(joinedTab, { key: 'Home' });
   expect(document.activeElement).toBe(ownerTab);
+  await act(async () => {});
+});
+it('returns to owned shares when settings search opens the guest delegation switch from the joined tab', async () => {
+  const view = (activation: number, entry: unknown) => (
+    <MemoryRouter>
+      <SettingsSearchNavigationContext.Provider value={{ entry: entry as never, activation }}>
+        <SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} />
+      </SettingsSearchNavigationContext.Provider>
+    </MemoryRouter>
+  );
+  const { rerender } = render(view(0, null));
+  await screen.findByRole('button', { name: owned[0].title });
+  tab('joined');
+  await screen.findByRole('button', { name: joinedTask.title });
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).toBeNull();
+
+  rerender(view(1, sharedTasksSettings.guestDelegation));
+
+  expect(screen.getByRole('tab', { name: /sharedTask.tabOwned/ }).getAttribute('aria-selected')).toBe('true');
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).not.toBeNull();
   await act(async () => {});
 });
 it('loads an owned remote task before navigation without replacing the device list', async () => {
@@ -427,8 +449,6 @@ it('does not carry an incoming invitation into another account', async () => {
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
 });
 
-// Unit, Greptile PR #14077 review #3: an explicit bypass refresh requested while a
-// background 5s poll is still in flight must not be dropped by the slot.loading guard.
 it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
   vi.useFakeTimers();
   state.rawSessions.mockReturnValue([]);
@@ -444,7 +464,6 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
   state.account.mockImplementation(async ({ action }: { action: string }) => {
     if (action === 'owned') {
       ownedCalls++;
-      // Call #2 is the 5s background poll; hold it open so user's explicit tab refresh collides with it.
       if (ownedCalls === 2) return new Promise(resolve => { finishBgOwned = resolve; });
       return ownedItems;
     }
@@ -454,19 +473,15 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
 
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  // Initial open probed other-pc and hit REMOTE_DISABLED -> other-pc is now in cooldown.
   expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(1);
   expect(screen.queryByText(owned[1].title)).toBeNull();
 
-  // Trigger the 5s background poll (bypassRemoteDisabledCooldown=false) and hold it in flight.
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(finishBgOwned).toBeTypeOf('function');
 
-  // Host re-enables remote control; user clicks the owned tab (explicit bypass) while bg poll is in flight.
   remoteDisabled = false;
   fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.tabOwned/ }));
 
-  // Finish the in-flight background poll: slot.pendingBypass must immediately trigger a bypass reload.
   await act(async () => {
     finishBgOwned(ownedItems);
     await Promise.resolve();

@@ -1,11 +1,3 @@
-/**
- * orgSplashCache.ts — Mobile（iOS / Android，含平板）企业启动图预缓存与冷启动首帧同步读取。
- *
- * - 利用 Expo SDK 58 `expo-file-system` 的同步读取 API（`File.exists` / `File.textSync`），
- *   让 `StartupSplashOverlay` 在 `AuthProvider` 挂载前即可同步拿到本地 `file://` 启动图，
- *   消除“先闪一帧 Cindy 默认页再跳企业图”的接缝。
- * - 所有文件读写与下载逻辑均可注入 fs/fetch 依赖，支持在纯 Node 单测中完整验证。
- */
 import type { AuthMembership, OrgSplashFitMode, OrgSplashStatusBarStyle } from '@cindy/auth-client';
 
 export const MOBILE_ORG_SPLASH_DIR_NAME = 'org-splash';
@@ -88,7 +80,6 @@ function isSafeFilename(raw: unknown): raw is string {
   return typeof raw === 'string' && SAFE_FILENAME_RE.test(raw);
 }
 
-/** 按文件魔数判定图片格式，拒绝非图片或伪装扩展名内容。 */
 export function sniffMobileSplashImageExt(bytes: Uint8Array): 'png' | 'jpg' | 'webp' | null {
   if (bytes.length < 12) return null;
   if (
@@ -121,7 +112,6 @@ export function sniffMobileSplashImageExt(bytes: Uint8Array): 'png' | 'jpg' | 'w
   return null;
 }
 
-/** FNV-1a 64-bit 轻量指纹（纯 JS，零原生 crypto 依赖，供本地缓存文件命名）。 */
 function stableBytesKey(bytes: Uint8Array): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -140,7 +130,6 @@ let cachedExpoFsAdapter: MobileOrgSplashFsAdapter | null | undefined;
 function getDefaultFsAdapter(): MobileOrgSplashFsAdapter | null {
   if (cachedExpoFsAdapter !== undefined) return cachedExpoFsAdapter;
   try {
-    // 延迟 require 保证在无 Expo 原生模块的纯 jsdom/node 单测中安全回退为 null
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const expoFs = require('expo-file-system') as {
       Directory: new (...uris: unknown[]) => {
@@ -192,8 +181,6 @@ function getDefaultFsAdapter(): MobileOrgSplashFsAdapter | null {
       },
       async writeText(filename, text) {
         ensureDir();
-        // Publish within the current sync generation, without yielding to
-        // logout or an account switch during the manifest write.
         fileOf(filename).writeSync(text);
       },
       async writeBytes(filename, bytes) {
@@ -205,7 +192,6 @@ function getDefaultFsAdapter(): MobileOrgSplashFsAdapter | null {
           const file = fileOf(filename);
           if (file.exists) file.delete();
         } catch {
-          // ignore
         }
       },
       listFiles() {
@@ -291,7 +277,6 @@ function materializeSlot(slot: PersistedSlot, fsAdapter: MobileOrgSplashFsAdapte
   };
 }
 
-/** 冷启动首帧同步读取本地已缓存的企业启动图（文件缺失/损坏时返回 null）。 */
 export function readActiveMobileOrgSplashSync(
   fsAdapter: MobileOrgSplashFsAdapter | null = getDefaultFsAdapter(),
 ): MobileActiveOrgSplash | null {
@@ -333,7 +318,6 @@ export interface MobileOrgSplashPresentation {
   statusBarStyle: OrgSplashStatusBarStyle;
 }
 
-/** 按当前设备形态（手机 / 平板横竖屏）与浅深模式解析最终展示素材。 */
 export function resolveMobileOrgSplashPresentation(
   splash: MobileActiveOrgSplash | null,
   options: { theme: 'light' | 'dark'; isTablet: boolean; isLandscape: boolean },
@@ -459,7 +443,6 @@ async function readResponseBytesWithLimit(
       try {
         reader.releaseLock();
       } catch {
-        // ignore
       }
     }
   }
@@ -531,9 +514,6 @@ function slotMatchesExisting(
   return lightOk && darkOk;
 }
 
-/**
- * 后台同步 Mobile 企业启动图缓存；永不抛错，不影响登录或刷新主链路。
- */
 export async function syncMobileOrgSplashCache(
   membership: AuthMembership | null,
   options: {
@@ -673,7 +653,6 @@ export async function syncMobileOrgSplashCache(
           }
         }
       }
-      // 同一轮同步内按 URL 合并下载 Promise，避免平板跨槽位复用同图时发起重复 fetch。
       const downloadsByUrl = new Map<string, Promise<string | null>>();
       const resolveSlotFile = (url: string | null): Promise<string | null> => {
         if (!url) return Promise.resolve(null);
@@ -700,8 +679,6 @@ export async function syncMobileOrgSplashCache(
       ]);
 
       if (!isCurrent()) return;
-      // Either tablet image covers both themes and orientations. Only request
-      // desktop art when neither tablet image is available.
       const useDesktopFallback = !tabletLightFile && !tabletDarkFile;
       const [desktopLightFile, desktopDarkFile] = useDesktopFallback
         ? await Promise.all([resolveSlotFile(desktopFallbackLightUrl), resolveSlotFile(desktopFallbackDarkUrl)])
@@ -768,7 +745,6 @@ export async function syncMobileOrgSplashCache(
           if (!keep.has(name)) fsAdapter.deleteFile(name);
         }
       } catch {
-        // 忽略落盘异常，保留回退能力
       }
     } finally {
       if (state.inFlight?.generation === myGen) {

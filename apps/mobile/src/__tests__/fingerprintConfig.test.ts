@@ -53,7 +53,7 @@ describe("fingerprint.config.cjs sourceSkips", () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       SourceSkips = require("@expo/fingerprint").SourceSkips;
     } catch {
-      return; // @expo/fingerprint not installed in test env — skip gracefully
+      return;
     }
     expect(SourceSkips).toHaveProperty("ExpoConfigVersions");
   });
@@ -123,8 +123,6 @@ describe("remote credentials fingerprint boundary", () => {
           resolve(projectRoot, nativePath, "CindyRemoteCredentials.podspec"),
           join(native, "CindyRemoteCredentials.podspec"),
         );
-        // Exercise Expo's actual directory hashing and ignore rules, without
-        // spawning autolinking or modifying any working-tree/native source.
         const sources = config.extraSources.filter(
           (source: { filePath: string }) =>
             source.filePath.startsWith(nativePath),
@@ -234,17 +232,6 @@ it("changes the native fingerprint when incoming-share resources change", () => 
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：@expo/fingerprint 读取 apps/mobile/fingerprint.config.cjs 对
-//   expoAutolinkingIos 扫描的外部原生包目录求哈希；构建产物不改变指纹，真实源码改动必变指纹。
-// - Bug／规则依据：2026-12-01 回归，expoAutolinkingIos 递归哈希 ../../packages/agent-net-native
-//   时把 prebuild 生成的 dist/ 与 Rust target/（以及 remote-credentials-native/.build/）算进
-//   指纹，导致不同 worktree 无法命中 sim-app-cache 并在 prebuild 前后指纹漂移。
-// - 现有覆盖缺口：相邻测试只覆盖 remote-credentials-native/Sources 与 incoming-share，未覆盖
-//   packages/agent-net-native/{dist,target} 与 packages/remote-credentials-native/.build。
-// - 最小失败输入：在临时目录写入 packages/agent-net-native/{dist,target} 与
-//   packages/remote-credentials-native/.build 产物文件后对两个包目录重算指纹。
-// - tier：unit（本地临时目录 + @expo/fingerprint 目录哈希器，无外部网络/设备依赖）。
 describe("native package build-artifact fingerprint boundary", () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const config = require(CONFIG_PATH);

@@ -1,13 +1,12 @@
-import { isValidGhostId, parseGhostLinkHosts } from './manifest.js';
-import { isValidPluginNamespace, isValidPluginResourceId, parseListPluginsResponse, PLUGIN_SCOPES,
-  type ListPluginsResponse, type PluginScope, type VisiblePluginSummary, type PluginObjectUrlOptions } from './delivery.js';
-import { PluginProtocolError, isoDate, nextCursor, object, string } from './internal/parse.js';
-import { parseGhostFileOpener } from './pluginFileOpener.js';
+import { isValidGhostId } from './manifest.js';
+import { isValidPluginNamespace, isValidPluginResourceId, parseListPluginsResponse,
+  type ListPluginsResponse, type VisiblePluginSummary, type PluginObjectUrlOptions } from './delivery.js';
+import { PluginProtocolError, isoDate, object, string } from './internal/parse.js';
 
 export interface PluginCatalogCounts {
   all: number; public: number; organization: number; personal: number;
-  /** Subsets of public. Older catalog responses omit the publisher breakdown. */
   official?: number; community?: number;
+  organizationAdopted?: number;
 }
 export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope'], kind: string | null | undefined) {
   if (scope !== 'public') return null;
@@ -17,63 +16,7 @@ export type PluginReadPage = Omit<ListPluginsResponse, 'removals'>;
 export type PluginCatalogFilter = 'official-model-engines';
 export interface PluginCatalogPage extends PluginReadPage {
   counts: PluginCatalogCounts | null;
-  /** Absent on older servers which ignore the optional catalog filter. */
   filterApplied?: PluginCatalogFilter;
-}
-
-export interface PluginSceneIndexEntry {
-  pluginId: string;
-  releaseId: string;
-  ghostId: string;
-  namespace: string | null;
-  scope: PluginScope;
-  name: string;
-  official: boolean;
-  /** Dense rank: 1 is hottest; null means no eligible heat. */
-  heatRank: number | null;
-  fileExtensions?: string[];
-  linkHosts?: string[];
-}
-
-export interface PluginSceneIndexPage {
-  schemaVersion: 1;
-  plugins: PluginSceneIndexEntry[];
-  nextCursor: string | null;
-}
-
-export function parsePluginSceneIndexPage(value: unknown): PluginSceneIndexPage {
-  const page = object(value, 'sceneIndex');
-  if (page.schemaVersion !== 1 || !Array.isArray(page.plugins) || page.plugins.length > 100) {
-    throw new PluginProtocolError('sceneIndex version or page size is invalid');
-  }
-  const plugins = page.plugins.map((item: unknown): PluginSceneIndexEntry => {
-    const row = object(item, 'sceneIndex.plugin');
-    const { pluginId, ghostId, namespace, scope, official, heatRank } = row;
-    if (!isValidPluginResourceId(pluginId) || !isValidGhostId(ghostId) ||
-        !PLUGIN_SCOPES.includes(scope as PluginScope) ||
-        (scope === 'organization' ? !isValidPluginNamespace(namespace) : namespace !== null) ||
-        typeof official !== 'boolean' || (official && scope !== 'public') ||
-        (heatRank !== null && (typeof heatRank !== 'number' || !Number.isSafeInteger(heatRank) || heatRank < 1 || scope !== 'public'))) {
-      throw new PluginProtocolError('sceneIndex plugin identity or rank is invalid');
-    }
-    const file = row.fileExtensions === undefined ? undefined : parseGhostFileOpener({ extensions: row.fileExtensions }, true);
-    const hosts = row.linkHosts === undefined ? undefined : parseGhostLinkHosts(row.linkHosts);
-    if (file?.ok === false || hosts === null || (!file && !hosts) ||
-        (hosts && !(row.linkHosts as string[]).every((host, index) => host === hosts[index]))) {
-      throw new PluginProtocolError('sceneIndex plugin declarations are invalid');
-    }
-    return {
-      pluginId, ghostId, namespace: namespace as string | null, scope: scope as PluginScope,
-      releaseId: string(row.releaseId, 'sceneIndex.plugin.releaseId', 128),
-      name: string(row.name, 'sceneIndex.plugin.name', 64), official, heatRank,
-      ...(file?.ok ? { fileExtensions: file.fileOpener.extensions } : {}),
-      ...(hosts ? { linkHosts: hosts } : {}),
-    };
-  });
-  if (new Set(plugins.map(plugin => plugin.pluginId)).size !== plugins.length) {
-    throw new PluginProtocolError('sceneIndex page has duplicate plugins');
-  }
-  return { schemaVersion: 1, plugins, nextCursor: nextCursor(page.nextCursor, 'sceneIndex.nextCursor') };
 }
 export type PluginRecommendationPublishers = 'official' | 'public';
 export function isPluginRecommendationSource(
@@ -127,8 +70,15 @@ export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrl
       throw new PluginProtocolError(`response.counts.${key} 不合法`);
     result[key] = count;
   }
+  const adopted = counts.organizationAdopted;
+  if (adopted !== undefined) {
+    if (typeof adopted !== 'number' || !Number.isSafeInteger(adopted) || adopted < 0)
+      throw new PluginProtocolError('response.counts.organizationAdopted 不合法');
+    result.organizationAdopted = adopted;
+  }
   if (result.all !== result.public + result.organization + result.personal
-    || (result.official ?? 0) + (result.community ?? 0) > result.public)
+    || (result.official ?? 0) + (result.community ?? 0) > result.public
+    || (result.organizationAdopted ?? 0) > result.public)
     throw new PluginProtocolError('response.counts 总数不一致');
   return { ...page, counts: result };
 }

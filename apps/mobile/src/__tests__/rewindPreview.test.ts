@@ -77,8 +77,6 @@ describe('rewindPreview model', () => {
     expect(rewindCommitBindOpts(empty)).toEqual({ allowFileRestore: false });
     expect(rewindCommitBindOpts(withFiles)).toBeUndefined();
   });
-  // Batch preview/commit contract: two visible rows, same acknowledgement as Desktop.
-  // Older single-row payload tests cannot verify an expanded rewind boundary; unit.
   it('retains the previewed batch members in the commit acknowledgement', () => {
     const rows = [{ clientId: 'head', content: 'first' }, { clientId: 'tail', content: 'second' }];
     const state = buildRewindPreviewState('tail', 'second', { canRewind: true, queuedBatchMessages: rows });

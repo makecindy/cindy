@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { SettingsSearchEntry } from './settingsSearchTypes';
 
-/** Presentation only: existing controls keep their state, layout and persistence. */
 export function useSettingDefinition<T extends SettingsSearchEntry>(
   definition: T,
   translate?: TFunction,

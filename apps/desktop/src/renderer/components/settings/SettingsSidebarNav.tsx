@@ -36,7 +36,6 @@ const NAV_ITEM_IDLE_CLASS =
 const NAV_ITEM_ACTIVE_CLASS =
   'border border-[var(--sidebar-item-active-border)] bg-sidebar-item-active font-medium text-[var(--sidebar-item-active-foreground)]';
 
-/** Screen + top capsule: the Dynamic Island silhouette, not a generic window. */
 function AgentIslandNavIcon({
   size = 15,
   strokeWidth = 1.8,
@@ -88,7 +87,6 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   storage: Database,
 };
 
-/** A category of the page that is not a settings tab. */
 interface SettingsNavExtraTab {
   id: string;
   label: string;
@@ -100,7 +98,6 @@ interface SettingsNavExtraTab {
 interface SettingsSidebarNavProps {
   requestedQuery?: string;
   tabIds: readonly VisibleSettingsTab[];
-  /** Categories search looks in; the listed tabs when not given. */
   searchTabIds?: readonly VisibleSettingsTab[];
   searchContext?: SettingsSearchContext;
   allowSearchEntry?: (entry: SettingsSearchEntry) => boolean;
@@ -108,7 +105,6 @@ interface SettingsSidebarNavProps {
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
   extraTabs?: readonly SettingsNavExtraTab[];
-  /** `extraTabs` go just before the first listed of these tabs; after every tab when none is listed. */
   extraTabsBefore?: readonly VisibleSettingsTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
@@ -119,7 +115,6 @@ interface SettingsSidebarNavProps {
   onSelectPluginPage?: (page: PluginSettingsPage) => void;
 }
 
-/** Settings left nav. Every item is an in-panel tab with a matching lucide mark. */
 export function SettingsSidebarNav({
   requestedQuery,
   tabIds,
@@ -140,7 +135,6 @@ export function SettingsSidebarNav({
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
-  // 「智能路由」(model-groups) 并在模型供应商页里，是可路由的标签但不在左侧单独列出（2026-11-24 用户裁决）。
   const listed = tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
     id: tabId,
     label: t(TAB_LABEL_KEY[tabId]),

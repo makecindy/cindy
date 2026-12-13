@@ -103,26 +103,21 @@ describe('useIosKeyboardFocusRecovery', () => {
     try {
       h.api.onFocus();
       emitKeyboard('keyboardDidShow', SOFTWARE_KEYBOARD_EVENT);
-      // Keyboard hides without resigning focus (e.g. alert window or sheet).
       emitKeyboard('keyboardDidHide');
 
-      // Re-tapping the input triggers blur and waits for native onBlur before focus().
       h.api.onTouchStart(touchEvent(100, 200));
       h.api.onTouchEnd(touchEvent(102, 203));
 
       expect(h.blur).toHaveBeenCalledTimes(1);
-      // Even after an animation frame, focus() must not race ahead of an unfinished blur.
       vi.advanceTimersByTime(32);
       expect(h.focus).not.toHaveBeenCalled();
 
-      // Native onBlur arrives, is suppressed, and schedules next-frame focus().
       expect(h.api.onBlur()).toBe(true);
       expect(h.focus).not.toHaveBeenCalled();
 
       vi.advanceTimersByTime(20);
       expect(h.focus).toHaveBeenCalledTimes(1);
 
-      // Focus lands and completes recovery; subsequent real blur is not suppressed.
       h.api.onFocus();
       expect(h.api.onBlur()).toBe(false);
       expect(h.onBlurFallback).not.toHaveBeenCalled();
@@ -134,13 +129,11 @@ describe('useIosKeyboardFocusRecovery', () => {
   it('does not re-arm recovery when a delayed keyboardDidHide lands after refocus or with a hardware keyboard', () => {
     const h = mount();
     try {
-      // Hardware keyboard shortcut bar (< 100pt) must not arm recovery on hide.
       h.api.onFocus();
       emitKeyboard('keyboardDidShow', { endCoordinates: { height: 55 } });
       emitKeyboard('keyboardDidHide');
       expect(h.api.recoverIfNeeded()).toBe(false);
 
-      // Software keyboard shows and hides while focused -> arms recovery once.
       emitKeyboard('keyboardDidShow', SOFTWARE_KEYBOARD_EVENT);
       emitKeyboard('keyboardDidHide');
       expect(h.api.recoverIfNeeded()).toBe(true);
@@ -149,8 +142,6 @@ describe('useIosKeyboardFocusRecovery', () => {
       expect(h.focus).toHaveBeenCalledTimes(1);
       h.api.onFocus();
 
-      // Delayed keyboardDidHide arriving even after keyboardWillShow (before keyboardDidShow)
-      // must NOT re-arm recovery or blur the incoming keyboard on the next tap.
       emitKeyboard('keyboardWillShow', SOFTWARE_KEYBOARD_EVENT);
       emitKeyboard('keyboardDidHide');
       h.api.onTouchStart(touchEvent(50, 50));
@@ -187,7 +178,6 @@ describe('useIosKeyboardFocusRecovery', () => {
       h.api.onTouchEnd(touchEvent(50, 50));
       expect(h.blur).not.toHaveBeenCalled();
 
-      // Normal blur followed by keyboardDidHide must not arm recovery.
       expect(h.api.onBlur()).toBe(false);
       emitKeyboard('keyboardDidHide');
       h.api.onTouchStart(touchEvent(50, 50));
@@ -208,19 +198,15 @@ describe('useIosKeyboardFocusRecovery', () => {
       expect(h.api.recoverIfNeeded()).toBe(true);
       expect(h.blur).toHaveBeenCalledTimes(1);
 
-      // Even if native emitted no onBlur, blur-wait timeout still attempts focus once,
-      // and when focus() is refused, onBlurFallback fires at 250ms.
       vi.advanceTimersByTime(300);
       expect(h.focus).toHaveBeenCalledTimes(1);
       expect(h.onBlurFallback).toHaveBeenCalledTimes(1);
 
-      // Verify a late blur right before the 250ms deadline cannot schedule a post-fallback focus().
       h.api.onFocus();
       emitKeyboard('keyboardDidShow', SOFTWARE_KEYBOARD_EVENT);
       emitKeyboard('keyboardDidHide');
       expect(h.api.recoverIfNeeded()).toBe(true);
       vi.advanceTimersByTime(245);
-      // Blur lands 5ms before deadline -> schedules rAF (~16ms), then 250ms timeout fires first.
       expect(h.api.onBlur()).toBe(true);
       vi.advanceTimersByTime(5);
       expect(h.onBlurFallback).toHaveBeenCalledTimes(2);

@@ -1,7 +1,3 @@
-// Standard tier: the startup "waiting to continue" registry that Desktop main installs for
-// session serialization, the interrupted-pending query and turn-ended patches.
-// Rule: 2026-12-05 owner request — after a restart, tasks Cindy is resuming must not show the red
-// error; red returns only when the automatic continuation fails or gives up.
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noteHostAutoContinueSessionPatch, setHostAutoContinuePendingRegistry } from '../../localDb/sessionInterruptionBoot.js';
 import {
@@ -60,9 +56,6 @@ function createHarness(interruptions: { sessionId: string; startedAt: number }[]
 }
 
 describe('StartupAutoContinuePending', () => {
-  // Minimal failing input: two pre-boot interruptions, only `resumed` in the online batch. Before
-  // the fix both rows were red from boot until provider acceptance; the ineligible one must turn
-  // red at the decision, the resumed one only if its continuation fails.
   it('shows every interruption as waiting until the decision, then reveals only tasks outside the batch', async () => {
     const h = createHarness([
       { sessionId: 'resumed', startedAt: 1000 },
@@ -78,7 +71,6 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toEqual([['ineligible', { interruptedTurnStartedAt: 900, autoContinuePending: false }]]);
     expect(h.deps.readBootInterruption).not.toHaveBeenCalled();
 
-    // A later outcome (e.g. the runner's final summary) cannot widen the decided batch.
     h.registry.decide('owner-a', []);
     await h.flush();
     expect(h.isPending('resumed')).toBe(true);
@@ -209,7 +201,6 @@ describe('StartupAutoContinuePending', () => {
 
     h.switchOwner('owner-b');
     expect(h.isPending('a')).toBe(true);
-    // A stale decision for the previous owner does not settle the new one.
     h.registry.decide('owner-a', ['a']);
     expect(h.isPending('other')).toBe(true);
   });
@@ -272,13 +263,11 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toHaveLength(1);
   });
 
-  // Serialization asks once per interrupted row on every list read; the switch is a settings file.
   it('reads the master switch once per owner, as of startup', async () => {
     const isEnabled = vi.fn(() => true);
     const h = createHarness([{ sessionId: 'a', startedAt: 1000 }], { isEnabled });
     h.registry.decide('owner-a', ['a']);
     for (let index = 0; index < 5; index += 1) h.isPending('a');
-    // Turning the switch off later does not strand a continuation that is already queued.
     isEnabled.mockReturnValue(false);
     expect(h.isPending('a')).toBe(true);
     expect(isEnabled).toHaveBeenCalledTimes(1);

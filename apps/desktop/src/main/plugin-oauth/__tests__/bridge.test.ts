@@ -369,8 +369,6 @@ describe('real local loopback callback and cloud-owned account exchange', () => 
         const authorize = remote.authorize.bind(remote);
         vi.spyOn(remote, 'authorize').mockImplementation((offer, signal) => {
           redirectUri = offer.callbackUrl;
-          // Cloud and controller represent different machines. Keep the offered
-          // authority intact while giving the controller an independently owned socket.
           sockets = ephemeralCallbackPorts(Number(new URL(offer.callbackUrl).port));
           return authorize(offer, signal);
         });

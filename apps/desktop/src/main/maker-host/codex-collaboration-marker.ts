@@ -5,11 +5,6 @@ const tools = new Set(['spawn_agent', 'send_message', 'followup_task']);
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Negotiate plaintext at a known translation boundary. Codex 0.166's
- * with_encrypted() annotates parameters.properties.message; do not send that
- * request for backend encryption through a bridge that emits plaintext items.
- * Only tool declarations change, never replayed calls or message payloads.
- */
 export function prepareCodexPlaintextCollaborationRequest(body: unknown): unknown {
   if (!isObject(body)) return body;
   const rewriteTools = (value: unknown): unknown => {
@@ -47,8 +42,6 @@ function repairItem(item: unknown): unknown {
     || typeof item.namespace !== 'string' || !namespaces.has(item.namespace)
     || typeof item.name !== 'string' || !tools.has(item.name)
     || Object.hasOwn(item, 'encrypted_function_args')) return item;
-  // Codex treats absence as encrypted; [] explicitly selects plaintext (#9183).
-  // Never replace an upstream declaration, including malformed/null markers.
   return { ...item, encrypted_function_args: [] };
 }
 
@@ -65,12 +58,6 @@ function repairEvent(event: unknown): unknown {
     ? { ...event, response: { ...event.response, output } } : event;
 }
 
-/** Codex-only SSE normalization for host-translated plaintext responses, after
- * the adapter restores canonical namespaces. Native Responses must keep absence:
- * Codex's direct_source() uses [] to opt out of encrypted message delivery.
- * Based on Battleplus's #9220 marker repair; preserves all explicit markers.
- * No request history, payload text, credentials or routing is rewritten.
- */
 class CollaborationMarkerTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private pending = '';
@@ -97,8 +84,6 @@ class CollaborationMarkerTransform extends Transform {
       this.push(this.frame(this.pending.slice(0, match.index)) + match[0]);
       this.pending = this.pending.slice(match.index + match[0].length);
     }
-    // Same best-effort bound as the existing null-array repair; do not retain
-    // an unterminated provider frame indefinitely.
     if (Buffer.byteLength(this.pending) > 16 * 1024 * 1024) {
       this.push(this.pending);
       this.pending = '';
@@ -123,8 +108,6 @@ class CollaborationMarkerTransform extends Transform {
 export function createCodexCollaborationMarkerTransform(response: {
   contentType: string; contentEncoding: string; plaintext?: boolean;
 }): Transform | null {
-  // Provenance comes from the actual host conversion, never provider/model names,
-  // caller-controlled HTTP headers, a missing field, or a ciphertext prefix.
   if (response.plaintext !== true) return null;
   const encoding = response.contentEncoding.trim().toLowerCase();
   if (encoding && encoding !== 'identity') return null;

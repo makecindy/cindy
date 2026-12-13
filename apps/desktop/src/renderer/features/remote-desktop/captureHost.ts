@@ -14,7 +14,6 @@ import {
   type RemoteDesktopChannelRequestMessage,
 } from '@cindy/device-link';
 
-/** The id of a well-formed channel request envelope, whatever its payload. */
 function channelRequestId(message: unknown): string | null {
   if (!message || typeof message !== 'object') return null;
   const value = message as { type?: unknown; id?: unknown };
@@ -118,8 +117,6 @@ import { PortalCaptureStream } from './portalCaptureStream';
 import { nativeAudioStream } from './nativeAudioStream';
 import { liveScreenStream } from './liveScreenStream';
 
-/** Ask about the exact WebRTC profile and packetization. On the same Mac,
- * bare video/H264 can report software while packetization-mode=1 is accelerated. */
 async function preferHardwareH264(
   rtc: RTCPeerConnection,
   track: MediaStreamTrack,
@@ -164,13 +161,11 @@ async function preferHardwareH264(
       return preferred;
     }
   } catch {
-    // Codec preferences are optional on older engines. Keep their default offer/answer order.
   } finally {
     clearTimeout(timeout);
   }
 }
 
-/** Runs exclusively in the isolated capture renderer; never import into the chat entry. */
 export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   const portal = new PortalCaptureStream(() => {
     stop();
@@ -182,10 +177,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let latestCursor: RemoteDesktopCursor | null | undefined;
   let cursorTimer: ReturnType<typeof setInterval> | null = null;
+  let inputChannel: RTCDataChannel | null = null;
   let native: Awaited<ReturnType<typeof nativeCaptureStream>> | null = null;
   let live: Awaited<ReturnType<typeof liveScreenStream>> | null = null;
   let audio: Awaited<ReturnType<typeof nativeAudioStream>> | null = null;
   let recoverCapture: (() => void) | null = null;
+  let captureResetPending = false;
   let resetAudio: ((resume: boolean) => void) | null = null;
   let activeLease: string | null = null;
   let attemptId: string | undefined;
@@ -198,16 +195,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let finishGathering: (() => void) | undefined;
   let exchanging = false;
   let audioRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  // A hidden viewer pauses the video encoder in place; audio, input and the
-  // data channel keep running, and showing the viewer resumes the same stream.
   let viewerHidden = false;
-  // A background viewer (phone picture-in-picture) gets the saver ceilings on
-  // the same stream; returning to fullscreen restores the negotiated tier.
   let background = false;
   let applyEncoder: (() => Promise<boolean>) | null = null;
-  // setParameters rejects stale parameters, so every sender update is queued.
   let senderUpdates = Promise.resolve();
-  /** Resolves false when an encoder update was rejected. */
   const updateVideoSenders = (
     update: (parameters: RTCRtpSendParameters) => boolean,
   ): Promise<boolean> => {
@@ -254,6 +245,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     latestCursor = undefined;
     if (cursorTimer) clearInterval(cursorTimer);
     cursorTimer = null;
+    inputChannel = null;
     native?.stop();
     native = null;
     live?.stop();
@@ -261,6 +253,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     audio?.stop();
     audio = null;
     recoverCapture = null;
+    captureResetPending = false;
     resetAudio = null;
     activeLease = null;
     if (heartbeat) clearInterval(heartbeat);
@@ -292,7 +285,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           void api.reply(command.id, { error: 'DESKTOP_VIDEO_STOPPED' }).catch(() => {});
           return;
         }
-        // Keep the Wayland portal grant, but retire the peer before acknowledging.
         stop();
         void api.reply(command.id, { attemptId: command.attemptId, candidates: [], next: 0, complete: true }).catch(() => {});
         return;
@@ -350,9 +342,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     }
     if (command.op === 'capture-reset') {
       if (command.lease === activeLease) {
-        native?.clear();
-        recoverCapture?.();
+        if (native) native.clear();
+        else if (recoverCapture) recoverCapture();
+        else captureResetPending = true;
         resetAudio?.(command.nativeAudio === true);
+      }
+      return;
+    }
+    if (command.op === 'window-display') {
+      if (command.lease === activeLease && command.windowDisplay &&
+          inputChannel?.readyState === 'open' && inputChannel.bufferedAmount < 65536) {
+        try {
+          inputChannel.send(JSON.stringify({ type: 'windowDisplay', ...command.windowDisplay }));
+        } catch {}
       }
       return;
     }
@@ -361,8 +363,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       return;
     }
     if (command.op === 'display-swap') {
-      // Only a live native stream follows the new display; browser capture
-      // stays on the old one, so the main process rebuilds the video instead.
       const kept = command.lease === activeLease && native?.resume() === true;
       void api.reply(command.id, kept).catch(() => {});
       return;
@@ -373,7 +373,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         return;
       }
       viewerHidden = command.hidden;
-      // Nobody watches a hidden viewer: stop capturing too, not only encoding.
       native?.setPaused(viewerHidden);
       void applyViewerHidden().then((applied) => api.reply(command.id, applied).catch(() => {}));
       return;
@@ -403,11 +402,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         let captureSettled: Promise<void> = Promise.resolve();
         const profile = desktopVideoProfile(command.settings);
         const fps = desktopVideoFramerate(command.settings);
-        // Native capture reports whether the screen is moving; tiers that stay
-        // sharp when still trade frame rate for resolution only while still.
         let moving = true;
-        // Below these ceilings WebRTC's congestion controller picks the rate;
-        // the tier decides whether resolution or frame rate gives way first.
         const tune = () =>
           updateVideoSenders((parameters) => {
             const limits = desktopEncoderLimits(command.settings!, background);
@@ -447,8 +442,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               }
               return value;
             });
-            // A timeout does not cancel getDisplayMedia or its permission prompt.
-            // Never overlap another request while the old one is still pending.
             captureSettled = request.then(
               () => {},
               () => {},
@@ -470,6 +463,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           }
         };
         const nativeStream = async () => {
+          captureResetPending = false;
           const result = await nativeCaptureStream(
             (keyframe) => api.nativeFrame(lease, keyframe),
             () => current === generation,
@@ -477,8 +471,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             (value) => {
               if (current === generation) latestCursor = value;
             },
-            command.cursorOverlay || command.continuousNativeCapture ? fps : 15,
-            // Any tier may become the saver tier in the background, so motion is always tracked.
+            command.cursorOverlay ||
+              command.continuousNativeCapture ||
+              command.preferNativeVideo ||
+              command.settings !== undefined
+              ? fps
+              : 15,
             command.settings ? onMotion : undefined,
           );
           if (current !== generation) {
@@ -486,7 +484,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_STOPPED');
           }
           native = result;
-          // A replacement stream built while the viewer is hidden stays paused.
+          if (captureResetPending) {
+            captureResetPending = false;
+            result.clear();
+          }
           if (viewerHidden) result.setPaused(true);
           return result.stream;
         };
@@ -505,9 +506,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           live = result;
           captured = result.stream;
         } else if (command.portalCapture) captured = await portal.capture(lease);
-        else if (command.cursorOverlay) {
-          // Chromium in our runtime exposes no cursor constraint. Use the
-          // cursor-free native video while retaining the normal audio track.
+        else if (command.cursorOverlay || command.preferNativeVideo) {
           let audioSource: MediaStream | null = null;
           try {
             if (command.settings?.audio && command.sourceId && !command.nativeAudio) {
@@ -515,7 +514,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 audioSource = await boundedCapture();
               } catch (error) {
                 if (current !== generation) throw error;
-                // Validate the final track set below, including native video.
               }
             }
             captured = await nativeStream();
@@ -526,13 +524,31 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             audioSource?.getTracks().forEach((track) => track.stop());
             throw error;
           }
-        } else
+        } else {
           try {
             captured = await boundedCapture();
           } catch (error) {
             if (!command.nativeCapture || current !== generation) throw error;
+            captureResetPending = false;
             captured = await nativeStream();
           }
+          if (captureResetPending && !native && command.nativeCapture && current === generation) {
+            captureResetPending = false;
+            const audioTracks = captured.getAudioTracks();
+            captured.getVideoTracks().forEach((track) => track.stop());
+            try {
+              captured = await nativeStream();
+              if (current !== generation) {
+                captured.getTracks().forEach((track) => track.stop());
+                throw new Error('DESKTOP_VIDEO_STOPPED');
+              }
+              for (const track of audioTracks) captured.addTrack(track);
+            } catch (error) {
+              audioTracks.forEach((track) => track.stop());
+              throw error;
+            }
+          }
+        }
         if (current !== generation) {
           captured.getTracks().forEach((track) => track.stop());
           return;
@@ -551,7 +567,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             audio = value;
             captured.addTrack(value.track);
           } catch {
-            // Optional audio owns only its resources; video and the lease stay alive.
             if (current !== generation) return;
           }
         }
@@ -722,7 +737,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               candidates: { ...counts },
             });
           } catch {
-            // Diagnostics must never affect active media.
           } finally {
             readingRoute = false;
           }
@@ -749,6 +763,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         let recovering = false;
         recoverCapture = () => {
           if (!command.nativeCapture || native || recovering || current !== generation) return;
+          captureResetPending = false;
           recovering = true;
           void (async () => {
             const replacement = await nativeStream();
@@ -794,9 +809,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             disconnectedTimer = undefined;
           }
         };
-        // A static canvas produces no new frames, including after a receiver PLI.
-        // Repaint it when the encoder needs a keyframe. The existing heartbeat
-        // also covers a first frame requested before DTLS finished connecting.
         let lastKeyframeRequests = 0;
         let readingFeedback = false;
         const refreshForReceiver = async () => {
@@ -816,7 +828,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               lastKeyframeRequests = requests;
             }
           } catch {
-            // Stats can disappear when the peer or track is being replaced.
           } finally {
             readingFeedback = false;
           }
@@ -826,6 +837,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             channel.close();
             return;
           }
+          inputChannel = channel;
           if (command.cursorOverlay) {
             let lastCursor = '';
             cursorTimer = setInterval(() => {
@@ -848,15 +860,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           let requests = 0;
           let challenge = '';
           heartbeat = setInterval(() => {
-            // Encoder ceilings follow state, not events: an update the encoder
-            // rejected converges here, and a matching encoder is left untouched.
             if (current === generation) {
               void applyEncoder?.();
               void refreshForReceiver();
               void sampleHostRoute();
             }
-            // Keep one outstanding challenge until its reply arrives. The host
-            // lease bounds silence; replacing it here rejects valid slow pongs.
             if (channel.readyState !== 'open' || current !== generation || challenge) return;
             challenge = crypto.randomUUID();
             channel.send(JSON.stringify({ type: 'viewPing', challenge }));
@@ -875,7 +883,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             }
             try {
               const message = JSON.parse(data) as { sequence: number; events: DesktopInput[] };
-              // Control requests share the channel so they keep their order with input.
               const id = channelRequestId(message);
               if (id) {
                 const send = (reply: RemoteDesktopChannelReply) => {
@@ -894,13 +901,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 try {
                   request = parseRemoteDesktopChannelRequest(message);
                 } catch {}
-                // A newer viewer may move more operations here; refusing one
-                // lets it fall back to the relay instead of losing the session.
                 if (!request || !api.request) {
                   send({ type: 'reply', id, ok: false, error: 'DESKTOP_CHANNEL_UNSUPPORTED' });
                   return;
                 }
-                // Requests have their own bound so they never end the input session.
                 if (requests >= 8) {
                   send({ type: 'reply', id, ok: false, error: 'DESKTOP_CHANNEL_BUSY' });
                   return;
@@ -938,9 +942,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               }
               if (releasing) return;
               if (pending >= 8) {
-                // A valid burst is congestion, not a reason to end the lease.
-                // Drop stale input until held keys/buttons are released, but
-                // keep requests and PiP heartbeats on this channel working.
                 releasing = true;
                 void api
                   .input(lease, message.sequence, [{ kind: 'release' }])
@@ -967,6 +968,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (track.kind === 'video') track.contentHint = profile.contentHint;
           rtc.addTrack(track, captured);
         });
+        if (captureResetPending && !native && current === generation) recoverCapture?.();
         await rtc.setRemoteDescription({
           type: 'offer',
           sdp:
@@ -986,8 +988,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             )
           : undefined;
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
-        // Negotiate audio now even when permission is not ready. replaceTrack
-        // can fill this sender later without interrupting video or the data channel.
         const audioTransceiver =
           command.settings?.audio && !captured.getAudioTracks().length
             ? rtc.getTransceivers().find((item) => item.receiver.track.kind === 'audio')
@@ -997,8 +997,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           rtc.getSenders().find((sender) => sender.track?.kind === 'audio');
         if (audioTransceiver && audioSender) {
           audioTransceiver.direction = 'sendonly';
-          // Both receivers must belong to the same stream, including when
-          // the viewer observes the initially silent audio track before video.
           audioSender.setStreams(captured);
         }
         if (command.nativeAudio && command.settings?.audio && api.nativeAudio && audioSender) {
@@ -1021,7 +1019,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 audio = replacement;
                 replacement = undefined;
               } catch {
-                // Optional audio must not interrupt the live video connection.
               } finally {
                 replacement?.stop();
               }
@@ -1030,9 +1027,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         }
         await rtc.setLocalDescription(await rtc.createAnswer());
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
-        // A send-only transceiver can still send the viewer's first offered codec
-        // even when its own answer lists H.264 first. Select the negotiated format
-        // (including the viewer's fmtp parameters) for this encoding, if supported.
         if (preferred) {
           await updateVideoSenders((parameters) => {
             const codec = parameters.codecs.find((candidate) => {
@@ -1049,11 +1043,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           });
         }
         if (command.settings) {
-          // Published before the first update, so a change arriving meanwhile queues after it.
           applyEncoder = tune;
           if (!(await tune())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
         }
-        // A pause that arrived while this peer was still being set up applies now.
         if (viewerHidden) void applyViewerHidden();
         if (!command.attemptId)
           await new Promise<void>((resolve) => {
@@ -1090,7 +1082,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 captured.addTrack(track);
                 retained = track;
               } catch {
-                // Audio recovery never tears down the working video connection.
               } finally {
                 replacement?.getTracks().forEach((track) => {
                   if (track !== retained) track.stop();

@@ -40,7 +40,6 @@ describe('cnPhone(手机号登录固定 +86)', () => {
     expect(isCompleteCnPhone('19912345678')).toBe(true);
     expect(isCompleteCnPhone('1381234567')).toBe(false);
     expect(isCompleteCnPhone('')).toBe(false);
-    // 11 位但号段非法:86 开头(误当区号)、12x 非手机号段——本地拦截,不发给服务端
     expect(isCompleteCnPhone('86123456789')).toBe(false);
     expect(isCompleteCnPhone('12345678901')).toBe(false);
   });

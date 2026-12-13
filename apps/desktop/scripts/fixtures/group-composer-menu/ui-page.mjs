@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Regression: DESIGN §4 requires menu hover to preserve size and wrapping while
-// changing weight. jsdom's dropdownMenuHighlight tests cannot measure font fallback.
-// Minimal failure: open the real group's + menu and hover the attachment label on
-// macOS; PingFang 400 -> 500 previously shrank its width from 155 to 132 CSS px.
-// Tier: ui:check (real Electron layout); no copied product markup or mocked geometry.
 function measureMenu(el) {
   return {
     panel: [el.offsetWidth, el.offsetHeight],
@@ -14,7 +9,6 @@ function measureMenu(el) {
         const range = document.createRange();
         range.selectNodeContents(label);
         const lines = Array.from(range.getClientRects());
-        // Actual CJK advances catch glyph shrink even when a reserved label box is fixed.
         const advances = [];
         const text = label.firstChild;
         if (text?.nodeType === Node.TEXT_NODE) {
@@ -44,7 +38,6 @@ export default {
   viewport: { width: 680, height: 420 },
   real: 'BotGroupComposer, shared dropdown menu, menu labels/highlight, product fonts, themes and translations',
   notCovered: 'Audio capture, native voice shortcuts, sending, attachment IO/preview, plans, account state and server operations',
-  // No attachment is present; preview imports need Vite's ?url loader, which this builder lacks.
   stubs: {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/components/new-chat/ComposerAttachments': 'export const AttachmentRejectionStrip = () => null; export const ThumbnailStrip = () => null;',
@@ -73,7 +66,6 @@ export default {
     }
     await ui.capture('rest');
     const stable = async () => {
-      // Sample real geometry throughout the weight transition, not only its endpoints.
       for (let frame = 0; frame < 8; frame++) {
         await page.evaluate(() => new Promise(requestAnimationFrame));
         const after = await menu.evaluate(measureMenu);

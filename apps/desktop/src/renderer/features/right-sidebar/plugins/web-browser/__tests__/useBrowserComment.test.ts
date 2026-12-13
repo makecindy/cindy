@@ -816,9 +816,6 @@ describe('useBrowserComment', () => {
     },
   );
 
-  // #9639: a child hash navigation must not invalidate the main document's
-  // selection generation or pending editor. Unit tier; real Electron event
-  // provenance is checked separately because jsdom has no WebView navigation.
   it.each(['starting', 'selecting', 'pending'] as const)(
     'keeps %s comments usable across child-frame navigation', async (phase) => {
       const webview = makeWebview();

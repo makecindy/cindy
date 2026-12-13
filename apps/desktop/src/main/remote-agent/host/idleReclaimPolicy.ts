@@ -1,10 +1,3 @@
-/**
- * 远程 Agent 宿主机的温和空闲驻留回收策略（LRU 驻留上限 + 低可用内存危险水位提前回收）。
- *
- * 与 Desktop Main 和 Node Host（apps/host）共用，不依赖 Electron。
- * 只提供策略常量、水位计算与跨平台可用内存采样；真正的忙闲判据与无感收回（idleReclaimed）
- * 留在 runHost.ts 中与主巡检保持同一套语义。
- */
 import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -19,51 +12,28 @@ export type HostMemoryPressureLevel = 'normal' | 'warn' | 'critical';
 export interface HostMemorySnapshot {
   totalBytes: number;
   availableBytes: number;
-  /** 操作系统原生内存压力等级（如 macOS `kern.memorystatus_vm_pressure_level`）。 */
   pressureLevel?: HostMemoryPressureLevel;
-  /** 操作系统压缩器占用的物理内存字节数（如 macOS `vm_stat` 的 `Pages occupied by compressor`）。 */
   compressedBytes?: number;
 }
 
 export type HostMemoryReader = () => HostMemorySnapshot | null | Promise<HostMemorySnapshot | null>;
 
-/**
- * 温和空闲驻留回收参数。
- * - 只作用于真正空闲（!busyForReclaim）、可无感续接、且无未答异步提问卡的本机驻留进程（不含中转 run）。
- * - 固定 idleMinutes === 0 时整套自动回收停用（尊重用户「不自动收回」的显式设置）。
- */
 export interface IdleResidentReclaimPolicy {
-  /** 本机空闲驻留进程的宽松高水位（超出后按最久未活跃顺序温和回收）；0 表示不启用数量上限。 */
   maxIdleResident: number;
-  /** LRU 触发后温和回落到的低水位（迟滞缓冲带，避免在上限附近反复回收与冷启）。 */
   targetIdleResident: number;
-  /** LRU 提前回收的最小空闲门槛（毫秒），近期交互过的会话绝不被提前回收。 */
   lruMinIdleMs: number;
-  /** 单次巡检经 LRU 最多回收的冷进程数，平滑释放避免瞬时批量杀进程抖动。 */
   lruMaxEvictPerSweep: number;
-  /** 是否启用低可用内存危险水位的温和提前回收。 */
   memoryPressureEnabled: boolean;
-  /** 进入内存危险水位的可用内存比例（与绝对上限取较小值，兼顾 8G–128G 宿主机）。 */
   memoryDangerEnterRatio: number;
-  /** 进入内存危险水位的可用内存绝对上限（字节）。 */
   memoryDangerEnterMaxBytes: number;
-  /** 退出内存危险水位的可用内存比例（迟滞恢复水位）。 */
   memoryDangerExitRatio: number;
-  /** 退出内存危险水位的可用内存绝对上限（字节）。 */
   memoryDangerExitMaxBytes: number;
-  /** 进入内存危险水位的压缩器物理占用比例（如 macOS 内存压缩抖动兜底）。 */
   memoryCompressedEnterRatio: number;
-  /** 退出内存危险水位的压缩器物理占用比例（迟滞恢复水位）。 */
   memoryCompressedExitRatio: number;
-  /** 内存危险水位提前回收的最小空闲门槛（毫秒）。 */
   memoryPressureMinIdleMs: number;
-  /** 内存危险水位每轮最多温和回收的冷进程数。 */
   memoryPressureEvictBatch: number;
-  /** 内存危险水位两轮回收之间的冷却时间（毫秒），给操作系统回收进程 RSS 留出生效窗口。 */
   memoryPressureCooldownMs: number;
-  /** 异步内存采样（macOS vm_stat / Linux /proc/meminfo）的最小刷新间隔（毫秒）。 */
   memorySampleIntervalMs: number;
-  /** 缓存内存快照的最大有效时长（毫秒），过期样本按不可用处理、绝不误回收。 */
   memorySampleMaxAgeMs: number;
 }
 
@@ -86,7 +56,6 @@ export const DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY: Readonly<IdleResidentReclaimP
   memorySampleMaxAgeMs: 60_000,
 };
 
-/** 16 GiB 及以下宿主机采用更温和的默认空闲驻留水位（12/8），避免大量空闲进程占满物理内存并触发压缩。 */
 export function defaultIdleResidentWatermarks(
   totalBytes: number = os.totalmem(),
 ): { maxIdleResident: number; targetIdleResident: number } {
@@ -192,11 +161,6 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
-/**
- * 带迟滞的内存压力状态转移：
- * - 任一危险信号触发（低可用内存 / OS 原生压力 warn|critical / 压缩器占物理内存过高）即进入压力态；
- * - 仅当全部信号均恢复至安全退出水位后才退出压力态，防止临界抖动。
- */
 export function evaluateMemoryPressure(
   snapshot: HostMemorySnapshot,
   currentlyActive: boolean,
@@ -247,7 +211,6 @@ export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | unde
   };
 }
 
-/** 解析 macOS `sysctl -n kern.memorystatus_vm_pressure_level`（1=normal, 2=warn, 4=critical）。 */
 export function parseDarwinMemoryPressureLevel(output: string): HostMemoryPressureLevel | undefined {
   const parsed = Number(output.trim());
   if (!Number.isInteger(parsed)) return undefined;
@@ -257,12 +220,6 @@ export function parseDarwinMemoryPressureLevel(output: string): HostMemoryPressu
   return undefined;
 }
 
-/**
- * 解析 macOS `vm_stat` 输出，解决仅用 `free + inactive + speculative` 在内存压缩场景下失真的问题：
- * - `Pages inactive` 同时包含文件缓存页和脏匿名页；当 `File-backed pages` 存在时，将可立即回收的
- *   inactive 页限制在 `min(inactive, fileBacked)`，避免把待压缩/换出的匿名页误算为可用内存；
- * - 同步提取 `Pages occupied by compressor` 作为 `compressedBytes`，兜底重度内存压缩场景。
- */
 export function parseDarwinVmStatSnapshot(
   output: string,
   totalBytes: number,
@@ -294,7 +251,6 @@ export function parseDarwinVmStatSnapshot(
   });
 }
 
-/** Linux 的 os.freemem() 只看 MemFree，忽略可回收页缓存；优先读 /proc/meminfo 的 MemAvailable。 */
 export function parseLinuxMemInfoAvailableBytes(content: string): number | null {
   const readKb = (field: string): number | null => {
     const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB`, 'm').exec(content);
@@ -310,13 +266,6 @@ export function parseLinuxMemInfoAvailableBytes(content: string): number | null 
   return Number.isFinite(sum) ? sum : null;
 }
 
-/**
- * 跨平台读取本机可用物理内存与压力状态：
- * - Windows：os.freemem() 底层即 GlobalMemoryStatusEx().ullAvailPhys，同步无开销；
- * - macOS：异步读取 /usr/bin/vm_stat（按 File-backed 修正 inactive 并读取压缩器占用）叠加
- *   /usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level，兼顾内存压缩与原生内核压力；
- * - Linux：优先异步读 /proc/meminfo 的 MemAvailable，读不到再回退 os.freemem()。
- */
 export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<HostMemorySnapshot | null> {
   const totalBytes = os.totalmem();
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
@@ -350,12 +299,6 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
 }
 
-/**
- * 宿主机可用内存采样器：
- * - 同步读取器（Windows 默认实现或单测桩）按需即时读取，不引入人为滞后；
- * - 异步读取器（macOS vm_stat / Linux /proc/meminfo）按 sampleIntervalMs 节流且单飞，
- *   结果缓存并在超过 maxAgeMs 后失效，避免陈旧样本误触发回收。
- */
 export function createHostMemorySampler(
   reader: HostMemoryReader = readDefaultHostMemory,
   options: { now: () => number; sampleIntervalMs: number; maxAgeMs: number },
@@ -418,7 +361,6 @@ export function createHostMemorySampler(
       }
       return normalizeMemorySnapshot(result);
     },
-    /** 回收批次完成后作废旧缓存与在途旧采样，确保下一批在冷却后依据回收后的新鲜内存重估。 */
     invalidate(): void {
       generation += 1;
       inFlight = false;

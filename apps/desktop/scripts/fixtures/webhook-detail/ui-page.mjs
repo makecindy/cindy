@@ -9,7 +9,7 @@ export default {
     'src/renderer/features/scheduler/hooks/useRuns': 'export const useRuns = id => ({ runs: window.__webhookFixtureRuns, runsScheduleId: id, hasLoaded: true, error: null });',
     'src/renderer/lib/sessionAttentionStore': 'export const clearSessionAttentionMany = () => {};',
     'src/renderer/lib/sessionService': 'export const resolveReferences = async () => [];',
-    'src/renderer/lib/errorDiagnosisPrompt': 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};',
+    'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
   },
   cases: {
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
@@ -84,8 +84,6 @@ export default {
     if (ui.case === 'initial') {
       if (await toggle.getAttribute('aria-expanded') !== 'true') throw new Error('First setup should open once');
       await toggle.click();
-      // The harness resets localStorage on reload; remount the real detail as
-      // navigation does, keeping the app's local state intact.
       await page.evaluate(() => window.dispatchEvent(new Event('webhook-fixture-revisit')));
       await page.getByRole('status').first().waitFor();
       if (await toggle.getAttribute('aria-expanded') !== 'false') throw new Error('Revisited setup must stay collapsed even without a secret');

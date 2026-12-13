@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Explicit native integration benchmark; no display access or user image files.
-// The baseline JPEG body is taken verbatim from the selected pre-change helper.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -37,7 +35,6 @@ try {
   const rows = [];
   child = spawn(binary, [String(samples)], { stdio:['ignore','pipe','inherit'] });
   const completed = new Promise((resolve,reject)=>{ child.once('error',reject); child.once('exit',code=>code===0 ? resolve() : reject(new Error(`Native checks exited ${code}`))); });
-  // Attach immediately so a native assertion failure cannot become unhandled.
   void completed.catch(()=>{});
   const timeout = setTimeout(()=>child.kill('SIGKILL'), 180000);
   try {

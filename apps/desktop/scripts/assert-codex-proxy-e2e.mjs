@@ -1,22 +1,4 @@
 #!/usr/bin/env node
-/**
- * 从 desktop log 校验 codex-proxy E2E 不变量。
- *
- * 用法：
- *   node apps/desktop/scripts/assert-codex-proxy-e2e.mjs \
- *     --log-dir apps/desktop/logs \
- *     --expect <thread-id>:<unique-sentinel> \
- *     --plain-thread <ordinary-codex-thread-id> \
- *     --body-dump apps/desktop/logs/codex-proxy-dumps
- *
- * 主要输入是 createMakerLogger('codex-proxy') 输出的 desktop log NDJSON 记录。
- * 可选的 --body-dump 路径只用于本地校验 transformed request dump，例如验证
- * sentinel 是否存在、是否重复。它可以是 JSON 文件目录、单个 JSON 文件，或包含
- * 以下任一结构的 NDJSON：
- *   { "threadId": "...", "body": { "instructions": "...", "input": [...] } }
- * or
- *   { "selectedThreadId": "...", "instructions": "...", "input": [...] }
- */
 
 import fs from 'node:fs';
 import path from 'node:path';

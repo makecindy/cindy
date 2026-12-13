@@ -26,8 +26,6 @@ function currentAccount() {
   };
   return { db: owner.client.drizzle, check };
 }
-/** One indexed lookup for the task, companion and plan versions. Re-check these small
- * facts before sending; reconstruct the destination only at admission or reconnection. */
 function officialTarget(schedule: Schedule, account: ReturnType<typeof currentAccount>) {
   const { db, check } = account;
   const id = schedule.targetSessionId!;
@@ -77,6 +75,31 @@ const log = createLogger('scheduled-feishu-delivery');
 function confirmationToken(fingerprint: string) {
   return createHash('sha256').update(JSON.stringify([activeOwnerScopeKey(), fingerprint])).digest('hex');
 }
+export async function localFeishuDeliveryStatus(schedule: Schedule, registerReplyCheck?: (check: () => boolean) => void) {
+  const unavailable = { state: 'unavailable' } as const;
+  if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) {
+    return grantForTarget(schedule) ? unavailable : null;
+  }
+  const account = currentAccount();
+  try {
+    const target = await officialTarget(schedule, account);
+    const channel = target.channel();
+    if (!channel) return unavailable;
+    channel.assertCurrent();
+    const grant = grantForTarget(schedule);
+    if (grant?.fingerprint !== deliveryFingerprint(schedule, channel.route, channel.bindingGeneration)) return null;
+    registerReplyCheck?.(() => {
+      account.check();
+      channel.assertCurrent();
+      return grantForTarget(schedule)?.generation === grant.generation;
+    });
+    return { state: 'authorized' } as const;
+  } catch {
+    account.check();
+    return unavailable;
+  }
+}
+
 export async function feishuDeliveryPreview(schedule: Schedule) {
   const grant = grantForTarget(schedule);
   if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) return grant ? { state: 'unavailable' as const } : null;
@@ -110,7 +133,6 @@ export function captureFeishuPlanOwner(context: { sessionId?: string; sessionIns
   return (plan: Schedule) => authorizeSavedSchedule(plan, actor);
 }
 
-/** Invoked only around an explicit local UI or a verified owner mutation; engine bookkeeping never grants access. */
 export async function authorizeSavedSchedule(schedule: Schedule, actor: FeishuPlanActor) {
   if (!actor || !schedule.targetSessionId || actor !== 'desktop' && (!actor.check() || actor.sessionId !== schedule.targetSessionId)) return;
   try {
@@ -125,7 +147,6 @@ export async function authorizeSavedSchedule(schedule: Schedule, actor: FeishuPl
       if (actor !== 'desktop' && !actor.check()) throw new Error('CARD_ROUTE_CHANGED');
     }, schedule.targetSessionId);
   } catch {
-    // The plan has already been saved. A grant failure must not invite creating the plan twice.
     log.warn('Scheduled Feishu delivery could not be authorized; confirmation remains available in plan details.');
   }
 }
@@ -157,7 +178,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
   let channel: ScheduledFeishuChannel | undefined;
   let version: string | undefined;
   let expectedFingerprint: string | undefined;
-  // A takeover replaced while a run is queued no longer owns this run's destination.
   const checkPersonalBinding = () => {
     if (bindingStore.findByTarget(id) !== personalBinding || hasOfficialBoundTask(id)) throw new Error('CARD_ROUTE_CHANGED');
   };
@@ -167,8 +187,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
   }
   let initialChannel: ScheduledFeishuChannel | undefined;
   try { initialChannel = target?.channel(); } catch (err) { prepareError = err; }
-  // An ungranted plan whose target cannot be resolved stays local.
-  // Keep the card entry scoped to this run so the model receives the authorization error.
   if (official && !grant && prepareError) {
     return {
       release: ownScheduledFeishuRun(runId, {
@@ -179,8 +197,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     };
   }
   const report: RunDelivery = snapshot ? { ...readRunDeliveries()(runId) } : {};
-  // A resumed run may have a recorded refusal without an operation ID. A new
-  // operation cannot establish that the earlier card was delivered.
   const failures = new Map<string | undefined, DeliveryReason>();
   if (report.card && report.card !== 'sent' && report.card !== 'UNKNOWN') failures.set(undefined, report.card);
   function cardOutcome() {
@@ -229,7 +245,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     catch { log.warn('Could not record the scheduled Feishu delivery outcome.'); }
   }
   const release = ownScheduledFeishuRun(runId, { sessionId: schedule.targetSessionId!, async card(input, checkTurn) {
-    // Serialize admission to a logical create; never replay an ambiguous send with a fresh card ID.
     if (cardInFlight) throw new Error('CARD_OPERATION_PENDING');
     cardInFlight = true;
     const operationId = createHash('sha256').update(JSON.stringify([runId, input.operationId])).digest('hex');
@@ -249,7 +264,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         caller.assertCurrent();
       }, async apply(state, request, save) {
         await check(); checkTurn();
-        // Save the logical operation before touching the transport. Its card ledger checks the exact payload on replay.
         report.pending = { operationId, requestId: request.requestId };
         await saveRunDelivery(runId, { ...report, card: 'UNKNOWN' }, owner);
         await check(); checkTurn();
@@ -261,9 +275,7 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
       await record();
       return output;
     } catch (err) {
-      // A rejected retry cannot establish the result of the previous attempt.
       const reason = reasonOf(err);
-      // The official service can lose the binding after Feishu has accepted the create.
       if (replay || reason === 'UNKNOWN' || (official && report.pending && reason === 'CARD_UNAVAILABLE')) {
         report.card = 'UNKNOWN';
       } else {
@@ -276,7 +288,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     } finally { cardInFlight = false; }
   } });
   return { release, async finish(text: string, silent = false) {
-    // The personal IM listener already forwards text, errors and files, including older plans.
     if (!official) return report.card && report.card !== 'sent' ? deliverySummary(report) : undefined;
     if (silent) {
       report.text = 'SILENT'; await record();
@@ -296,7 +307,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     else if (!approved && !report.text && !report.card) report.text = 'CONFIRM';
     if (!report.text && !report.card) return;
     await record();
-    // The runner retains its own execution error. An acknowledged text fallback adds no delivery error.
     if (report.text === 'sent' && (report.card === 'CARD_SCHEDULE_UNSUPPORTED' || report.card === 'UNSUPPORTED')) return;
     if (approved && Object.values(report).some(code => code !== 'sent')) return deliverySummary(report);
   } };

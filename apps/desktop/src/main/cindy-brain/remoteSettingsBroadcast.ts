@@ -1,4 +1,3 @@
-/** Installed settings scripts keep using BroadcastChannel; only its transport changes. */
 function bridge(endpoint: string) {
   const call = async (command: unknown) => {
     const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify(command) });
@@ -45,7 +44,6 @@ function bridge(endpoint: string) {
     }
   }
   class RemoteChannel extends EventTarget {
-    // This function is serialized into the guest; avoid emitted class-field helpers.
     declare readonly name: string;
     declare onmessage: ((event: MessageEvent) => void) | null;
     declare onmessageerror: ((event: MessageEvent) => void) | null;
@@ -77,7 +75,6 @@ function bridge(endpoint: string) {
       if (!members?.size) {
         channels.delete(this.name);
         void enqueue(async () => {
-          // An uncertain unsubscribe must not prevent a later subscription.
           subscribed.delete(this.name);
           await call({ kind: 'unsubscribe', channel: this.name });
         }).catch(() => {});

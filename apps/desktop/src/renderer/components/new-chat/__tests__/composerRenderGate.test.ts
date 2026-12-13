@@ -46,21 +46,18 @@ describe('composer render gate', () => {
   });
 
   it('refreshes when the trigger kind itself changes', () => {
-    // 'none' -> a palette trigger opening.
     expect(
       shouldRefreshComposerRender(
         composerRenderSnapshot({ kind: 'none' }, true),
         composerRenderSnapshot({ kind: 'slash', sigil: '/', query: '', from: 1 }, true),
       ),
     ).toBe(true);
-    // A palette trigger closing back to 'none'.
     expect(
       shouldRefreshComposerRender(
         composerRenderSnapshot({ kind: 'slash', sigil: '/', query: '', from: 1 }, true),
         composerRenderSnapshot({ kind: 'none' }, true),
       ),
     ).toBe(true);
-    // One palette trigger kind swapping directly for the other.
     expect(
       shouldRefreshComposerRender(
         composerRenderSnapshot({ kind: 'slash', sigil: '/', query: '', from: 1 }, true),

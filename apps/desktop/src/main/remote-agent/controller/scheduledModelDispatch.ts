@@ -4,7 +4,6 @@ type ScheduledModelDispatch = { signal?: AbortSignal; assertCurrent?: () => void
 
 const dispatch = new AsyncLocalStorage<ScheduledModelDispatch>();
 
-/** Only the scheduled call chain inherits this context, not other sends on the same task. */
 export function withScheduledModelDispatch<T>(options: ScheduledModelDispatch, run: () => T): T {
   const outer = dispatch.getStore();
   return dispatch.run({
@@ -15,7 +14,6 @@ export function withScheduledModelDispatch<T>(options: ScheduledModelDispatch, r
   }, run);
 }
 
-/** Compensation restores state rather than continuing a cancelled scheduled switch. */
 export function withoutScheduledModelDispatch<T>(run: () => T): T {
   return dispatch.exit(run);
 }

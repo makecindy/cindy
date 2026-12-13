@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
@@ -10,9 +11,6 @@ import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore'
 import { sessionCreatedMs } from './dateSessionGrouping';
 import { projectKeyComparisonKey, withProjectSessions, type ProjectNode } from './projectGrouping';
 
-/**
- * 有状态上下文的项目面板沿用主列表优先级；其它调用保留既有顺序。
- */
 export function sortSessionsForSidebar(
   sessions: readonly Session[],
   sortBy: FilterSortBy,
@@ -33,7 +31,7 @@ export function sortProjectsForSidebar(
   sortBy: FilterSortBy,
   manualProjectOrder: readonly string[],
   projectOrder: FilterProjectOrder = 'activity',
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
   priorityContext?: MainListPriorityContext,
 ): ProjectNode[] {
   const withSortedSessions = projects.map((project) =>

@@ -39,8 +39,6 @@ export const builtinThemes: Record<string, Theme> = {
   [materialOceanHC.id]: materialOceanHC,
 };
 
-// 历史 theme id → 当前 id 的迁移表。读 localStorage 时透明替换,让用户
-// 之前选过的旧 id 自动落到新 id,不会因为更名静默回退到默认主题。
 const LEGACY_THEME_ID_ALIASES: Readonly<Record<string, string>> = {
   'taptap-dark': ECLIPSE_ID,
 };

@@ -30,8 +30,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     )],
   ] as const;
 
-  // #15873: the 4 KiB Host projection runs before the 32 KiB mobile projection.
-  // Use both sides of that boundary in the real push/page -> store -> work-row path.
   it.each(resultUpdates)('keeps the ACP edit target across the wire via %s', (_name, update) => {
     const path = '../../fixtures/example.js';
     const seed = { TargetFile: path, replacement: '' };
@@ -53,8 +51,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     }
   });
 
-  // The strings below are fixtures. A wire command preview may end before a
-  // second command; only complete input may drive the built-in intent parser.
   it.each(['Bash', 'bash', 'exec'])('does not infer inspection from shortened ACP %s commands', toolName => {
     const command = 'cat ' + 'a'.repeat(270) + ' && echo changed > output';
     const phase = (row: RemoteMessage) => summarizeWorkPhase(projectMobileWorkActivities([{
@@ -154,11 +150,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     expect((row.content as { input: unknown }).input).toEqual(identity);
   });
 
-  // Regression: decoded tool-result rows containing both text and process media
-  // lost their media during Mobile normalization. The string-only fixtures below
-  // did not cover the shape returned by history reads and durable row pushes.
-  // Unit tier: real Desktop projection -> Mobile store -> render model; no I/O.
-  // Single-file Vitest run on Windows: 3.36s (including module collection).
   it.each(resultUpdates)('preserves saved tool images and videos arriving via %s', (_name, update) => {
     const input: RemoteMessage = { ...tool, content: {
       toolName: 'Read', toolUseId: tool.toolUseId, input: { file_path: '/project/capture.png' },
@@ -178,7 +169,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     const [normalized] = normalizeRemoteMessages(remoteSessionStore.getMessages(tool.sessionId));
     expect(readToolProcessMedia(normalized.secondaryBody)).toEqual(media);
     expect(readToolProcessText(normalized.secondaryBody)).toBe(text);
-    // Process previews stay inside their tool step, rather than becoming deliveries.
     expect(normalized.media).toEqual([]);
     expect(normalized.toolSettled).toBe(true);
   });
@@ -187,7 +177,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     const summary: RemoteMessage = {
       ...tool, id: 'wire-result', clientId: 'wire-result', role: 'tool_result', content: 'initial short summary',
     };
-    // Below the Desktop 8192-character DB cap, but above the 8 KiB wire budget.
     const full = { ...summary, content: '中文'.repeat(2000) };
     const preview = projectMobileToolMessage(full) as RemoteMessage;
     remoteSessionStore.setMessages(tool.sessionId, [summary]);
@@ -202,7 +191,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
     expect(rows[0].content).toContain('[remote content truncated');
     expect(new TextEncoder().encode(rows[0].content as string).byteLength).toBeLessThanOrEqual(MOBILE_TOOL_RESULT_BYTES);
 
-    // A later authoritative full read must still replace the preview.
     remoteSessionStore.mergeMessages(tool.sessionId, [full]);
     expect(remoteSessionStore.getMessages(tool.sessionId)[0].content).toBe(full.content);
   });
@@ -247,8 +235,6 @@ describe('Desktop tool projection consumed by Mobile', () => {
       .toEqual((projectMobileToolMessage(tool) as RemoteMessage).mobileToolInputProjection);
   });
 
-  // #6420: image retries replace the failed row in place; the rendered model must lose its retry
-  // state and gain the image without a history reload. Existing coverage only replaced plain text.
   it('replaces failed image delivery with the stored image through a repeated row push', () => {
     const imageId = 'a'.repeat(64);
     const imageUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;

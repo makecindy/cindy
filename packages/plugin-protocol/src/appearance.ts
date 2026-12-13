@@ -1,7 +1,5 @@
-/** Author-facing types. No Host view bindings, transport or platform imports. */
 export type PluginAppearanceField = 'wallpaper' | 'uiFont' | 'codeFont' | 'bodyFont' | 'theme' | 'reading' | 'contentStyle';
 export type PluginAppearanceColor = 'text' | 'secondaryText' | 'surface' | 'border' | 'userBubble' | 'userText' | 'assistantBubble';
-/** asset:<declared id>, library:<owned relative path>, or an owned cindy-media reference. */
 export type PluginAppearanceResource = string;
 export interface PluginAppearanceFont {
   family?: string;
@@ -22,7 +20,6 @@ export interface PluginAppearancePatch {
 }
 export interface PluginAppearanceSnapshot { revision: string; values: PluginAppearancePatch }
 export interface PluginAppearanceResult extends PluginAppearanceSnapshot {
-  /** saved means no viewing window confirmed application; it does not mean visible success. */
   application: { status: 'applied' | 'saved' | 'failed'; reason?: string };
 }
 
@@ -56,7 +53,6 @@ export function isPluginAppearanceResource(value: unknown): value is string {
     path.split('/').every(part => part.length > 0 && part !== '.' && part !== '..');
 }
 
-/** Exact writable fields, not arbitrary CSS or a theme-token escape hatch. */
 export function parsePluginAppearancePatch(value: unknown): PluginAppearancePatch | null {
   if (!record(value) || !keys(value, PLUGIN_APPEARANCE_FIELDS)) return null;
   for (const role of ['uiFont', 'codeFont', 'bodyFont'] as const) {

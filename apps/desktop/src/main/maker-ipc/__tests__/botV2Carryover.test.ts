@@ -3,9 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { buildCarryover, convertRoutine } from '../botV2Carryover.js';
 
-// V1 → V2 upgrade (2026-11-07), measured on a real V1 copy: 8 routines (7 paused), 112 todos
-// (51 open, 8 of them deleted by the owner), workbench and ledger entries. Nothing open may be
-// lost, paused stays paused, and finished or deleted items are not carried.
 const routine = (patch: Partial<Routine>): Routine => ({
   id: '5FBFC2EB-9761-429b', botId: 'b', name: 'PR watch', prompt: 'check PRs', enabled: false,
   triggers: [{ id: 't', kind: 'cron', expression: '5 * * * *', timezone: 'Asia/Shanghai' }],
@@ -26,18 +23,14 @@ describe('convertRoutine', () => {
       persistentSession: true, silentWhenIdle: true,
       preRunHook: { command: 'node check.mjs', timeoutMs: 180000 }, agentKind: 'pi', model: 'flash', providerId: 'xd',
     }) }]);
-    // Without its own model it keeps running on the teammate's.
     expect(convertRoutine(routine({ enabled: true }), route, { now: 0, timezone: 'UTC' }).automations[0])
       .toMatchObject({ enabled: true, config: { agentKind: 'codex', model: 'm', providerId: 'p' } });
   });
 
-  // QA 2026-11-10: every 7 minutes became a paused manual automation, every 24 h a fixed 9:00,
-  // and a paused draft without triggers produced nothing and no note before its source was removed.
   it('keeps any interval as an interval and a triggerless draft as a paused manual automation', () => {
     const every = (intervalMs: number, next?: number) => convertRoutine(routine({ enabled: true,
       triggers: [{ id: 'i', kind: 'interval', intervalMs }] }), route,
       { now: 0, timezone: 'UTC', ...(next === undefined ? {} : { next: { [`${routine({}).id}:i`]: next } }) });
-    // PR #9314 review: V1 counted from a fixed beat; a cron keeps it where it can say it.
     const at = Date.UTC(2026, 10, 11, 9, 3);
     expect(every(15 * 60_000, at).automations[0]).toMatchObject({ enabled: true, config: { cronExpr: '3,18,33,48 * * * *' } });
     expect(every(86_400_000, at).automations[0].config).toMatchObject({ cronExpr: '3 9 * * *' });
@@ -48,7 +41,6 @@ describe('convertRoutine', () => {
     const draft = convertRoutine(routine({ triggers: [] }), route, { now: 0, timezone: 'UTC' });
     expect(draft.automations).toEqual([{ enabled: false, config: expect.objectContaining({ manual: true, prompt: 'check PRs' }) }]);
     expect(draft.note).toContain('no trigger');
-    // QA recheck: a job that lost part of what it did (an event trigger, its chat destination) waits paused.
     const cron = { id: 'c', kind: 'cron' as const, expression: '0 9 * * *', timezone: 'UTC' };
     const withEvent = convertRoutine(routine({ enabled: true, triggers: [cron, { id: 'e', kind: 'event', sourceId: 'gmail', eventType: 'mail', filters: [] }] }), route, { now: 0, timezone: 'UTC' });
     const withChat = convertRoutine(routine({ enabled: true, triggers: [cron], delivery: { kind: 'im', targetId: 'chat-1' } as Routine['delivery'] }), route, { now: 0, timezone: 'UTC' });
@@ -62,18 +54,14 @@ describe('convertRoutine', () => {
     }), route, { now: 0, timezone: 'UTC' });
     expect(result.automations).toEqual([{ enabled: false, config: expect.objectContaining({ manual: true }) }]);
     expect(result.note).toContain('event gmail/mail');
-    // A plugin check decided when it ran: created, but paused for the owner.
     const plugin = convertRoutine(routine({ enabled: true, preRunPlugin: { pluginId: 'x' } as never }), route,
       { now: 0, timezone: 'UTC' });
     expect(plugin.automations[0]?.enabled).toBe(false);
     expect(plugin.note).toContain('plugin check');
-    // A routine that posted to a chat says so: its results now stay in the automation's task.
     expect(convertRoutine(routine({ delivery: { kind: 'im', targetId: 'feishu:group' } }), route, { now: 0, timezone: 'UTC' }).note)
       .toContain('feishu:group');
   });
 
-  // PR #9314 review: a routine whose model ran on another computer (its own or the teammate's)
-  // came over without that location, so it would have run here on a provider this computer lacks.
   it('keeps where a model on another computer runs, and pauses one it cannot keep', () => {
     const remote = { agentKind: 'pi' as const, model: 'flash', providerId: 'xd', agentDeviceId: 'studio' };
     const own = convertRoutine(routine({ enabled: true, modelOverride: remote }), route, { now: 0, timezone: 'UTC' });
@@ -82,7 +70,6 @@ describe('convertRoutine', () => {
     } });
     const inherited = convertRoutine(routine({ enabled: true }), { ...route, agentDeviceId: 'studio' }, { now: 0, timezone: 'UTC' });
     expect(inherited.automations[0]?.config).toMatchObject({ model: 'm', providerId: 'p', agentDeviceId: 'studio' });
-    // Without its provider it cannot be named there: kept paused with a note, not run here.
     const lost = convertRoutine(routine({ enabled: true, modelOverride: { ...remote, providerId: null } }), route,
       { now: 0, timezone: 'UTC' });
     expect(lost.automations[0]).toMatchObject({ enabled: false });
@@ -110,8 +97,6 @@ describe('buildCarryover', () => {
   });
 });
 
-// QA 2026-11-10: items were cut to 400 characters, so two long corrections that differ only at the
-// end merged into one and both endings were lost.
 it('carries long items in full', () => {
   const head = 'x'.repeat(500);
   const content = buildCarryover({ workingMemory: { corrections: [{ text: `${head} END_ONE` }, { text: `${head} END_TWO` }] } },

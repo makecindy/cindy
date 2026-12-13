@@ -1,13 +1,3 @@
-/**
- * A quiet round (skipped by its pre-run check or silenced by the agent) leaves nothing for
- * the user, so it must not leave an open task behind:
- * - a bound target that was archived and only restored for this round goes back to archived;
- * - an automation that creates a new task per round archives that new task;
- * - if a per-round automation defers, aborts or is skipped before dispatching a prompt,
- *   its unused zero-message session is discarded instead of appearing in the inbox.
- * Notified, failed, deferred bound targets and resumed rounds keep their task, and so does
- * any user activity in it meanwhile. Rules: docs/product-rules/archive-pauses-automations.md.
- */
 import type { FireContext, ScheduleRunner } from '@cindy/maker-scheduler';
 
 function isQueueInterruptedError(error: unknown): boolean {
@@ -18,17 +8,15 @@ function isQueueInterruptedError(error: unknown): boolean {
 }
 
 export interface QuietRunArchiveDeps {
-  /** Status of the target before the round restores it; null when it cannot be read. */
-  targetStatus(sessionId: string): Promise<string | null>;
-  /** Explicit archive timestamp captured before the round restores an archived target. */
-  targetArchivedAt?(sessionId: string): Promise<number | null>;
   isRunSilenced(runId: string): boolean;
-  /** True only for transient precheck failures kept quiet within their grace window. */
   isRunQuietFailure?(runId: string): boolean;
-  /** Archive again unless the user touched the task since `sinceMs` (rechecked under the route lock). */
-  archiveIfUntouched(sessionId: string, sinceMs: number, archivedAt?: number | null): Promise<void>;
-  /** Soft-delete an unused zero-message per-round session if untouched (atomic `unusedOnly` guard). */
-  deleteUnusedIfUntouched?(sessionId: string, sinceMs: number): Promise<void>;
+  archiveIfUntouched(
+    sessionId: string,
+    sinceMs: number,
+    archivedAt?: number | null,
+    excludeRunId?: string,
+  ): Promise<void>;
+  deleteUnusedIfUntouched?(sessionId: string, sinceMs: number, excludeRunId?: string): Promise<void>;
   warn(message: string, meta: Record<string, unknown>): void;
 }
 
@@ -37,17 +25,16 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
     fire: async (schedule, ctx) => {
       const target = ctx.resumeSessionId ? undefined : schedule.targetSessionId;
       const isPerRound = !schedule.targetSessionId && !schedule.persistentSession && !ctx.resumeSessionId;
-      const wasArchived = target
-        ? (await deps.targetStatus(target).catch(() => null)) === 'archived'
-        : false;
-      const priorArchivedAt = target && wasArchived && deps.targetArchivedAt
-        ? await deps.targetArchivedAt(target).catch(() => null)
-        : null;
+      let restoredArchivedAt: number | null | undefined;
+      const onTargetRestoredFromArchive = (sessionId: string, archivedAt: number | null) => {
+        if (sessionId === target) restoredArchivedAt = archivedAt;
+        ctx.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      };
       let boundSessionId: string | undefined;
       const discardUnused = async (sessionId: string | undefined) => {
         if (!sessionId || !deps.deleteUnusedIfUntouched) return;
         try {
-          await deps.deleteUnusedIfUntouched(sessionId, ctx.firedAt);
+          await deps.deleteUnusedIfUntouched(sessionId, ctx.firedAt, ctx.runId);
         } catch (error) {
           deps.warn('[scheduler-host] cleanup unused per-round session failed (non-fatal)', {
             scheduleId: schedule.id,
@@ -65,14 +52,16 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
               await ctx.onSessionBound?.(sessionId);
             },
           }
-        : ctx;
+        : target
+          ? { ...ctx, onTargetRestoredFromArchive }
+          : ctx;
       let result;
       try {
         result = await runner.fire(schedule, fireCtx);
       } catch (error) {
-        if (!ctx.signal.aborted && target && wasArchived && deps.isRunQuietFailure?.(ctx.runId)) {
+        if (!ctx.signal.aborted && target && restoredArchivedAt !== undefined && deps.isRunQuietFailure?.(ctx.runId)) {
           try {
-            await deps.archiveIfUntouched(target, ctx.firedAt, priorArchivedAt);
+            await deps.archiveIfUntouched(target, ctx.firedAt, restoredArchivedAt, ctx.runId);
           } catch (archiveError) {
             deps.warn('[scheduler-host] re-archive after quiet precheck failure failed (non-fatal)', {
               scheduleId: schedule.id,
@@ -86,10 +75,6 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         throw error;
       }
       if (result.deferred || ctx.signal.aborted) {
-        // An unbound per-round run deferred or aborted before dispatch leaves no schedule_runs
-        // record (or never started a turn); discard its empty session via the atomic unusedOnly
-        // guard, skipping `usage-limit-wait` (sessionId belongs to an earlier waiting run) and
-        // `profile-held` (shared DB is held by another launcher).
         const unusedPerRoundTask =
           isPerRound &&
           result.deferReason !== 'usage-limit-wait' &&
@@ -104,14 +89,18 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         return result;
       }
       if (!result.skipped && !deps.isRunSilenced(ctx.runId)) return result;
-      // Per-round task: created by this round of an unbound, non-persistent automation.
       const perRoundTask = isPerRound
         ? result.sessionId || undefined
         : undefined;
-      const quietTask = target && wasArchived ? target : perRoundTask;
+      const quietTask = target && restoredArchivedAt !== undefined ? target : perRoundTask;
       if (!quietTask) return result;
       try {
-        await deps.archiveIfUntouched(quietTask, ctx.firedAt, target && wasArchived ? priorArchivedAt : null);
+        await deps.archiveIfUntouched(
+          quietTask,
+          ctx.firedAt,
+          restoredArchivedAt ?? null,
+          ctx.runId,
+        );
       } catch (error) {
         deps.warn('[scheduler-host] re-archive after quiet run failed (non-fatal)', {
           scheduleId: schedule.id,

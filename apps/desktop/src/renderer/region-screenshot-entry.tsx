@@ -15,10 +15,7 @@ import { followLocalThemeChanges, getInitialThemeVariant } from './hooks/useThem
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 
-/** 全局框选截图浮层入口 (隐藏预热, 每次截图由 main 推送会话)。 */
 document.documentElement.dataset.platform = window.electronAPI.platform;
-// Scrolling leaves the source region transparent while the original overlay
-// owns only its outline, thumbnail and actions.
 const imageEditor = !!window.regionScreenshotEditor;
 if (!imageEditor) {
   document.documentElement.style.background = 'transparent';
@@ -37,7 +34,6 @@ const bridge: RegionScreenshotOverlayBridge | undefined = editor ? {
   onBegin: (callback) => editor.onBegin((payload) => { editorToken = payload.token; callback(payload); }),
   onEnd: (callback) => editor.onEnd(() => { editorToken = null; callback(); }),
   abandon: () => { if (editorToken) editor.cancel(editorToken); },
-  // Rendering adapters only: none of these unused capture capabilities cross preload.
   onClear: () => () => {}, focused: () => {}, selectionStarted: () => {}, copyText: () => {},
   elementsAt: async () => null, autoScroll: async () => false, restoreEditor: async () => false,
   holdCapture: async () => {}, startLive: async () => null, liveFrame: async () => null, saveRecording: async () => false,

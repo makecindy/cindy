@@ -108,6 +108,19 @@ describe('deliverHostPluginPush', () => {
       { dataOwnerId: 'account-b', ownerGeneration: 1 });
   });
 
+  it('scopes a recent directory removal push and accepts legacy unstamped refreshes', () => {
+    const trusted = windowFixture(true);
+    const windows = [trusted, windowFixture(false)];
+    const event = { channel: 'local-db:recent-workdirs:changed', payload: {} };
+    const legacy = { ...event, payload: { path: '/fixture/project' }, ownerStamp: undefined };
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(deliver(windows, legacy)).toBe(1);
+    expect(trusted.webContents.send).toHaveBeenNthCalledWith(1, event.channel, event.payload, activeOwner);
+    expect(trusted.webContents.send).toHaveBeenNthCalledWith(2, legacy.channel, legacy.payload);
+  });
+
   it('only refreshes companion profiles for a trusted window on the producing owner generation', () => {
     const windows = [windowFixture(true), windowFixture(false)];
     const event = { channel: 'maker:bot-profile:changed', payload: { botId: 'cindy-default', change: 'created' } };

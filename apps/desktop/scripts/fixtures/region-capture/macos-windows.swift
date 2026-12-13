@@ -1,4 +1,3 @@
-// Owned windows for check-macos-region-snapping.mjs; no user content is read.
 import AppKit
 
 let app = NSApplication.shared
@@ -30,8 +29,6 @@ final class HalfOpaqueView: NSView {
     NSRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height).fill()
   }
 }
-// Like the display-wide screenshot panel, the overlay covers more than the
-// target window; equal bounds would model an indistinguishable sibling AX window.
 let overlay = NSPanel(contentRect: target.frame.insetBy(dx: -10, dy: -10), styleMask: [.borderless, .nonactivatingPanel],
   backing: .buffered, defer: false)
 overlay.level = NSWindow.Level(rawValue: target.level.rawValue + 1)
@@ -68,8 +65,6 @@ DispatchQueue.global().async {
       default: break
       }
       var result = state()
-      // Independent reference from a fully running AppKit application. Pixel
-      // transparency alone does not guarantee input pass-through on every OS.
       result["transparentHit"] = NSWindow.windowNumber(at: CGPoint(x: target.frame.minX + 80,
         y: target.frame.midY), belowWindowWithWindowNumber: 0)
       result["id"] = request["id"]

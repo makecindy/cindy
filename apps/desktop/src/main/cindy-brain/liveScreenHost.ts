@@ -1,13 +1,3 @@
-/**
- * Live screens (`liveScreen: true`): device screens a plugin's Node worker
- * serves so the owner's phone can view and operate them over remote desktop.
- *
- * This is the one Host → worker direction outside a plugin's own main.js. It
- * reaches only enabled plugins that declare both `liveScreen` and `node`, and
- * only the fixed `liveScreen.*` methods; every request still goes through the
- * Node broker's enable, update, timeout and rate checks. Replies are plugin
- * data: each field is validated here before it reaches remote desktop.
- */
 import {
   LIVE_SCREEN_BUTTON_ICONS,
   LIVE_SCREEN_BUTTON_ID,
@@ -25,7 +15,6 @@ import {
   pluginStoragePart,
 } from '../../shared/pluginIdentity.js';
 
-/** Event shapes the worker receives; remote desktop maps viewer input to these. */
 export type LiveScreenEvent =
   | {
       kind: 'touch';
@@ -48,7 +37,6 @@ export interface LiveScreenDescriptor {
 }
 
 export interface LiveScreenOpened {
-  /** One-time loopback frame stream, `http://127.0.0.1:<port>/…`. */
   url: string;
   screen: LiveScreenDescriptor;
 }
@@ -83,7 +71,6 @@ const record = (value: unknown): Record<string, unknown> | null =>
     ? (value as Record<string, unknown>)
     : null;
 
-/** The frame stream must stay on this computer: plain http to 127.0.0.1 with an explicit port. */
 export function isLiveScreenFrameUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 2048) return false;
   try {
@@ -205,7 +192,6 @@ export class LiveScreenHost {
     return ghost;
   }
 
-  /** A worker reply; a broker refusal, RPC error or `{ok:false}` all fail with a stable code. */
   private async call(
     plugin: string,
     method: string,
@@ -240,7 +226,6 @@ export class LiveScreenHost {
     return result;
   }
 
-  /** Every screen enabled plugins offer; a plugin that fails or is slow is left out. */
   async list(): Promise<RemoteLiveScreen[]> {
     const results = await Promise.all(
       this.providers().map(async (ghost) => {

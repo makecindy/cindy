@@ -1,6 +1,5 @@
 import type { DownloadProgress } from './downloadProgress';
 
-/** No credentials, process output or local paths cross this boundary. */
 export type GithubConnectionState =
   | { status: 'connected'; login: string; source: 'gh-cli' | 'token' | 'github-app' }
   | { status: 'missing' | 'auth' | 'network' | 'forbidden'; source?: 'gh-cli' | 'token' | 'github-app' };
@@ -9,7 +8,6 @@ export type GithubSetupMode = 'login' | 'refresh';
 
 export interface GithubSetupStartOptions {
   mode?: GithubSetupMode;
-  /** Optional GitHub organization login requiring SAML SSO authorization (e.g. `taptap`). */
   organization?: string;
 }
 
@@ -26,7 +24,6 @@ export function normalizeGithubOrganization(value: unknown): string | undefined 
   return GITHUB_ORG_RE.test(trimmed) ? trimmed : undefined;
 }
 
-/** Strict IPC payload validator for `git-context:github-setup:start`. Returns null on invalid input. */
 export function parseGithubSetupStartOptions(raw: unknown): GithubSetupStartOptions | null {
   if (raw === undefined) return {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -60,14 +57,12 @@ export interface GithubSetupState {
   mode?: GithubSetupMode;
   organization?: string;
   percent?: number;
-  /** Standard progress while downloading/installing gh; drawn by the shared DownloadMeter. */
   download?: DownloadProgress;
   userCode?: string;
   verificationUrl?: 'https://github.com/login/device';
   error?: 'unsupported' | 'install' | 'login' | 'timeout' | 'network';
 }
 
-/** Public connection state only; OAuth credentials remain in main, never renderer. */
 export interface GithubAppConnectionState {
   available: boolean;
   userAuthorization?: boolean;
@@ -81,7 +76,6 @@ export interface GithubInstallationAccess {
   owner: string;
   app: string;
   selection: 'all' | 'selected';
-  /** Number visible to the signed-in user. A failed count preserves the scope. */
   visibleRepositories: number | null;
   suspended: boolean;
   permissions: Record<string, string>;

@@ -2,9 +2,6 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Regression: a model withdrawal needs the same reason in the persisted row and all clients.
-// Execute the production event preparation and default cancellation decision without Electron.
-// Minimal input: one async question dismissal; tier: unit (host event ingress).
 function declaration(file: string, name: string) {
   const text = readFileSync(new URL(file, import.meta.url), 'utf8');
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
@@ -12,7 +9,6 @@ function declaration(file: string, name: string) {
   if (!node) throw new Error(`Missing production function: ${name}`);
   return node.getText(ast).replace(/^export /, '');
 }
-// The preparation calls its shared steps (sessionEventPreparationSteps.ts); the withdrawal runs in one of them.
 const code = ts.transpileModule([
   declaration('../sessionEventPreparation.ts', 'prepareSessionEvent'),
   declaration('../sessionEventPreparationSteps.ts', 'localizeRuntimeRecoveryEvent'),

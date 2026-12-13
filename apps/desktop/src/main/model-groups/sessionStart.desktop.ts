@@ -1,7 +1,3 @@
-/**
- * 新建任务按模式选来源的桌面装配(sessionStart.ts)：选路用本机的模型组解析器，说明写在第一轮那条用户消息下面。
- * 依赖都是顶层静态导入(architecture-invariants §2)；端口都在调用时转调(§5)，模块加载时不取任何依赖的值。
- */
 import { randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
@@ -17,7 +13,7 @@ import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtim
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
-import { localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
+import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
@@ -55,7 +51,6 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
     }
   },
-  // 派发钩子在那条用户消息落库之后才调，直接按 clientId 找。
   writeNote: (sessionId, note, { clientId, anchorClientId }) => {
     void (async () => {
       const userAt = await userMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -70,16 +65,13 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   },
   t: (key, values) => t(key as never, values as never) as string,
   locale: () => getResolvedMainLocale(),
-  // 主进程没有其他电脑的名单：写「另一台电脑」，与界面里名单查不到时的写法相同。
   locationName: () => t('bots.cloud.unknownDevice' as never) as string,
   now: () => Date.now(),
   createToken: () => randomUUID(),
   innerChoice: async (sessionId, route) => {
-    // 电脑组：这个任务分到组里哪一台。别的电脑写电脑名，分享来的写组里记下的那个分享的名字；分到本机再看账号。
     const binding = readProviderGroup(route.providerId) ? readProviderGroupBinding(sessionId) : null;
     const member = binding ? readProviderGroup(route.providerId)?.members.find((item) => item.key === binding.memberKey) : undefined;
     if (member && member.kind !== 'local') return member.label || null;
-    // 几个账号的连接：这个任务绑定的那个账号。只有一个账号时不写，免得每条说明都带上账号名。
     const view = localProviderView(route.providerId);
     if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return null;
     const pool = isSubscriptionProvider(route.providerId) ? route.providerId : view?.subscriptionAccountPool ?? view?.subscriptionPool;
@@ -98,3 +90,13 @@ registerModelGroupStartBridge({
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });
+
+export { resolveDesktopBoundScheduleModelGroup };
+
+export function commitDesktopBoundScheduleModelGroupDecision(decisionId: string): void {
+  try {
+    resolver.commit(decisionId);
+  } catch (error) {
+    log.warn('bound schedule model group commit failed', { error: String(error) });
+  }
+}

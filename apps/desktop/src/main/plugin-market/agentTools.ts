@@ -13,7 +13,6 @@ import {
 
 interface InstalledState {
   exists: boolean;
-  /** null means the installed plugin is callable in this task. */
   errorCode: string | null;
   ghost?: Pick<InstalledGhost, 'manifest' | 'namespace' | 'namespaceState' | 'approval'>;
 }
@@ -25,13 +24,7 @@ export interface PluginMarketAgentDeps {
   market: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
   installedState(ghostId: string, namespace?: string | null): InstalledState;
   loadedVersion?(ghost: InstalledGhost, current: () => boolean): string | null | Promise<string | null>;
-  /** Owner generation and caller identity are captured before discovery's first await. */
   captureRead(): () => void;
-  /**
-   * Captures live task authority before install. Confirmation must not hold an
-   * owner lease; package placement rechecks `assertCurrent` and takes its own lease.
-   * `consentPrompt` shows the Host-owned install confirmation in the calling task.
-   */
   captureInstall(signal?: AbortSignal): {
     assertCurrent(): void;
     release(): void;
@@ -40,11 +33,8 @@ export interface PluginMarketAgentDeps {
   };
 }
 
-// All task adapters on this Host share pending offers. A second caller never
-// borrows the first task's decision or repeats its mutation.
 const pendingInstalls = new Set<string>();
 
-/** Narrow Agent adapter: live catalog discovery and first install, with no credential projection. */
 export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
   const tools = {
     async search(query: string): Promise<Record<string, unknown>> {
@@ -59,7 +49,6 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
           !snapshot.unavailableReason &&
           !snapshot.organizationAccessError &&
           snapshot.unavailableCustomSourceNames.length === 0,
-        // Source errors can contain local paths or server responses; expose status only.
         unavailable_sources: [
           ...(snapshot.unavailableReason ? ['server'] : []),
           ...(snapshot.organizationAccessError ? ['organization'] : []),
@@ -99,14 +88,12 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
         };
         pendingInstalls.add(key);
         claimedInstall = key;
-        // Recheck at the service's final commit boundary, including concurrent local imports.
         const assertCurrent = () => {
           authority.assertCurrent();
           if (!target && deps.installedState(detail.ghostId, detail.namespace).exists) {
             throwIpcError('PRECONDITION_FAILED', 'Plugin appeared during installation; inspect it before continuing');
           }
         };
-        // Agent installs always ask the user in the task, whatever its permission mode.
         const result = await deps.market.install(
           request.pluginId,
           {
@@ -115,13 +102,12 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             ...(previous ? { expectedInstalledApproval: ghostInstallApprovalToken(previous.approval) } : {}),
             allowSourceReplacement: false,
           },
-          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent },
+          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent,
+            installSource: 'agent_recommendation' },
         );
         const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
           try { authority.assertCurrent(); return true; } catch { return false; }
         }) : undefined;
-        // Once committed, cancellation cannot turn the durable installation
-        // into a failure. The live check runs at package placement instead.
         return {
           ok: true, status: target ? 'updated' : 'installed', ghost_id: result.ghost.manifest.id,
           ...deliveryNamespaceFields(result.ghost),
@@ -147,8 +133,6 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             message: 'The plugin download authorization expired. Check the system date and time before starting a new installation attempt. This attempt stopped before downloading the package.',
           };
         }
-        // The service raises catalog-level outages as IPC errors; detail/download
-        // failures arrive as server errors. Both carry the same fixed codes.
         const accessCode =
           isIpcError(error) || error instanceof ServerApiError ? error.code : null;
         if (accessCode && isPluginMarketPassthroughErrorCode(accessCode)) {

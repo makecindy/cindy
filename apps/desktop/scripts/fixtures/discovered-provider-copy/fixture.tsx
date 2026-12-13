@@ -4,8 +4,6 @@ import { ModelSelector, type UnifiedSelectionAgentDevice } from '../../../src/re
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { mountPage, subscription, ctx } from '../../ui-page/harness';
 
-// This computer's Anthropic is signed out right now; ROG has the same login. A share of the same
-// provider and a provider only ROG has are already listed in Settings and are used directly.
 const fable = { 'claude-code': [{ id: 'claude-fable', name: 'Fable 5.2', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high', defaultEnabled: true }] };
 const provider = (id: string, extra: Partial<ProviderView> = {}): ProviderView => ({
   ...BUNDLED_CATALOG.providers.find(item => item.id === id)!,

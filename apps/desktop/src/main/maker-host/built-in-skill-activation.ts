@@ -22,12 +22,10 @@ export function builtInSkillsRoot(userDataDir: string): string {
   return path.join(userDataDir, 'system-skills');
 }
 
-/** Profile-independent storage shared by Global, China, dev, and isolated profiles. */
 export function sharedBuiltInSkillsRoot(appDataDir: string): string {
   return path.join(appDataDir, 'Cindy', 'shared-system-skills');
 }
 
-/** Keep enable/disable intent stable while immutable built-in bundle revisions change. */
 export function canonicalBuiltInSkillActivationPath(
   source: string,
   userDataDir: string,

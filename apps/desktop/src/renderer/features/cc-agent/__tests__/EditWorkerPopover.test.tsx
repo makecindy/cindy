@@ -49,7 +49,6 @@ describe('EditWorkerPopover', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }));
-    // 期间 Lead 经 update_worker 把 label 改成 lead-renamed；弹窗里仍是打开时的旧值。
     rerender(
       <EditWorkerPopover
         open
@@ -139,7 +138,6 @@ describe('EditWorkerPopover', () => {
       target: { value: 'my-label' },
     });
 
-    // 投影刷新会换 worker 对象身份；同一 worker 不得把用户编辑回滚到库里的值。
     rerender(<EditWorkerPopover open worker={worker()} onClose={vi.fn()} onSave={onSave} />);
     expect(
       (screen.getByPlaceholderText('orca.editWorker.labelPlaceholder') as HTMLInputElement).value,

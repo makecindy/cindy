@@ -1,7 +1,3 @@
-/**
- * Windows 普通树杀重试与安全敏感句柄终止。所有测试只 mock spawn，
- * 不依赖真实 taskkill。
- */
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 
@@ -137,8 +133,6 @@ describe('killProcessTree win32 PID identity safety', () => {
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(onSettled).not.toHaveBeenCalled();
 
-    // Direct-child exit or later PID reuse cannot release the package-store
-    // lock without a future identity-bound Job Object implementation.
     child.exitCode = 1;
     child.emit('exit', 1);
     expect(spawnMock).not.toHaveBeenCalled();

@@ -6,9 +6,7 @@ import type {
 import type { InteractiveCardButton, InteractiveCardSpec } from '../types.js';
 import { tt } from '../transportText.js';
 
-/** WeCom `button_interaction` supports at most 6 buttons per card. */
 export const WECOM_CARD_MAX_BUTTONS = 6;
-/** Page size when paginating specs with > 6 buttons (leaving room for prev/next). */
 export const WECOM_CARD_PAGE_SIZE = 4;
 
 const MAX_TITLE_CHARS = 26;
@@ -25,7 +23,6 @@ export interface BuiltWecomCard {
   card: TemplateCard;
   page: number;
   totalPages: number;
-  /** When the card body is too long for template_card fields, send full markdown ahead of the card. */
   longBodyMarkdown?: string;
 }
 
@@ -43,10 +40,6 @@ export function parseWecomButtonKey(
   return null;
 }
 
-/**
- * Strip markdown syntax into clean plain text for WeCom template card fields
- * (main_title, sub_title_text, quote_area), which render plain text literally.
- */
 export function stripMarkdownForWecomCard(source: string): string {
   return source
     .replace(/\r\n?/g, '\n')
@@ -84,18 +77,9 @@ function mapButtonStyle(type: InteractiveCardButton['type']): number {
 function compactButtonLabel(label: string, numberedPrefix?: string): string {
   const clean = stripMarkdownForWecomCard(label).replace(/\s+/g, ' ').trim();
   if (!numberedPrefix) return truncateLine(clean || '选择', MAX_BUTTON_LABEL_CHARS);
-  // Strip leading emoji/status markers slightly only if needed; keep clear prefix.
   return truncateLine(`${numberedPrefix}${clean}`, MAX_BUTTON_LABEL_CHARS);
 }
 
-/**
- * Build a WeCom `TemplateCard` from Cindy's `InteractiveCardSpec`.
- * - 0 buttons → `text_notice` (resolved / status card)
- * - 1..6 buttons → `button_interaction` (one-tap)
- * - >6 buttons → paginated `button_interaction` (4 options per page + prev/next)
- *   with full option labels listed in `quote_area` so nothing is lost to WeCom's
- *   short button-text limit.
- */
 export function buildWecomTemplateCard(
   spec: InteractiveCardSpec,
   taskId: string,

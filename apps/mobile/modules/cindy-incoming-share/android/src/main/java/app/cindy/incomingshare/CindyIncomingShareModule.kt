@@ -7,10 +7,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Android counterpart of CindyIncomingShareModule.swift.
- * Exposes the exact same JS API so incomingShareNative.ts works identically on iOS and Android.
- */
 class CindyIncomingShareModule : Module() {
   private fun slot(): IncomingShareSlot =
     IncomingShareSlot.forContext(requireNotNull(appContext.reactContext))

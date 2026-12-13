@@ -27,11 +27,6 @@ function dialogLine(value: string, max = 600): string {
   );
 }
 
-/**
- * Main owns the consent copy and sanitizes every value before the isolated
- * Cindy consent window renders it. Every item remains visible and approval
- * requires an explicit click.
- */
 export function buildReviewArtifactConfirmationDialog(
   items: readonly ReviewArtifactConfirmationItem[],
   translate: Translate,

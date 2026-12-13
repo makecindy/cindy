@@ -105,8 +105,6 @@ export type GhostManifest = {
   /** File types the plugin opens for the user instead of the system default app (v3 only;
    * requires `node`). See `pluginFileOpener.ts`. */
   fileOpener?: GhostFileOpenerDecl;
-  /** Exact hostnames used only for plugin discovery (v3). */
-  linkHosts?: Array<string>;
   /** network 能力与访问范围。
    * 域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。 */
   network?: GhostNetworkNeeds;
@@ -326,6 +324,9 @@ export type GhostHarnessDecl = {
    * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in. */
   hostModelRouting?: GhostHarnessHostModelRouting;
   standaloneProvider?: false | true;
+  byokModelRelay?: {
+    protocol: "anthropic-messages";
+  };
   [key: string]: unknown;
 };
 

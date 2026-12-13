@@ -24,6 +24,8 @@ export interface GroupThreadTabState {
   title?: string;
   focusMessageId?: string;
   focusNonce?: number;
+  focusMentionNonce?: number;
+  focusReadingIntent?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -52,6 +54,8 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
     ...(typeof obj.focusNonce === 'number' && Number.isFinite(obj.focusNonce)
       ? { focusNonce: obj.focusNonce }
       : {}),
+    ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
+    ...(typeof obj.focusReadingIntent === 'number' && Number.isSafeInteger(obj.focusReadingIntent) ? { focusReadingIntent: obj.focusReadingIntent } : {}),
   };
 }
 
@@ -93,7 +97,6 @@ export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): s
   return `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
-/** Stable cross-window dedupe key for topic tabs so clicking an already-popped-out topic jumps straight to its window. */
 export function topicKeyForTab(
   tab: { kind: string; state: unknown },
   sessionId?: string | null,
@@ -145,7 +148,6 @@ export function subscribeBotGroupTimelineReveal(
   };
 }
 
-/** Asks any mounted main-window BotGroupChatView for `groupId` to scroll & highlight `messageId`. */
 export function emitBotGroupTimelineReveal(groupId: string, messageId: string): boolean {
   const listeners = revealListeners.get(groupId);
   if (!listeners || listeners.size === 0) return false;

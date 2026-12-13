@@ -1,18 +1,3 @@
-/**
- * turnCostBroadcaster.test.ts
- * ---------------------------------------------------------------------------
- * per-turn 费用挂载(MessageActionBar"本轮消耗")的 main 侧业务体:
- *   - recordTurnCostOnMessage:patch 成功才广播;patch false(行不存在)不广播;
- *     costUsd 非法 / 极小直接跳过(绝不写 $0);patch 抛错只吞不传播。
- *   - recordTurnUsageOnMessage:算不出报价的轮次只落 turnUsageDetails,不碰任何
- *     金额字段与 scheduler 账本(UI 据此退回显示本轮 token)。
- *   - codexUsageToTokens:done.data.usage → computeGatewayTurnCost 入参映射
- *     (reasoning 算 output,与 daily_model_usage 口径一致)。
- *
- * 默认 deps(BrowserWindow / enqueueDurableWrite / patchMessageAgentMeta)走
- * 依赖注入替换,测试不触达 Electron / sqlite。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({
@@ -142,8 +127,6 @@ beforeEach(() => {
 });
 
 describe('recordTurnCostOnMessage', () => {
-  // Unit: subscription valuation accompanying an API charge must affect only
-  // the displayed round, never the raw billing amount or scheduler input.
   it('includes per-model subscription value in the display while preserving actual billing', async () => {
     const { deps, broadcasts, patchCalls } = makeDeps();
     await recordTurnCostOnMessage({ ...ARGS, money: usdMoney(1), turnUsageDetails: {
@@ -156,7 +139,6 @@ describe('recordTurnCostOnMessage', () => {
     expect(patchCalls[0].patch.turnCost).toEqual(usdMoney(1));
     expect(broadcasts[0]).toMatchObject({ userTurnMoney: { amount: 3 }, userTurnCostIsEstimate: true });
   });
-  // Unit: a USD primary used to hide a CNY charge on both the stored and live message.
   it('records both actual currencies once and includes earlier segments in the display total', async () => {
     const { deps, patchCalls, broadcasts } = makeDeps(true, {
       money: cnyMoney(2), costUsd: 0, hasEstimatedValue: false,
@@ -461,9 +443,6 @@ describe('recordTurnCostOnMessage', () => {
   });
 });
 
-// Unit: the first user round has no prompt cache to reuse. Both writers must
-// persist that fact with the details, or the tooltip shows a misleading
-// "low cache hit rate" suggestion on every new task's first reply.
 describe('first user round marker', () => {
   const firstRound = { money: null, costUsd: 0, hasEstimatedValue: false, isFirstUserRound: true };
   it.each([
@@ -485,7 +464,6 @@ describe('recordTurnUsageOnMessage', () => {
   it('只落 token 明细，不写任何金额字段', async () => {
     const { deps, broadcasts, patchCalls, runCostCalls } = makeDeps(true);
     await expect(recordTurnUsageOnMessage(USAGE_ARGS, deps)).resolves.toBe(true);
-    // 账本口径:没有钱就不碰钱。patch 里只能有 turnUsageDetails 一个键。
     expect(patchCalls).toEqual([
       {
         sessionId: 's1',
@@ -493,7 +471,6 @@ describe('recordTurnUsageOnMessage', () => {
         patch: { turnUsageDetails: DETAILS },
       },
     ]);
-    // scheduler 费用账本不参与(它只接受真实计费)。
     expect(runCostCalls).toHaveLength(0);
     expect(broadcasts).toEqual([
       { sessionId: 's1', clientId: 'm1', turnUsageDetails: DETAILS },
@@ -615,8 +592,6 @@ describe('recordTurnUsageOnMessage', () => {
     expect(broadcasts).toHaveLength(0);
   });
 
-  // 一次用户请求可能含多个 SDK segment(自动续跑):前面的有真实费用、最后一个缺报价
-  // 走 usage-only 时,若只写明细,收尾消息会退回显示 token,把这一轮已经花掉的钱藏起来。
   it('本轮此前已有费用 → 收尾消息带上用户轮累计,而不是退回 token', async () => {
     const { deps, broadcasts, patchCalls, runCostCalls } = makeDeps(true, {
       money: usdMoney(0.31),
@@ -631,7 +606,6 @@ describe('recordTurnUsageOnMessage', () => {
       userTurnCostUsd: 0.31,
       userTurnCostIsEstimate: false,
     });
-    // 当前这个无价 segment 依然不记账:没有 turnCost / turnCostUsd,也不碰 scheduler 账本。
     expect(patchCalls[0].patch).not.toHaveProperty('turnCost');
     expect(patchCalls[0].patch).not.toHaveProperty('turnCostUsd');
     expect(runCostCalls).toHaveLength(0);
@@ -706,7 +680,6 @@ describe('recordSchedulerTurnCost', () => {
     expect(recordDirect).not.toHaveBeenCalled();
   });
 
-  // #6777: a shared estimate stays on its message even for a scheduled turn or a rewound message (unit).
   it('derives a scheduled shared estimate only from a persisted message', async () => {
     const money = usdMoney(0.42, 'value-estimate');
     for (const present of [true, false]) {

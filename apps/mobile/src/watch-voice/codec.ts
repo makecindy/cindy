@@ -1,13 +1,3 @@
-/**
- * Deterministic audio codec and linear resampler for Apple Watch <-> iPhone
- * WatchConnectivity binary audio streaming.
- *
- * Self-contained IMA-ADPCM (4-bit DVI) reduces Bluetooth WCSession bandwidth by
- * ~4x (16 kHz mono PCM16: 32 KB/s -> ~8 KB/s) while keeping each packet
- * independently decodable so dropped frames or barge-in flushes never corrupt
- * subsequent frames. Matches `CindyWatchVoiceCodec.swift` bit-for-bit.
- */
-
 const IMA_INDEX_TABLE = [
   -1, -1, -1, -1, 2, 4, 6, 8,
   -1, -1, -1, -1, 2, 4, 6, 8,
@@ -56,13 +46,6 @@ export function samplesToPcm16Bytes(samples: Int16Array): Uint8Array {
   return out;
 }
 
-/**
- * Encodes little-endian mono PCM16 bytes into a self-contained IMA-ADPCM packet:
- *   bytes 0..1: initial predictor (int16 LE) = sample[0]
- *   byte  2:    initial stepIndex (uint8, 0..88)
- *   byte  3:    trailingUnusedHighNibble (0 or 1)
- *   bytes 4..:  packed 4-bit nibbles (low nibble first, then high nibble)
- */
 export function encodeImaAdpcmPacket(pcmBytes: Uint8Array, initialStepIndex = 0): Uint8Array {
   const samples = pcm16BytesToSamples(pcmBytes);
   const count = samples.length;
@@ -127,10 +110,6 @@ export function encodeImaAdpcmPacket(pcmBytes: Uint8Array, initialStepIndex = 0)
   return out;
 }
 
-/**
- * Decodes a self-contained IMA-ADPCM packet back to little-endian mono PCM16 bytes.
- * Returns null on malformed headers or out-of-range fields.
- */
 export function decodeImaAdpcmPacket(packet: Uint8Array): Uint8Array | null {
   if (packet.byteLength === 0) return new Uint8Array(0);
   if (packet.byteLength < 4) return null;
@@ -173,7 +152,6 @@ export function decodeImaAdpcmPacket(packet: Uint8Array): Uint8Array | null {
   return samplesToPcm16Bytes(samples);
 }
 
-/** Linear mono PCM16 resampler (e.g., 24 kHz downlink -> 16 kHz for Watch Bluetooth budget). */
 export function resamplePcm16Linear(
   pcmBytes: Uint8Array,
   sourceRate: number,

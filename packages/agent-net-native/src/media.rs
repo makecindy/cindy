@@ -1,6 +1,3 @@
-//! Bounded, platform-neutral media crypto. File IO stays with the native host;
-//! keys and incremental hashes never cross the C ABI. Wire format matches the
-//! Node media-v3 adapter, including sender and recipient key capsules.
 use std::collections::BTreeMap;
 use agent_net_core::Crypto;
 use ring::{aead, digest, hkdf};

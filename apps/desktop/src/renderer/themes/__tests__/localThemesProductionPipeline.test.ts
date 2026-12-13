@@ -1,21 +1,3 @@
-/**
- * DS-2b 用户本地主题不变量（loader → mapWireTheme → 归一化的生产组合边界）。
- *
- * 红灯不是禁令。有意改值的合法路径 = 同一 PR 更新本快照 + 按治理合同 §6 交证据 +
- * 设计师批准；禁止为绿灯加豁免或绕加载路径。
- *
- * 保护值（CINDY 皮肤族 DESIGN.md §15、U2 二级信息色、annotation-accent）另有比
- * 「改快照 + 设计师批准」更严的门槛，见治理合同 §1.1。
- *
- * 本文件补齐 sibling 测试各自覆盖一半、拼不到一起的那条链路：
- * localThemesDiskInvariants 只跑 main loader，localThemesUserThemeInvariants 直接调
- * normalizeLocalThemeColors——两者之间「loader 输出的 wire 主题经 renderer
- * bootstrapLocalThemesSync / mapWireTheme 装载后才归一化」的生产接线没有守卫。
- * 这里用真实 loadLocalThemesSync 读盘产出 wire payload，再喂给 renderer 侧
- * bootstrapLocalThemesSync，对 getLocalThemes() 出来的 Theme 断言归一化结果：
- * loader 输出形状或 renderer 映射任一侧回归（wire colors 丢 key / mapWireTheme
- * 漏调 normalize），本文件都会红灯，而 sibling 两个文件仍绿。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const osMock = vi.hoisted(() => ({ homedir: '' }));
@@ -61,11 +43,8 @@ const FIXTURE_FILES = [
 
 let pushLocalThemes: (payload: LocalThemesResult) => void = () => {};
 
-/** 用真实 loader 读盘并走 renderer 生产装载路径，返回按 id 索引的 Theme。 */
 function loadViaProductionPipeline(): Map<string, Theme> {
   const payload = loadLocalThemesSync();
-  // bootstrapLocalThemesSync 失败只 warn 不抛；success 断言放在装载前，
-  // 让「loader 整体失败」在本测试里显式红灯而不是静默空列表。
   expect(payload.success).toBe(true);
   vi.stubGlobal('window', {
     electronAPI: {
@@ -109,7 +88,6 @@ describe('DS-2b · 用户主题生产组合不变量（loader → mapWireTheme �
   });
 
   it('loader 输出的 wire colors 仍带旧 per-surface key；归一化只发生在 renderer 装载后', () => {
-    // 先证明 loader 侧没归一化：wire payload 里的旧 key 原样存在。
     const payload = loadLocalThemesSync();
     expect(payload.success).toBe(true);
     if (!payload.success) return;
@@ -117,8 +95,6 @@ describe('DS-2b · 用户主题生产组合不变量（loader → mapWireTheme �
     expect(wire?.colors['settings-input-placeholder']).toBe('#c4c4c4');
     expect(wire?.colors['chat-input-placeholder']).toBe('var(--text-tertiary)');
 
-    // 再证明 renderer 装载后才收口——两侧断言合起来钉死「归一化必须发生在
-    // mapWireTheme 这一步」的生产契约；任何一侧挪动位置都会红灯。
     const themes = loadViaProductionPipeline();
     const loaded = themes.get('ds2b-legacy-placeholder-local');
     expect(loaded?.colors['text-placeholder']).toBe('#c4c4c4');
@@ -161,7 +137,6 @@ describe('DS-2b · 用户主题生产组合不变量（loader → mapWireTheme �
   });
 });
 
-// 换主题重写；坏文件诊断
 describe('Omarchy 主题经生产链路成为 omarchy 家族', () => {
   const OMARCHY_LIGHT = JSON.stringify({
     name: 'Omarchy',

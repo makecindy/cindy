@@ -4,7 +4,6 @@ export interface ReviewSourceIdentity {
   status: string;
 }
 
-/** A result belongs only to the exact active source workspace captured at launch. */
 export function reviewSourceIdentityMatches(
   launched: ReviewSourceIdentity,
   current: ReviewSourceIdentity | null,

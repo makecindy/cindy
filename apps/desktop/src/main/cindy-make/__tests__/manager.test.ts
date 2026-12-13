@@ -37,7 +37,6 @@ describe('CindyMakeManager', () => {
       });
     await expect(clear()).rejects.toMatchObject({ code: 'busy' });
     expect(run).not.toHaveBeenCalled();
-    // Builds only need the project queue, which the network phase does not hold.
     manager.claimPersonalBuild()();
     release();
     await reading;

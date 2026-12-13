@@ -11,7 +11,6 @@ export function claudeNativeRecoveryHooks(observer?: NativeRecoveryObserver, ses
     if (!HOOK_EVENTS.includes(event)) continue;
     hooks[event] = [{ hooks: [async (input, _id, { signal }) => {
       if (signal.aborted || input.hook_event_name !== event) return {};
-      // Publish only boundary metadata. Native inputs can contain paths, transcripts and prompts.
       switch (input.hook_event_name) {
         case 'PreCompact':
         case 'PostCompact':

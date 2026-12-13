@@ -1,12 +1,8 @@
 export const PLUGIN_MARKET_PERIODIC_SYNC_MS = 30 * 60 * 1000;
-/** Per-tick additive random jitter so fleets started/updated together desynchronize. */
 export const PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS = 5 * 60 * 1000;
-/** Minimum and maximum jitter added after a server 429 Retry-After deadline before compensating. */
 export const PLUGIN_MARKET_RATE_LIMIT_RETRY_JITTER_MIN_MS = 2_000;
 export const PLUGIN_MARKET_RATE_LIMIT_RETRY_JITTER_MAX_MS = 30_000;
-/** Maximum automatic compensation retries per rate-limit episode before waiting for the next periodic cycle. */
 export const PLUGIN_MARKET_MAX_RATE_LIMIT_RETRIES = 1;
-/** Upper bound on deferring an unspent compensation retry when interactive traffic extends Retry-After. */
 const MAX_COOLDOWN_EXTENSION_DEFERRALS = 5;
 
 export type PluginMarketRetryTrigger = 'owner-ready' | 'periodic' | 'resume';
@@ -23,21 +19,11 @@ export interface PluginMarketBackgroundSyncSchedulerOptions {
   maxRateLimitRetries?: number;
   now?: () => number;
   random?: () => number;
-  /** Live owner check evaluated both when scheduling and when the delayed retry fires. */
   isScopeCurrent: (scopeKey: string) => boolean;
   onPeriodicSync: (minIntervalMs: number) => void;
   onRetrySync: (scopeKey: string, trigger: PluginMarketRetryTrigger) => void;
 }
 
-/**
- * Coordinates jittered periodic plugin-market maintenance and bounded one-shot
- * delayed compensation retries after HTTP 429 rate limiting.
- *
- * - Periodic sync uses self-rescheduling setTimeout with fresh per-tick jitter
- *   so machines sharing a NAT IP do not collide at fixed hour multiples.
- * - Rate-limit compensation retries fire once after Retry-After + jitter, cancel
- *   immediately on owner switch / sign-out / quit, and never loop under sustained 429.
- */
 export class PluginMarketBackgroundSyncScheduler {
   private readonly periodicBaseMs: number;
   private readonly periodicJitterMs: number;
@@ -63,7 +49,6 @@ export class PluginMarketBackgroundSyncScheduler {
   constructor(private readonly options: PluginMarketBackgroundSyncSchedulerOptions) {
     this.periodicBaseMs = options.periodicBaseMs ?? PLUGIN_MARKET_PERIODIC_SYNC_MS;
     this.periodicJitterMs = Math.max(0, options.periodicJitterMs ?? PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS);
-    // Keep periodic dedupe against recent resume syncs while tolerating tiny timer/microtask drift when jitter is 0.
     this.periodicMinIntervalMs = Math.max(0, this.periodicBaseMs - 5_000);
     this.retryJitterMinMs = Math.max(0, options.retryJitterMinMs ?? PLUGIN_MARKET_RATE_LIMIT_RETRY_JITTER_MIN_MS);
     this.retryJitterMaxMs = Math.max(
@@ -102,7 +87,6 @@ export class PluginMarketBackgroundSyncScheduler {
       if (this.periodicTimer !== timer) return;
       this.periodicTimer = null;
       if (this.disposed) return;
-      // Each 30+ minute periodic cycle starts a fresh compensation budget if no retry is already pending.
       if (this.retryTimer === null) {
         this.retriesUsedInEpisode = 0;
         this.pendingCompensationOutcome = false;
@@ -125,13 +109,11 @@ export class PluginMarketBackgroundSyncScheduler {
     this.scheduledCooldownUntil = 0;
   }
 
-  /** Start jittered periodic scheduling. Idempotent when already running. */
   startPeriodic(): void {
     if (this.disposed || this.periodicTimer !== null) return;
     this.scheduleNextPeriodicTick();
   }
 
-  /** Cancel any pending retry belonging to a previous owner scope. */
   onOwnerScopeChange(scopeKey: string | null): void {
     if (scopeKey === this.activeScopeKey) {
       if (scopeKey === null) this.cancelPendingRetry();
@@ -145,7 +127,6 @@ export class PluginMarketBackgroundSyncScheduler {
     this.cancelPendingRetry();
   }
 
-  /** Clear pending retry and reset the episode budget after a full sync succeeds. */
   recordSyncCompleted(scopeKey: string): void {
     if (this.retryScopeKey === scopeKey) {
       this.cancelPendingRetry();
@@ -159,17 +140,12 @@ export class PluginMarketBackgroundSyncScheduler {
     }
   }
 
-  /** Clear pending compensation tracking after a non-429 sync settlement. */
   recordSyncNonRateLimitOutcome(scopeKey: string): void {
     if (this.activeScopeKey === scopeKey) {
       this.pendingCompensationOutcome = false;
     }
   }
 
-  /**
-   * Schedule a bounded one-shot compensation retry after `retryAt + jitter`.
-   * Returns true if a timer was newly scheduled or pushed forward to a later deadline.
-   */
   scheduleRateLimitRetry(
     scopeKey: string,
     retryAt: number,
@@ -189,13 +165,9 @@ export class PluginMarketBackgroundSyncScheduler {
     }
     const suppressedByCooldown = options?.suppressedByCooldown === true;
     if (this.retryTimer !== null && this.retryScopeKey === scopeKey) {
-      // Already waiting for this owner's cooldown; only push forward if the server extended Retry-After.
       if (retryAt <= this.retryTargetAt) return false;
       this.cancelPendingRetry();
     } else if (this.retriesUsedInEpisode >= this.maxRateLimitRetries) {
-      // If the scheduled compensation attempt was suppressed locally without hitting the network
-      // because an interactive read extended Retry-After during the wait, defer the unspent
-      // compensation retry once more after the newer deadline.
       if (
         this.pendingCompensationOutcome
         && suppressedByCooldown

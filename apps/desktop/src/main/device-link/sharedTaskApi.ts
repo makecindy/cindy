@@ -10,16 +10,11 @@ import { agentNetSharingInvitation, agentNetSharingRoute, joinAgentNetSharedTask
   rememberAgentNetSharingHost, rememberAgentNetSharingService, requestAgentNetSharing, selectedAgentNetSharingRoute,
   captureAgentNetSharingBoundaryClose, retireAgentNetSharingGuest } from './agentNetSharing.js';
 
-// Agent management must keep the input/permission boundary through queued work
-// and auth refresh retries. Native UI and background reconciliation have no caller guard.
 const callerGuard = new AsyncLocalStorage<() => void>();
 export function runWithSharedTaskCallerGuard<T>(assertCurrent: () => void, work: () => Promise<T>): Promise<T> {
   return callerGuard.run(assertCurrent, work);
 }
 
-// The host runtime and the guest directory both read the same account list.
-// Concurrent and closely spaced reads share one request; any write, including
-// one still in flight, makes earlier lists unusable.
 const LIST_REUSE_MS = 5_000;
 let listWrites = 0;
 let listCache: { key: string; writes: number; settledAt: number | null; result: Promise<SharedTaskListItem[]> } | null = null;
@@ -29,12 +24,10 @@ function trackListWrite<T>(method: string, work: () => Promise<T>): Promise<T> {
   return work().finally(() => { listWrites++; });
 }
 
-/** The next list() is a real request: an external event (reconnect, revocation) may postdate the cache. */
 export function forgetSharedTaskList(): void {
   listCache = null;
 }
 
-/** Main-owned adapter. Tokens remain inside the existing authenticated HTTP client. */
 const accountApi = createSharedTaskApi({
   captureScope() {
     const key = activeOwnerScopeKey();
@@ -55,8 +48,6 @@ const accountApi = createSharedTaskApi({
           return serverApiFetch<unknown>(path, {
         method: options.method,
         body: options.body,
-        // Executed before EACH physical attempt, including automatic token refresh.
-        // A new account/region cannot submit an old invitation or moderation action.
         baseUrl: () => {
           if (!options.isCurrent()) throw new SharedTaskScopeChangedError();
           return getClientEndpoint('deviceLinkApiBaseUrl');
@@ -93,8 +84,6 @@ const accountApi = createSharedTaskApi({
       if (code === 'SHARED_TASK_HOST_LIMIT' || code === 'SHARED_TASK_JOIN_LIMIT' || code === 'SHARED_TASK_GUEST_LIMIT') {
         throwIpcError(code, 'Shared task limit reached');
       }
-      // Error properties do not survive Electron serialization. Preserve only
-      // actionable codes, never the server response or invitation details.
       if (code === 'NOT_FOUND' || code === 'PERMISSION_DENIED' || code === 'INVALID_PARAMS' || code === 'SHARED_TASK_SELF_JOIN') {
         throwIpcError(code, 'Shared task request rejected');
       }
@@ -107,13 +96,10 @@ const accountApi = createSharedTaskApi({
 export const sharedTaskApi = {
   ...accountApi,
   list(): Promise<SharedTaskListItem[]> {
-    // A tool's recovery query needs fresh authority and must not share its input guard with UI/background reads.
     if (callerGuard.getStore()) return accountApi.list();
-    // Signed-out or boundary callers fail inside the adapter, never from cache.
     if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return accountApi.list();
     const key = [activeOwnerScopeKey(), getActiveAuthRealm(), getClientEndpoint('deviceLinkApiBaseUrl'), agentNetSelectionKey()].join('\n');
     const cached = listCache;
-    // A negative age means the clock moved backwards; treat that list as stale.
     const age = cached?.settledAt == null ? 0 : Date.now() - cached.settledAt;
     if (cached && cached.key === key && cached.writes === listWrites && age >= 0 && age < LIST_REUSE_MS) return cached.result;
     const entry: NonNullable<typeof listCache> = { key, writes: listWrites, settledAt: null, result: accountApi.list() };
@@ -124,7 +110,6 @@ export const sharedTaskApi = {
   async invite(sharedTaskId: string) {
     const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
     const result = await accountApi.invite(sharedTaskId);
-    // Keep the bare token for older controlling clients; new clients copy the link.
     const region = import.meta.env.VITE_CINDY_AUTH_REGION;
     const app = region === 'cn' ? 'cindycn' : region === 'dev' ? 'cindydev' : 'cindy';
     return { ...result, invitationLink: agentNetSharingInvitation('shared-task', sharedTaskId, result.invitation, app)
@@ -139,19 +124,14 @@ export const sharedTaskApi = {
   },
 };
 
-/** Capture only while the outgoing identity still owns the credentials. Unlike
- * ordinary requests, this close-only cleanup may cross the pending boundary:
- * its endpoint/token never refresh, and errors cannot log out the next account. */
 export function captureSharedTaskBoundaryClose(ownerAccountId: string, region: ReturnType<typeof getActiveAuthRealm>) {
   if (getCurrentUserId() !== ownerAccountId || getActiveAuthRealm() !== region) return null;
   const token = getAccessToken();
   if (!token) return null;
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
-  // Agent-Net close is an extra route, never a precondition for the handover:
-  // a failure to capture it falls back to the legacy close and the journal retry.
   let closeV2: (sharedTaskId: string) => Promise<unknown> | null = () => null;
   try { closeV2 = captureAgentNetSharingBoundaryClose(token, getClientEndpoint('authApiBaseUrl')); }
-  catch { /* The durable local-close journal still records the closure. */ }
+  catch { }
   const api = createSharedTaskApi({
     captureScope: () => ({ isCurrent: () => true }),
     request: (path, options) => trackListWrite(options.method, () => serverApiFetch<unknown>(path, {

@@ -1,11 +1,3 @@
-/**
- * runStore.ts —— learn run 状态的持久化({ownerRoot}/learn/runs.json)。
- *
- * run 是短生命周期、单机、量极小的状态,不进 DB(无 drizzle 迁移):
- * JSON 文件 + write-temp-then-rename 原子写足够。跨重启保留 awaiting-review
- * 的提案;单进程单 controller 串行写,无并发竞争。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 

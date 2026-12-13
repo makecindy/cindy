@@ -82,10 +82,6 @@ function debuggerFor(wc: WebContents): ElectronDebugger {
   return candidate;
 }
 
-/**
- * Tracks JavaScript modal prompts for each embedded page and responds through
- * the page debugger. The monitor releases only attachments it created.
- */
 export class RsbWebviewDialogs {
   private readonly states = new Map<WebContents, DialogState>();
   private disposed = false;
@@ -189,10 +185,6 @@ export class RsbWebviewDialogs {
         throw new Error(`dialog ${options.dialogId} is no longer pending`);
       }
       const recent = state.recent;
-      // An undirected response must wait for a fresh dialog. A recent dialog
-      // is only meaningful when the caller explicitly targets its id; using a
-      // stale recent record here would prevent arm-next from observing the
-      // next dialog.
       if (recent && options.dialogId && recent.id === options.dialogId) {
         return {
           ...recent,
@@ -224,9 +216,6 @@ export class RsbWebviewDialogs {
       state.handledIds.delete(dialog.id);
       throw err;
     }
-    // Keep the pending record until Page.javascriptDialogClosed arrives. The
-    // close event is the authoritative signal that Chromium finished handling
-    // the modal and also records the recent outcome for action coordination.
     return { ...dialog, accepted, deferred: false };
   }
 
@@ -390,7 +379,6 @@ export class RsbWebviewDialogs {
         }
       ).removeListener?.('destroyed', state.destroyedHandler);
     } catch {
-      // The guest may already be destroyed.
     }
     if (state.prepared) {
       clearTimeout(state.prepared.timer);
@@ -405,7 +393,6 @@ export class RsbWebviewDialogs {
       try {
         if (state.debugger.isAttached()) state.debugger.detach();
       } catch {
-        // Detach is best effort during teardown.
       }
     }
   }

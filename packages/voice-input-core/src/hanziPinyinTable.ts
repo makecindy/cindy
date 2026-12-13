@@ -1,9 +1,3 @@
-// Compact tone-less Mandarin pinyin lookup table for fuzzy dictionary alias recall.
-// Covers all 6,763 GB2312 Level-1/Level-2 characters plus common modern name and
-// traditional characters, with zero runtime external dependencies so matching is
-// deterministic across Node, Electron, and React Native / Hermes.
-// Note: 'ü' after n/l is encoded as 'v' (e.g. lv, nv).
-
 export const HANZI_PINYIN_GROUPS: Readonly<Record<string, string>> = {
   a: '啊阿吖锕',
   ai: '埃挨哎唉哀皑癌蔼矮艾碍爱隘捱嗳嗌嫒瑷暧砹锿霭',
@@ -410,8 +404,6 @@ export const HANZI_PINYIN_GROUPS: Readonly<Record<string, string>> = {
   zuan: '钻纂攥缵躜',
 };
 
-// High-frequency polyphones (surnames, technical/product terms, common verbs)
-// that can surface under either reading in Mandarin ASR output.
 export const HANZI_POLYPHONE_ALTERNATES: Readonly<Record<string, readonly string[]>> = {
   阿: ['e'],
   柏: ['bo', 'bai'],

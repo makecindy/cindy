@@ -48,7 +48,7 @@ describe('LearnRunStore 竞态防护', () => {
 
     const store = new LearnRunStore();
     const p1 = store.load();
-    const p2 = store.load(); // 首个 load 尚未完成时的并发调用
+    const p2 = store.load();
     expect(p2).toBe(p1);
     await p2;
     await store.put(run('new-run'));
@@ -65,7 +65,6 @@ describe('LearnRunStore 竞态防护', () => {
 
     const persisted = JSON.parse(await fs.promises.readFile(RUNS_FILE, 'utf8'));
     expect(persisted.runs.map((r: LearnRunPublic) => r.runId).sort()).toEqual(['a', 'b', 'c']);
-    // 无残留 tmp 文件
     const leftovers = (await fs.promises.readdir(path.dirname(RUNS_FILE))).filter((f) => f.includes('.tmp'));
     expect(leftovers).toEqual([]);
   });

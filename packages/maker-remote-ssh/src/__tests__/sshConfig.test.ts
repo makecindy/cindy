@@ -65,8 +65,6 @@ function parsedIncludeEntries(raw: string): Array<{ value: string; before: strin
   const visit = (nodes: ParsedNode[]): void => {
     for (const node of nodes) {
       if (node.param?.toLowerCase() === 'include') {
-        // ssh-config preserves escaped Windows backslashes in `value`; decode
-        // the serializer's one level of escaping before comparing path meaning.
         entries.push({
           value: path.normalize((node.value ?? '').replaceAll('\\\\', '\\')),
           before: node.before ?? '',
@@ -321,7 +319,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'prod',
-      // Ignored conditional values must never become a usable default endpoint.
       hostname: 'prod',
       user: os.userInfo().username,
       port: 22,
@@ -398,7 +395,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'target',
-      // The ignored Match values must never become a usable default endpoint.
       hostname: 'target',
       port: 22,
       user: os.userInfo().username,
@@ -1472,13 +1468,6 @@ describe('managed config writers', () => {
     await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(external);
   });
 
-  /*
-   * Pinned hosts (SSH access to the person's own devices, decision 8, 2026-11-26). Entry points: the managed
-   * writers and readSshConfigDetailed, on real files in a scratch HOME. Observable: the terminal alias block holds
-   * HostKeyAlias / UserKnownHostsFile / StrictHostKeyChecking yes / IdentityFile + IdentitiesOnly, the person's own
-   * config bytes stay as they were apart from the one Include line, and only the host's own managed block makes
-   * Cindy's ssh2 path pin the key (a `Host *` or the person's own HostKeyAlias never does). Unit tier (scratch dir).
-   */
   it('writes a pinned device alias and honours its pin only from the managed block', async () => {
     const ownConfig = [
       '# my config',
@@ -1515,7 +1504,6 @@ describe('managed config writers', () => {
       'User ubuntu',
       'Port 22',
       '# xdt-maker:auth=key',
-      // The serializer quotes the path (it has a space) and escapes backslashes on Windows.
       `IdentityFile "${identityFile.replace(/\\/g, '\\\\')}"`,
       'IdentitiesOnly yes',
       'HostKeyAlias cindy-device-abc123',
@@ -1542,7 +1530,6 @@ describe('managed config writers', () => {
       hostKeyAlias: 'cindy-device-abc123', userKnownHostsFile: '~/.ssh/cindy_known_hosts', strictHostKeyChecking: true,
     });
     await addManagedHost(pinned, managedConfig);
-    // A Settings edit never carries the pin.
     await updateManagedHostFields({ ...host({ id: 'cindy-studio', authMethod: 'key', identityFile: '/keys/id_ed25519' }), hostname: '198.51.100.2' },
       managedConfig, await managedWriteToken());
     let [entry] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
@@ -1556,8 +1543,6 @@ describe('managed config writers', () => {
     expect(entry).toMatchObject({ hostname: '203.0.113.9', port: 2200, hostKeyAlias: 'cindy-device-abc123' });
   });
 
-  // Unit tier. A device renamed in the device list moves its terminal alias (sshAccessController.ts); the block must
-  // keep its place, its pin and the person's other directives, and never take an alias another block names.
   it('moves a pinned device block to a new alias in place and refuses an alias already in the file', async () => {
     await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
     const pinned = host({

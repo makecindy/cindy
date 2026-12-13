@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EXEC_SERVER_NOT_FOUND_CODE } from './execServerShortcut';
 
 const MANIFEST_DIRS = ['.codex-plugin', '.claude-plugin', '.cursor-plugin'];
-// Includes the virtual workspace padding and host ancestors; bounded per connection.
 const MAX_LEVELS = 64;
 const MAX_MESSAGE_CHARS = 16 * 1024;
 const READ_ONLY = new Set(['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory', 'fs/readDir', 'fs/listDirectory', 'fs/walk']);
@@ -30,17 +29,9 @@ interface BatchDeps {
   answer(data: string): void;
 }
 
-/**
- * Codex probes three plugin manifests serially up the Skill's ancestry. Pipeline these
- * ordinary metadata RPCs over the existing tunnel; the task's native exec-server still
- * resolves every unknown path and enforces its sandbox. No new wire method or capability.
- * Only native NotFound replies are cached, for this connection's startup and exact params.
- * Held queries consume their exact in-flight result, including success and errors;
- * only absence is cached. Later existing/denied paths are queried normally.
- */
 export function createExecServerStartupBatch(deps: BatchDeps) {
   const prefix = `cindy-startup-${randomUUID()}-`;
-  const pending = new Map<string, string>(); // internal id -> original file URI
+  const pending = new Map<string, string>();
   const absent = new Set<string>();
   const waiters = new Map<string, string[]>();
   let scope: string | undefined;
@@ -52,7 +43,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     absent.clear();
     for (const messages of waiters.values()) for (const message of messages) deps.forward(message);
     waiters.clear();
-    // Retain pending ids until their replies arrive, so synthetic replies never reach Codex.
   }
 
   function request(data: string): boolean {
@@ -79,7 +69,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     if (!attempted) {
       attempted = true;
       scope = currentScope;
-      // Build the whole batch before forwarding: even a synchronous test transport may reply.
       const batch: string[] = [];
       let dir = path.dirname(path.dirname(target));
       for (let level = 0; level < MAX_LEVELS; level += 1) {
@@ -95,7 +84,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
         if (parent === dir) break;
         dir = parent;
       }
-      // Match exact URIs; unfamiliar encodings keep their original query semantics.
       const held = [...pending.values()].includes(uri);
       if (held) waiters.set(uri, [data]);
       for (const message of batch) deps.forward(message);
@@ -107,7 +95,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     }
     if ([...pending.values()].includes(uri)) {
       const messages = waiters.get(uri) ?? [];
-      // Native startup is serial; cap retained duplicate queries if a peer misbehaves.
       if (messages.length >= 16) return false;
       messages.push(data);
       waiters.set(uri, messages);
@@ -117,8 +104,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
   }
 
   function response(data: string): boolean {
-    // Replies are already bounded/reassembled by the tunnel. Applying the request
-    // optimization limit here would leak internal ids and strand their original queries.
     if (!pending.size) return false;
     const rpc = parse(data);
     if (!rpc || rpc.method !== undefined || typeof rpc.id !== 'string') return false;
@@ -130,9 +115,6 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     waiters.delete(uri);
     for (const message of messages) {
       if (active) {
-        // The held query has the same URI and params/sandbox as this native RPC.
-        // Deliver its result once rather than discarding it and paying another RTT.
-        // Success and non-NotFound errors are not retained for later requests.
         deps.answer(JSON.stringify({ ...rpc, id: parse(message)!.id }));
       } else deps.forward(message);
     }

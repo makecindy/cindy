@@ -7,7 +7,9 @@ const source = fs.readFileSync(new URL('../preload.ts', import.meta.url), 'utf8'
 describe('SkillHub local-state IPC subscriptions', () => {
   it('shares one IPC listener and removes it after HMR-style disposal', () => {
     const start = source.indexOf('type FanOut =');
-    const end = source.indexOf('// Stage 2 C1:', start);
+    const end = source.indexOf('const fanOutLocalDbRuntimeCorruption =', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
     const compiled = ts.transpileModule(source.slice(start, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;

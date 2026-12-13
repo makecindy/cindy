@@ -160,7 +160,6 @@ describe('prepareDirectoryGrantsForBootstrap', () => {
     symlinkSync(shared, sharedAlias, process.platform === 'win32' ? 'junction' : 'dir');
     const opts = createOpts(workspace, [specs], [sharedAlias, output]);
     const persistExistingSession = vi.fn(async () => {
-      // Direct maker:create-session has no SQLite row until maker-core creates it.
     });
 
     await prepareDirectoryGrantsForBootstrap(opts, {
@@ -261,15 +260,10 @@ describe('bootstrap directory-grant wiring', () => {
     const runtimeFactory = findStart(source);
     const callback = runtimeFactory?.initializer;
 
-    // Cross-file permission invariant: private bootstrap must persist narrowed
-    // grants before the shared task-prompt creation entry. Neither a changed
-    // options variable nor a missing creation call can satisfy this contract.
     const prepareGrants = bootstrap.indexOf('await prepareDirectoryGrantsForBootstrap(');
-    // Creation is now delegated to the awaited recovery wrapper; narrowing
-    // must still finish before its runtime factory is even constructed.
     expect(callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)
       && callback.body.statements.some(statement => ts.isReturnStatement(statement)
-        && statement.expression?.getText(source) === 'createSessionWithRuntimePlugins(o, creationSignal)')).toBe(true);
+        && statement.expression?.getText(source) === 'createSessionWithRuntimePlugins(o, creationSignal, assertAccess)')).toBe(true);
     expect(bootstrap).toContain('await withSharedSessionResumeRecovery(o, start,');
     expect(prepareGrants).toBeGreaterThanOrEqual(0);
     expect(prepareGrants).toBeLessThan(runtimeFactory?.getStart(source) ?? -1);

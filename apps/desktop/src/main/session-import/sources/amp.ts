@@ -1,11 +1,3 @@
-/**
- * Amp（Sourcegraph）来源适配器（换引擎续做，只读本地缓存线程）。
- *
- * - 只读 `~/.local/share/amp/threads/*.json` 与 VS Code / Cursor 扩展本地缓存
- *   `globalStorage/sourcegraph.amp/threads3/*.json`；
- * - 严格不读取 `secrets.json`，不发起任何云端请求；仅存在于 ampcode.com 云端而未落盘的线程不在离线扫描范围内。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 

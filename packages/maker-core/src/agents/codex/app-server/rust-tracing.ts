@@ -1,12 +1,9 @@
 const MAX_TRACING_LINE_CHARS = 64 * 1024;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the ANSI colour codes Codex writes.
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 const LEVEL_RE = /^(TRACE|DEBUG|INFO|WARN|ERROR)$/;
 const TEXT_HEADER_RE = /^(?:\d{4}-\d\d-\d\dT\S+[ \t]+)?(TRACE|DEBUG|INFO|WARN|ERROR)[ \t]+/;
-// tracing-subscriber Full prefixes the target with colon-separated spans, optionally with fields.
 const TEXT_SPANS_RE = /^(?:[\w.-]+(?:\{(?:[^"{}\r\n]|"(?:[^"\\\r\n]|\\.)*")*\})?:)+[ \t]+/;
 const TEXT_EVENT_RE = /^(\w+(?:::\w+)*):[ \t]+([^\r\n]*)$/;
-// Visit field boundaries and skip quoted values, which can themselves contain name=value.
 const TEXT_FIELD_RE = /"(?:[^"\\]|\\.)*(?:"|$)|(?:^|[ \t])([\w.]+)=/g;
 
 type TracingLevel = 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
@@ -50,12 +47,10 @@ export function readRustTracingField(event: RustTracingEvent, name: string): unk
   try {
     return JSON.parse(value) as string;
   } catch {
-    // Preserve the fact that a field was present even when its value cannot be read.
     return null;
   }
 }
 
-/** Reads Codex's default tracing-subscriber formats. Span fields stay outside the event. */
 export function parseRustTracingEvent(plain: string): RustTracingEvent | undefined {
   if (plain.length > MAX_TRACING_LINE_CHARS) return undefined;
   if (plain.startsWith('{')) {
@@ -63,7 +58,6 @@ export function parseRustTracingEvent(plain: string): RustTracingEvent | undefin
     try {
       value = JSON.parse(plain);
     } catch {
-      // Malformed stderr still goes through the caller's diagnostic/privacy policy.
       return undefined;
     }
     if (!isObject(value)) return undefined;

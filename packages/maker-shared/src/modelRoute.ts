@@ -7,10 +7,6 @@ function isPluginEngineProviderId(value: unknown): value is string {
   return separator > 0 && separator < key.length - 1 && !/\s/.test(key);
 }
 
-/** Persisted model selection shared by settings, defaults and companion chains.
- * Missing location is the task's own computer; a share uses the ordinary share:<id> location.
- * No credentials or provider metadata belong in this record.
- */
 export interface ModelRoute {
   harness: 'claude' | 'codex' | 'pi';
   model: string;
@@ -18,11 +14,6 @@ export interface ModelRoute {
   effort: string;
   fastMode: boolean | 'ultrafast';
   agentDeviceId?: string | null;
-  /**
-   * A model group (route id in model-groups.json on the computer that runs this route)
-   * picks the concrete source at run time. The other fields stay a usable route: older
-   * peers drop this field and run them, as does a computer without that group.
-   */
   modelGroup?: string;
 }
 
@@ -83,10 +74,6 @@ export function normalizeCompanionModelRoute(value: unknown): CompanionModelRout
   };
 }
 
-/** Same ACP engine and execution location: choosing a different model can
- * update the running task in place, without a next-send harness switch.
- * Locations must be relative to the task's owning computer on both sides.
- */
 export function isSameAcpModelRoute(
   current: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null } | null | undefined,
   target: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null },
@@ -100,8 +87,6 @@ export function modelRouteLocationKey(agentDeviceId: string | null | undefined):
   return agentDeviceId ? `\u0000${agentDeviceId}` : '';
 }
 
-// Older peers discard unknown route fields. Encode the location into the source on
-// remote forms so they fail closed instead of spending a local account with the same ID.
 const REMOTE_SOURCE_PREFIX = 'model-route:';
 export function serializeModelRoutes(routes: readonly CompanionModelRoute[]): string {
   return JSON.stringify(routes.map(route => route.agentDeviceId

@@ -1,3 +1,5 @@
+import { wallpaperRequests } from './companionWallpaperCommandsCore.js';
+import { withClientWallpaperLock } from './cindy-media/clientWallpaperLock.js';
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +26,6 @@ function filePath(): string {
   return path.join(app.getPath('userData'), 'companion-wallpapers.json');
 }
 
-// Shared across accounts in this Desktop profile, matching app appearance/wallpaper semantics.
 export const companionWallpaperStore = createOverrideSettingsFile<{
   entries: CompanionWallpaperMap;
 }>({
@@ -55,19 +56,24 @@ export function readCompanionWallpapers(): CompanionWallpaperMap {
 export async function patchCompanionWallpaper(
   key: string,
   patch: CompanionWallpaperPatch,
+  assertWritable?: () => void,
 ): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
-  const next = await companionWallpaperStore.updateAtomic((current) => {
-    const entries: CompanionWallpaperMap = { ...current.value.entries };
-    if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= MAX_COMPANION_WALLPAPER_ENTRIES) {
-      throwIpcError('INVALID_PARAMS', 'Too many buddy wallpaper entries');
-    }
-    const updated = applyCompanionWallpaperPatch(entries[key], patch);
-    if (updated) entries[key] = updated;
-    else delete entries[key];
-    return { entries };
-  });
-  return next.entries;
+  const check = assertWritable ?? wallpaperRequests.getStore();
+  const commit = async () => {
+    const next = await companionWallpaperStore.updateAtomic((current) => {
+      const entries: CompanionWallpaperMap = { ...current.value.entries };
+      if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= MAX_COMPANION_WALLPAPER_ENTRIES) {
+        throwIpcError('INVALID_PARAMS', 'Too many buddy wallpaper entries');
+      }
+      const updated = applyCompanionWallpaperPatch(entries[key], patch);
+      if (updated) entries[key] = updated;
+      else delete entries[key];
+      return { entries };
+    }, { assertWritable: check });
+    return next.entries;
+  };
+  return assertWritable ? commit() : withClientWallpaperLock(commit, check);
 }
 
 export async function resetCompanionWallpaper(key: string): Promise<CompanionWallpaperMap> {
@@ -101,7 +107,7 @@ export async function setCompanionCustomWallpaperUrl(
   return next.entries;
 }
 
-export async function clearCompanionCustomWallpaperUrl(key: string): Promise<CompanionWallpaperMap> {
+export async function clearCompanionCustomWallpaperUrl(key: string, assertWritable?: () => void): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
   const next = await companionWallpaperStore.updateAtomic((current) => {
     const entries: CompanionWallpaperMap = { ...current.value.entries };
@@ -109,7 +115,6 @@ export async function clearCompanionCustomWallpaperUrl(key: string): Promise<Com
     if (!existing) return { entries };
     const { customWallpaperUrl: _removed, ...rest } = existing;
     void _removed;
-    // Removing custom media while 'custom' is active returns the buddy to follow the app wallpaper.
     const nextEntry =
       rest.wallpaperId === 'custom'
         ? null
@@ -117,26 +122,21 @@ export async function clearCompanionCustomWallpaperUrl(key: string): Promise<Com
     if (nextEntry) entries[key] = nextEntry;
     else delete entries[key];
     return { entries };
-  });
+  }, { assertWritable });
   return next.entries;
 }
 
-export async function deleteCompanionWallpaperEntry(key: string): Promise<CompanionWallpaperMap> {
+export async function deleteCompanionWallpaperEntry(key: string, assertWritable?: () => void): Promise<CompanionWallpaperMap> {
   assertCompanionKey(key);
   const next = await companionWallpaperStore.updateAtomic((current) => {
     const entries: CompanionWallpaperMap = { ...current.value.entries };
     if (!Object.hasOwn(entries, key)) return null;
     delete entries[key];
     return { entries };
-  });
+  }, { assertWritable });
   return next.entries;
 }
 
-/**
- * Strict reference read for client-wallpaper media recycling.
- * ENOENT returns empty; an unreadable or malformed file throws so cleanup defers
- * instead of deleting a buddy's custom image or video.
- */
 export function readReferencedCompanionWallpaperUrls(): string[] {
   let exists = true;
   try {

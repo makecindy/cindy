@@ -1,19 +1,3 @@
-/**
- * secondaryWindowRightSidebarHandoff.test.ts
- * ---------------------------------------------------------------------------
- * 测试价值:
- * - 生产入口与可观察结果: SecondaryWindowRightSidebarCoordinator（onSecondaryWindowOpened、
- *   receiveHandoffFromWindow、claimForSecondaryWindow）及 IPC 运行时入参校验
- *   （parseClaimRightSidebarSessionId、parseRightSidebarHandoffPayload）。
- * - Bug／规则依据: 任务在新窗口中打开时，原窗口/独立侧栏若正展示该任务右侧栏应立即关闭并把
- *   展开状态与非持久化 tab 快照移交给新窗口；仅对首次落地生效一次（one-shot），且遵循
- *   docs/dev-rules/engineering-conventions.md §2 与 electron-security-and-process-boundaries.md §5
- *   的运行期边界校验。
- * - 现有覆盖缺口: 此前无副窗右侧栏归属协调器与入参校验逻辑。
- * - 最小失败输入: 纯依赖注入的 BrowserWindow 桩对象与非法 IPC 入参。
- * - tier: unit。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -101,14 +85,12 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
     expect(closeDetachedSidebarForSession).toHaveBeenCalledExactlyOnceWith('session-a');
     expect(coordinator.receiveHandoffFromWindow(detached.win, handoff)).toBe(false);
 
-    // 首次认领拿回 reveal + snapshot，且不重复广播 yield
     expect(coordinator.claimForSecondaryWindow(targetWin.win, 'session-a')).toEqual({
       reveal: true,
       snapshot,
     });
     expect(sends).toHaveLength(3);
 
-    // one-shot 保证：后续在副窗内切换到其它任务不会再认领或误关老窗口侧栏
     expect(coordinator.claimForSecondaryWindow(targetWin.win, 'session-b')).toEqual({
       reveal: false,
       snapshot: null,
@@ -130,11 +112,9 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       closeDetachedSidebarForSession,
     });
 
-    // /bots/mate 路径型入口在开窗瞬间不知道 canonical sessionId，不发 yield
     coordinator.onSecondaryWindowOpened(targetWin.win, '/bots/mate');
     expect(sends).toHaveLength(0);
 
-    // 副窗解析出 canonical sessionId 并认领时补发 yield
     expect(coordinator.claimForSecondaryWindow(targetWin.win, 'bot-session-1')).toEqual({
       reveal: false,
       snapshot: null,
@@ -153,7 +133,6 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       },
     ]);
 
-    // 老窗口稍后回传 handoff 时实时推送到已认领同任务的新窗口
     const lateSnapshot = {
       sessionId: 'bot-session-1',
       tabs: [{ id: 'tab-2', kind: 'terminal', state: {} }],
@@ -180,7 +159,6 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
       },
     });
 
-    // 其它 session 的 handoff 或自发自收一律忽略
     expect(
       coordinator.receiveHandoffFromWindow(mainWin.win, {
         targetWindowId: 20,
@@ -244,7 +222,6 @@ describe('secondary window right-sidebar IPC payload validation', () => {
       snapshot: { sessionId: 's1', activeTabId: 't1', persistable: false },
     });
 
-    // 非法 targetWindowId / 跨 session snapshot / persistable:true 均拒绝
     expect(() =>
       parseRightSidebarHandoffPayload({ targetWindowId: 0, sessionId: 's1', reveal: true }),
     ).toThrow(/INVALID_PARAMS/);

@@ -29,6 +29,8 @@ const store = createOverrideSettingsFile<Overrides>({
           if (isRemoteDesktopIdleMinutes(value[key])) patch[key] = value[key];
         } else if (key === 'connectionRoute') {
           if (isRemoteDesktopConnectionRoute(value[key])) patch[key] = value[key];
+        } else if (key === 'clipboardSync') {
+          continue;
         } else if (key in value && typeof value[key] === 'boolean') patch[key] = value[key];
       }
       result[device] = patch;
@@ -45,7 +47,7 @@ const store = createOverrideSettingsFile<Overrides>({
 const keyFor = (device: string) => createHash('sha256').update(device).digest('hex');
 export function readViewerPreferences(device: string): RemoteViewerPreferences {
   store.invalidateIfChanged();
-  return { ...DEFAULT_VIEWER_PREFERENCES, ...store.read()[keyFor(device)] };
+  return { ...DEFAULT_VIEWER_PREFERENCES, ...store.read()[keyFor(device)], clipboardSync: true };
 }
 export async function writeViewerPreferences(
   device: string,
@@ -68,15 +70,13 @@ export async function writeViewerPreferences(
     throw new Error('INVALID_REQUEST');
   const key = keyFor(device);
   const result = await store.updateAtomic(({ value }) => {
-    // Keep explicit toggle choices even when they equal today's default. Unedited
-    // fields remain absent so future defaults do not become frozen overrides.
-    // Choosing the default idle duration or route clears it, matching Mobile.
     const next = { ...value[key], ...patch };
+    delete next.clipboardSync;
     if (next.idleTimeoutMinutes === DEFAULT_VIEWER_PREFERENCES.idleTimeoutMinutes)
       delete next.idleTimeoutMinutes;
     if (next.connectionRoute === DEFAULT_VIEWER_PREFERENCES.connectionRoute)
       delete next.connectionRoute;
     return { [key]: next };
   });
-  return { ...DEFAULT_VIEWER_PREFERENCES, ...result[key] };
+  return { ...DEFAULT_VIEWER_PREFERENCES, ...result[key], clipboardSync: true };
 }

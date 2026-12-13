@@ -5,8 +5,6 @@ export const REMOTE_SESSION_DELETION_UNKNOWN = 'REMOTE_RESULT_UNKNOWN';
 
 export type SessionDeletionStatus = { id: string; status: 'deleted' };
 
-// The desktop and Host share these delete-target guards. Their IPC replies
-// expose the reason as text, including on peers predating the status channel.
 const DELETE_TARGET_PRE_WRITE_REJECTIONS = new Set([
   'This follow-up is now an independent task. Reopen it from the task list to delete it.',
   'Finish closing the follow-up before deleting it.',
@@ -42,7 +40,6 @@ function isDeletionStatus(value: unknown, id: string): value is SessionDeletionS
     && 'id' in value && value.id === id && 'status' in value && value.status === 'deleted');
 }
 
-/** Exact follow-up refusals shared by the desktop and Host delete transaction. */
 export function remoteSessionDeleteTargetRefusal(error: unknown): string | undefined {
   if (!(error instanceof Error) || (error instanceof DeviceLinkError && error.inFlight === true)) return;
   const reason = error.message.replace(/^\[PRECONDITION_FAILED\] /, '');
@@ -65,8 +62,6 @@ function refusedBeforeWrite(error: unknown): boolean {
     case 'BACKPRESSURE':
       return error instanceof DeviceLinkError && error.inFlight === false;
     default:
-      // An unqualified NOT_FOUND, PRECONDITION_FAILED or access rejection
-      // can also replace a completed write's result at the delivery boundary.
       return error instanceof Error && (
         remoteSessionDeleteTargetRefusal(error) !== undefined ||
         error.message === '[NOT_FOUND] Session 不存在' ||
@@ -76,17 +71,12 @@ function refusedBeforeWrite(error: unknown): boolean {
   }
 }
 
-/** Adapt a raw Device Link invocation without losing its pre-write error code. */
 export function unwrapSessionDeletionInvoke(response: InvokeResultPayload): unknown {
   if (response.ok) return response.result;
   if (response.error.code === 'IPC_ERROR') throw new Error(response.error.message);
   throw new DeviceLinkError(response.error.code, response.error.message);
 }
 
-/**
- * One write. Only its exact receipt or one explicitly scoped tombstone read
- * can confirm deletion. Existing GET/list results do not prove a tombstone.
- */
 export async function confirmRemoteSessionDeletion<T>(
   sessionId: string,
   { write, readStatus, assertCurrent }: {
@@ -100,8 +90,6 @@ export async function confirmRemoteSessionDeletion<T>(
   try { receipt = await write(); }
   catch (error) {
     if (refusedBeforeWrite(error)) throw error;
-    // A revocation can replace a successful write's reply. The outcome is
-    // unknown, and the caller must not send a follow-up under that grant.
     if (['ACCESS_REVOKED', 'REMOTE_DISABLED', 'PERMISSION_DENIED'].includes(errorCode(error) ?? '')) {
       throw unconfirmedDeletion();
     }
@@ -113,8 +101,6 @@ export async function confirmRemoteSessionDeletion<T>(
     assertCurrent();
     if (isDeletionStatus(status, sessionId)) return { id: sessionId, status: 'deleted' };
   } catch {
-    // Older peers do not declare the status channel. An unavailable or stale
-    // read cannot turn a possible commit into either success or an invitation to retry.
   }
   throw unconfirmedDeletion();
 }

@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { cleanupStaleOrcaLeadIndex } from '../localDb/orcaStaleIndexCleanup';
 
-// Minimum surface of better-sqlite3 Database we touch in the cleanup function.
-// Mocking this avoids loading the native module under vitest (Electron-ABI bound).
 function makeDb(opts: {
   schemaVersion?: string | undefined;
   hasStaleIndex: boolean;
@@ -73,7 +71,6 @@ describe('cleanupStaleOrcaLeadIndex', () => {
       hasStaleIndex: true,
       throwOnExec: true,
     });
-    // Suppress noisy expected-warn from the logger.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect(() => cleanupStaleOrcaLeadIndex(db)).not.toThrow();
     expect(execCalls).toHaveLength(1);

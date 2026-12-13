@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Generates reference/changelog.md for each language from the GitHub
-// Releases of makecindy/cindy, so the changelog follows every release without
-// manual edits. The pages are build artifacts (gitignored). When GitHub cannot
-// be reached the page still builds and links to the releases list.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,7 +37,6 @@ export function extractNotes(body) {
   if (start >= 0) text = text.slice(start).replace(/^##[^\n]*\n/, '');
   const end = text.search(/^(?:##\s*PRs\b|---\s*$)/im);
   if (end >= 0) text = text.slice(0, end);
-  // Release sections use ###, which nests under the version heading below.
   return text.trim();
 }
 

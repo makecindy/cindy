@@ -6,7 +6,6 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 type Context = Pick<LiziMcpSessionContext, 'sessionId' | 'sessionInstanceId' | 'hostCaller'>;
 
-/** Registry-local for dedicated MCP connections; shared bridges additionally scope by caller. */
 export class InvalidArgsFeedback {
   private readonly recent = new Set<string>();
 
@@ -21,11 +20,9 @@ export class InvalidArgsFeedback {
   ) {
     const context = this.getContext ? this.getContext() : getLiziMcpSessionContext();
     const omitted = args === undefined;
-    // Retain only bounded digests. Issues (including unknown property names) can contain user text.
     const key = createHash('sha256').update(JSON.stringify([
       context?.sessionId, context?.sessionInstanceId, context?.hostCaller, name, omitted, issues, projection?.fields,
     ])).digest('hex');
-    // An unresolved shared request must see the same first response as a fresh session.
     const scoped = !!(context?.sessionId || context?.sessionInstanceId || context?.hostCaller)
       || (!context && !this.getContext);
     const repeated = scoped && this.recent.has(key);

@@ -1,10 +1,3 @@
-/**
- * Registry entries for runtime route & API-key presence reads:
- * - `maker:api-key:present`
- * - `maker:claude-session-route:get`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
 export const MAKER_RUNTIME_ROUTES_IPC: readonly HostIpcEntry[] = [

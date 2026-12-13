@@ -47,11 +47,6 @@ function parseSourceInfo(value: unknown): PiRuntimeCommandSourceInfo | undefined
   const baseDir = boundedString(raw.baseDir, MAX_SOURCE_INFO_VALUE_LENGTH);
   const source = boundedString(raw.source, MAX_SOURCE_INFO_VALUE_LENGTH);
   const origin = boundedString(raw.origin, MAX_SOURCE_INFO_VALUE_LENGTH);
-  // Pi 1.5 adds changelogPath to package command provenance. It is accepted
-  // and validated above, but intentionally not retained: Cindy authorizes
-  // commands only through the stable path/scope/source/origin fields below.
-  // A sourceInfo object with no recognized provenance is not trustworthy enough
-  // to mark the command catalog loaded.
   if (!path && !scope && !baseDir && !source) return undefined;
   return {
     ...(path ? { path } : {}),
@@ -62,7 +57,6 @@ function parseSourceInfo(value: unknown): PiRuntimeCommandSourceInfo | undefined
   };
 }
 
-/** Conservative parser for Pi's get_commands `data.commands` payload. */
 export function parsePiRuntimeCommands(data: unknown): RuntimeCommandParseResult {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return { ok: false };
   const rawData = data as Record<string, unknown>;
@@ -123,12 +117,6 @@ function commandSourcePaths(sourceInfo: PiRuntimeCommandSourceInfo): string[] {
   return values;
 }
 
-/**
- * Mark only commands whose Pi-owned provenance points inside an enabled
- * Cindy-managed package root. The result is later used both by the palette and
- * by the prompt escape boundary; static filenames alone never authorize an
- * extension command.
- */
 export function identifyManagedPiPackageCommandNames(
   commands: readonly PiRuntimeCommand[],
   packageRoots: readonly string[],
@@ -143,10 +131,6 @@ export function identifyManagedPiPackageCommandNames(
     provenance.push(managed);
     provenanceByName.set(command.name, provenance);
   }
-  // Pi may legitimately expose an Extension command and a Prompt with the
-  // same name. Authorize that name only when every colliding catalog entry is
-  // from a managed package; mixed provenance could dispatch a Cindy internal
-  // or user command instead of the package command shown in the menu.
   return [...provenanceByName.entries()].flatMap(([name, provenance]) => (
     provenance.length > 0 && provenance.every(Boolean) ? [name] : []
   ));
@@ -195,11 +179,6 @@ function piSkillCommandMatchesPinnedPath(command: PiRuntimeCommand, skillFile: s
   ));
 }
 
-/**
- * Bind one Host-attested invocation to Pi's frozen runtime catalog. Pi only
- * executes Skills through /skill:name, so normalize Cindy's aliases after
- * proving that the sole runtime winner has the same physical SKILL.md path.
- */
 export function preparePinnedPiSkillInvocation(
   text: string,
   pinnedSkill: { readonly name: string; readonly path: string },
@@ -223,10 +202,6 @@ export function preparePinnedPiSkillInvocation(
   return `/${winners[0]!.name}${invocation[2] ?? ''}`;
 }
 
-/**
- * Freeze the managed-skill roster passed to one runtime and attach a command
- * name only when that runtime's own catalog proves an unambiguous loaded match.
- */
 export function snapshotManagedPiPackageSkills(
   skills: readonly { path: string; name: string; description?: string }[],
   commands: readonly PiRuntimeCommand[],
@@ -249,10 +224,6 @@ export function snapshotManagedPiPackageSkills(
 }
 
 function classifyExplicitRpcFailure(raw: string): Pick<PiRuntimeCapabilityError, 'code' | 'message'> {
-  // Pi answers an unrecognized RPC type with exactly `Unknown command: ${type}`
-  // (coding-agent rpc-mode.ts). That is the only "this build has no get_commands"
-  // signal. Matching "unsupported" or "not supported" anywhere also catches
-  // provider parameter errors and extension UI failures.
   if (raw.trim().toLowerCase() === 'unknown command: get_commands') {
     return { code: 'unsupported', message: 'Pi does not support runtime command discovery' };
   }
@@ -368,15 +339,6 @@ export async function capturePiRuntimeCapabilityManifest(
   }
 }
 
-/**
- * Bridge MCP 初始化在扩展加载期内同步占用 ready 窗口:每个 server 的 startup
- * 预算默认 10s(可配至 30s),而单次采集的请求超时只有 5s —— 宿主侧任何
- * 慢/黑洞 MCP 都会让首次采集超时(2026-11-09 实报:新任务打字预热后项目
- * Skill 永远灰)。所以在非 loaded 结果上带退避重试,覆盖 bridge 的预算上界。
- * 每个 attempt 的结果都经 onAttemptFailed 即时上报(调用方应即时发布,
- * 让面板先看到 failed/unknown 而不是长时间 undefined);isFinalAttempt=true
- * 表示重试已耗尽且不会再有下一次采集,调用方应升级为 warn。
- */
 export const PI_RUNTIME_CAPABILITY_RETRY_DELAYS_MS = [4_000, 10_000, 20_000] as const;
 
 export async function capturePiRuntimeCapabilitiesWithRetry(
@@ -387,7 +349,6 @@ export async function capturePiRuntimeCapabilitiesWithRetry(
   opts: {
     retryDelaysMs?: readonly number[];
     sleep?: (delayMs: number) => Promise<void>;
-    /** 会话已关闭或刷新已被更新代接替时中止重试。 */
     isCurrent?: () => boolean;
     onAttemptFailed?: (manifest: PiRuntimeCapabilityManifest, attempt: number, isFinalAttempt: boolean) => void;
   } = {},
@@ -395,7 +356,6 @@ export async function capturePiRuntimeCapabilitiesWithRetry(
   const retryDelaysMs = opts.retryDelaysMs ?? PI_RUNTIME_CAPABILITY_RETRY_DELAYS_MS;
   const sleep = opts.sleep
     ?? ((delayMs: number) => new Promise<void>((resolve) => {
-      // 后台自愈重试不应托住进程退出。
       const timer = setTimeout(resolve, delayMs);
       timer.unref?.();
     }));
@@ -403,9 +363,6 @@ export async function capturePiRuntimeCapabilitiesWithRetry(
   let attempt = 0;
   while (manifest.status !== 'loaded') {
     attempt += 1;
-    // 每次失败的采集都要上报(含最后一次);isFinalAttempt 只在不会再有
-    // 下一次采集时为 true —— 否则「放弃」日志先于真正的末次尝试出现,
-    // 末次成功留下错误的放弃记录、末次失败反而无日志(Greptile/Codex P2)。
     const isFinalAttempt = attempt > retryDelaysMs.length;
     opts.onAttemptFailed?.(manifest, attempt, isFinalAttempt);
     if (isFinalAttempt || (opts.isCurrent && !opts.isCurrent())) return manifest;

@@ -1,10 +1,3 @@
-/**
- * Local subscription turn attribution + canonical USD resolution for capacity estimation.
- *
- * Re-exports the lightweight quota observer / reader surface from `subscriptionCapacityQuota.ts`
- * and adds turn-usage pricing attribution (which consults `referenceModelPricingCore.ts` for ACP
- * models that do not report `usagePrice`).
- */
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   CAPACITY_WEEKLY_POOL_KEY,
@@ -30,6 +23,7 @@ import {
   resolveObservedPluginCapacityPool,
   selectCodexGenericCapacityBucket,
   extractCodexCapacityWindows,
+  localCapacityBookingSpanStartMs,
   type CapacityTurnAccount,
 } from './subscriptionCapacityQuota.js';
 import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
@@ -46,11 +40,8 @@ export interface SubscriptionCapacityTurnSignal {
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId: string | null;
   model: string;
-  /** Distinguishes subscription turns from paid BYOK `provider-api` turns. */
   billingRoute?: 'subscription' | 'provider-api' | 'cindy';
-  /** Precomputed API-equivalent turn money if available (USD or CNY). */
   money?: RegionalMoney | null;
-  /** Token deltas for both token tracking and ACP reference USD fallback pricing. */
   tokens: TurnTokenDeltas;
   atMs?: number;
 }
@@ -189,9 +180,6 @@ function resolveCodexTurnTarget(
   nowMs: number,
 ) {
   const { accountId, providerId, ownAccount } = account;
-  // An account's quota is cached under the provider it is placed in. A task on another provider's
-  // account runs on the built-in route ('openai'), which may itself be disconnected; reading
-  // through that route found nothing and dropped the turn.
   const native = readCachedSubscriptionPoolUsage(accountProviderId('openai', accountId), accountId)?.codex;
   const legacy = native || accountId !== ownAccount ? null : peekCodexAccountUsageSnapshot(providerId);
   const usage = native ?? legacy;
@@ -249,6 +237,7 @@ export function recordSubscriptionCapacityTurn(
     const target = resolveTurnTarget(signal, atMs, store);
     if (!target) return false;
 
+    const spanStartMs = localCapacityBookingSpanStartMs(signal.sessionId);
     let recorded = false;
     for (const pool of target.poolKeys) {
       if (
@@ -261,6 +250,7 @@ export function recordSubscriptionCapacityTurn(
           cacheReadTokens: Math.max(0, signal.tokens.cacheReadTokens),
           weightedTokens,
           atMs,
+          ...(spanStartMs !== undefined ? { spanStartMs } : {}),
         })
       ) {
         recorded = true;

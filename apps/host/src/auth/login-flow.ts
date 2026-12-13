@@ -1,19 +1,3 @@
-/**
- * Host-side interactive login transaction state machine for client mode
- * (docs/host/client-mode-account-switch.md §§2, 3.5, S1, S4, S5).
- *
- * Security & privacy invariants:
- * - S1: All token-issuing calls run inside the Host using the Host's deviceId.
- *   Long-lived tokens, PKCE verifier, pollSecret, and login/bind/verification/signup
- *   tickets never leave this module.
- * - S4: Single active transaction tracked by `flowEpoch`; a new `begin()` invalidates
- *   any earlier transaction (in-flight actions fail with `AUTH_FLOW_SUPERSEDED`). Once
- *   commit is sealed, `cancel()` is ignored. Transient secrets expire automatically
- *   after `flowTimeoutMs` or on completion/cancel/terminal error.
- * - S5: Never echoes raw upstream error messages, request bodies, tokens, tickets,
- *   PKCE verifier, pollSecret, or verification codes into responses or logs. Only
- *   fixed codes and sanitized `DesktopLoginState` leave this module.
- */
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 import {
@@ -96,7 +80,6 @@ export interface HostLoginFlowDeps {
     accountRefreshToken: string | null;
     memberships: readonly (AuthMembership | AccountMembership)[];
   }) => Promise<void>;
-  /** Injectable for deterministic S5 sentinel testing. */
   readonly generatePkce?: () => { codeVerifier: string; codeChallenge: string };
   readonly generateState?: () => string;
   readonly generatePollCredentials?: () => { pollSecret: string; clientState: string };
@@ -156,10 +139,6 @@ function sanitizeCode(error: unknown): { code: string; status: number; retryAt?:
   return { code: 'AUTH_REQUEST_FAILED', status: 0 };
 }
 
-/**
- * Strip any accidental unexpected properties from `AuthFlowState` so only display-safe
- * state fields (never tokens or tickets) ever cross the Host/window HTTP boundary (S5).
- */
 function sanitizeLoginState(state: DesktopLoginState | null): DesktopLoginState | null {
   if (!state) return null;
   const meta: { retryAt?: number; httpStatus?: number } = {};
@@ -246,7 +225,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   let discoveredMethods: LoginMethod[] = [];
   let handledLoginEmail: string | null = null;
 
-  // All transient secrets stay strictly in Host process memory.
   let pendingAccountToken: string | null = null;
   let pendingAccountRefreshToken: string | null = null;
   let pendingAccountMemberships: (AuthMembership | AccountMembership)[] = [];
@@ -294,7 +272,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   function cancelActiveBrowser(): void {
     const cancel = activeBrowserCancel;
     activeBrowserCancel = null;
-    try { cancel?.(); } catch { /* ignore */ }
+    try { cancel?.(); } catch { }
   }
 
   function isCommitSealed(): boolean {
@@ -345,7 +323,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       const providers = await client.getProviders();
       assertFlowCurrent(expectedEpoch);
       if (!forceReplace && loginFlowState) {
-        // Another request in the same epoch already initialized or advanced the login state.
         return loginFlowState;
       }
       providerConfig = providers;
@@ -409,7 +386,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       });
     }
 
-    // Loopback callback listener bound strictly to 127.0.0.1.
     const server = createServer();
     const port = await listenOnLoopback(server);
     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
@@ -475,8 +451,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       await endRefusedSession(client, outcome.accessToken);
       throw new AuthApiError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409, 'Profile is in use by desktop');
     }
-    // Re-check epoch AFTER awaiting isProfileHeld(): cancel(), back, or a new begin()
-    // may have invalidated this transaction while live coexistence scanning was running.
     if (flowEpoch !== expectedEpoch) {
       await endRefusedSession(client, outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
@@ -686,7 +660,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       return { success: false, code: 'LOGIN_BUSY', state: sanitizeLoginState(loginFlowState) };
     }
 
-    // cancel-browser must settle the active browser action immediately without waiting.
     if (action.type === 'cancel-browser') {
       flowEpoch += 1;
       cancelActiveBrowser();
@@ -982,7 +955,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         return { success: true, state: sanitizeLoginState(loginFlowState)! };
       }
 
-      // verify-binding
       if (!pendingBindTicket || loginFlowState?.step !== 'binding') {
         throw new AuthApiError('INVALID_BIND_TICKET', 401, 'Missing binding ticket');
       }
@@ -998,7 +970,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
       }
       const { code, status, retryAt } = sanitizeCode(error);
-      // S5: log only fixed action/stage/code/status — never raw error messages, tokens, codes, or contacts.
       deps.log?.('warn', 'host login action failed', { action: action.type, code, status });
       if (FLOW_TERMINAL_ERROR_CODES.has(code)) {
         clearSecrets();

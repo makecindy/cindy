@@ -37,11 +37,9 @@ import {
 } from "@/theme";
 import { Text as AppText } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
-/** Compose's exported modifiers lack a tri-state semantic setter. Keep one RN
- * accessible row inside the native popup, rather than exposing a decorative
- * checkmark (or adding a second clickable checkbox beside the menu action). */
 function CheckedMenuItem({
   action,
   onPress,
@@ -138,7 +136,6 @@ function CheckedMenuItem({
   );
 }
 
-/** Material owns popup placement, scrolling, focus and enter/exit animations. */
 export function AnchoredPullDownMenu({
   actions,
   children,
@@ -150,19 +147,18 @@ export function AnchoredPullDownMenu({
   testID,
   accessibilityLabel,
   open: controlledOpen,
+  trackPresentation = false,
   onOpenChange,
 }: ComponentProps<typeof CompatibleMenu>) {
   const { colors, mode } = useTheme();
   const controlled = controlledOpen !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlled ? controlledOpen : uncontrolledOpen;
+  useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const setOpen = (next: boolean) => {
     if (controlled) onOpenChange?.(next);
     else setUncontrolledOpen(next);
   };
-  // Lazily create the Compose tree, then reuse it for this trigger's lifetime.
-  // Removing it on every close adds Fabric mount work to the next input frame
-  // and cuts off Material's exit animation. The popup itself still closes.
   const [mounted, setMounted] = useState(false);
   const [path, setPath] = useState<string[]>([]);
   useEffect(() => {
@@ -194,7 +190,6 @@ export function AnchoredPullDownMenu({
   return (
     <View style={style}>
       {controlled ? (
-        // The caller opens the menu (e.g. on its own long press); the content keeps its own touches.
         <View collapsable={false} testID={testID}>{children}</View>
       ) : (
       <Pressable
@@ -217,8 +212,6 @@ export function AnchoredPullDownMenu({
       </Pressable>
       )}
       {mounted || (controlled && open) ? (
-        // The anchor has no input of its own. RN must exclude the Host from
-        // hit testing; Compose's popup receives input in its separate window.
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Host
             colorScheme={mode}

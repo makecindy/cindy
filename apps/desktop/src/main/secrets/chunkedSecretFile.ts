@@ -7,9 +7,6 @@ const HEADER = 'CINDY_COMPANION_SECRET_V2';
 export const COMPANION_SECRET_CHUNK_CHARS = 64 * 1024;
 interface Cipher { encrypt(value: string): Buffer; decrypt(value: Buffer): string }
 
-/** Keep the OS safeStorage boundary, but limit every synchronous crypto call.
- * Each asynchronous file operation yields to Main. No plaintext touches disk.
- * Encrypted chunk metadata rejects reordering, truncation and cross-file mixing. */
 export async function writeChunkedSecret(file: string, context: string, value: string, cipher: Cipher, assertOwner: () => void): Promise<void> {
   assertOwner();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -39,8 +36,6 @@ export async function writeChunkedSecret(file: string, context: string, value: s
 
 export async function readChunkedSecret(file: string, context: string, cipher: Cipher, assertOwner: () => void): Promise<string | null> {
   assertOwner();
-  // The old format remains readable. Its one-time legacy decryption is still
-  // synchronous; the next normal write uses bounded chunks automatically.
   let handle;
   try { handle = await fs.open(file, 'r'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
@@ -54,7 +49,6 @@ export async function readChunkedSecret(file: string, context: string, cipher: C
       if (first) {
         first = false;
         if (line !== HEADER) {
-          // Legacy files are a single base64 line. Do not lose compatibility.
           const result = cipher.decrypt(Buffer.from(line, 'base64'));
           assertOwner(); return result;
         }
@@ -69,7 +63,6 @@ export async function readChunkedSecret(file: string, context: string, cipher: C
         || typeof chunk[4] !== 'string' || chunk[4].length > COMPANION_SECRET_CHUNK_CHARS
         || batch !== undefined && (chunk[0] !== batch || chunk[3] !== expected)) throw new Error('Invalid companion credential chunk');
       batch = chunk[0]; expected = chunk[3]; values.push(chunk[4]);
-      // readline can buffer multiple lines; explicitly yield between decryptions.
       await new Promise<void>(resolve => setImmediate(resolve));
     }
     if (batch === undefined || values.length !== expected) throw new Error('Incomplete companion credential file');

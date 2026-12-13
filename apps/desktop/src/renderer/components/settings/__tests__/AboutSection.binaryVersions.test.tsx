@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    // Append the product name so each harness row's actions stay distinguishable.
     t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
   }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
 }));
 
 import { AgentVersionsRows } from '../AboutSection';
@@ -105,8 +107,6 @@ describe('AboutSection agent binary versions', () => {
     });
   });
 
-  // Client-mode regression, unit. A Host update result must never offer Desktop
-  // preparation/relaunch or mount the local Pi manager.
   it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
     Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
     getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
@@ -160,7 +160,6 @@ describe('AboutSection agent binary versions', () => {
   });
 
   it('keeps Pi-style collapsed rows and marks only the harness Main reports as newer', async () => {
-    // A local build newer than the channel manifest differs but is not an update.
     mockOnline({ 'claude-code': { latestVersion: '0.9.0', updateAvailable: false }, codex: CODEX_UPDATE });
 
     renderRows();
@@ -259,6 +258,34 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('applies a hot-updated harness in place without opening a restart confirmation', async () => {
+    let codexVersion = '1.0.0';
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      const local = { kind, binaryPath: `/${kind}/${codexVersion}`, version: kind === 'codex' ? codexVersion : '1.0.0', latestCheckFailed: false };
+      if (!options?.checkLatest || kind !== 'codex') return Promise.resolve({ ...local, latestVersion: null, updateAvailable: false });
+      return Promise.resolve({
+        ...local,
+        latestVersion: '1.1.0',
+        updateAvailable: codexVersion !== '1.1.0',
+      });
+    });
+    prepareHarnessUpdate.mockImplementationOnce(async () => {
+      codexVersion = '1.1.0';
+      return { ready: true, applied: true };
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.harnessUpdateAvailable');
+    await openMenu('Codex');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await waitFor(() => expect(screen.getByText('1.1.0')).toBeTruthy());
+    expect(prepareHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0');
+    expect(screen.queryByText('settings.about.harnessUpdateDescription Codex')).toBeNull();
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation and relaunches only for the confirmed harness', async () => {
     mockOnline({ codex: { ...CODEX_UPDATE, latestVersion: 'v1.1.0' } });
     relaunchForHarnessUpdate.mockResolvedValue({ accepted: true });
@@ -274,8 +301,6 @@ describe('AboutSection agent binary versions', () => {
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', 'v1.1.0'));
   });
 
-  // Manual updates now prepare outside Splash. Keep restart confirmation after
-  // the transfer, and leave failed or abandoned requests safe to retry. Tier: unit.
   it('shows preparation before asking to restart and permits a retry after download failure', async () => {
     mockOnline({ codex: CODEX_UPDATE });
     const preparation = Promise.withResolvers<{ ready: true }>();

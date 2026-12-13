@@ -35,9 +35,7 @@ describe('convertAgents — to-codex (.md → .toml)', () => {
     expect(parsed.name).toBe('foo');
     expect(parsed.description).toBe('do stuff');
     expect(parsed.tools).toEqual(['Read', 'Write']);
-    // sonnet 是高端模型 → gpt-5.4 (top-tier)
     expect(parsed.model).toBe('gpt-5.4');
-    // prompt 字段不再存在,改用 developer_instructions
     expect(parsed.prompt).toBeUndefined();
     expect(typeof parsed.developer_instructions).toBe('string');
     expect(parsed.developer_instructions as string).toContain('Codex');
@@ -105,7 +103,6 @@ describe('convertAgents — to-claude (.toml → .md)', () => {
     expect(out).toMatch(/^---\n/);
     expect(out).toContain('name: foo');
     expect(out).toContain('description: do stuff for Claude code');
-    // gpt-5.4 → claude top-tier
     expect(out).toContain('model: claude-opus-4-7');
     expect(out).toContain('Body content with claude code.');
     expect(out).not.toContain('developer_instructions:');

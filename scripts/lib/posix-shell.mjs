@@ -1,10 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * Locate a shell bundled with Git for Windows without falling back to the WSL
- * launcher in System32. Non-Windows callers keep using their normal PATH.
- */
 export function resolvePosixShell(
   shellName,
   {
@@ -22,9 +18,6 @@ export function resolvePosixShell(
     const normalized = typeof value === 'string' ? value.trim() : '';
     return normalized && winPath.isAbsolute(normalized) ? normalized : fallback;
   };
-  // Resolve Git's PATH entries directly: starting where.exe synchronously adds
-  // an unbounded process launch to callers such as test fixture initialization.
-  // Never search the working directory or use the System32 WSL shell launcher.
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path');
   for (const entry of (pathKey ? env[pathKey] ?? '' : '').split(';')) {
     const directory = absoluteEnvDir(entry.trim().replace(/^"(.*)"$/, '$1'));

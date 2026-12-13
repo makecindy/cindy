@@ -73,8 +73,6 @@ function legacyExtractTextFromStructuredContent(value: unknown): string | null {
 }
 
 describe('Agent Island activity text stream', () => {
-  // Regression: Island preferred raw activity over the already-readable companion preview.
-  // Unit tier; exercise the production normalizer/stream with a minimal rich answer.
   const richAnswer = '```cindy-ui\n'
     + '{"version":1,"seq":1,"op":"create","id":"answer","kind":"text","props":{"text":"网络检查完成"}}\n'
     + '```';
@@ -86,8 +84,6 @@ describe('Agent Island activity text stream', () => {
       .toBe('检查结果 网络检查完成 可以继续使用。');
   });
 
-  // Screenshot regression: completed local Markdown and flattened remote rich
-  // previews both reached the native Text label verbatim (unit tier).
   it('projects Markdown before shortening the final reply', () => {
     const source = '分两部分：**更新已完成**；见[改动](https://example.com/' + 'x'.repeat(300) + ')。';
     expect(normalizeActivityText(source)).toBe('分两部分：更新已完成；见改动。');
@@ -96,8 +92,6 @@ describe('Agent Island activity text stream', () => {
     expect(normalizeActivityText('`foo_bar **literal**`')).toBe('foo_bar **literal**');
   });
 
-  // #7566: source-only limits froze a link destination before its closing
-  // delimiter and discarded the visible result. Unit, including tiny deltas.
   it.each(['[文档](', '![图示](', '[文档](<'])('budgets visible text after a long streamed destination (%s)', opening => {
     const parse = vi.spyOn(previewText, 'streamingMarkdownPreviewText');
     const stream = createActivityTextStreamState();
@@ -138,14 +132,12 @@ describe('Agent Island activity text stream', () => {
     expect(normalizeActivityText(example)).toBe(richAnswer.replace(/\s+/g, ' '));
     const code = '```json\n{"status":"ok"}\n```';
     expect(normalizeActivityText(code)).toBe('{"status":"ok"}');
-    // A destination-shaped string inside code is literal, even when it has no `)`.
     for (const quoted of ['`[文档](https://example.com/unfinished`', '```text\n[文档](https://example.com/unfinished\n```']) {
       const stream = createActivityTextStreamState();
       expect(appendActivityTextStream(stream, quoted)).toBe('[文档](https://example.com/unfinished');
     }
   });
 
-  // #7566 review: transport recovery must not strip a valid local code example.
   it('preserves a flattened component example inside an outer code fence', () => {
     const example = '```cindy-ui {"version":1}';
     expect(normalizeActivityText('````markdown\n' + example + '\n````\n继续说明'))
@@ -154,8 +146,6 @@ describe('Agent Island activity text stream', () => {
       .toBe(example + ' 继续说明');
   });
 
-  // #7566 review, unit: extracted code/Markdown is display content, not a
-  // second protocol document. Existing quoted-fence cases had no outer rich node.
   it.each(['code', 'markdown'] as const)('does not execute a rich %s example during projection', kind => {
     const example = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'inner',
       kind: 'text', props: { text: '不应执行' } });
@@ -169,7 +159,6 @@ describe('Agent Island activity text stream', () => {
     }
   });
 
-  // Deterministic work assertion plus visible result; no wall-clock timing.
   it.each(['', '{"content":"'])('does not parse an unchanged formatted streaming prefix again (%s)', prefix => {
     const parse = vi.spyOn(previewText, 'streamingMarkdownPreviewText');
     try {
@@ -188,8 +177,6 @@ describe('Agent Island activity text stream', () => {
     }
   });
 
-  // #7566 review, unit: definitions/comments keep display text short while source
-  // grows. The stream must bound parsing work, and final text must still recover.
   it.each([
     { opening: '# 摘要\n[id]: https://example.com/', closing: '\n\n正文' },
     { opening: '摘要\n<!--', closing: '-->\n正文' },
@@ -209,8 +196,6 @@ describe('Agent Island activity text stream', () => {
     }
   });
 
-  // Review regression: closing ordinary code fences must not retract their
-  // content; explicitly quoted component examples remain literal code.
   it.each(['`', '~'])('preserves %s code content and examples during streaming', (fenceCharacter) => {
     const fence = fenceCharacter.repeat(3);
     const codeStream = createActivityTextStreamState();

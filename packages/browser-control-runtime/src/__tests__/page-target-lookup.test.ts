@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// Regression (2026-11-14): reading two Tailscale docs pages at once, one a 308 to the other, hung the
-// browser tool for good. Chrome left `Target.attachToTarget` unanswered for the redirecting tab, and
-// every page lookup probes every tab, so the lookup for either tab never returned. Only the
-// Playwright connection is faked: the lookup, its per-tab probe and its fallbacks are production code.
 const fake = vi.hoisted(() => ({ connectOverCDP: vi.fn() }));
 vi.mock('../_generated/extension/src/browser/playwright-core.runtime.js', () => ({
   playwrightCore: { chromium: { connectOverCDP: fake.connectOverCDP } },

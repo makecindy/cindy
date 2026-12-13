@@ -1,5 +1,7 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { getDbClient } from '../localDb/client/current';
+import type { MessageWriteOptions } from '../localDb/messageWrite.js';
 import { createMessage } from '../localDb/ipc/messages';
 import { broadcastSessionPatched } from '../localDb/ipc/sessions';
 import {
@@ -23,11 +25,6 @@ import { readTaskMoveState } from './moveFence';
 import type { MovedGoal } from './moveBindingsBundle';
 import { setTaskMoveHost } from './service';
 
-/**
- * Whether the user wrote to any of these tasks after `since`: their own words from this computer,
- * a phone, or an IM chat. Host-written input (automations, other tasks, Orca reports, hidden
- * continuations, automatic resumes) does not count: it is not the user choosing to stay.
- */
 async function hasInputSince(sessionIds: string[], since: number): Promise<boolean> {
   if (!sessionIds.length) return false;
   const row = await getDbClient().queryOne<{ found: number }>(
@@ -60,7 +57,6 @@ function matchesStopPause(
   );
 }
 
-/** Connects the copy service to the rest of the app for moves; bootstrap calls it once. */
 export function installTaskMoveHost(): void {
   const stoppedGoals = new Map<
     string,
@@ -70,7 +66,11 @@ export function installTaskMoveHost(): void {
     onIdle: onSessionDispatchIdle,
     stopTurn: async (sessionId, moveId) => {
       const generation = ownerGeneration();
-      const stillOwned = () => !isOwnerBoundaryPending() && ownerGeneration() === generation;
+      const check = currentDeviceOperation();
+      const stillOwned = () => {
+        check?.();
+        return !isOwnerBoundaryPending() && ownerGeneration() === generation;
+      };
       if (!stillOwned()) return;
       const goal = (async (): Promise<RunningGoalSnapshot | null> => {
         const controller = getGoalController();
@@ -98,12 +98,13 @@ export function installTaskMoveHost(): void {
     hasInputSince,
     continueTask: continueMovedTask,
     writeDivider: async (sessionId, clientId, divider) => {
+      const options: MessageWriteOptions = { assertCommit: currentDeviceOperation() };
       await createMessage(sessionId, {
         clientId,
         role: 'assistant',
         content: '',
         agentMeta: { taskMove: divider },
-      });
+      }, options);
     },
     bindings: {
       list: listTaskMoveBindings,
@@ -137,7 +138,6 @@ export function installTaskMoveHost(): void {
         taskMove = readTaskMoveState(sessionId);
         if (taskMove?.state !== 'moving') stoppedGoals.delete(sessionId);
       } catch {
-        /* An unreadable journal fences nothing (moveFence.ts). */
       }
       broadcastSessionPatched(sessionId, { taskMove });
     },

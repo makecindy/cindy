@@ -310,7 +310,6 @@ describe('viewer-sized desktop ownership', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(f.handle.restore).toHaveBeenCalledOnce();
-    // Later local display changes must not trigger restoration of an already retired handle.
     vi.mocked(f.handle.restore!).mockRejectedValue(new Error('LOCAL_MODE_CHANGED'));
     await f.start();
     expect(f.handle.restore).toHaveBeenCalledOnce();

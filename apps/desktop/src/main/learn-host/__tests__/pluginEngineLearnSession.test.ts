@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createPluginEngineLearnSession } from '../pluginEngineLearnSession';
 
-// 2026-11-25 用户要求插件引擎在所有地方与内置引擎一样可用：/learn 此前对插件引擎任务直接报
-// 「Learn is not available for tasks running on a plugin engine」。生产入口 createPluginEngineLearnSession
-// (learn-host 的 createSession 在来源任务为 acp 时调用)；可观察结果是交给 maker.createSession 的蒸馏任务参数。
-// 最小失败输入：来源任务 agentKind=acp、provider=acp-plugin:agy:agy。tier：unit(maker 与准入为桩)。
 describe('createPluginEngineLearnSession', () => {
   const opts = { id: 'learn-1', workingDir: '/staging/learn-1', title: 'Learn' };
   const provider = 'acp-plugin:agy:agy';

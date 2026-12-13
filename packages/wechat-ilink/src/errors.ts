@@ -12,7 +12,6 @@ export type WechatIlinkErrorCode =
   | "TIMEOUT"
   | "UNSUPPORTED";
 
-/** Stable, secret-free error surfaced across the package boundary. */
 export class WechatIlinkError extends Error {
   constructor(
     readonly code: WechatIlinkErrorCode,
@@ -25,7 +24,6 @@ export class WechatIlinkError extends Error {
     this.name = "WechatIlinkError";
   }
 
-  /** Numeric service response code, when iLink returned one. */
   readonly ret?: number;
 }
 

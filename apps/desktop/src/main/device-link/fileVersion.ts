@@ -3,10 +3,7 @@ import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { FILE_INLINE_MAX_BYTES } from '@cindy/device-link';
 
-/** Same opened file identity in prepare/open; no raw path or stat fields cross the wire. */
 function fileVersion(absPath: string, stat: Stats, sourceVersion?: string, bytes?: Buffer): string {
-  // SSH materialization supplies the remote identity; local paths include login generation.
-  // Immutable copies may move or receive LRU touches without changing their version.
   return createHash('sha256')
     .update(
       JSON.stringify(
@@ -30,12 +27,6 @@ export async function readFileBytes(file: FileHandle, size: number): Promise<Buf
   return bytes;
 }
 
-/**
- * Small mutable files need content identity: Windows can preserve every stat field
- * across a same-length rewrite, even with bigint timestamps. Keep the work bounded
- * by the existing inline limit; large files retain metadata identity, not a content
- * integrity guarantee. Never rescan a large video for each range.
- */
 export async function readFileVersion(
   file: FileHandle, absPath: string, stat: Stats, sourceVersion?: string,
 ): Promise<{ version: string; bytes?: Buffer }> {

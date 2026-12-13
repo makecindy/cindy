@@ -23,20 +23,11 @@ import {
   syncPushRegistration,
 } from './pushNotifications';
 
-/** 已消费点击的去重键(模块级:组件重挂/Provider 重建也不重复路由)。 */
 const consumedNotificationResponseKeys = new Set<string>();
 type NotificationResponse = Parameters<
   Parameters<typeof Notifications.addNotificationResponseReceivedListener>[0]
 >[0];
 
-/**
- * 移动推送的运行时桥(挂在 AuthProvider 内、导航树旁,不渲染任何 UI):
- *
- * 1. 登录后按本机开关同步 token 注册(启动补偿:上次注册失败/换账号后自愈);
- * 2. APNs token 轮换时重新上报;
- * 3. 通知点击(前台/后台/冷启动)→ 解析 APNs / Expo 深链 → 路由到对应会话;
- * 4. 只在前台正阅读对应群聊／话题时压掉横幅。
- */
 export function PushNotificationsBridge() {
   const auth = useAuth();
   const pushAccountId = auth.user?.id;
@@ -50,7 +41,6 @@ export function PushNotificationsBridge() {
   visibleChat.current = { pathname, threadRootId, deviceId };
   const routerRef = useRef(router);
   routerRef.current = router;
-  /** 冷启动点通知时 auth 可能未就绪,先存下待路由的深链。 */
   const pendingDeepLinkRef = useRef<string | null>(null);
   const pendingAgentNetScopeRef = useRef<string | null>(null);
   const authStateRef = useRef({
@@ -63,7 +53,6 @@ export function PushNotificationsBridge() {
   };
   const apiFetchRef = useRef(auth.apiFetch);
   apiFetchRef.current = auth.apiFetch;
-  // 自建中转下不登记 device-link 推送;切回官方中转后按本机开关重新同步一次。
   const selfHostedRelay = useSelfHostedRelay();
   const agentNetPreferences = useMobileAgentNetPreferences();
 
@@ -74,13 +63,11 @@ export function PushNotificationsBridge() {
     }, () => authStateRef.current.initialized && authStateRef.current.isAuthenticated);
   }, []);
 
-  // 通知上的按钮(允许一次 / 拒绝 / 回复):按当前界面语言向系统登记,换语言后重新登记。
   useEffect(() => {
     if (!isPushSupported()) return;
     void registerNotificationActionCategories().catch(() => undefined);
   }, [language]);
 
-  // 登录态就绪后同步注册状态；账号代次或路由改变时重新登记，同账号的资料刷新只用于失败恢复。
   useEffect(() => {
     if (!isPushSupported()) return;
     if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) return;
@@ -97,8 +84,6 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (enabled) {
-          // When encrypted Agent-Net push is selected, wait for the Agent-Net trust scope
-          // to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration at launch.
           if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) return;
           const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, skipConfirmed });
           if (result === 'registered') profileRetryAvailable = true;
@@ -106,7 +91,6 @@ export function PushNotificationsBridge() {
           profileRetryAvailable = true;
         }
       } catch {
-        // A profile-triggered failure waits for foreground before another retry.
       } finally {
         running = false;
         if (replay && !cancelled) { replay = false; void reconcile(true); }
@@ -142,7 +126,6 @@ export function PushNotificationsBridge() {
     previousProfile.current = auth.user;
   }, [auth.user]);
 
-  // APNs token 轮换 → 重新上报(仅开关开启且已登录时)
   useEffect(() => {
     if (!isPushSupported()) return;
     if (!auth.initialized || !auth.isAuthenticated) return;
@@ -158,17 +141,10 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (!enabled) { if (lastToken === token) lastToken = undefined; return; }
-        // Mirror reconcile(): when encrypted Agent-Net push is selected, wait for the trust
-        // scope to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration.
         if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) {
           if (lastToken === token) lastToken = undefined;
           return;
         }
-        // Keep the dedupe marker when registration fails. iOS may emit this same
-        // token value on every native read; clearing it here would send one
-        // network registration per read while offline. Foreground, profile and
-        // scope recovery still retry through reconcile(), and a real rotation
-        // carries a different value.
         await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
       })().catch(() => undefined);
     });
@@ -179,11 +155,11 @@ export function PushNotificationsBridge() {
     const target = pendingDeepLinkRef.current;
     if (!target) return;
     const { initialized, isAuthenticated } = authStateRef.current;
-    if (!initialized || !isAuthenticated) return; // 待 auth 就绪后由下方 effect 重放
+    if (!initialized || !isAuthenticated) return;
     const scope = pendingAgentNetScopeRef.current;
     if (scope) {
       const current = mobileAgentNetPushScope();
-      if (!current && mobileAgentNetPushSelected()) return; // Wait for this account's V2 identity.
+      if (!current && mobileAgentNetPushSelected()) return;
       if (scope !== current) { pendingDeepLinkRef.current = null; pendingAgentNetScopeRef.current = null; return; }
     }
     pendingDeepLinkRef.current = null;
@@ -192,12 +168,9 @@ export function PushNotificationsBridge() {
   }, []);
   useEffect(() => subscribeMobileAgentNetPushScope(flushPendingDeepLink), [flushPendingDeepLink]);
 
-  // 通知点击路由:后台点击经 response listener,冷启动 / 回前台经 last response 补偿
   useEffect(() => {
     if (!isPushSupported()) { resolveResumeSource('push', false); return; }
     const consumeResponse = (response: NotificationResponse): void => {
-      // A button on the alert (allow / deny / reply) is carried out in the background;
-      // only an ordinary tap navigates.
       resolveResumeSource('push', true);
       if (handleNotificationActionResponse(response)) return;
       const deepLink = parseNotificationResponseDeepLink(response);
@@ -235,8 +208,6 @@ export function PushNotificationsBridge() {
     };
   }, [flushPendingDeepLink]);
 
-  // auth 就绪后重放冷启动 / 点击期间暂存的深链。监听本身保持挂载，避免 auth
-  // 状态变化重建 effect 时与 last-response 读取发生竞态。
   useEffect(() => {
     flushPendingDeepLink();
   }, [auth.initialized, auth.isAuthenticated, flushPendingDeepLink]);

@@ -45,13 +45,11 @@ import {
 
 const label = 'text-13 font-medium text-[var(--settings-section-sublabel)]';
 const description = 'text-12 leading-[1.5] text-[var(--settings-section-desc)]';
-// Inside a My devices card: standard settings rows, in an inset block like "Allow remote desktop".
 const embeddedLabel = SETTINGS_ROW_LABEL_CLASS;
 const embeddedDescription = SETTINGS_HINT;
 const embeddedBox =
   'flex flex-col divide-y divide-[var(--border-default)] rounded-lg bg-[var(--settings-input-bg)] px-3 [&>*]:py-3';
 const Embedded = createContext(false);
-/** A block of instance rows: the inset block inside a My devices card, otherwise a settings card. */
 function InstanceBox({ embedded, children }: { embedded: boolean; children: ReactNode }) {
   return embedded ? (
     <div className={embeddedBox}>{children}</div>
@@ -63,7 +61,6 @@ function Row({ title, detail, children }: { title: string; detail?: string; chil
   const embedded = useContext(Embedded);
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      {/* Keeps a readable text width: on a narrow screen the action moves under it instead. */}
       <div className="min-w-0 flex-1 basis-40">
         <p className={embedded ? embeddedLabel : label}>{title}</p>
         {detail && (
@@ -76,10 +73,6 @@ function Row({ title, detail, children }: { title: string; detail?: string; chil
     </div>
   );
 }
-/**
- * The update hours dropdown's value: the default, every day for two hours from a whole hour in
- * this computer's time zone ('h0'…'h23'), or a saved custom schedule none of those describes.
- */
 type ScheduleChoice = 'inherit' | 'keep' | `h${number}`;
 type Draft = {
   autoUpdate: boolean;
@@ -91,12 +84,10 @@ type Draft = {
 const EVERY_DAY = [1, 2, 3, 4, 5, 6, 7];
 const hour = (value: number) => `${String(value % 24).padStart(2, '0')}:00`;
 const localTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-/** One window every day, two hours from a whole hour; CIS accepts 1–6 hours, across midnight too. */
 const dailyCalendar = (start: number, timezone: string): CloudMaintenanceCalendar => ({
   timezone,
   windows: [{ id: 'daily', weekdays: EVERY_DAY, startLocal: hour(start), endLocal: hour(start + 2) }],
 });
-/** A calendar's start hour when it is one window, every day, two hours from a whole hour. */
 function dailyStart(calendar: CloudMaintenanceCalendar): number | null {
   const [rule] = calendar.windows;
   if (calendar.windows.length !== 1 || !rule || rule.weekdays.length !== 7) return null;
@@ -108,13 +99,8 @@ const offsetMinutes = (zone: string) => {
   const match = /UTC([+-])(\d\d):(\d\d)/.exec(timezoneOffset(zone));
   return match ? (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) : 0;
 };
-/** CIS gives the default only while the instance follows it; otherwise its usual 03:00–05:00. */
 const defaultCalendarOf = (base: CloudMaintenanceView, timezone: string) =>
   base.effective.source === 'inherit' ? base.effective.calendar : dailyCalendar(3, timezone);
-/**
- * The daily option the default schedule equals in this computer's time zone, if any: it is not
- * offered twice.
- */
 function defaultHour(base: CloudMaintenanceView, timezone: string): number | null {
   const calendar = defaultCalendarOf(base, timezone);
   const start = dailyStart(calendar);
@@ -126,24 +112,15 @@ function scheduleChoice(base: CloudMaintenanceView, timezone: string): ScheduleC
   const calendar = base.raw.calendar ?? base.effective.calendar;
   const start = calendar.timezone === timezone ? dailyStart(calendar) : null;
   if (start === null) return 'keep';
-  // A custom schedule that is the default shows as the default; it stays custom until changed.
   return start === defaultHour(base, timezone) ? 'inherit' : `h${start}`;
 }
-/**
- * The state a Remote connections device card already holds: the card's list polling keeps it
- * current, so an embedded section does not poll on its own.
- */
 export type CloudInstanceFeed = {
   view: CloudInstanceView;
-  /** Re-reads the instance now; rejects when the read fails. */
   reload(): Promise<void>;
   onPolicySaved(policy: CloudMaintenanceView): void;
-  /** DeviceLink does not have the instance: during an update it is restarting. */
   linkOffline?: boolean;
-  /** An update was just requested: the card reads its list more often for a while. */
   hurry?(): void;
 };
-/** After 立即更新, the instance is read every 2 s for 30 s, so 已安排 turns into 正在更新 soon. */
 export const HURRY_POLL_MS = 2_000;
 export const HURRY_FOR_MS = 30_000;
 const fromPolicy = (base: CloudMaintenanceView): Draft => ({
@@ -153,20 +130,17 @@ const fromPolicy = (base: CloudMaintenanceView): Draft => ({
   calendar: structuredClone(base.raw.calendar ?? base.effective.calendar),
   choice: scheduleChoice(base, localTimezone()),
 });
-/** Unsaved only when the switch, the dropdown or the policy mode differs from the saved policy. */
 const draftDirty = (draft: Draft) =>
   draft.autoUpdate !== draft.base.autoUpdate ||
   draft.choice !== scheduleChoice(draft.base, localTimezone()) ||
   draft.mode !== draft.base.raw.policyMode;
 
-/** A read policy holds the change: the same switch, mode and (for a custom one) calendar. */
 const policyMatches = (policy: CloudMaintenanceView, change: CloudMaintenanceEdit) =>
   policy.autoUpdate === change.autoUpdate &&
   policy.raw.policyMode === change.policyMode &&
   (change.policyMode !== 'custom' ||
     JSON.stringify(policy.raw.calendar) === JSON.stringify(change.calendar));
 
-/** Lifecycle and policy use the CIS control plane, including while the Host sleeps. */
 export function CloudInstanceSection({
   client,
   name,
@@ -182,16 +156,8 @@ export function CloudInstanceSection({
   active: boolean;
   changed(domain: string, dirty: boolean): void;
   focusMaintenance?: boolean;
-  /**
-   * Inside a Remote connections device card, which already shows the name, the lifecycle
-   * state and sleep/wake: render only versions, upgrade and maintenance.
-   */
   embedded?: boolean;
   feed?: CloudInstanceFeed;
-  /**
-   * Inside the card's update dialog: the version state on top, changes save as they are made,
-   * and Done goes to the dialog's footer. The switch takes focus when it appears.
-   */
   dialog?: { footer: HTMLElement | null; onCancel(): void };
 }) {
   const { t, i18n } = useTranslation();
@@ -209,10 +175,8 @@ export function CloudInstanceSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
-  /** A refused or failed request is a toast, as the local About page does. */
   const failToast = (key: string) =>
     toast.error(t(`cloudSettings.instance.${key}`));
-  /** What became of the last automatic save: said in a toast, not under the dropdown. */
   const setPolicyNote = (note: string | undefined) => {
     if (note) failToast(note);
   };
@@ -271,8 +235,6 @@ export function CloudInstanceSection({
     },
     [client],
   );
-  // An upgrade, sleep or wake with an unknown result is read back from the instance,
-  // never requested again. What a read found replaces the unknown state.
   const readInstance = async () => {
     const next = await client.instance!();
     if (alive.current) {
@@ -281,7 +243,6 @@ export function CloudInstanceSection({
     }
     return next;
   };
-  // Not started (refused before it was sent, or not found started): a toast; the button stays.
   const setNotStarted = (notStarted: boolean) => {
     if (notStarted) failToast('upgradeNotStarted');
   };
@@ -289,7 +250,6 @@ export function CloudInstanceSection({
   const [notTaken, setNotTaken] = useState<'wake' | 'sleep'>();
   const upgradeCheck = useSettleUnknown<number>({
     delays: SETTLE_DELAYS_MS.upgrade,
-    // Started: an upgrade under way, or one CIS updated after this request was made.
     check: async (submittedAt) => {
       const operation = (await readInstance()).upgradeOperation;
       return operation && (operation.active || operation.updatedAtMs > submittedAt)
@@ -322,14 +282,12 @@ export function CloudInstanceSection({
       : powerCheck.state === 'unreadable' && powerCheck.context
         ? { reload: powerCheck.reload }
         : undefined;
-  // Just after 立即更新: read more often for a while (the card does it for a fed section).
   const [hurrying, setHurrying] = useState(false);
   useEffect(() => {
     if (!hurrying) return;
     const timer = setTimeout(() => setHurrying(false), HURRY_FOR_MS);
     return () => clearTimeout(timer);
   }, [hurrying]);
-  // Fed from the card: take what its list and policy reads last returned.
   const fedView = feed?.view;
   useEffect(() => {
     if (!fedView) return;
@@ -354,7 +312,6 @@ export function CloudInstanceSection({
       document.removeEventListener('visibilitychange', poll);
     };
   }, [active, client, fed, refresh, !fed && view ? stableState(view) : true, hurrying]);
-  // The switch and the dropdown save as soon as they change.
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const update = (patch: Partial<Draft>) => {
@@ -374,16 +331,12 @@ export function CloudInstanceSection({
     description: tr('replaceBody'),
     confirmText: tr('replaceConfirm'),
   });
-  // Back on the saved choice, the saved calendar returns exactly: saving never rewrites it.
   const choose = async (choice: ScheduleChoice) => {
     if (!draft || choice === draft.choice) return;
-    // Only several custom windows cannot be chosen again here: replacing them asks first.
     if (draft.choice === 'keep' && !(await confirm(replaceConfirmation()))) return;
     if (!alive.current) return;
     const saved = fromPolicy(draft.base);
     update(
-      // A saved custom schedule that equals the default shows as the default: choosing the
-      // default again (after another option) is what makes it follow the default.
       choice === 'inherit' && saved.mode === 'custom' && draft.choice !== 'inherit'
         ? { choice, mode: 'inherit' }
         : choice === saved.choice || choice === 'keep'
@@ -398,7 +351,6 @@ export function CloudInstanceSection({
     if (
       dirty.current &&
       !(await confirm({
-        // The client's reload-with-unsaved-changes confirm (RemoteBotSettings).
         title: t('bots.memory.unsavedTitle'),
         description: t('bots.remoteSettings.discardDescription'),
         confirmText: t('bots.memory.discard'),
@@ -443,7 +395,6 @@ export function CloudInstanceSection({
       if (alive.current) setMessage(action === 'wake' ? 'wakeSent' : 'sleepSent');
     } catch (cause) {
       if (alive.current) {
-        // A refusal certainly changed nothing: it says why, and is not read back.
         const refusal = cloudRefusalKey(cause);
         if (refusal) setError(refusal);
         else {
@@ -461,7 +412,6 @@ export function CloudInstanceSection({
   };
   const upgradeConfirmation = (instance: CloudInstanceView) => ({
     title: tr('upgradeConfirmTitle', { name: instance.name || name }),
-    // As the local Agent update: what happens, and the versions, in full sentences.
     description: tr('upgradeConfirmBody', {
       current: versionText(instance.version),
       latest: versionText(instance.latestVersion ?? null),
@@ -487,12 +437,10 @@ export function CloudInstanceSection({
       unknown = false,
       submittedAt = 0;
     try {
-      // Upgrading stops the instance for a while, like sleep, so it asks first.
       if (!(await confirm(upgradeConfirmation(view)))) return;
       if (!alive.current) return;
       submitted = true;
       setError(undefined);
-      // The confirmation has closed: the row says it is scheduled at once.
       setSubmitting(true);
       setHurrying(true);
       feedRef.current?.hurry?.();
@@ -502,20 +450,17 @@ export function CloudInstanceSection({
       setView((before) => before && { ...before, upgradeOperation: operation });
     } catch (cause) {
       if (!alive.current) return;
-      // A refusal certainly changed nothing: the toast says why (operation failures are toasts).
       const refusal = cloudRefusalKey(cause);
       if (refusal) toast.error(t(refusal));
       else if (
         cause instanceof Error &&
         ['CLOUD_SETTINGS_CONFLICT', 'CLOUD_SETTINGS_UNSUPPORTED'].includes(cause.message)
       ) {
-        // The cloud would not take it: said in a toast; the dialog stays as it was (client).
         setNotStarted(true);
       } else if (
         cause instanceof Error &&
         ['CLOUD_SETTINGS_NOT_READY', 'CLOUD_SETTINGS_BUSY'].includes(cause.message)
       ) {
-        // Refused before it was sent.
         setNotStarted(true);
       } else if (submitted && !(cause instanceof Error && cause.message.includes('SCOPE_CHANGED'))) {
         unknown = true;
@@ -530,8 +475,6 @@ export function CloudInstanceSection({
       }
     }
   };
-  // One write at a time, each on the revision the previous one returned; a change made meanwhile
-  // goes out next. Only the switch changed: the calendar is sent exactly as it was.
   const writing = useRef(false),
     again = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -549,7 +492,6 @@ export function CloudInstanceSection({
     feedRef.current?.onPolicySaved(policy);
     showPolicy(policy);
   };
-  // What a save says once it is confirmed, as the local auto-update switch does.
   const savedToast = (current: Draft) =>
     current.autoUpdate !== current.base.autoUpdate
       ? current.autoUpdate
@@ -608,7 +550,6 @@ export function CloudInstanceSection({
           if (!alive.current) return;
           const code = cause instanceof Error ? cause.message : '';
           if (code === 'CLOUD_SETTINGS_CONFLICT') {
-            // Changed elsewhere: show what the instance holds now.
             try {
               const policy = (await readInstance()).maintenance;
               if (policy) showPolicy(policy);
@@ -620,7 +561,6 @@ export function CloudInstanceSection({
             ['CLOUD_SETTINGS_NOT_READY', 'CLOUD_SETTINGS_BUSY', 'CLOUD_SETTINGS_REJECTED',
               'CLOUD_SETTINGS_UNSUPPORTED'].includes(code)
           ) {
-            // Refused before or when it arrived: nothing changed on the instance.
             showPolicy(current.base);
             setPolicyNote(code === 'CLOUD_SETTINGS_REJECTED' || code === 'CLOUD_SETTINGS_UNSUPPORTED'
               ? 'policyRejected'
@@ -641,7 +581,6 @@ export function CloudInstanceSection({
           toast.success(tr(savedToast(current)));
           return;
         }
-        // A newer change waits: it goes out on the revision just returned.
         const waiting = { ...draftRef.current!, base: saved };
         draftRef.current = waiting;
         setDraft(waiting);
@@ -668,7 +607,6 @@ export function CloudInstanceSection({
   const policy = view?.maintenance;
   const city = (zone: string) =>
     COMMON_TIMEZONES[zone] ? t(`cloudSettings.instance.timezoneCities.${COMMON_TIMEZONES[zone]}`) : null;
-  // "上海，UTC+8": the offset by today's rules, so it follows daylight saving time.
   const zoneName = (zone: string) => {
     const name = city(zone);
     const offset = shortOffset(zone) || zone;
@@ -694,7 +632,6 @@ export function CloudInstanceSection({
       .join(tr('scheduleWindowSeparator'));
   const timezone = localTimezone();
   const savedCalendar = policy && (policy.raw.calendar ?? policy.effective.calendar);
-  // The default schedule is known while the instance follows it; otherwise CIS's usual one.
   const defaultCalendar = policy ? defaultCalendarOf(policy, timezone) : dailyCalendar(3, timezone);
   const repeated = policy ? defaultHour(policy, timezone) : null;
   const scheduleOptions = policy
@@ -724,9 +661,8 @@ export function CloudInstanceSection({
             zone: city(defaultCalendar.timezone) ?? defaultCalendar.timezone,
             offset: shortOffset(defaultCalendar.timezone) || defaultCalendar.timezone,
           })
-        : // In this computer's time zone it goes unsaid, as local schedules do (ScheduleChips).
+        :
           undefined;
-  // Where the last upgrade stands; while it runs, the automatic updates wait.
   const outcome = view ? upgradeOutcome(view, !!feed?.linkOffline) : null;
   const upgrading = outcome?.kind === 'queued' || outcome?.kind === 'updating';
   const disabled =
@@ -734,18 +670,14 @@ export function CloudInstanceSection({
     upgrading ||
     !!view?.resourceChanging ||
     (!!error && error === 'readFailed');
-  // A save being read back (or that could not be read) holds the controls until it is settled.
   const policyBusy = !!policyCheck.state;
   const policyDisabled =
     disabled || policyBusy || !policy || policy.raw.scheduledTaskPolicy !== 'protect';
-  // 「状态加载失败」 goes where the unreadable thing is shown: the
-  // schedule's hint, or the version row's status; the refresh button is the retry.
   const scheduleUnreadable = policyCheck.state === 'unreadable';
   const notice = scheduleUnreadable ? { reload: policyCheck.reload } : unreadable;
   const status = view ? instanceStatus(view) : 'starting';
   const upgradeOffered =
     !!view?.manualUpgrade && (view.updateAvailable || !!view.upgradeOperation?.active);
-  // Why "update now" cannot be used right now, under it (MyDevicesPanel's reason line).
   const upgradeReason =
     view && upgradeOffered && !canRequestUpgrade(view) && !view.upgradeOperation?.active
       ? view.loginRequired
@@ -754,8 +686,6 @@ export function CloudInstanceSection({
           ? 'upgradeWakeFirst'
           : null
       : null;
-  // From the click until the end the button only spins, with no words while the result is not
-  // known; the title says what is under way once CIS confirms it.
   const upgradeLoading = submitting || upgradeCheck.state === 'checking' || upgrading;
   const upgradeButton = view && (
     <Button
@@ -776,25 +706,16 @@ export function CloudInstanceSection({
     embedded ? version.replace(/(-(cn|global))?-(amd64|arm64)$/, '') : version;
   const versionText = (version: string | null) =>
     version ? displayVersion(version) : view?.imageId ? `#${view.imageId.slice(0, 12)}` : tr('unknown');
-  // The version being installed. While queued, CIS still offers it as latestVersion (which can be
-  // newer than the one that installs if a release lands meanwhile). Once it is installing CIS
-  // offers nothing, but the instance's image is already that release, so its tag names it; only an
-  // image without a tag falls back to the image id.
   const target = versionText(
     view?.latestVersion ?? (outcome?.kind === 'updating' ? view?.version ?? null : null),
   );
-  // Only what adds to the title: queued behind tasks, or restarting.
   const upgradeLine =
     outcome?.kind === 'queued'
       ? tr('upgradeQueued')
       : outcome?.kind === 'updating' && outcome.offline
         ? tr('upgradeOffline')
         : null;
-  // An update that failed after it started is said in the status row; one that never started is a
-  // toast (failToast), as the local About page does.
   const failure = outcome?.kind === 'failed' ? outcome.reason : null;
-  // Beside each 「请重试」: what the refresh button above did. While that read runs the
-  // failure stays shown and its retry spins, as the device list's 「刷新」 does.
   const [rereading, setRereading] = useState<'status' | 'schedule' | null>(null);
   const statusFailed = !!unreadable || rereading === 'status';
   const scheduleFailed = scheduleUnreadable || rereading === 'schedule';
@@ -811,12 +732,6 @@ export function CloudInstanceSection({
       }}
     />
   );
-  /**
-   * The update dialog's one status row: the first row of the
-   * card and the only one that changes. A state icon before the title; on the right only an action
-   * (立即更新 or a retry), never a spinner. Nothing is said twice, and there is no notice above it.
-   */
-  // From the confirmation until CIS answers, the request is shown as scheduled.
   const requestPending = submitting || upgradeCheck.state === 'checking';
   const stateIcon = (icon: 'queued' | 'updating' | 'done' | 'failed') =>
     icon === 'queued' ? (
@@ -858,7 +773,6 @@ export function CloudInstanceSection({
         title: tr('upgradeScheduledTo', { version: target }),
         hint: tr('upgradeQueuedHint'),
       };
-    // Updating, also while it restarts and DeviceLink does not have it: the same words.
     if (outcome?.kind === 'updating')
       return {
         icon: stateIcon('updating'),
@@ -885,15 +799,12 @@ export function CloudInstanceSection({
         hint: tr('currentShort', { version: current }),
         trailing: offerButton(canRequestUpgrade(view)),
       };
-    // 语义待后端确认: recovery-hold says nothing more, and offers nothing, until its meaning is known.
     if (failure === 'held') return { icon: stateIcon('failed'), title: tr('upgradeFailed') };
     if (view.updateAvailable) {
-      // No update by hand on this instance; it waits for the update hours.
       if (!view.manualUpgrade)
         return { title: latest, hint: tr('offeredScheduledOnly', { version: current }) };
       return {
         title: latest,
-        // Why it cannot be updated right now.
         hint:
           upgradeReason === 'upgradeWakeFirst'
             ? tr('offeredWakeFirst', { version: current })
@@ -905,7 +816,6 @@ export function CloudInstanceSection({
     }
     return { title: tr('currentVersionIs', { version: current }), hint: tr('latestHint') };
   })();
-  // The overview page (not the dialog): one line for the same states.
   const upgradeStatus =
     statusFailed || upgradeLine || outcome?.kind === 'done' || failure ? (
       <p role="status" className={`${desc} flex flex-wrap items-center gap-x-1`}>
@@ -918,12 +828,8 @@ export function CloudInstanceSection({
         {statusFailed && retryHere('status', unreadable?.reload)}
       </p>
     ) : null;
-  // Saving only disables the controls; what became of it is a toast (the local auto-update switch).
   const hint = scheduleFailed ? tr('statusUnreadable') : scheduleHint;
   const schedule = policy && draft && (
-    // One dropdown: the default, or every day for two hours from a
-    // whole hour in this computer's time zone. A custom schedule it cannot show stays as it was
-    // until another choice replaces it, which asks first.
     <div className="flex flex-col gap-2">
       <p className={embedded ? embeddedLabel : label}>{tr('schedule')}</p>
       <Select
@@ -987,7 +893,6 @@ export function CloudInstanceSection({
       tone="quiet"
       compact
       disabled={busy}
-      // After a read-back ran out it reads that again; otherwise the whole instance.
       onClick={() => void (notice ? notice.reload() : reload())}
     >
       <RefreshCw size={14} />
@@ -1000,12 +905,9 @@ export function CloudInstanceSection({
         className={embedded ? 'flex flex-col gap-2' : 'flex flex-col gap-6'}
         data-testid="cloud-instance-overview"
       >
-        {/* The page title, as the local settings pages carry theirs; in the dialog, only a refresh after an error. */}
         {!embedded ? (
           <SettingsPageHeader title={tr('title')} action={refreshButton} />
         ) : (
-          // Only when nothing could be read: a status or schedule that could not be read has its
-          // own retry beside it, so a second one here would repeat it.
           error && <div className="flex flex-wrap items-center gap-3">{refreshButton}</div>
         )}
         {error && error !== 'upgradeUnavailable' && (
@@ -1023,7 +925,6 @@ export function CloudInstanceSection({
             {t(error ? 'cloudSettings.instance.updatesUnavailable' : 'cloudSettings.loading')}
           </p>
         ) : dialog ? (
-          // One settings card, as the local About page; its first row is the status row above.
           <>
             <SettingsCard>
               {statusRow && (
@@ -1060,7 +961,6 @@ export function CloudInstanceSection({
                       />
                     }
                   />
-                  {/* The dropdown does not fit a row's trailing slot: a block, as the local cards do. */}
                   <SettingsBlock>
                     <section
                       ref={maintenanceTarget}
@@ -1110,7 +1010,6 @@ export function CloudInstanceSection({
                 {embedded && upgradeOffered && upgradeButton}
               </Row>
               {upgradeStatus}
-              {/* Without an update the available-version row already says so; no inert button. */}
               {!embedded && upgradeOffered && (
                 <Row title={tr('upgradeNow')} detail={tr('upgradeDescription')}>
                   {upgradeButton}

@@ -103,34 +103,27 @@ describe('orgSplashCache (Desktop)', () => {
     expect(active?.lightSrc).toMatch(/^cindy-media:\/\/org-splash\/[a-f0-9]{64}\.png$/);
     expect(active?.darkSrc).toMatch(/^cindy-media:\/\/org-splash\/[a-f0-9]{64}\.webp$/);
 
-    // Bytes live inside unified cindy-media/org-splash scope (no separate org-splash-cache dir)
     expect(fs.existsSync(path.join(tmpDir, 'org-splash-cache'))).toBe(false);
     const store = createBlobStore({ getUserDataDir: () => tmpDir });
     const listing = await store.listBlobFiles('org-splash');
     expect(listing.entries).toHaveLength(2);
 
-    // Media protocol reader returns exact bytes & mime
     const loaded = await readOrgSplashMediaFile(tmpDir, active!.lightSrc!);
     expect(loaded.mimeType).toBe('image/png');
     expect(loaded.buffer.equals(PNG_BYTES)).toBe(true);
 
-    // Account-owned blobs and org-splash scope isolate deletion from each other
     const accountBlob = await store.writeBlob({ buffer: PNG_BYTES, mimeType: 'image/png' });
     expect(accountBlob.url).not.toBe(active!.lightSrc);
     expect(store.parseBlobUrl(active!.lightSrc!)).toBeNull();
     await store.deleteBlobFile(accountBlob.hash, accountBlob.ext);
     expect((await readOrgSplashMediaFile(tmpDir, active!.lightSrc!)).buffer.equals(PNG_BYTES)).toBe(true);
 
-    // Rejects path traversal
     expect(parseOrgSplashMediaUrl('cindy-media://org-splash/../secret.png')).toBeNull();
 
-    // Unchanged version performs zero network requests
     await syncDesktopOrgSplashCache({ userDataPath: tmpDir, membership, fetchImpl: fetchMock });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // Unit regression for PR #15452: use the real sync and manifest reader to
-  // verify moving a cached URL between theme slots publishes without a new GET.
   it('reuses the cached file when its URL moves to the other theme', async () => {
     const fetchImpl = vi.fn(async () => new Response(PNG_BYTES));
     const membership = makeOrgMembership();
@@ -159,7 +152,6 @@ describe('orgSplashCache (Desktop)', () => {
     });
     expect(readActiveDesktopOrgSplashSync(tmpDir)).not.toBeNull();
 
-    // Server returns orgSplash: null (disabled)
     await syncDesktopOrgSplashCache({
       userDataPath: tmpDir,
       membership: makeOrgMembership({ orgSplash: null }),
@@ -167,7 +159,6 @@ describe('orgSplashCache (Desktop)', () => {
     });
     expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
 
-    // Re-cache then switch to personal
     await syncDesktopOrgSplashCache({
       userDataPath: tmpDir,
       membership: makeOrgMembership(),
@@ -181,7 +172,6 @@ describe('orgSplashCache (Desktop)', () => {
     });
     expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
 
-    // Re-cache then explicit clear on logout
     await syncDesktopOrgSplashCache({
       userDataPath: tmpDir,
       membership: makeOrgMembership(),
@@ -245,7 +235,6 @@ describe('orgSplashCache (Desktop)', () => {
       },
     });
 
-    // Logout/clear while org-1 is downloading must prevent stale manifest publication.
     const firstSync = syncDesktopOrgSplashCache({ userDataPath: tmpDir, membership: org1, fetchImpl: fetchMock });
     clearActiveDesktopOrgSplash(tmpDir);
     expect(org1Signal?.aborted).toBe(true);
@@ -253,7 +242,6 @@ describe('orgSplashCache (Desktop)', () => {
     await firstSync;
     expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
 
-    // Switching from org-1 to org-2 while org-1 is in flight must keep org-2 manifest and files intact.
     const org1Gate2 = new Promise<void>((resolve) => { releaseOrg1 = resolve; });
     const fetchMock2 = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
@@ -299,7 +287,7 @@ describe('orgSplashCache (Desktop)', () => {
   it('aborts streaming responses that exceed 8MB even when Content-Length is omitted', async () => {
     let chunksPulled = 0;
     let streamCancelled = false;
-    const chunkSize = 1024 * 1024; // 1MB chunks
+    const chunkSize = 1024 * 1024;
     const fetchMock = vi.fn(async () => {
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
@@ -329,14 +317,6 @@ describe('orgSplashCache (Desktop)', () => {
     expect(chunksPulled).toBeLessThanOrEqual(Math.floor(ORG_SPLASH_MAX_BYTES / chunkSize) + 2);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：会话线索 IPC 的无参调用仍返回布尔值；可信顶层页面可请求同一份启动快照。
-   * - Bug／规则依据：noNewSendSync 约束及 Electron IPC 授权边界（PR #15452 review P1）。
-   * - 现有覆盖缺口：原测试仅覆盖独立启动图通道，未覆盖共用通道的布尔回包兼容。
-   * - 最小失败输入：已写入启动图时，旧 preload 无参调用，或非可信来源传 true 请求启动图。
-   * - tier：unit；纯进程内依赖注入，无真实 Electron 进程或网络等待。
-   */
   it('keeps the legacy boolean reply and returns startup artwork only to trusted callers', async () => {
     const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
     await syncDesktopOrgSplashCache({
@@ -381,16 +361,6 @@ describe('orgSplashCache (Desktop)', () => {
     });
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：readOrgSplashMediaFile、readActiveDesktopOrgSplashSync、syncDesktopOrgSplashCache；
-   *   重定向 userData 根照常可读，但 org-splash-cache 目录或缓存文件内部符号链接必须被拒绝（抛 cindy-media: 错误供协议回 403）
-   *   且不读取、不覆盖、不删除仓外目标文件。
-   * - Bug／规则依据：docs/dev-rules/media-storage-and-protocols.md「读取、协议与边界」（PR #15452 review P1）。
-   * - 现有覆盖缺口：原测试仅覆盖 `../` 字符串路径遍历，未覆盖目录/文件符号链接穿透。
-   * - 最小失败输入：将 org-splash-cache 或目标 <sha256>.png 替换为指向 userData 外文件的符号链接并读取。
-   * - tier：unit；临时目录本地 fs 实测，Windows 无提权环境使用 junction + fileSymlinkFixture。
-   */
   it('allows a redirected userData root while rejecting non-canonical query/hash URLs', async () => {
     const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
     await syncDesktopOrgSplashCache({
@@ -417,14 +387,6 @@ describe('orgSplashCache (Desktop)', () => {
     }
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：readOrgSplashMediaFile 拒绝文件身份不一致的读取。
-   * - Bug／规则依据：PR #15452 评审及工程约定 §3.4 的 64 位文件身份精度要求。
-   * - 现有覆盖缺口：普通文件身份和符号链接用例未覆盖大文件 ID 的精度。
-   * - 最小失败输入：路径和句柄返回两个不同但会被 Number 舍入为同一值的文件 ID。
-   * - tier：unit，仅模拟文件系统返回的身份，仍调用真实读取入口。
-   */
   it('distinguishes file identities above the Number safe-integer range', async () => {
     await syncDesktopOrgSplashCache({
       userDataPath: tmpDir,
@@ -516,7 +478,6 @@ describe('orgSplashCache (Desktop)', () => {
             expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
           }
 
-          // Sync must never overwrite or replace the symlinked store path or touch external bytes.
           const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
           await syncDesktopOrgSplashCache({
             userDataPath: tmpDir,
@@ -531,7 +492,6 @@ describe('orgSplashCache (Desktop)', () => {
           });
           fixture?.expectIntact();
 
-          // Disabling splash must never delete external files through the symlinked path.
           await syncDesktopOrgSplashCache({
             userDataPath: tmpDir,
             membership: makeOrgMembership({ orgSplash: null }),

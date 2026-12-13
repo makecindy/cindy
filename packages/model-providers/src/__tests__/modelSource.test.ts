@@ -50,8 +50,6 @@ describe('connection-owned Magpie model sources', () => {
     expect(entries.map(e => e.modelId)).toEqual([a, b]);
     expect(entries.every(entry => entry.legacyEnginePreferenceId === undefined)).toBe(true);
     expect(new Set(entries.map(entry => entry.enginePreferenceId)).size).toBe(2);
-    // #8485 unit: shared shortcut restoration must use full-catalog ambiguity,
-    // even when visibility hides the prefixed sibling. Never mutate old records.
     expect(resolveStoredModelEntry(entries, provider.id, 'foo')).toBeUndefined();
     expect(resolveStoredModelEntry([entries[1]], provider.id, 'foo')).toBeUndefined();
     expect(resolveStoredModelEntry(entries, provider.id, a)).toBe(entries[0]);

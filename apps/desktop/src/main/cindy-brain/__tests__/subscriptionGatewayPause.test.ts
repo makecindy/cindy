@@ -8,12 +8,6 @@ import {
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostSubscriptionGateway, type GhostSubscriptionGatewayDeps } from '../subscriptionGateway.js';
 
-// §3.2, unit. Exercise the real gateway's message, control, and observer entry points.
-// The profile hold must not convert a block policy into allow or leave a fuse behind.
-// Existing gateway tests exercise ordinary failure and timeout, without a pause signal.
-// Four held calls, aborting a pending call, and switching to a fresh signal isolate the
-// new branches with fake timers. No pages, processes, or profile storage are involved.
-
 const plugin: InstalledGhost = {
   manifest: {
     schemaVersion: 2,
@@ -170,15 +164,11 @@ describe('intentional plugin hook suspension', () => {
     verdict(gateway, 'hook-4', { action: 'rewrite', text: 'after hold' });
     await expect(resumed).resolves.toMatchObject({ action: 'rewrite', text: 'after hold' });
 
-    // Admission was open when the message loop selected the hook. A synchronous
-    // context reader can close it before the gateway allocates a request.
     resolveMessageHookContext.mockImplementationOnce(() => { hold(); return {}; });
     await expect(screen()).resolves.toEqual({ action: 'allow' });
     expect(newHookId).toHaveBeenCalledTimes(4);
     release();
 
-    // Close the hold while admitting the request. The registered listener
-    // settles it, and dispatch must not attempt to wake an already stopped page.
     newHookId.mockImplementationOnce(() => { hold(); return 'hook-' + ++hookId; });
     await expect(screen()).resolves.toEqual({ action: 'allow' });
     expect(send).toHaveBeenCalledTimes(4);

@@ -1,14 +1,3 @@
-/**
- * git-snapshot: commit message ⇄ 保存点元数据 的序列化/解析单测。
- *
- * 保存点用 git 原生 trailer 把 {sessionId, kind, anchor, ...} 落进 commit message,
- * git log 就是唯一事实源。非保存点 commit 必须被识别为 null。
- *
- * 两代前缀并存: X-XDT-*(legacy, 直接 commit 到用户分支)与 X-Cindy-*
- * (shadow savepoint 隐藏引用链)。parse 结果必带 source 区分代际,
- * 两种前缀同现时 X-Cindy 优先。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {

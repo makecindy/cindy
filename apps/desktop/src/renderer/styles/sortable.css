@@ -1,26 +1,3 @@
-/**
- * sortable.css — SortableList 的视觉规范
- * ---------------------------------------------------------------------------
- * 对标 Codex 桌面端：整行可拖；按住有微高亮；拖动时跟手悬浮卡（缩放+阴影+
- * 半透明），原位置留虚位 placeholder；其它行让位由 SortableJS animation 完成。
- *
- * 颜色严格走 docs/design-rules/cindy-design-system.md 黑白反色规范：stone 灰系 + 现有 sidebar-item-hover/active
- * tokens，不引入彩色高亮。
- */
-
-/* xdt-sortable-row：SortableList 给每个 child 套的一层 wrapper。
-   让位动画由 SortableJS 自带的 transform 过渡负责，浏览器在动画开始时会自动
-   做层 promote，不需要常驻 will-change。
-   ⚠️ 严禁在此 wrapper 上加 will-change / transform / filter / perspective，
-   这些属性会让该元素成为 containing block，导致 SessionItem / ProjectNode 内部
-   用 viewport 坐标 + position:fixed 定位的右键菜单 trigger 漂移到错误位置。
-
-   user-select: none ——SortableJS fallback 模式要等到鼠标移动超过 fallbackTolerance
-   (4px) 才 preventDefault，在那之前浏览器已经启动了原生 text selection，会把
-   行内的文字（项目名 / 会话名）整段刷成蓝色选中态，肉眼看像"按下就全选中"。
-   sidebar 行本身是导航控件不需要 selectable text，全行禁掉文本选择即可。
-   嵌套的 input / textarea（重命名输入框）保留可编辑——浏览器对 form controls
-   会忽略祖先 user-select:none，下面再显式恢复一次双保险。 */
 .xdt-sortable-row {
   user-select: none;
   -webkit-user-select: none;
@@ -31,65 +8,30 @@
   -webkit-user-select: text;
 }
 
-/* ghost：被拖元素留在原位置的"虚位 placeholder"。
-   SortableJS 在 _onDragStart (即移动超过 fallbackTolerance, 真的开拖了) 自动
-   把这条 class 加到原 row 上, _onDrop 自动撤掉, 生命周期跟"实际拖拽中"严格对齐。
-   视觉上整体降到 30% 透明 —— 用户在 sidebar 原位置看到"这块淡出了, 它正在被搬走"。
-   注意不加 outline / 描边等装饰: 用户要的是"侧边栏变透明"的纯淡出感, 不要虚线框
-   把它框起来变成"突出占位"。 */
 .xdt-sortable-ghost {
   opacity: 0.3;
   border-radius: var(--radius);
 }
 
-/* drag：跟手悬浮中的克隆（SortableJS 在 fallbackOnBody:true 模式下把原节点 clone
-   一份挂到 body 上, 跟随光标）。
-   视觉目标: 让 floating clone 看起来就是"正常的侧边栏内容"——full opacity, 原始
-   尺寸, 不放大不淡出。只附加一层柔和阴影把它从下面的页面背景里"抬"出来, 让人
-   一眼看出"这是浮起来的", 又不会变得跟原始侧边栏内容太不一样。
-
-   ⚠️ `opacity: 1 !important` 是必须的, 不是过度防御:
-   SortableJS 在 fallback 模式的 `_appendGhost` (源码 line 1546) 会硬编码
-   `css(ghostEl, 'opacity', '0.8')` 写成 inline style. inline style 优先级
-   高于普通 stylesheet 规则, 不带 !important 的 CSS 覆盖不掉, 浮卡就会一直
-   是 80% 半透明的——这正是用户反复在反馈的"浮卡还是半透明"的根因。
-   stylesheet 的 !important 能覆盖不带 !important 的 inline style, 所以这里
-   必须加。 */
 .xdt-sortable-drag {
-  /* SortableJS 在 _appendGhost (源码 line 1546) 硬编码 inline opacity:0.8,
-     必须 !important 才覆盖得掉。 */
   opacity: 1 !important;
-  /* sidebar row 自身没有背景色, 靠父级 .bg-sidebar 撑起来; SortableJS clone
-     一份挂到 body 上时父级没了, 行与行之间的间隙就透出后面 chat 区的内容,
-     肉眼看像"浮卡是透明的"。这里显式补一层背景, 让 floating clone 真的就是
-     "侧边栏内容浮起来"。
-     用 sidebar-item-hover (而不是 sidebar 本身的 surface 色) —— 浮卡代表
-     "用户正抓在手里的那一行", 跟普通 hover/选中态同色更能传达"我是被选中的"
-     的视觉语义, 也与 SessionItem 自己的 hover/active 背景一致, 视觉上连贯。 */
   background-color: hsl(var(--sidebar-item-hover));
   border-radius: var(--radius);
   cursor: grabbing;
   box-shadow: var(--shadow-menu);
 }
 
-/* PendingQueuePanel 复用 SortableList 的 fallback 拖拽机制，但它不在 sidebar
-   语义层里。浮起 clone 仍要是一整行跟手移动，只是背景色应跟 chat input 的
-   chip hover 层一致；否则队列行会突然变成 sidebar hover 色，跨区域语义错位。 */
 .pending-queue-sortable-row.xdt-sortable-drag {
   background-color: var(--chat-input-chip-bg);
   border-radius: var(--radius);
 }
 
-/* 设置页供应商行的浮起 clone 脱离卡片后补回卡片背景；阴影只使用主题语义 token，
-   Light / Dark 同源，不另写模式补丁。 */
 .provider-settings-sortable-row.xdt-sortable-drag {
   background-color: var(--settings-theme-card-bg);
   border-radius: var(--radius);
   box-shadow: var(--shadow-menu);
 }
 
-/* 供应商列表整行都是拖动热区，紧凑手柄只作为 hover / keyboard 的辅助提示。
-   手柄绝对定位在选中背景内部，仅在左缘保留最小固定间距；显隐不会引发布局跳动。 */
 .provider-settings-sortable-row .provider-order-handle {
   opacity: 0;
   transition: opacity var(--motion-fast) var(--motion-ease-move);
@@ -107,13 +49,9 @@
   }
 }
 
-/* 设置卡片里可拖动排序的行(components/settings/SortableSettingsRows.tsx)：每一项包在排序用的包裹层里，里面的
-   SettingsRow 总是第一个子元素、自己不画分割线，行间分割线由包裹层画——与 SettingsRow 同一位置(行上方留出的 1px，
-   左右各缩进 16px)、同一个 token。这一组排在卡片最前面时第一行上面没有东西要隔开。只认直接子级：一行里还能再套一组。 */
 .settings-sortable-row {
   position: relative;
   margin-top: 1px;
-  /* 只有手柄能起拖，行里的文字(账号邮箱、模型名)照常可以选中复制。 */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -133,8 +71,6 @@
 .settings-sortable-rows:first-child > .settings-sortable-list > .settings-sortable-row:first-child::before {
   content: none;
 }
-/* 浮起的 clone 脱离卡片后补回卡片背景，不带分割线；阴影只用主题语义 token，Light / Dark 同源。
-   SortableSettingsRows 的每一种列表(设置卡片里的行、供应商页的账号行)都带 .sortable-settings-clone。 */
 .sortable-settings-clone.xdt-sortable-drag {
   background-color: var(--settings-theme-card-bg);
   border-radius: var(--radius);
@@ -146,22 +82,16 @@
 .settings-sortable-row.xdt-sortable-drag::before {
   content: none;
 }
-/* 供应商页的账号行：只有手柄能起拖，账号邮箱等文字照常可以选中复制。 */
 .provider-account-sortable-row {
   user-select: text;
   -webkit-user-select: text;
 }
-/* 账号行平时沿用外层的四列(subgrid：标题 | 进度条 | 百分比 | 重置倒计时，各账号的额度条对齐)。浮起的 clone 挂到 body 上
-   以后没有外层网格可沿用，额度条会塌成一列并溢出到下面一行：给它自己一份同样的四列与列间距
-   (与 components/status/QuotaHoverCard.tsx 的 QUOTA_WINDOW_COLUMNS、账号列表的 gap-x-4 保持一致)。 */
 .provider-account-sortable-row.xdt-sortable-drag {
   grid-template-columns: minmax(0, max-content) minmax(48px, 1fr) max-content minmax(0, max-content);
   column-gap: 1rem;
   overflow: hidden;
 }
 
-/* 供应商页电脑组里的行(电脑、收在电脑下面的账号)：只有手柄能起拖，电脑名、账号名照常可以选中复制。
-   行自己画上方的分割线(第一行没有)；浮起的 clone 不带。 */
 .provider-group-sortable-row {
   user-select: text;
   -webkit-user-select: text;
@@ -171,19 +101,11 @@
   border-top-color: transparent;
 }
 
-/* 右侧栏 tab strip 是面板 chrome,不继承普通 sidebar 行的浮卡背景 / 阴影。
-   clone 挂到 body 后补 panel 背景,保持与原 tab 同一视觉层;docs/design-rules/cindy-design-system.md 的 chrome
-   仍是纯平面,拖动只靠位置与原位 ghost 表达,不额外制造阴影。 */
 .right-sidebar-tab-sortable-row.xdt-sortable-drag {
   background-color: var(--panel-bg);
   box-shadow: none;
 }
 
-/* 拖拽进行中（SortableList onStart 给 <body> 挂 .xdt-sorting，onEnd / 失焦兜底 /
-   卸载时摘掉）：整窗光标切成 grabbing。
-   为什么是 body 级而不是给浮起的 clone 设 cursor：fallback 模式的 clone 是
-   pointer-events:none，光标实际由其下方元素决定，给 clone 设 cursor 不生效。
-   只有拖动中才上这条规则，所以平时 hover 行不会出现 grab 光标。 */
 body.xdt-sorting,
 body.xdt-sorting * {
   cursor: grabbing !important;

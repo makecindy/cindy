@@ -1,7 +1,8 @@
+import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import { app, net } from 'electron';
 import type { z } from 'zod';
 import * as wire from '../../shared/pluginContributionContract.js';
-import { getAccessToken, getActiveAuthRealm, getAuthState, refresh } from '../authManager.js';
+import { getAccessToken, getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint, getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -9,7 +10,6 @@ import { assertContributionOwner, contributionOwnerKey } from './prepared.js';
 
 const issuerCache = new Map<string, { issuer: string; until: number }>();
 
-/** Discover issuer only from the Host's trusted auth endpoint, never from an unverified token URL. */
 async function trustedIssuer(endpoint: string): Promise<string> {
   const cached = issuerCache.get(endpoint);
   if (cached && cached.until > Date.now()) return cached.issuer;
@@ -31,11 +31,28 @@ async function trustedIssuer(endpoint: string): Promise<string> {
 }
 
 export class ContributionApi {
-  constructor(private readonly assertCaller?: () => Promise<void>) {}
+  constructor(private readonly assertCaller?: () => Promise<void>, private readonly scope?: ContributionRequestScope) {}
   readonly owner = contributionOwnerKey();
   private readonly endpoint = getClientEndpoint('pluginApiBaseUrl');
   private readonly authEndpoint = getClientEndpointForRealm(getActiveAuthRealm(), 'authApiBaseUrl');
   private subject: wire.ContributionSubject | null = null;
+
+  readonly assertCurrent = () => {
+    this.scope?.assertCurrent();
+    assertContributionOwner(this.owner);
+  };
+
+  async authorize(renew = false) {
+    this.assertCurrent();
+    if (renew) {
+      if (!this.scope?.refresh || !await this.scope.refresh())
+        throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Refresh the login session and retry');
+      this.assertCurrent();
+    }
+    const token = await this.token();
+    this.assertCurrent();
+    return { token, baseUrl: this.endpoint, subject: this.subject! };
+  }
 
   private async token(): Promise<string> {
     assertContributionOwner(this.owner);
@@ -43,8 +60,6 @@ export class ContributionApi {
     if (!token) throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Login required');
     const issuer = await trustedIssuer(this.authEndpoint);
     assertContributionOwner(this.owner);
-    // Claims here only bind the response to the Host session. Plugin Server
-    // authenticates the signature; decoded claims never grant submission rights.
     let claims: { iss?: string; sub?: string; ctx?: string };
     try {
       claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
@@ -71,14 +86,18 @@ export class ContributionApi {
     headers?: Record<string, string>,
     expectedErrors?: Array<{ status: number; code?: string }>,
   ): Promise<z.infer<S>> {
-    const run = async () => {
-      const token = await this.token();
+    const run = async (renew = false) => {
+      this.scope?.assertCurrent();
+      const { token } = await this.authorize(renew);
+      this.scope?.assertCurrent();
       assertContributionOwner(this.owner);
       await this.assertCaller?.();
-      assertContributionOwner(this.owner);
+      this.assertCurrent();
       const value = await serverApiFetch<unknown>(`/api/plugin-contributions${route}`, {
         baseUrl: this.endpoint,
         token,
+        beforeHop: this.assertCurrent,
+        redirect: 'error',
         method,
         body,
         headers: { ...headers, 'x-cindy-version': app.getVersion() },
@@ -97,6 +116,7 @@ export class ContributionApi {
         ],
       });
       assertContributionOwner(this.owner);
+      this.scope?.assertCurrent();
       const parsed = schema.safeParse(value);
       if (!parsed.success) throwIpcError('PRECONDITION_FAILED', 'Invalid contribution response');
       const result = parsed.data;
@@ -119,9 +139,7 @@ export class ContributionApi {
         error.statusCode === 401 &&
         ['UNAUTHORIZED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(error.code)
       ) {
-        await refresh();
-        assertContributionOwner(this.owner);
-        return run();
+        return run(true);
       }
       throw error;
     }

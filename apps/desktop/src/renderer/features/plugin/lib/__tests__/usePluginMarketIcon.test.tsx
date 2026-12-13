@@ -131,7 +131,6 @@ describe('usePluginMarketIcon', () => {
     expect(card.result.current.iconDataUrl).toBe(icon.thumbnailUrl);
   });
 
-  // 市场只有短期 URL；已有本地图标缓存用例未覆盖旧占位图指纹。Tier: unit。
   it('uses the server icon hash to hide only the historical placeholder and accepts its replacement', () => {
     const item: PluginMarketItem = {
       ...customItem('torch-announcements'),
@@ -809,7 +808,6 @@ describe('usePluginMarketIcon', () => {
     expect(first.result.current.iconDataUrl).toBe(localBlobUrl);
     first.unmount();
 
-    // Next mount with a rotated presigned URL serves local cindy-media:// immediately with zero extra IPC.
     const itemV2: PluginMarketItem = {
       ...itemV1,
       icon: { ...itemV1.icon!, url: 'https://plugins.example.test/icon.png?sig=v2-rotated' },

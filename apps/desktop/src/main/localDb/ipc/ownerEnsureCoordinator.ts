@@ -36,11 +36,6 @@ const readyHookFailureResult = (error: unknown): OwnerEnsureResult => ({
   },
 });
 
-/**
- * Serialize owner database initialization and reject work superseded by an
- * application-session switch. The queue is essential: it lets a stale task
- * discard only its own committed DB before the next owner starts opening one.
- */
 export function createOwnerEnsureCoordinator(deps: OwnerEnsureCoordinatorDeps) {
   let tail: Promise<void> = Promise.resolve();
 
@@ -63,16 +58,11 @@ export function createOwnerEnsureCoordinator(deps: OwnerEnsureCoordinatorDeps) {
           await deps.onReady(ownerId);
         } catch (error) {
           deps.onReadyError?.(ownerId, error);
-          // Preserve a quarantined client until explicit recovery. Discarding
-          // it here would let the next window create a fresh error boundary.
           const corruption = deps.getCorruptionError?.(ownerId)
             ?? (isSqliteCorruption(error) ? error : null);
           if (corruption) {
             return { ready: false, error: { code: 'DB_RUNTIME_CORRUPT', message: corruption instanceof Error ? corruption.message : String(corruption) } };
           }
-          // ensureReady has already committed this owner's DB. A failed
-          // lifecycle hook must roll it back so a renderer retry can perform a
-          // complete initialization instead of observing a half-ready owner.
           await deps.discardReadyOwner(ownerId);
           return readyHookFailureResult(error);
         }

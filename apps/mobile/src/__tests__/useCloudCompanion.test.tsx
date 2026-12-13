@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   owner: 'owner:1:global', current: true, readDeviceList: vi.fn(),
-  capabilities: vi.fn(), actors: vi.fn(), cindyCompanionIds: vi.fn(),
+  capabilities: vi.fn(), actors: vi.fn(), cindyCompanionIds: vi.fn(), deleteCompanion: vi.fn(),
+  actorListeners: new Set<() => void>(),
   disk: new Map<string, string>(),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
@@ -24,7 +25,11 @@ vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
   return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true,
     userId: h.owner.split(':')[0], realm: h.owner.split(':')[2],
-    current: () => h.current, client: { capabilities: h.capabilities, actors: h.actors, cindyCompanionIds: h.cindyCompanionIds } }), [h.owner]) };
+    subscribeActorsChanged(listener: () => void) {
+      h.actorListeners.add(listener);
+      return () => { h.actorListeners.delete(listener); };
+    },
+    current: () => h.current, client: { capabilities: h.capabilities, actors: h.actors, cindyCompanionIds: h.cindyCompanionIds, deleteCompanion: h.deleteCompanion } }), [h.owner]) };
 });
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList }) }));
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -65,9 +70,6 @@ it('publishes the companion roster before a slow optional computer-name request 
   expect(result.error).toBeNull();
 });
 
-// Tier: behavior. A successful actor refresh plus a failed optional directory read
-// previously replaced a known computer name with its ID. Pure row tests miss this
-// async failure path; drive the actual hook and its account fence.
 it('retains known names on directory failure while accepting a changed home, without leaking across accounts', async () => {
   await render();
   expect(result.deviceNames.get('studio')).toBe('Mac Studio');
@@ -96,7 +98,6 @@ it('ignores a late directory result after a newer refresh wins', async () => {
   expect(result.deviceNames.get('studio')).toBe('New name');
 });
 
-// Unit: delayed cloud identity must enrich without replacing independently read names.
 it('retains preset identities alongside computer labels and drops them across accounts', async () => {
   let finish: (ids: string[]) => void = () => {};
   h.cindyCompanionIds.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -112,7 +113,6 @@ it('retains preset identities alongside computer labels and drops them across ac
   expect(result.cindyIds).toEqual([]);
 });
 
-// Behavior/performance: unrelated task/chat writes must not repaint the companion header.
 it('isolates companion renders from ten unrelated roster updates and still publishes real changes', async () => {
   await render();
   const before = renders;
@@ -122,4 +122,34 @@ it('isolates companion renders from ten unrelated roster updates and still publi
   expect(result.deviceNames.get('studio')).toBe('Renamed');
   await act(async () => clearRemoteResourceCache());
   expect(result.actors).toEqual([]);
+});
+
+it('evicts the deleted companion immediately from cached cloud home', async () => {
+  h.deleteCompanion.mockResolvedValueOnce(undefined);
+  await render();
+  expect(result.actors).toEqual([actor]);
+  h.actors.mockResolvedValue([]);
+  await act(async () => result.deleteCompanion('actor', { keepLocalProject: true }));
+  expect(h.deleteCompanion).toHaveBeenCalledWith('actor', 'keep_project');
+  expect(result.actors).toEqual([]);
+  expect([...result.retiredBotIds]).toEqual(['writer']);
+});
+
+it('filters cached copies after a cloud retirement and restores the actor when enabled again', async () => {
+  await render();
+  let finishStaleRead!: (value: typeof actor[]) => void;
+  h.actors.mockImplementationOnce(() => new Promise(resolve => { finishStaleRead = resolve; }));
+  let staleRead!: Promise<void>;
+  await act(async () => { staleRead = result.refresh(); });
+  h.actors.mockResolvedValue([{ ...actor, homeDeviceId: null, retired: true }]);
+  await act(async () => { h.actorListeners.forEach(listener => listener()); });
+  expect(h.actors).toHaveBeenLastCalledWith({ includeRetiredCompanions: true });
+  await act(async () => { finishStaleRead([actor]); await staleRead; });
+  expect(result.actors).toEqual([]);
+  expect([...result.retiredBotIds]).toEqual(['writer']);
+
+  h.actors.mockResolvedValue([actor]);
+  await act(async () => result.refresh());
+  expect(result.actors).toEqual([actor]);
+  expect(result.retiredBotIds.size).toBe(0);
 });

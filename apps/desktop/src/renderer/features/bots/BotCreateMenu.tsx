@@ -9,7 +9,6 @@ import { BotGroupCreateDialog } from './BotGroupCreateDialog';
 import { ChatInviteDialog } from './ChatInviteDialog';
 import { useTranslation } from 'react-i18next';
 
-/** `header`:侧栏伙伴段头里的 20px 图标钮,与置顶 / 全部任务段头动作同尺寸。 */
 export function BotCreateMenu({ variant, label }: {
   variant?: 'header';
   label?: string;
@@ -58,8 +57,6 @@ export function BotCreateMenu({ variant, label }: {
               <Users size={14} className="mr-2" />
               {t('bots.groupChat.create.title')}
             </DropdownMenuItem>
-            {/* Clicking an invitation opens it directly; this is the fallback when the link
-                arrived as plain text that the sending app did not make clickable. */}
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setDialog('join')}>
               <Link2 size={14} className="mr-2" />

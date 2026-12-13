@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -31,13 +32,12 @@ function mount(read: ReadMemorySettings) {
       },
     },
   } });
-  render(<ConfirmDialogProvider><MemorySection /></ConfirmDialogProvider>);
+  render(<MemoryRouter><ConfirmDialogProvider><MemorySection /></ConfirmDialogProvider></MemoryRouter>);
   return () => listeners.forEach(listener => listener({
     section: 'memory', ownerStamp: { dataOwnerId: 'memory-fixture', ownerGeneration: 17 },
   }));
 }
 
-// 生产设置页。损坏设置返回失败时，空窗口缓存不能让开关冒充已启用。
 it('hides the default switch on a read failure and retries the authoritative settings', async () => {
   const read = vi.fn<ReadMemorySettings>()
     .mockRejectedValueOnce(new Error('Settings unreadable')).mockResolvedValue(ready);

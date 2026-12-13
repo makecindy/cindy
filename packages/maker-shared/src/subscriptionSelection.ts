@@ -1,6 +1,5 @@
 import { resetTimeLevel, willLeaveQuotaUnused } from './quotaLevel';
 
-/** A picker previews candidate accounts. It never reserves or rebinds a task. */
 export function selectableSubscriptionAccount<
   T extends {
     id?: string;
@@ -18,8 +17,6 @@ export function selectableSubscriptionAccount<
   },
   taskScoped = false,
 ): T | null | undefined {
-  // undefined preserves legacy single-account presentation only when the host
-  // explicitly confirms there is no pool. null means unknown/unassigned.
   if (!pool.configured) return undefined;
   if (taskScoped && pool.boundAccountId === undefined) return null;
   if (pool.boundAccountId)
@@ -38,9 +35,6 @@ export function selectableSubscriptionAccount<
     : null;
 }
 
-/** Quota visibility is independent of a new task's allocation. Busy and limited
- * accounts still have useful quota; paused accounts are excluded unless bound.
- * Never sum percentages across accounts with different plans or windows. */
 export function subscriptionQuotaAccounts<
   T extends {
     id?: string;
@@ -62,10 +56,6 @@ export function subscriptionQuotaAccounts<
   );
 }
 
-/** Weekly account-pool overview, never an execution/admission decision.
- * Uses capacity weights when provided (`weight > 0`), falling back to equal weights when
- * absolute capacities are not yet available. A missing/expired member makes the average unknown;
- * known members may still carry a reset reminder. */
 export function subscriptionQuotaOverview(
   accounts: readonly {
     remaining?: number | null;
@@ -109,7 +99,6 @@ export function subscriptionQuotaOverview(
     return earliest === null || accounts[index].resetsAt! < accounts[earliest].resetsAt!
       ? index : earliest;
   }, null);
-  // A compact, unit-symbol countdown; full localized wording lives in details.
   const resetMs = nextResetIndex === null ? null : accounts[nextResetIndex].resetsAt! * 1000 - nowMs;
   const resetHours = resetMs === null ? 0 : Math.floor(resetMs / 3_600_000);
   const resetTime = resetMs === null ? null : resetHours > 0

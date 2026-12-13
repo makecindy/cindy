@@ -9,7 +9,6 @@ const members = [
   { botId: 'preview-user', name: 'Alex', avatar: '', avatarUrl: 'https://example.invalid/avatar/alex.png', avatarColor: 'graphite', status: 'active' as const, isSelf: true },
 ];
 
-// The isolated HTTP fixture has no secure-context randomUUID.
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => '00000000-0000-4000-8000-000000000001' });
 
 function CreatePreview({ invalid }: { invalid: boolean }) {

@@ -5,7 +5,6 @@ import { collectPluginUiCompletions, type PluginUiCompletion } from './pluginUiC
 export interface PluginUiCompletionRequest { key: string; trigger: '/' | '@'; query: string; from: number }
 export interface PluginUiCompletionResult { key: string; items: PluginUiCompletion[] }
 
-/** Mounted only for an actual provider; observes existing trigger props, never the editor. */
 export function PluginUiCompletionBridge({ entries, request, sessionId, onResult }: {
   entries: readonly PluginUiEntry[]; request: PluginUiCompletionRequest | null; sessionId: string | null;
   onResult(value: PluginUiCompletionResult | null): void;
@@ -27,7 +26,6 @@ export function PluginUiCompletionBridge({ entries, request, sessionId, onResult
       }).then(items => { if (!controller.signal.aborted) onResult({ key: request.key, items }); });
     }, 200);
     return () => { window.clearTimeout(timer); controller.abort(); };
-    // Identity includes task, trigger anchor and query; unrelated typing/rendering cannot restart a call.
   }, [entries, request?.key, sessionId, onResult]);
   return null;
 }

@@ -6,8 +6,6 @@ import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_VERSION_PROTOCOL } from '../../../shared/cindyVersions';
-// These checkpoints include real filesystem I/O, not a one-second performance contract.
-// Use the existing platform test budget; vi.waitFor otherwise defaults to only 1000 ms.
 let ioTimeout: number;
 function waitForIo(assertion: () => unknown) {
   return vi.waitFor(assertion, { timeout: ioTimeout });
@@ -165,9 +163,6 @@ afterEach(async () => {
     await rm(root, {
       recursive: true,
       force: true,
-      // Windows may briefly retain a lock/reclaim entry while the async
-      // version-store cleanup has just completed. Match the production
-      // cleanup retry policy so test teardown does not race that release.
       maxRetries: 3,
       retryDelay: 100,
     });
@@ -175,7 +170,6 @@ afterEach(async () => {
 function saveOriginal() {
   store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'original.json'), original);
 }
-/** A retained personal version whose recorded digests match its files unless `corrupt`. */
 async function savePersonalVersion(options: { corrupt?: boolean } = {}) {
   const id = randomUUID();
   const directory = store.versionDirectory(h.profile, id);
@@ -209,10 +203,6 @@ async function savePersonalVersion(options: { corrupt?: boolean } = {}) {
   });
   return { id, executable: path.join(directory, 'Cindy.exe') };
 }
-/**
- * Electron emits 'ready' from the first event-loop turn after the main script; anything the
- * dispatcher awaits that is real I/O lets that turn run before bootstrap-electron loads.
- */
 function armReadyOnNextTurn() {
   const fired = vi.fn(() => {
     h.ready = true;
@@ -238,6 +228,19 @@ function launchRequest(patch: Partial<import('../versionStartup').VersionLaunchR
   return value;
 }
 describe('one original version type for Dev and installed Cindy', () => {
+  it('keeps one launch-event buffer when early callers and startup both install it', async () => {
+    const { app } = await import('electron');
+    startup.bufferCindyVersionOpenEvents();
+    startup.bufferCindyVersionOpenEvents();
+    startup.prepareCindyVersionStartup();
+    for (const event of ['open-url', 'open-file']) {
+      const added = vi.mocked(app.on).mock.calls.filter(([name]) => name === event);
+      const removed = vi.mocked(app.removeListener).mock.calls.filter(([name]) => name === event);
+      expect(added).toHaveLength(3);
+      expect(removed).toHaveLength(3);
+      expect(new Set(added.map(([, listener]) => listener)).size).toBe(1);
+    }
+  });
   it('does nothing beyond normal startup when no personal version exists', async () => {
     startup.prepareCindyVersionStartup();
     expect(await startup.dispatchCindyVersionStartup()).toBe(false);
@@ -291,6 +294,19 @@ describe('one original version type for Dev and installed Cindy', () => {
     await expect(startup.rememberOriginalVersion(originalExec)).rejects.toMatchObject({
       code: 'unavailable',
     });
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it('preserves the original launch request if write admission fails before claim', () => {
+    saveOriginal();
+    const request = launchRequest();
+    const file = startup.versionRequestPath(h.profile, request.id);
+    const before = fs.readFileSync(file);
+    process.argv.push('--cindy-version-profile=' + h.profile, '--cindy-version-launch=' + request.id);
+    const blocked = new Error('HOST_PROFILE_ADOPTED');
+    const beforeClaim = vi.fn(() => { throw blocked; });
+    expect(() => startup.prepareCindyVersionStartup(beforeClaim)).toThrow(blocked);
+    expect(beforeClaim).toHaveBeenCalledWith(h.profile);
+    expect(fs.readFileSync(file)).toEqual(before);
     expect(h.spawn).not.toHaveBeenCalled();
   });
   it('pins a validated launch to its original profile and consumes launch arguments before ordinary relaunch', async () => {
@@ -497,10 +513,6 @@ describe('one original version type for Dev and installed Cindy', () => {
   });
 });
 
-// bootstrap-electron is loaded right after the dispatcher returns false and registers
-// privileged schemes plus the 'ready' listener at module top level. Any real I/O awaited on a
-// path that keeps this process running lets Electron become ready first (the 2026-09-20 Dev
-// startup failure with a recorded original.json).
 describe('startup dispatch stays ahead of Electron ready', () => {
   it.each([false, true])('ignores a compatible retained personal selection while Make is disabled (packaged=%s)', async packaged => {
     h.packaged = packaged;

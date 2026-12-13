@@ -1,10 +1,4 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * Small shared chrome for the Subagent panel: status glyph, panel/detail
- * headers, section titles, centered states, the classified error notice and the
- * technical-details rows. All colors go through semantic tokens so both Light
- * and Dark resolve from the theme system (DESIGN.md §10).
- */
 
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,10 +20,6 @@ import {
   type SubagentDisplayStatus,
 } from './subagentFormat';
 
-/**
- * Status is icon-only by product ruling — no text label next to the glyph. The
- * accessible name carries the state for screen readers and hover.
- */
 export function StatusGlyph({
   status,
   label,
@@ -50,7 +40,6 @@ export function StatusGlyph({
   );
 }
 
-/** Panel-level header, matching the sibling right-sidebar panels' 44px bar. */
 export function PanelHeader({ icon: Icon, title }: { icon: LucideIcon; title: string }) {
   return (
     <div className="flex h-11 shrink-0 select-none items-center gap-2 border-b border-[var(--border-default)] px-4">
@@ -126,10 +115,6 @@ export function CenteredState({
   );
 }
 
-/**
- * Classified failure card: an actionable sentence up front, the harness's raw
- * payload kept collapsed (DESIGN.md §11 — say what happened and what to do).
- */
 export function SubagentErrorNotice({ rawError, onDiagnose }: {
   rawError: string;
   onDiagnose?: (source: ErrorDiagnosisSource) => void;
@@ -176,27 +161,15 @@ export function ActivityRow({ entry }: { entry: SubagentActivityEntry }) {
   );
 }
 
-/**
- * Text for a system row.
- *
- * Lines the Host synthesised carry a `systemEvent` slug, and those are shown in
- * the user's language — the durable transcript stores the English sentence once,
- * at synthesis time, and is read back long afterwards by whatever UI locale the
- * user picked. Runtime output (stdout / stderr / harness errors) has no slug and
- * is shown verbatim, as does any record written before the slug existed.
- */
 export function useSystemLogText(entry: SubagentTranscriptEntry): string {
   const { t } = useTranslation();
   const kind = entry.systemEvent?.kind;
   if (!kind) return entry.content;
   const key = `rightSidebar.subagents.systemEvents.${kind}`;
-  // An unknown slug (newer producer, older renderer bundle) falls back to the
-  // English sentence the entry still carries rather than showing a raw key.
   const localized = t(key, { ...(entry.systemEvent?.params ?? {}), defaultValue: '' });
   return localized || entry.content;
 }
 
-/** One system line: localized when Cindy wrote it, verbatim when it is output. */
 export function SystemLogRow({ entry }: { entry: SubagentTranscriptEntry }) {
   const time = formatClockTime(entry.occurredAt);
   const text = useSystemLogText(entry);

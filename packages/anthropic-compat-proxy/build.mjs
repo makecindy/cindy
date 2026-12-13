@@ -1,13 +1,6 @@
-// Bundle src/bin/proxy.ts → dist/proxy.mjs (self-contained ESM, deployable
-// to remote SSH machines). Zero runtime deps (node:http only), expect
-// ~20-50KB output.
-
 import * as esbuild from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
-// Cross-platform deterministic bundle plugin — see maker-cc-manager/build.mjs
-// for the full explanation. TL;DR: Windows CRLF source vs POSIX LF source
-// bundles to different bytes; force LF before esbuild reads.
 const normalizeEolPlugin = {
   name: 'normalize-eol-lf',
   setup(build) {
@@ -30,7 +23,6 @@ await esbuild.build({
   target: 'node20',
   format: 'esm',
   outfile: 'dist/proxy.mjs',
-  // SSH deployment copies this single file, so its third-party notice must travel with it.
   banner: { js: '#!/usr/bin/env node\n/*\n' + opencodexLicense.replace(/\*\//g, '* /') + '\n*/' },
   external: [],
   legalComments: 'none',

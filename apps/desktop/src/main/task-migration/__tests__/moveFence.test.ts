@@ -39,7 +39,6 @@ function save(value: Outgoing) {
   const dir = path.join(state.root, 'task-copies', 'records');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${value.sessionId}.json`), JSON.stringify(value));
-  // Same-millisecond rewrites must still be seen (the index keys on the directory mtime).
   const stamp = new Date(Date.now() + Math.random() * 1000);
   fs.utimesSync(dir, stamp, stamp);
 }

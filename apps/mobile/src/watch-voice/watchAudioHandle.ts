@@ -46,12 +46,6 @@ type ActiveWatchAudioSession = {
 
 const WATCH_DOWNLINK_ADPCM_SAMPLE_RATE = 16_000;
 
-/**
- * Bridges Apple Watch binary audio frames (over WatchConnectivity) into
- * `MobileVoiceCallController`'s `MobileVoiceCallAudioHandle` interface so Watch
- * voice calls reuse 100% of Cindy's Device-Link / Agent-Net / Desktop
- * `RemoteVoiceCallBridge` pipeline without duplicating transport or call logic.
- */
 class WatchVoiceAudioBridge {
   private sink: WatchAudioTransportSink | null = null;
   private active: ActiveWatchAudioSession | null = null;
@@ -208,7 +202,6 @@ class WatchVoiceAudioBridge {
     return handle;
   }
 
-  /** Accepts an uplink binary frame from Apple Watch and feeds PCM16 into MobileVoiceCallController. */
   handleUplinkFrameBase64(base64Frame: string): boolean {
     const session = this.active;
     if (!session || session.stopped || session.muted) return false;
@@ -248,7 +241,6 @@ class WatchVoiceAudioBridge {
     return true;
   }
 
-  /** Accepts Watch playback progress / completion telemetry to drive controller speaking state. */
   handlePlaybackProgress(progress: {
     itemId: string;
     playbackGeneration: number;
@@ -272,7 +264,6 @@ class WatchVoiceAudioBridge {
     }
   }
 
-  /** Records Watch-side barge-in playback position right before calling controller.interrupt(). */
   stageWatchInterruptPosition(
     playbackGeneration: number,
     position?: { itemId: string; playedMs: number },

@@ -25,6 +25,8 @@ vi.mock('@/theme', async () => {
   };
 });
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => 0 }));
+vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => undefined }));
+vi.mock('@/theme/useWallpaperReadingSurface', () => ({ useWallpaperReadingSurface: () => undefined }));
 vi.mock('../session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '10 小时' }));
 vi.mock('../session/SessionRightSpinner', () => ({ SessionRightSpinner: 'SessionRightSpinner' }));
 

@@ -1,8 +1,3 @@
-/**
- * 类 Vimium 全局快速导航（`f` 键提示标签）的纯 DOM 扫描、前缀无冲突编码与激活逻辑。
- *
- * 与 UI 浮层解耦，便于单测直接验证目标发现、弹窗作用域收敛、终端/代码编辑器让位与标签生成。
- */
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import {
   VIM_MODE_DOM_ATTR,
@@ -46,10 +41,6 @@ const VIMIUM_CLICKABLE_SELECTOR = [
 const TOP_MODAL_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 const FLOATING_POPPER_SELECTOR = '[data-radix-popper-content-wrapper], [data-morph-side]';
 
-/**
- * 生成 `count` 个无前缀冲突（prefix-free）的快捷键标签。
- * 数量较少时优先分配单键（主行按键优先），超出字母表长度后按广度优先从末尾展开为 2/3 键。
- */
 export function generateHintLabels(
   count: number,
   alphabet: string = DEFAULT_VIMIUM_HINT_ALPHABET,
@@ -63,7 +54,6 @@ export function generateHintLabels(
 
   const pool: string[] = [...chars];
   while (pool.length < count) {
-    // 找长度最短且最靠后的叶子展开，尽可能把最顺手的单键留给前面的目标。
     let minLen = Infinity;
     for (const item of pool) {
       if (item.length < minLen) minLen = item.length;
@@ -106,13 +96,6 @@ function isContentEditableOrEditor(el: HTMLElement): boolean {
   return false;
 }
 
-/**
- * 当前焦点 / 事件目标下按 `f` 是否允许触发 Vimium 快速导航：
- * - 内置终端 (.xterm) 与 CodeMirror 代码编辑器 (.cm-editor) 一律让位；
- * - 聊天输入框处于 Vim Normal 模式（`data-vim-mode="normal"`）时允许触发；
- * - 其他可编辑输入控件（普通 input / textarea / Insert 模式输入框）让位；
- * - 非输入框页面允许触发。
- */
 export function canTriggerVimiumHintsFromTarget(target: EventTarget | null): boolean {
   if (isTargetInTerminal(target) || isTargetInCodeMirror(target)) return false;
   const effectiveTarget =
@@ -157,7 +140,6 @@ function findScanRoots(doc: Document, win: Window): HTMLElement[] {
     return doc.body ? [doc.body] : [];
   }
 
-  // 有模态对话框打开时，只扫描最顶层对话框及其上方浮层，不穿透到底层遮罩后的元素。
   const topDialog = dialogs[dialogs.length - 1];
   const roots: HTMLElement[] = [topDialog];
   const poppers = Array.from(doc.querySelectorAll<HTMLElement>(FLOATING_POPPER_SELECTOR)).filter(
@@ -178,14 +160,10 @@ function isOccludedByForeignElement(
   const cy = Math.max(1, Math.min(win.innerHeight - 1, rect.top + rect.height / 2));
   const hit = doc.elementFromPoint(cx, cy);
   if (!hit) return false;
-  // jsdom 等无布局测试环境经常对任意坐标直接返回 body / html，不能当作真实遮挡。
   if (hit === doc.body || hit === doc.documentElement) return false;
   return !el.contains(hit) && !hit.contains(el);
 }
 
-/**
- * 扫描当前视口内所有可见且可点击的元素，排序并分配无前缀冲突的提示标签。
- */
 export function collectClickableHintTargets(
   doc: Document = document,
   win: Window = window,
@@ -220,8 +198,6 @@ export function collectClickableHintTargets(
       }
       if (isOccludedByForeignElement(el, rect, doc, win)) continue;
 
-      // 去重：若父子可点击元素占据几乎完全相同的矩形（例如外层 role="button" 包一层 button），
-      // 保留内层更具体的元素；但对行内独立的小按钮（如收藏/删除图标）保留两者。
       const duplicateIdx = candidates.findIndex(
         (existing) =>
           Math.abs(existing.rect.left - rect.left) <= 3 &&
@@ -271,10 +247,6 @@ function isTextInputLike(el: HTMLElement): boolean {
   return false;
 }
 
-/**
- * 激活命中的目标元素：文本类控件直接聚焦，按钮/链接/对话项/Tab 执行点击，
- * 并兼容 Radix 等在 pointerdown 打开的弹出触发器。
- */
 export function activateHintTarget(element: HTMLElement): void {
   if (!element.isConnected) return;
   if (isTextInputLike(element)) {
@@ -308,16 +280,12 @@ export function activateHintTarget(element: HTMLElement): void {
         }),
       );
     } catch {
-      // Fallback for environments without PointerEvent constructor.
     }
   }
 }
 
-// ── Normal 模式滚动目标查找与滚动 ──────────────────────────────────────────────
-
 export const VIM_STEP_SCROLL_PX = 96;
 
-/** 事件目标是否位于聊天输入框的 Vim Normal 模式内。 */
 export function isTargetInComposerNormalMode(target: EventTarget | null): boolean {
   const effectiveTarget =
     target instanceof HTMLElement
@@ -372,7 +340,6 @@ function applyVerticalScroll(target: HTMLElement, deltaY: number): boolean {
   const prevTop = target.scrollTop;
   if (typeof target.scrollBy === 'function') {
     target.scrollBy({ top: deltaY, behavior: 'auto' });
-    // jsdom 等环境 scrollBy 可能是 no-op，回退直接更新 scrollTop。
     if (target.scrollTop === prevTop) {
       target.scrollTop = Math.max(0, Math.min(maxScrollTop, prevTop + deltaY));
     }
@@ -382,12 +349,6 @@ function applyVerticalScroll(target: HTMLElement, deltaY: number): boolean {
   return true;
 }
 
-/**
- * 查找主展示区当前最主要的可纵向滚动容器：
- * 1) 有模态弹窗打开时优先滚动顶层弹窗内容区；
- * 2) 否则在 `<main>` 内查找最大可滚动容器（排除消息输入框 `[data-chat-input-root]`）；
- * 3) 回退到文档内除侧边栏与输入框外的最大可滚动容器或 `document.scrollingElement`。
- */
 export function findMainScrollContainer(
   doc: Document = document,
   win: Window = window,
@@ -422,10 +383,6 @@ export function findMainScrollContainer(
   return null;
 }
 
-/**
- * 查找左侧导航栏（非右侧边栏 `data-panel-drag-root="right-tabs"` 的 `<aside>`）内
- * 最大的纵向滚动容器。
- */
 export function findLeftSidebarScrollContainer(
   doc: Document = document,
   win: Window = window,
@@ -464,18 +421,9 @@ export function scrollLeftSidebar(
   return applyVerticalScroll(container, direction === 'down' ? VIM_STEP_SCROLL_PX : -VIM_STEP_SCROLL_PX);
 }
 
-/**
- * 判断应用级快捷键（`useAppShortcut`）是否应让位给 Vim 模式：
- * - Vim 关闭时直接返回 false，对原有快捷键零影响；
- * - 即使在主界面挂载后再从设置开启 Vim 模式（此时既有 `useAppShortcut` 捕获监听注册早于
- *   `VimiumHintOverlay`），也能确定性避免 `Ctrl+U`（切待关注任务）等与应用快捷键同时触发。
- */
 export function shouldYieldAppShortcutToVim(event: KeyboardEvent): boolean {
   if (!getVimModeEnabled()) return false;
   if (isVimHintsActive()) {
-    // 提示层仅消费无修饰键按键（Esc / Backspace / 标签字母）；
-    // 带 Ctrl / Meta / Alt 的应用快捷键（如 Ctrl+K / ⌘K）由提示层关闭后照常执行，
-    // 但若按键本身被 Vim Normal 模式接管（如 Ctrl+U），仍继续走下方判断让位。
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       return true;
     }
@@ -483,12 +431,10 @@ export function shouldYieldAppShortcutToVim(event: KeyboardEvent): boolean {
   if (!canTriggerVimiumHintsFromTarget(event.target)) return false;
 
   const lowerKey = event.key.toLowerCase();
-  // Normal 模式下 Vim 接管 Ctrl+d / Ctrl+u（半屏滚动）与输入框内 Ctrl+r（重做）
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     if (lowerKey === 'd' || lowerKey === 'u') return true;
     if (lowerKey === 'r' && isTargetInComposerNormalMode(event.target)) return true;
   }
-  // Normal 模式下 Vim 接管 Alt+j / Alt+k（左侧导航栏滚动）
   if (
     event.altKey &&
     !event.ctrlKey &&

@@ -1,6 +1,4 @@
 
-// The transport lives in piSubscriptionWebSocketCore.ts (shared with the Node Host).
-// This module builds the single Desktop instance with call-time ports.
 import { createPiSubscriptionWebSocket } from './piSubscriptionWebSocketCore.js';
 import { subscriptionRequestAllowsFast } from './subscription-fast-request-policy.js';
 import { getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth } from './anthropic-responses-bridge-host.js';

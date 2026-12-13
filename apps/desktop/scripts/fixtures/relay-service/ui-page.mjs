@@ -29,10 +29,8 @@ export default {
     const removeLabel = await ui.t(`${relay}.manage.remove`);
     const serverRow = page.getByRole('listitem').filter({ hasText: 'Test' });
     const serverButtons = serverRow.getByRole('button');
-    // #7921 review:真实组件回归替换重试、失败用时和弹窗内错误；旧场景只有成功状态。
     if (ui.case.startsWith('retry-')) {
       const deploy = `${relay}.deploy`;
-      // #7971 review:重新部署在改动服务器前失败时旧记录仍完整,原分支隐藏了查看和重试入口。
       if (ui.case === 'retry-existing') {
         assert.ok(await page.getByRole('button', { name: await ui.t(`${route}.resume`), exact: true }).isVisible(), 'failed redeployment has no resume entry');
       }
@@ -59,9 +57,7 @@ export default {
         assert.ok(await dialog.getByRole('button', { name: await ui.t(`${deploy}.retry`), exact: true }).isVisible());
         await ui.capture('retry-check-error');
       } else {
-        // 用户 2026-10-30：部署完成不自动切换。完成页给「使用这条线路」,切换照常先确认。
         await dialog.getByText(await ui.t(`${relay}.dialog.doneTitle`, { name: 'Test' }), { exact: true }).waitFor({ timeout: 3_000 });
-        // 窗口打开时列表对读屏隐藏,这里按 DOM 查:服务器那一行没有被选中。
         const inUseRow = page.locator('li[aria-current="true"]');
         assert.equal(await inUseRow.filter({ hasText: 'Test' }).count(), 0);
         const use = dialog.getByRole('button', { name: await ui.t(`${relay}.dialog.use`), exact: true });
@@ -78,8 +74,6 @@ export default {
         }
       }
     } else if (ui.case === 'deploy-steady') {
-      // 用户 2026-10-30 反馈部署过程中窗口高度来回跳:选服务器、检查出结果、开始部署、
-      // 每一步推进时,窗口位置和大小都不变,表单的输入框和步骤列表也不被推动。
       const deploy = `${relay}.deploy`;
       await page.getByRole('button', { name: await ui.t(`${relay}.actions.deploy`), exact: true }).click();
       const dialog = page.getByRole('dialog', { name: await ui.t(`${deploy}.title`), exact: true });
@@ -125,7 +119,6 @@ export default {
       assert.ok(await dialog.getByRole('button', { name: await ui.t(`${relay}.dialog.use`), exact: true }).isVisible());
       await ui.capture('done');
     } else if (ui.case === 'multi') {
-      // 用户 2026-10-30：能部署多台服务器，部署完能改名。每台一行；没在用的那台可以切换、改名、移除。
       const backupRow = page.getByRole('listitem').filter({ hasText: 'Backup' });
       assert.equal(await serverRow.getAttribute('aria-current'), 'true');
       assert.ok(await serverRow.getByText(await ui.t(`${relay}.manage.deviceCount`, { count: 3 }), { exact: true }).isVisible());
@@ -143,21 +136,17 @@ export default {
       await dialog.waitFor({ state: 'detached' });
       await page.getByRole('listitem').filter({ hasText: 'Office' }).waitFor({ timeout: 3_000 });
     } else if (ui.case === 'default') {
-      // 切换在前、改名和删除在后,都只有图标。
       const switchLabel = await ui.t(`${route}.useNamed`, { name: 'Test' });
       assert.equal(await serverButtons.count(), 3);
       assert.equal(await serverButtons.nth(0).getAttribute('aria-label'), switchLabel);
       assert.equal(await serverButtons.nth(1).getAttribute('aria-label'), await ui.t(`${route}.rename`));
       assert.equal(await serverButtons.nth(2).getAttribute('aria-label'), removeLabel);
       assert.equal((await serverButtons.nth(0).innerText()).trim(), '');
-      // 右侧只放图标、贴右对齐:只有一个图标的行它就在最右边;正在使用的绿点在线路名旁边,
-      // 不挤进图标列(用户 2026-10-29 反馈没对齐、单个切换图标要靠右)。
       const hostTitle = await ui.t(`${route}.hostTitle`);
       const hostSwitch = page
         .getByRole('listitem')
         .filter({ hasText: hostTitle })
         .getByRole('button', { name: await ui.t(`${route}.useNamed`, { name: hostTitle }), exact: true });
-      // 新部署随时可以开始,不因为已有一台服务器而隐藏。
       assert.ok(await page.getByRole('button', { name: await ui.t(`${relay}.actions.deploy`), exact: true }).isEnabled());
       const inUse = page.getByRole('listitem').first().getByRole('img', { name: await ui.t(`${relay}.server.inUse`), exact: true });
       const [serverSwitchBox, removeBox, hostSwitchBox, inUseBox] = await Promise.all(
@@ -166,7 +155,6 @@ export default {
       assert.equal(hostSwitchBox.x + hostSwitchBox.width, removeBox.x + removeBox.width);
       assert.ok(removeBox.x >= serverSwitchBox.x + serverSwitchBox.width);
       assert.ok(inUseBox.x + inUseBox.width < serverSwitchBox.x);
-      // 加入别的中转用窗口,不在列表下面展开。
       await page.getByRole('button', { name: await ui.t(`${relay}.actions.join`), exact: true }).click();
       const dialog = page.getByRole('dialog', { name: await ui.t(`${relay}.join.title`) });
       await dialog.waitFor();
@@ -176,12 +164,9 @@ export default {
     } else if (ui.case === 'server') {
       assert.ok(await serverRow.getByText(await ui.t(`${relay}.manage.deviceCount`, { count: 3 }), { exact: true }).isVisible());
       assert.equal(await serverRow.getByRole('button', { name: removeLabel, exact: true }).count(), 1);
-      // 用户 2026-11-09:平时只显示线路信息,分享走弹窗;正在用的中转行上是分享图标,页面上没有二维码和链接。
       const labels = await serverButtons.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
       assert.deepEqual(labels.slice(0, 3), [await ui.t(`${relay}.share.action`), await ui.t(`${route}.rename`), removeLabel]);
       assert.equal(await page.getByRole('img', { name: await ui.t(`${relay}.share.qrAlt`) }).count(), 0);
-      // 用户 2026-11-11:详情里要看得出中转支持哪些连接、这台电脑现在走的是哪个。
-      // 页面把 Agent-Net 的连字符换成不折行连字符，窄屏时名字不会被拆到两行。
       const keepName = (text) => text.replace(/Agent-Net/g, 'Agent‑Net');
       await serverRow.getByText(keepName(await ui.t(`${relay}.manage.protocolsBoth`)), { exact: true }).waitFor();
       await serverRow.getByText(await ui.t(`${relay}.manage.connection`), { exact: true }).waitFor();
@@ -199,7 +184,6 @@ export default {
       await dialog.getByRole('button', { name: await ui.t(`${relay}.share.done`), exact: true }).click();
       await dialog.waitFor({ state: 'detached' });
     } else if (ui.case === 'pending') {
-      // 申请自动弹出审批;「稍后处理」后留在中转那一行里,「处理」重新打开,同意后消失。
       const dialog = page.getByTestId('relay-approve-dialog');
       await dialog.waitFor({ timeout: 3_000 });
       assert.equal(await dialog.getByTestId('provider-share-pairing-code').innerText(), '5461');
@@ -215,7 +199,6 @@ export default {
       await dialog.waitFor({ state: 'detached' });
       await review.waitFor({ state: 'detached', timeout: 3_000 });
     } else if (ui.case === 'account') {
-      // 用户 2026-11-09:同账号的设备不用链接,直接出现那台电脑的中转,点切换就加入;分享和管理只在那台电脑上。
       const device = 'Lizi MacBook Pro';
       const row = page.getByRole('listitem').filter({ hasText: 'Home relay' });
       await row.getByText(await ui.t(`${route}.accountManagedOn`, { device }), { exact: true }).waitFor();
@@ -230,10 +213,8 @@ export default {
       await ui.capture('account-confirm');
       await confirmation.getByRole('button', { name: await ui.t(`${route}.switchConfirm`), exact: true }).click();
       await page.locator('li[aria-current="true"]').filter({ hasText: 'Home relay' }).waitFor({ timeout: 3_000 });
-      // 加入后仍是那一行被选中,不再另起一行「已加入」。
       assert.equal(await page.getByRole('listitem').filter({ hasText: 'Home relay' }).count(), 1);
     } else if (ui.case === 'tenant') {
-      // 用户 2026-11-09:给非同账号分享。审批说清楚对方拿到的是自己独立的线路;分享给的账号可以随时停止。
       const dialog = page.getByTestId('relay-approve-dialog');
       await dialog.getByText(await ui.t(`${relay}.approve.titleAccount`, { account: 'Bob', relay: 'Test' }), { exact: true }).waitFor({ timeout: 3_000 });
       await dialog.getByText(await ui.t(`${relay}.approve.calloutAccount`, { relay: 'Test' }), { exact: true }).waitFor();
@@ -249,8 +230,6 @@ export default {
       await alice.getByRole('button', { name: await ui.t(`${relay}.tenants.revoke`), exact: true }).click();
       const confirmation = page.getByRole('alertdialog', { name: await ui.t(`${relay}.tenants.revokeTitle`, { account: 'Alice' }), exact: true });
       await confirmation.getByRole('button', { name: await ui.t(`${relay}.tenants.revoke`), exact: true }).click();
-      // The confirmation temporarily hides the background from the accessibility
-      // tree. Wait for its close before counting the remaining account rows.
       await confirmation.waitFor({ state: 'detached' });
       await alice.waitFor({ state: 'detached', timeout: 3_000 });
       assert.equal(await tenants.getByRole('listitem').count(), 1);
@@ -259,7 +238,6 @@ export default {
       assert.equal(await row.getAttribute('aria-current'), 'true');
       await row.getByText(await ui.t(`${route}.kindShared`), { exact: true }).waitFor();
       await row.getByText(await ui.t(`${route}.sharedBy`, { name: 'Lizi' }), { exact: true }).waitFor();
-      // 别人分享来的中转不能再分享出去。
       assert.equal(await row.getByRole('button', { name: await ui.t(`${relay}.share.action`), exact: true }).count(), 0);
       await page.getByText(await ui.t(`${route}.sharedOwnDevicesHint`), { exact: true }).waitFor();
       await ui.capture('shared-row');
@@ -275,7 +253,6 @@ export default {
       const dialog = page.getByTestId('relay-share-dialog');
       await dialog.getByTestId('relay-share-own-account-only').waitFor({ timeout: 3_000 });
       assert.equal(await dialog.getByTestId('relay-share-own-account-only').innerText(), await ui.t(`${relay}.share.ownAccountOnly`));
-      // 2026-11-10 实机:只能给自己设备用(V1)时,弹窗不能再说「对方账号可以用」「全程加密」。
       await dialog.getByText(await ui.t(`${relay}.share.descriptionOwn`), { exact: true }).waitFor();
       for (const key of ['description', 'calloutIsolation', 'calloutPrivacy', 'scanHint']) {
         assert.equal(await dialog.getByText(await ui.t(`${relay}.share.${key}`), { exact: true }).count(), 0, `own-only dialog shows ${key}`);

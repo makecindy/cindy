@@ -90,8 +90,6 @@ describe('GhostInstallConsentWindowBridge', () => {
     }
   });
 
-  // MCP refusal persists only for an explicit answer, not a timeout or owner boundary.
-  // The local bridge is the real decision entry; no renderer source assertions. Tier: unit.
   it('distinguishes an explicit refusal from cancellation for MCP consent', async () => {
     const bridge = new GhostInstallConsentWindowBridge();
     const window = target(7);

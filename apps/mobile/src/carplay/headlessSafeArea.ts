@@ -18,15 +18,6 @@ export function CarPlayHeadlessSafeAreaWrapper({ children }: { children?: ReactN
   );
 }
 
-/**
- * CarPlay cold start boots Expo into a hidden zero-frame holder window before any iPhone
- * UIWindowScene connects, so `RNCSafeAreaProvider` skips `onInsetsChange` (zero frame) and
- * Expo Router's outer `SafeAreaProvider` would otherwise keep `RootLayout` unmounted until
- * the user opens the iPhone app. Providing zero parent safe-area contexts only when CarPlay
- * is enabled and no native window metrics exist lets `ExpoRoot` and `RootLayout` mount
- * immediately; once a real phone `UIWindowScene` connects, the inner native
- * `SafeAreaProvider`s receive `onInsetsChange` with real device insets and frame.
- */
 export function installCarPlayHeadlessSafeAreaWrapper(): boolean {
   if (Platform.OS !== 'ios' || !carPlayNative?.enabled || initialWindowMetrics != null) {
     return false;

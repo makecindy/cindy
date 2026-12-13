@@ -21,7 +21,6 @@ vi.mock('../windowsBadgeIcon', () => ({
 }));
 import { setWindowsTaskbarBadge } from '../windowsTaskbarBadge';
 
-/** In-memory window with the same event lifetime as a BrowserWindow. */
 class Window extends EventEmitter {
   destroyed = false;
   setOverlayIcon = vi.fn();

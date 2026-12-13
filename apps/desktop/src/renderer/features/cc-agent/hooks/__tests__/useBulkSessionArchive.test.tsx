@@ -51,9 +51,6 @@ beforeEach(() => {
   vi.mocked(sessionService.setStatus).mockImplementation(async (id, status) => ({ ...session(id), status }));
 });
 afterEach(() => { for (const id of ['selected', 'other']) discardDraft(id); cleanup(); });
-// #9794: exercise the exact callback used by SidebarUpper (extracted unchanged
-// before the fix), real draft store; old source-count checks missed data loss.
-// Unit. One selected draft with an attachment is the minimal failing input.
 describe('sidebar multi-selection archive', () => {
   it.each(['local', 'device-link', 'cancel', 'failure'] as const)('keeps drafts on %s', async (mode) => {
     saveDraft('selected', draft);
@@ -83,9 +80,6 @@ describe('sidebar multi-selection archive', () => {
     expect(getDraft('selected')).toEqual(draft); expect(getDraft('other')).toEqual(draft);
     expect(mocks.cleanupAttachments).not.toHaveBeenCalled();
   });
-  // 2026-12-03 user decision (task-inbox.md「普通任务列表的离线归档」): a selection that includes a
-  // task on an offline computer of this account archives it as an offline intent instead of refusing
-  // the whole batch. Before the change the batch stopped at actionsUnavailable and wrote nothing.
   it('queues tasks on an offline computer and archives the rest', async () => {
     resetOfflineInboxIntents();
     const offline = { ...session('other'), deviceLinkDeviceId: 'peer',
@@ -95,7 +89,7 @@ describe('sidebar multi-selection archive', () => {
     expect(toast.warning).not.toHaveBeenCalled();
     expect(sessionService.setStatus).toHaveBeenCalledTimes(1);
     expect(sessionService.setStatus).toHaveBeenCalledWith('selected', 'archived', { kind: 'local' });
-    expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')]);
+    expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')], 'archive');
     expect(getOfflineInboxIntent('peer', 'other')?.kind).toBe('archive');
     expect(toast.success).toHaveBeenCalledWith(
       'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany');
@@ -121,6 +115,30 @@ describe('sidebar multi-selection archive', () => {
       description: expect.stringContaining('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning'),
     }));
     expect(mocks.confirm.mock.calls[0][0].description).not.toContain('dirtyWorktreeWarning');
+  });
+  it('logs refresh failure and still finishes navigation, selection clear, and toast after archive writes succeed', async () => {
+    const logToMain = vi.fn();
+    Object.assign(window.electronAPI, { logToMain });
+    mocks.refresh.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'local-db:sessions:list': Error: db worker RPC timeout"),
+    );
+    const { result } = mount([session('selected')]);
+    await act(async () => { await result.current.archive(); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
+    expect(result.current.selected.size).toBe(0);
+    expect(result.current.anchor).toBeNull();
+    expect(result.current.pending).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.bulkSelection.archived');
+    expect(logToMain).toHaveBeenCalledWith(
+      'error',
+      'CCAgentSidebarUpper',
+      expect.stringContaining('[bulk session archive] refresh sessions failed'),
+    );
+    expect(logToMain).toHaveBeenCalledWith(
+      'error',
+      'CCAgentSidebarUpper',
+      expect.stringContaining('db worker RPC timeout'),
+    );
   });
 });
 

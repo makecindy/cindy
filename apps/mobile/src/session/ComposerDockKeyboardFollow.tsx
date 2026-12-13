@@ -3,22 +3,8 @@ import { Platform, View } from "react-native";
 import Reanimated, { useAnimatedStyle } from "react-native-reanimated";
 import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboardHeight";
 
-/**
- * iOS composer dock: the composer (and, in an existing task / partner chat, the
- * message viewport) follows the keyboard on the UI thread every frame, instead of
- * jumping to the end position when the keyboard event arrives (RN LayoutAnimation
- * does not run for these views in this build).
- *
- * Only iOS mounts the keyboard tracker; the choice is a platform constant, so
- * hooks never change between renders and toggling `active` never remounts the
- * composer.
- */
 const TRACKS = Platform.OS === "ios";
 
-/**
- * Composer bottom edge: it stays at the new-task button's edge until the keyboard
- * reaches it, then rides the keyboard with a fixed gap.
- */
 function dockBottom(
   keyboardHeight: number,
   restingBottom: number,
@@ -28,9 +14,17 @@ function dockBottom(
   return Math.max(restingBottom, keyboardHeight + keyboardGap);
 }
 
+export function dockKeyboardLiftDistance(
+  keyboardHeight: number,
+  restingBottom: number,
+  keyboardGap: number,
+): number {
+  "worklet";
+  return dockBottom(keyboardHeight, restingBottom, keyboardGap) - restingBottom;
+}
+
 type ViewProps = ComponentProps<typeof View>;
 
-/** Lifts its subtree by transform (no per-frame layout for the composer). */
 export function DockKeyboardLift({
   active,
   restingBottom,
@@ -81,8 +75,11 @@ function TrackingLift({
       transform: [
         {
           translateY: active
-            ? restingBottom -
-              dockBottom(keyboardHeight.value, restingBottom, keyboardGap)
+            ? -dockKeyboardLiftDistance(
+                keyboardHeight.value,
+                restingBottom,
+                keyboardGap,
+              )
             : 0,
         },
       ],
@@ -96,20 +93,48 @@ function TrackingLift({
   );
 }
 
-/** Shrinks the message viewport with the keyboard, in step with the lift above. */
-export function DockKeyboardViewportSpacer({ active }: { active: boolean }) {
-  return TRACKS ? <TrackingSpacer active={active} /> : null;
+export function DockKeyboardViewportSpacer({
+  active,
+  restingBottom = 0,
+  keyboardGap = 0,
+}: {
+  active: boolean;
+  restingBottom?: number;
+  keyboardGap?: number;
+}) {
+  return TRACKS ? (
+    <TrackingSpacer
+      active={active}
+      restingBottom={restingBottom}
+      keyboardGap={keyboardGap}
+    />
+  ) : null;
 }
-function TrackingSpacer({ active }: { active: boolean }) {
+function TrackingSpacer({
+  active,
+  restingBottom,
+  keyboardGap,
+}: {
+  active: boolean;
+  restingBottom: number;
+  keyboardGap: number;
+}) {
   const keyboardHeight = useComposerDockKeyboardHeight();
   const style = useAnimatedStyle(
-    () => ({ height: active ? keyboardHeight.value : 0 }),
-    [active],
+    () => ({
+      height: active
+        ? dockKeyboardLiftDistance(
+            keyboardHeight.value,
+            restingBottom,
+            keyboardGap,
+          )
+        : 0,
+    }),
+    [active, keyboardGap, restingBottom],
   );
   return <Reanimated.View pointerEvents="none" style={style} />;
 }
 
-/** New task: the space under the composer, sized by layout so the page content above shrinks with it. */
 export function DockKeyboardBottomSpacer({
   restingBottom,
   keyboardGap,

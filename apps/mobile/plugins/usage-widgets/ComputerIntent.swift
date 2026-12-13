@@ -1,7 +1,6 @@
 import AppIntents
 import WidgetKit
 
-/// A computer a widget can show, or "automatic": the one that answered the app last.
 struct ComputerEntity: AppEntity {
   static let autoID = "auto"
   static let automatic = ComputerEntity(id: autoID, name: "")
@@ -19,7 +18,6 @@ struct ComputerEntity: AppEntity {
   }
 }
 
-/// The computers the app last listed (other computers that allow remote control).
 struct ComputerQuery: EntityQuery {
   func entities(for identifiers: [String]) async throws -> [ComputerEntity] {
     all().filter { identifiers.contains($0.id) }
@@ -38,8 +36,6 @@ struct ComputerQuery: EntityQuery {
   }
 }
 
-/// An account the quota widget can list: one of the sources a computer sent. The id carries the
-/// logo and name too (`AccountKey`), so a choice still finds the account on another computer.
 struct AccountEntity: AppEntity {
   let key: AccountKey
   var sourceLogo: String? = nil
@@ -56,8 +52,6 @@ struct AccountEntity: AppEntity {
   }
 }
 
-/// The accounts of the widget's chosen computer, in that computer's order. Hidden ones on the
-/// computer are not sent, so they are not offered either.
 struct AccountQuery: EntityQuery {
   #if os(iOS)
   @IntentParameterDependency<QuotaWidgetIntent>(\.$computer)
@@ -87,16 +81,12 @@ struct AccountQuery: EntityQuery {
   }
 }
 
-/// What a widget's edit sheet chose; nil or empty means the defaults.
 protocol UsageWidgetConfiguration: WidgetConfigurationIntent {
   var computerID: String? { get }
-  /// Accounts placed first, in this order (`AccountKey` strings).
   var pinnedAccounts: [String]? { get }
-  /// Accounts left out (`AccountKey` strings).
   var hiddenAccounts: [String]? { get }
 }
 
-/// "Data source" in the daily usage widget's edit sheet.
 struct SelectComputerIntent: UsageWidgetConfiguration {
   static var title: LocalizedStringResource = "Data source"
   static var description = IntentDescription("Choose which computer this widget shows.")
@@ -107,16 +97,12 @@ struct SelectComputerIntent: UsageWidgetConfiguration {
 
   var computerID: String? { computer?.id }
   #else
-  /// A Mac widget always shows the Mac it runs on.
   var computerID: String? { nil }
   #endif
   var pinnedAccounts: [String]? { nil }
   var hiddenAccounts: [String]? { nil }
 }
 
-/// The quota widget's edit sheet, like the Mac menu bar's settings: accounts placed first and
-/// accounts hidden; every other account, including ones added later, follows in the computer's
-/// order.
 struct QuotaWidgetIntent: UsageWidgetConfiguration {
   #if os(iOS)
   static var title: LocalizedStringResource = "Data source"
@@ -137,8 +123,6 @@ struct QuotaWidgetIntent: UsageWidgetConfiguration {
   var computerID: String? { nil }
   #endif
 
-  /// Up to what each size shows; a plain number would mean exactly that many, with no way to
-  /// remove one or clear the choice.
   @Parameter(title: "Accounts first", size: [
     .systemSmall: IntentCollectionSize(min: 0, max: 4),
     .systemMedium: IntentCollectionSize(min: 0, max: 6),

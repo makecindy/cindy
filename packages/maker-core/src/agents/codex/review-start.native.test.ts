@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 import type { Logger } from '../../interfaces/logger.js';
 import { CodexAgent } from './index.js';
 
-// Explicit opt-in; never load the user's Codex home or credentials.
 const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
 const legacyBinaryPath = process.env.CINDY_CODEX_LEGACY_TEST_BINARY;
 const logger: Logger = {
@@ -142,8 +141,6 @@ describe.skipIf(!binaryPath || process.platform !== 'win32')('Windows Codex Revi
     await writeFile(path.join(root, 'private.png'), png);
     const requests: { tools: { name: string; type: string }[]; input: { type: string; call_id?: string; output?: unknown }[] }[] = [];
     const functionOnly = providerId === 'xai' || model.startsWith('xai/');
-    // The scripted local provider exercises tool round trips without a real
-    // model, cloud credentials, administrator setup, or the user's Codex home.
     const calls = [
       ['review_read_file', { path: 'evidence.md' }],
       ['review_list_directory', { path: '.' }],
@@ -151,7 +148,6 @@ describe.skipIf(!binaryPath || process.platform !== 'win32')('Windows Codex Revi
       ['review_read_file', { path: '../private.md' }],
       ['review_read_file', { path: 'AGENTS.md' }],
       ['review_view_image', { path: 'evidence.png' }],
-      // Also send unadvertised native tools: they must not execute.
       ['shell_command', { command: 'echo unsafe > mutated.txt' }],
       ['view_image', { path: path.join(root, 'private.png') }],
       ['apply_patch', { patch: '*** Begin Patch\n*** Add File: mutated.txt\n+unsafe\n*** End Patch' }],
@@ -160,8 +156,6 @@ describe.skipIf(!binaryPath || process.platform !== 'win32')('Windows Codex Revi
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       requests.push(JSON.parse(Buffer.concat(chunks).toString()));
-      // xAI Responses accepts flat function tools, not Codex namespace tools.
-      // Validate the real app-server wire output, not just thread/start input.
       if (functionOnly && requests.at(-1)!.tools.some(tool => tool.type !== 'function')) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'Only flat function tools are supported' } }));
@@ -188,12 +182,9 @@ describe.skipIf(!binaryPath || process.platform !== 'win32')('Windows Codex Revi
       'model_provider="fixture"',
       'cli_auth_credentials_store="ephemeral"',
       'check_for_update_on_startup=false',
-      // Review must override user-enabled execution/visual capabilities.
       '[features]', 'shell_tool=true', 'unified_exec=true', 'view_image=true',
       'code_mode=true', 'code_mode_only=true', 'multi_agent_v2=true',
       '[analytics]', 'enabled=false',
-      // A missing transport is the production regression. The configured case
-      // also exercises Review's existing transport-aware isolation path.
       ...(configuredMemory ? [
         '[mcp_servers.cindy_memory]', 'command="unused-memory-server"', 'enabled=false',
       ] : []),

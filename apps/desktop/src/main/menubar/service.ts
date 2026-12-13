@@ -1,13 +1,3 @@
-/**
- * macOS menu bar quota item: the native helper that presents the shared quota panel.
- *
- * Everything the panel knows and does lives in `quota-overview/`: the overview collects
- * quota and usage, and `QuotaPanelController` assembles the view (task activity, remote-control
- * indicator), raises the low-quota notification and carries out the user's commands. This
- * file is only the macOS presentation: it runs the helper, forwards its messages as commands,
- * and turns the item on or off. Another platform's panel plugs into the same controller.
- */
-
 import os from 'node:os';
 
 import {
@@ -20,9 +10,7 @@ import type { QuotaOverviewService } from '../quota-overview/service.js';
 import { MacMenubarNativeHost } from './MacMenubarNativeHost.js';
 
 export interface MenubarServiceDeps {
-  /** Opens a new task in the main window (the app menu's "New Task" command). */
   openNewTask(): void;
-  /** Defaults to the app-wide overview. */
   overview?: QuotaOverviewService;
 }
 
@@ -63,7 +51,6 @@ export class MenubarService {
     this.panel.refreshControlState();
   }
 
-  /** Opens the panel under the status item. */
   openPanel(): void {
     if (!this.started) return;
     this.host.open();

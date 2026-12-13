@@ -3,7 +3,6 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isValidImportSkillName } from './importLocalSkill.pure.js';
 import { inspectSkillInstallRoot } from './installStage.js';
 
-/** Selection happens in trusted Main. Closing the picker sends no request. */
 export async function runNativeSkillPicker(ports: {
   check(): void;
   pick(): Promise<{ canceled: boolean; filePaths: string[] }>;

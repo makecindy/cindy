@@ -25,8 +25,6 @@ function fixture(hostClientMode: boolean) {
   return { resolveSession, unsubscribe, invalidate: (...args: Parameters<OnChanged>) => invalidate!(...args) };
 }
 
-// Unit through the renderer hook. Resolve an old request after the new reply to
-// show it cannot unlock a currently attached task. A rejected read is unknown.
 it('refreshes once per binding invalidation, keeping the newer state and treating errors as unavailable', async () => {
   const f = fixture(true);
   const older = Promise.withResolvers<Reply>();
@@ -52,7 +50,7 @@ it('distinguishes an authoritative absence in client mode from a rejected read',
   f.resolveSession.mockResolvedValueOnce({ attached: false });
   const view = renderHook(() => useSessionBinding('task'));
   await act(async () => undefined);
-  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null });
+  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null, refresh: expect.any(Function) });
 });
 
 it('invalidates an editable local task until its replacement binding result arrives', async () => {

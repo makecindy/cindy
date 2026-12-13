@@ -3,7 +3,6 @@ import type { Session } from '@cindy/maker-core';
 import { createLogger } from '../logger';
 
 const log = createLogger('explicit-stop');
-// Observation only. Allows the Session's 15s recovery grace to elapse first.
 const OBSERVATION_MS = 30_000;
 type LiveSession = Pick<Session, 'abort' | 'getStatus' | 'getTurnGeneration' | 'hasStartedClosing'
   | 'isTurnRunning' | 'getTurnControlSnapshot'>;
@@ -30,7 +29,6 @@ export async function observeExplicitAbort(session: LiveSession, record: StopDia
   const generation = session.getTurnGeneration();
   let pending = true;
   record('abort-issued', generation);
-  // Keep the observation independent of the RPC promise. Its return is not a terminal.
   const timer = setTimeout(() => {
     if (pending) record('abort-unconfirmed', generation);
     try {

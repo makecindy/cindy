@@ -70,7 +70,6 @@ export interface ContributionOptions {
   magpieHints?: ReadonlyMap<string, readonly string[]>;
 }
 
-// One SQLite statement pins a consistent snapshot across both independent receipt sources.
 export function readLedger(db: Pick<DbClient, 'query'>, firstDay: string): Promise<LedgerRow[]> {
   return db.query<LedgerRow>(
     `SELECT day,provider,billing,model,harness,
@@ -256,7 +255,6 @@ export function publicModel(raw: string, officialCatalog: Catalog = BUNDLED_CATA
   if (!raw || raw.toLowerCase() === 'unknown') return 'unknown';
   if (BYOK_PREFIX.test(raw)) return 'byok';
   const index = getPublicIndex(officialCatalog);
-  // Resolve directory entries and equivalent route aliases before stripping edition suffixes.
   const exact = matchPublicCatalog(index, modelCandidates([raw], 'aliases'));
   if (exact) return exact;
   const candidates = [...modelCandidates([raw])];
@@ -272,8 +270,6 @@ export function inferPublicModelFamily(rawModel: string): ModelFamily {
   if (!trimmed || trimmed === 'unknown') return 'unknown';
   if (trimmed === 'other') return 'other';
   if (trimmed === 'auto' || trimmed.startsWith('cindy/')) return 'cindy';
-  // Strip org BYOK namespace prefix before local stem inspection so an org slug
-  // can never falsely match a public family. Only the closed enum ever leaves the device.
   const raw = trimmed.replace(BYOK_PREFIX, '');
   const prefix = canonicalFamily(raw.split(/[/.]/)[0]);
   if (prefix && KNOWN_MODEL_FAMILIES.has(prefix) && /[/.]/.test(raw)) return prefix;
@@ -429,7 +425,6 @@ function digest(secret: string, parts: string[]) {
 }
 function cellKey(secret: string, row: LedgerRow) {
   const harness = normalizeHarness(row.harness);
-  // Keep legacy 5-tuple keys for migrated 'unknown' rows so upgrading never replays prior totals.
   return digest(
     secret,
     harness === 'unknown'

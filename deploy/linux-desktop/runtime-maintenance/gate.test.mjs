@@ -132,7 +132,6 @@ test('clean-shutdown evidence is issued only for an orderly, fault-free quit of 
   assert.equal(shutdownEvidence({ ...sealed, counts: { ...sealed.counts, inFlight: 1 } }, { reason: 'signal:SIGTERM', faults: 0, now: 1 }), null);
 });
 
-// A persisted, unstarted schedule must not reset quiet forever.
 test('pending schedules do not block seal, including overdue and near-future wakes', t => {
   for (const offset of [-1, 0, 30_000, 1_199_999]) {
     const f = fixture(t); f.gate.accept(f.command('prepare'));
@@ -159,7 +158,6 @@ test('maintenance separates a pending wake from real scheduler, session and inpu
     inputCounts: { queued: 0 }, idle: { blockers: ['idle-grace', 'scheduler-next-wake'], nextWakeAtMs: 1001 } };
   assert.deepEqual(maintenanceActivitySample(observation),
     { atMs: 1000, active: 0, legacyQueued: 0, unknown: 0, nextWakeAtMs: 1001 });
-  // Busy/unknown categories are retained, including scheduler work already queued.
   for (const blocker of ['scheduler-running', 'scheduler-in-flight', 'scheduler-waiting', 'session-busy', 'remote-input']) {
     assert.equal(maintenanceActivitySample({ ...observation,
       idle: { ...observation.idle, blockers: [...observation.idle.blockers, blocker] } }).active, 1);

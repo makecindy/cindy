@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * imeEnterCompositionGuard.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖(IME 组合期间的 Enter 不得触发提交):
- * - AskUserQuestionPrompt 的自定义输入框/自由输入框:中文输入法组合中按 Enter
- *   (isComposing=true, 确认候选词)只上屏、不发送;组合结束后的 Enter 才提交。
- * - PermissionPrompt 的全局 Enter 快捷键:组合中的 Enter 不算授权;焦点在
- *   可编辑元素上时 Enter/Escape 不被劫持为授权决定。
- * - SessionRenameInput(会话重命名共享组件):组合中的 Enter 不提交重命名。
- */
-
 import { createElement } from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';

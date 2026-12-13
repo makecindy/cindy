@@ -17,7 +17,6 @@ import type { ManagementExecution } from '../host-settings/management.js';
 import { hasRuntimeHeaders, type ProviderSetup } from './providerSetup.js';
 import { runReportedRemoteChange } from './maintenance.js';
 
-/** Cindy AI and organization connection controls of the instance's own Settings page. */
 export interface CloudModelAccessControl {
   status(): unknown;
   retry(): Promise<unknown>;
@@ -27,29 +26,23 @@ export interface CloudModelAccessControl {
 }
 
 export interface ProviderSettingsChannelDeps {
-  /** The managed instance exists and its signed-in member is the instance owner. */
   isInstanceOwner(): boolean;
   owner(): SettingsOwnerStamp | null;
-  /** Native provider handlers through the closed cloud management call set. */
   call(
     channel: string,
     args: unknown[],
     execution: ManagementExecution,
     options?: { sender?: boolean },
   ): Promise<unknown>;
-  /** CAS token over the window's visibility choices (Main's mirror); null until it is ready. */
   visibilityRevision(): Promise<string | null>;
-  /** One provider's models through the model-visibility operation; null follows the default. */
   setVisibility(
     providerId: string,
     targets: Array<{ agent: AgentKind; modelId: string }>,
     enabled: boolean | null,
     assertCaller: () => void,
   ): Promise<void>;
-  /** Display-only routing (the DeviceLink projection) for built-in and organization rows. */
   projectRouting(routing: unknown): unknown;
   resolveLogoKind(providerId: string, routing: unknown): string | null;
-  /** Remembered reasoning effort by memory slot and model, as the app window keeps it. */
   readEfforts(): Promise<Record<string, Record<string, string>>>;
   applyEffort(pref: {
     agent: AgentKind;
@@ -57,19 +50,15 @@ export interface ProviderSettingsChannelDeps {
     modelId: string;
     effort: string | null;
   }): Promise<void>;
-  /** Guest share actions on this instance (received list, credential trust, leave, insights). */
   shareCommand(
     command: Extract<CloudProviderSettingsRequest, { op: 'share' }>['command'],
   ): Promise<unknown>;
-  /** Read-modify-write of the saved custom provider config on this instance. */
   editModel(
     request: { providerId: string; agent: AgentKind; modelId: string; edit: CustomModelEdit },
     execution: ManagementExecution,
   ): Promise<void>;
-  /** Staged wizard and connection-form steps; secrets and logins apply on the CIS ticket. */
   setup?: ProviderSetup;
   modelAccess?(): CloudModelAccessControl | null;
-  /** Storage name of the Cindy AI key (the only key the page may remove). */
   xdKey?: string;
   timeoutMs?: number;
 }
@@ -83,13 +72,6 @@ const record = (value: unknown): Record<string, unknown> =>
     : fail('INTERNAL', 'invalid provider list');
 
 
-/**
- * Same display fields as the DeviceLink list, without dropping hidden models. The
- * owner's own connections keep their routing (the endpoints they typed; credentials and
- * authentication headers stay in the instance's Main process), so subtitles, account usage
- * and the connection form read the same facts as locally. Built-in and organization
- * connections keep display-only routing.
- */
 function projectProvider(raw: unknown, deps: ProviderSettingsChannelDeps): unknown {
   const provider = record(raw);
   const out: Record<string, unknown> = { ...provider };
@@ -144,7 +126,6 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
     const providers = Array.isArray(raw.providers)
       ? raw.providers
       : fail('INTERNAL', 'invalid list');
-    // The same visibility the ordinary list gives other devices; editable once the window's choices are ready.
     const revision = await deps.visibilityRevision();
     run.assertCurrent();
     const visibility: CloudProviderVisibilityState = {
@@ -223,7 +204,6 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
           providerIds: request.providerIds,
         });
       case 'presentation':
-        // Deleting OpenAI also revokes its image API key, as on the local page.
         if (
           request.action === 'remove' &&
           request.providerId === 'openai' &&
@@ -247,7 +227,6 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
       case 'rediscover':
         return native('maker:provider:models-rediscover', request.providerId);
       case 'model-call': {
-        // The instance stamps its own owner; a controller stamp never reaches the handler.
         const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration };
         const quote = typeof request.value === 'object' && request.value !== null;
         const args =
@@ -271,7 +250,6 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
         return {
           ok: true,
           ownerGeneration: owner.ownerGeneration,
-          // Overrides change the catalog's limits and prices; reads change nothing.
           catalogChanged: !request.call.endsWith('-get'),
           value,
         };
@@ -458,7 +436,6 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
       const parsed = cloudProviderSettingsRequestSchema.safeParse(raw);
       if (!parsed.success) fail('INVALID_PARAMS', 'invalid provider settings request');
       const request = parsed.data!;
-      // A change counts as maintenance work until it settles, over DeviceLink and the web alike.
       return request.op === 'list' ? list(owner) : runReportedRemoteChange(() => write(request, owner));
     },
   };

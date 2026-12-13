@@ -29,7 +29,6 @@ export interface ProviderConnectionTestSignatureFields extends ProviderModelFetc
   catalogPresetId?: string;
   wireProtocol: ProviderWireProtocol;
   models: ReadonlyArray<{ id: string; mode?: string; discoveredMetadata?: { mode?: string }; api?: PiModelApi; piApi?: PiModelApi; route?: ProviderModelRouteConfig }>;
-  /** Current provider projection, used only for probing; never persisted as user overrides. */
   catalogModels?: ReadonlyArray<Pick<CatalogModel, 'id' | 'mode' | 'userModelConfig'>>;
 }
 
@@ -39,7 +38,6 @@ export function firstProviderChatModel<T extends { id: string; mode?: string; di
 ): T | undefined {
   return models.find((model) => model.id.trim().length > 0 && isAgentSelectableModel(
     { id: model.id, group: 'custom', mode: model.mode ?? model.discoveredMetadata?.mode ??
-      // Restoring automatic detection must not reuse a saved explicit mode.
       catalogModels.find(current => current.id === model.id.trim() && current.userModelConfig?.mode === undefined)?.mode ??
       findBaseModel(BUNDLED_CATALOG.modelRegistry, model.id.trim())?.defaults.mode },
     { userProvider: true },
@@ -55,7 +53,6 @@ export interface ProviderConnectionProbeRoute {
   requestPath?: string;
 }
 
-/** Resolve the first model's effective inference route using the same override order as runtime. */
 export function resolveProviderConnectionProbeRoute(
   agent: ProviderProbeAgent,
   fields: Pick<
@@ -78,11 +75,6 @@ export function resolveProviderConnectionProbeRoute(
       wireProtocol: providerWireProtocolForApi(api) ?? fields.wireProtocol };
   }
   if (agent === 'pi') {
-    // A Pi connection set to the Gemini protocol without a per-model API still runs on Pi's
-    // native Google SDK: the runtime projection derives piApi 'google-generative-ai' from the
-    // runtime protocol. resolvePiModelRoute only describes the HTTP bridges, which do not
-    // implement Google, so its null must not decide that this connection cannot be probed
-    // (docs/dev-rules/provider-interface-audit.md: the HTTP-only helper must not block SDK probes).
     const wire = firstModel?.route?.wireProtocol ?? fields.wireProtocol;
     if (!api && wire === 'google-generative-ai') {
       return { api: 'google-generative-ai', baseUrl: firstModel?.route?.baseUrl ?? fields.baseUrl,
@@ -113,10 +105,6 @@ export function stripCredentialHeaders(headers: Record<string, string>): Record<
   );
 }
 
-/**
- * 无鉴权请求在任何「落盘前」动作里也必须保持 loopback-only。测试连接和模型发现会直接
- * 使用尚未保存的表单值，不能只依赖保存时与 main store 的最终校验。
- */
 export function areProviderRequestUrlsAllowed(
   authMode: CustomProviderAuthMode,
   baseUrl: string,
@@ -129,10 +117,6 @@ export function areProviderRequestUrlsAllowed(
   );
 }
 
-/**
- * 模型发现请求的完整有效输入签名。只在当前对话框闭包内短暂比较，不持久化、不记录。
- * 鉴权模式变化会改变实际请求，即使表单里的 key/header 文本没有变化也必须作废旧响应。
- */
 export function providerModelFetchRequestSignature(
   fields: ProviderModelFetchSignatureFields,
   authMode: CustomProviderAuthMode,
@@ -154,11 +138,6 @@ export function providerModelFetchRequestSignature(
   });
 }
 
-/**
- * 已存供应商在编辑态的基线快照：端点/协议/鉴权模式来自已存配置,apiKey 是编辑态回填的
- * 已存明文 key(自定义鉴权请求头是 main-only 密文,不回读进 renderer,故 headers 只含
- * 已存的非密文头)。用于判定「是否可复用 main-only 密文头」而无需把密钥回读到 renderer。
- */
 export interface SavedProviderProbeBaseline {
   baseUrl: string;
   requestPath: string;
@@ -205,12 +184,6 @@ function headerRowsEqual(
   return ka.every((key, i) => key === kb[i] && na[key] === nb[kb[i]]);
 }
 
-/**
- * 模型发现是否可安全复用已存供应商的 main-only 密文头(经 savedProviderId 让 main 并入)。
- * 仅当**请求实际目标端点**(baseUrl / modelsUrl)与鉴权模式相对已存配置未改动时才允许——
- * 否则把已存密钥并到用户新填的任意主机上,会把凭证外泄给新端点。表单显式填的头/key 仍
- * 由 main 侧以 renderer 值优先覆盖,这里只决定「是否附带 savedProviderId」。
- */
 export function modelFetchCanReuseSavedCredentials(
   form: Pick<ProviderModelFetchSignatureFields, 'baseUrl' | 'modelsUrl'> &
     Partial<Pick<ProviderModelFetchSignatureFields, 'requestPath'>>,
@@ -224,11 +197,6 @@ export function modelFetchCanReuseSavedCredentials(
   );
 }
 
-/**
- * Restore an untouched hydrated key after an endpoint edit is reverted to the
- * saved base/models target. Explicit key edits always win, including clearing
- * the field, so this helper only fills an actually empty, revision-zero draft.
- */
 export function restoreHydratedApiKey<
   T extends Pick<ProviderModelFetchSignatureFields, 'baseUrl' | 'modelsUrl' | 'apiKey'>,
 >(
@@ -249,11 +217,6 @@ export function restoreHydratedApiKey<
   return { ...form, apiKey: baseline.apiKey };
 }
 
-/**
- * Decide whether a hydrated API key may be sent to the saved provider's endpoint.
- * requestPath is a routing detail within the same base/models URL and does not
- * change the credential target; baseUrl/modelsUrl changes still require an edit.
- */
 export function canSendHydratedApiKey(
   form: Pick<ProviderModelFetchSignatureFields, 'baseUrl' | 'modelsUrl'> &
     Partial<Pick<ProviderModelFetchSignatureFields, 'requestPath'>>,
@@ -270,13 +233,6 @@ export function canSendHydratedApiKey(
   );
 }
 
-/**
- * 测试连接是否走「已存供应商」受控探测(kind:'saved')。saved 探测整体按已存 spec 发起,
- * 能带上不回读进表单的 main-only 密文头;但它用的是已存端点/模型/凭证,所以只有当编辑态
- * 表单里端点、协议、鉴权模式与凭证材料相对已存配置**都未改动**时才可用——否则用 adhoc
- * 探测用户新填的值(此时若供应商依赖不回读的密文头会失败,但用户正在改端点/凭证,由其
- * 自行补齐,与本 finding 的「未改动端点」边界一致)。
- */
 export function connectionTestCanUseSaved(
   form: ProviderConnectionTestSignatureFields,
   baseline: SavedProviderProbeBaseline,
@@ -299,7 +255,6 @@ export function connectionTestCanUseSaved(
   return headerRowsEqual(form.headers, baseline.headers);
 }
 
-/** 测试连接还取决于实际推理协议与首个有效模型；任一变化都必须让旧探测响应失效。 */
 export function providerConnectionTestRequestSignature(
   fields: ProviderConnectionTestSignatureFields,
   authMode: CustomProviderAuthMode,

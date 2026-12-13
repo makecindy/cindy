@@ -1,11 +1,3 @@
-/**
- * Registry entries for agent CLI resource governance:
- * - `maker:agent-resource-settings:get`
- * - `maker:agent-resource-settings:reset`
- * - `maker:agent-resource-settings:set`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const AGENT_RESOURCE_VALUES: HostIpcSchema = {

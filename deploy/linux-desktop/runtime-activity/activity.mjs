@@ -1,4 +1,3 @@
-// Cloud packaging only. Activity observations are not a restart/drain lease.
 export const taskProbes = Object.freeze({
   anySessionInTurn: 'active-turn',
   listClaudeBackgroundSessions: 'claude-background-activity',
@@ -12,7 +11,6 @@ const validTime = value => Number.isSafeInteger(value) && value >= 0;
 const validCount = validTime;
 const unique = values => [...new Set(values)];
 
-/** Do not confuse missing methods, failed reads, or malformed values with false. */
 export function readTaskProbes(sources) {
   const blockers = [];
   for (const [method, label] of Object.entries(taskProbes)) {
@@ -30,8 +28,6 @@ export function readTaskProbes(sources) {
   return blockers;
 }
 
-/** A claimed automatic fire has no next wake until it finishes. Only a matching
- * live attempt explains that absence; an orphaned/malformed schedule stays unknown. */
 export function nextScheduleWake(schedules, automaticInFlightScheduleIds = []) {
   if (!Array.isArray(schedules)) throw new Error('schedule metadata unavailable');
   if (!Array.isArray(automaticInFlightScheduleIds)
@@ -48,8 +44,6 @@ export function nextScheduleWake(schedules, automaticInFlightScheduleIds = []) {
   return earliest;
 }
 
-/** Retain attempts on both sides of the async DB read: a run can finish and
- * replan while listActive is returning its previously claimed (empty) wake. */
 export async function readSchedulerActivity(getScheduler, getStorage) {
   const scheduler = getScheduler(), storage = getStorage();
   if (!scheduler || !storage) throw new Error('cloud scheduler not ready');
@@ -74,7 +68,6 @@ export async function readSchedulerActivity(getScheduler, getStorage) {
     schedules: schedules.map(s => ({ id: s.id, status: s.status, manual: s.manual, nextFireAt: s.nextFireAt })) };
 }
 
-/** Count metadata only; never serialize queued prompts or interaction contents. */
 export function inputActivityBlockers(value) {
   const blockers = [];
   for (const [key, label] of [
@@ -87,7 +80,6 @@ export function inputActivityBlockers(value) {
   return blockers;
 }
 
-/** One outstanding async scan at a time; a timeout never starts unbounded work. */
 export function createActivityReader({ resolveSources, readContext, readInput, readScheduler,
   remoteInvokeBusy, now = Date.now, timeoutMs = 1_000, quietMs = 10_000 }) {
   let outstanding = null;
@@ -110,7 +102,6 @@ export function createActivityReader({ resolveSources, readContext, readInput, r
     const observedOwner = previousOwner;
     const observedRevision = revision;
     return {
-      // Reporting task idleness does not opt instances into automatic suspension.
       idle: { maySuspend: false, blockers, lastBusyAtMs, nextWakeAtMs },
       cloudActivity: { version: 1, state: failed ? 'unknown' : blockers.length ? 'busy' : 'idle', observedAtMs },
       isCurrent() {
@@ -163,7 +154,6 @@ export function createActivityReader({ resolveSources, readContext, readInput, r
           nextWakeAtMs = nextScheduleWake(schedule.schedules, schedule.automaticInFlightScheduleIds);
           if (nextWakeAtMs !== null && nextWakeAtMs <= now() + 120_000) blockers.push('scheduler-next-wake');
         } catch { blockers.push('scheduler-unknown'); }
-        // Detect work arriving while asynchronous metadata reads were in progress.
         try {
           if (context() !== owner || resolveSources() !== sources) blockers.push('owner-changed-unknown');
         } catch { blockers.push('owner-changed-unknown'); }

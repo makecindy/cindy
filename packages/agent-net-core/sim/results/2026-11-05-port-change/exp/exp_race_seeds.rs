@@ -1,4 +1,3 @@
-//! 临时实验：每 8 个包复制一个、领先 50 毫秒、客户端真换了网络时，16 个种子加总的用时，比较新旧规则。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Scenario, run_moves};

@@ -25,9 +25,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit: a persisted first send can continue after leaving the foreground.
-// Cover the gaps in the foreground-only bridge tests: a different message on
-// the same task, an expired window, an account change, and a durable receipt.
 it.each(['deadline', 'account switch', 'receipt'] as const)(
   'only admits the submitted first message and releases its hold on %s',
   async (endReason) => {
@@ -54,9 +51,6 @@ it.each(['deadline', 'account switch', 'receipt'] as const)(
   },
 );
 
-// Unit: use the real beginBackgroundWork adapter and first-send owner fence.
-// A native grant must end on receipt/account change/deadline, and a late grant
-// must not revive a completed handoff.
 it.each(['receipt', 'account switch', 'deadline', 'late grant'] as const)(
   'returns granted background execution time after %s', async reason => {
     vi.useFakeTimers();
@@ -72,7 +66,6 @@ it.each(['receipt', 'account switch', 'deadline', 'late grant'] as const)(
     grant({ id: 7, remainingMs: 23_000 });
     await vi.advanceTimersByTimeAsync(0);
     if (reason === 'receipt') {
-      // Receiving enqueue's reply alone is not a durable phone-side receipt.
       endNewSessionBackgroundDelivery({ ...record, state: 'sending' });
       expect(native.end).not.toHaveBeenCalled();
       endNewSessionBackgroundDelivery({ ...record, state: 'host-owned', retrySafe: true });
@@ -90,7 +83,6 @@ it.each(['receipt', 'account switch', 'deadline', 'late grant'] as const)(
   },
 );
 
-// Unit: overlapping first sends must release only their own native grant.
 it('keeps the second first send alive when the first receipt is persisted', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('alice', 'cn');

@@ -8,12 +8,10 @@ import { toast } from '@/lib/toast';
 import { formatQuotaResetAt, quotaWindowLabel } from '@/components/status/usageCardModel';
 import { extractIpcError } from '@/utils/ipcError';
 
-/** Manual reset only. Main owns credit selection, account binding and retry idempotency. */
 export function useCodexRateLimitReset(
   snapshot: MobileCodexRateLimitsResult | null,
   refresh: () => void,
   providerId = 'openai',
-  /** Another device's reset (the cloud instance settings page). */
   consume?: Window['electronAPI']['maker']['usage']['consumeCodexRateLimitReset'],
 ) {
   const { t, i18n } = useTranslation();
@@ -77,7 +75,6 @@ export function useCodexRateLimitReset(
       const result = consume
         ? await consume(key, providerId)
         : await window.electronAPI.maker.usage.consumeCodexRateLimitReset(key, providerId);
-      // Refresh may replace the offer mid-consume; gate the result by account identity.
       if (!mounted.current || !isDataOwnerGenerationCurrent(owner)
         || current.current.providerId !== providerId
         || current.current.snapshot?.account.accountId !== snapshot.account.accountId

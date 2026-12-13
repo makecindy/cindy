@@ -67,7 +67,6 @@ it('ignores backdrop, grabber and system back without prompting while the form i
   h.modal.onBackdropPress(); h.modal.onRequestClose();
   await act(async () => h.surface.onClose());
   expect(close).not.toHaveBeenCalled();
-  // A blocked drag remounts the surface so it springs back instead of staying half-dismissed.
   expect(h.mounts).toBe(mounts + 1);
 });
 
@@ -78,9 +77,6 @@ it.each([false, true])('treats the system back key as the in-page Back on a seco
   expect(h.surface.onBack).toBe(back);
 });
 
-// Unit regression for PR #14586: on the real Android sheet, a translated Save wider than the
-// legacy title inset must occupy its own space and recenter the remaining title area on resize.
-// Dismissal tests mock the sheet surface and cannot see the layout response.
 it('keeps the long Android title between header controls and follows the measured Save width', async () => {
   h.renderSurface = true;
   const props = { visible: true, title: 'Aktionsberechtigungen', onClose: close, onBack: back, children: null,

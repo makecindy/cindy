@@ -72,12 +72,21 @@ it('keeps readiness and in-flight gates, then re-enables recovery', async () => 
   expect(host.textContent).toContain('message.queuePresentation.row.busy');
   await show(); expect(button('retry').disabled).toBe(false);
 });
+it('follows the host recovery action when the host publishes one', async () => {
+  await show({ projection: { ...projection, tailRecovery: { id: 't1', action: 'dismiss' } } });
+  expect(button('retry')).toBeNull(); expect(button('clearError').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } } });
+  expect(button('retry').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old' } });
+  expect(button('retry')).toBeNull();
+  await show({ projection: { ...projection, error: 'thread not found', errorRetryText: null, tailRecovery: { id: 't2', action: 'continue' } },
+    onContinueAfterError: vi.fn() });
+  expect(button('retry')).toBeNull();
+});
 it('allows clearing an error without retry content', async () => {
   await show({ projection: { ...projection, errorRetryText: null } });
   expect(button('retry').disabled).toBe(true); expect(button('clearError').disabled).toBe(false);
 });
-// Scheduler failures release the original recovery record. The real error UI
-// must activate the manual continuation callback while retaining its busy gate.
 it('continues a settled error without replaying its old scheduled input', async () => {
   const onContinueAfterError = vi.fn();
   const props = { projection: { ...projection, errorRetryText: null }, onContinueAfterError };
@@ -106,9 +115,6 @@ it('explains a legacy compact failure without its discarded details and retains 
   expect(onContinueAfterError).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 });
-// #7119 review: a host-confirmed scheduler failure without a retry token must
-// obey the existing history-error exclusions. Unit: render the real component;
-// previously these three minimal errors exposed a continuation action.
 it.each([
   'codex not authenticated: no_credentials',
   'thread not found',
@@ -120,9 +126,6 @@ it.each([
   expect(button('clearError').disabled).toBe(false);
   expect(onContinueAfterError).not.toHaveBeenCalled();
 });
-// Review #6347: the real error actions must announce in-flight work, separately
-// from read-only disabling. Existing tests only checked activation, not VoiceOver
-// state. Minimal input: busy=true with a recovery action; unit (RN props -> DOM).
 it('announces busy recovery actions without treating read-only as busy', async () => {
   const onRecoverHistory = vi.fn();
   const recovery = () => host.querySelector<HTMLButtonElement>('[data-testid="session.readableHistoryRecovery"]')!;
@@ -211,9 +214,6 @@ it('shows the steer-unsupported notice only while running with queued items and 
   expect(notice()).toBeNull();
 });
 
-// Unit: an execution-paused queue with visible pending items must surface the
-// paused banner + Resume action (and suppress steer-unsupported notice), while
-// disabling Resume if another blocking lock (e.g. profile-coexistence) is held.
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
   const base = {
     sessionId: 's1',

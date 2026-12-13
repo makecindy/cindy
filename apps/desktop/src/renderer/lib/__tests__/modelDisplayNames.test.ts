@@ -44,7 +44,6 @@ describe('localized model display names', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedModelName('Auto (研发组)', t)).toBe('Auto (研发组)');
     expect(matchesModelName({ id: 'auto/grp_123', name: 'Auto (研发组)' }, '研发组', t)).toBe(true);
-    // A real vendor namespace that merely starts with "auto" is still a vendor.
     expect(modelBrand({ id: 'autoglm/model' })).toMatchObject({ label: 'autoglm' });
   });
   it('searches both languages, manufacturer and exact model ID without modifying model data', () => {

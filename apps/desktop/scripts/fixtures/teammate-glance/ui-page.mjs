@@ -4,7 +4,6 @@ import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, 
 const data = 'window.__uiPage.ctx';
 const now = Date.now();
 
-/** 伙伴近况浮层（docs/product-rules/cindy-bots-runtime.md 6.3.4）。 */
 export default {
   name: 'teammate-glance',
   entry: './glance-fixture.tsx',
@@ -48,8 +47,6 @@ export default {
   async check(page, ui) {
     if (ui.case.startsWith('header-')) {
       const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-session-content-header');
-      // The modal menu aria-hides the surrounding page while open. Measure its
-      // same native trigger through that intentional accessibility boundary.
       const add = page.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true, includeHidden: true });
       const glance = page.getByTestId('bot-glance-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
@@ -99,7 +96,6 @@ export default {
         assert.equal((await readHeaderIconStyle(glance)).color, states.hover[0].color, 'open glance keeps its selected foreground');
         await ui.capture('header-glance-open', { locator: header });
         await page.keyboard.press('Escape');
-        // Radix restores focus when the exit animation unmounts its content.
         await page.waitForFunction(element => element === document.activeElement, await glance.elementHandle());
         assert.equal(await glance.evaluate(element => element === document.activeElement), true, 'closing returns focus to the same trigger');
       }

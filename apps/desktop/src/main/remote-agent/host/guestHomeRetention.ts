@@ -36,9 +36,7 @@ export interface PruneExpiredGuestHomesInput {
   limits: Pick<RemoteAgentLimits, 'guestHomeRetentionEnabled' | 'guestHomeRetentionDays'> | null | undefined;
   activeGuestDirs?: ReadonlySet<string>;
   activeNativeIds?: ReadonlySet<string>;
-  /** 每次加锁后实时读取当前活跃占用，防止扫描期间恢复的任务被误删。 */
   readActiveGuestScopes?: () => ActiveGuestScopesSnapshot;
-  /** 与宿主启动任务共用的按受邀者目录串行锁。 */
   withGuestHomeLock?: GuestHomeLockRunner;
   now?: number;
   log?: GuestHomeRetentionLog;
@@ -81,7 +79,6 @@ function matchesActiveNativeId(
   const normalizedTarget = normalizePathForMatch(targetPath);
   for (const id of activeNativeIds) {
     if (!id) continue;
-    // Pi 的 handle.id 通常是历史文件的完整绝对路径；先比对完整路径，再按文件名兜底。
     if (id.includes('/') || id.includes('\\')) {
       if (normalizePathForMatch(id) === normalizedTarget) return true;
       const base = path.posix.basename(id.replace(/\\/g, '/'));
@@ -95,10 +92,6 @@ function matchesActiveNativeId(
   return false;
 }
 
-/**
- * 逐级用 lstat 校验每一层目录，拒绝任何中间或目标符号链接 / Windows 目录联接，
- * 防止受邀者目录内的父目录链接导致越界删除外部文件。
- */
 async function resolveSafeSubdir(
   rootDir: string,
   segments: readonly string[],
@@ -168,7 +161,6 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
         continue;
       }
       if (stat.isSymbolicLink()) {
-        // Never follow symlinks; treat symlink mtime conservatively.
         if (latestMtimeMs === null || stat.mtimeMs > latestMtimeMs) latestMtimeMs = stat.mtimeMs;
         continue;
       }
@@ -247,7 +239,6 @@ async function pruneSubtreeFiles(
         const remaining = await fsp.readdir(dir);
         if (remaining.length === 0) await fsp.rmdir(dir);
       } catch {
-        // Ignore ENOTEMPTY / EBUSY / ENOENT during best-effort empty directory cleanup.
       }
     }
   };
@@ -306,18 +297,6 @@ async function pruneExpiredCodexLogDb(
   }
 }
 
-/**
- * 按本机保留天数淘汰 `remote-agent/guest-homes` 下过期数据。
- *
- * 双重保护：仅当 `guestHomeRetentionEnabled === true` 且 `guestHomeRetentionDays` 为有效正整数时才执行，
- * 否则直接返回空操作，绝不访问或删除任何文件。
- *
- * 清理策略：
- * 1. 整个受邀者目录在目录锁内复核无活跃任务，且目录内最新文件修改时间早于截止时间 → 删除整个受邀者目录；
- * 2. 活跃或近期活动过的受邀者目录 → 逐级拒绝链接目录后，仅清理 `codex/sessions/` 与 `pi-sessions/` 下早于
- *    截止时间且不属于活跃 `nativeId`（兼容完整路径与会话 ID）的单条历史文件（并清理空日期目录）；
- *    无活跃任务时同时清理过期的 `codex/logs_2.sqlite`。
- */
 export async function pruneExpiredGuestHomes(
   input: PruneExpiredGuestHomesInput,
 ): Promise<PruneExpiredGuestHomesResult> {
@@ -447,12 +426,6 @@ export interface GuestHomeRetentionSweeper {
   dispose(): void;
 }
 
-/**
- * 本机 guest-homes 定期淘汰调度器：
- * - 单飞互斥，避免并发扫描同一目录；
- * - 启动延迟 60 秒后首次检查，之后每 6 小时执行一次；
- * - 设置保存启用时可通过 `trigger()` 立即触发一次检查。
- */
 export function createGuestHomeRetentionSweeper(
   deps: GuestHomeRetentionSweeperDeps,
 ): GuestHomeRetentionSweeper {

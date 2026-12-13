@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { ToolLoopGuard, classifyToolContractError, type ToolLoopGuardVerdict } from './loop-guard.js';
 
-/** 喂一次完整 tool_use → tool_result, 返回 guard 判定。id 唯一即可。 */
 function feed(
   guard: ToolLoopGuard,
   id: string,
@@ -18,8 +17,6 @@ function feed(
 }
 
 describe('ToolLoopGuard', () => {
-  // #8412, unit: unknown results must close pending calls and break equality
-  // windows. Existing changing-output tests always supply an actual body.
   it.each(['consecutive', 'stable-read'] as const)('does not bridge %s evidence across an omitted result', (mode) => {
     const guard = new ToolLoopGuard();
     const count = mode === 'consecutive' ? 3 : 127;
@@ -119,7 +116,6 @@ describe('ToolLoopGuard', () => {
   it.each(['exec', 'Bash', 'bash'])('keeps successful log-tail polling alive through %s', (name) => {
     const guard = new ToolLoopGuard();
     const script = 'tail -8 /tmp/unit-gate.log; tail -5 /tmp/publish-gate.log';
-    // Sanitized shape from a completed quota-fix task waiting on the unit gate.
     const command = name === 'exec' ? `/bin/zsh -lc '${script}'` : script;
     for (let i = 0; i < 150; i++) {
       expect(feed(guard, String(i), name, { command }, 'another unit gate is running').kind).toBe('ok');
@@ -186,9 +182,8 @@ describe('ToolLoopGuard', () => {
     }
   });
 
-  // ── 第 1 层: 连续 name+input+output 完全相同 ──────────────────────────────
   it('在连续完全相同达到阈值时判 consecutive', () => {
-    const g = new ToolLoopGuard(); // consecutiveLimit 默认 4
+    const g = new ToolLoopGuard();
     for (let i = 0; i < 3; i += 1) {
       expect(feed(g, `id${i}`, 'Bash', { cmd: 'ls' }, 'out').kind).toBe('ok');
     }
@@ -207,9 +202,8 @@ describe('ToolLoopGuard', () => {
     }
   });
 
-  // ── 第 2 层: name+input 滑动窗口多样性坍缩 ────────────────────────────────
   it('同 name+input 但 output 一直变, 窗口填满后判 pingpong(对应图里输出易变的重复)', () => {
-    const g = new ToolLoopGuard(); // windowSize 12, distinct<=2
+    const g = new ToolLoopGuard();
     for (let i = 0; i < 12; i += 1) {
       const v = feed(g, `id${i}`, 'Bash', { cmd: 'p4 status' }, `changelist-${i}`);
       if (i < 11) expect(v.kind).toBe('ok');
@@ -233,9 +227,8 @@ describe('ToolLoopGuard', () => {
     }
   });
 
-  // ── 第 3 层: 长窗口轮转(ABCD…) ───────────────────────────────────────────
   it('4 个不同调用轮转(ABCDABCD…)在轮转窗口填满时判 rotation(对应 grok 4-Grep 实锤)', () => {
-    const g = new ToolLoopGuard(); // rotationWindowSize 16, rotationDistinct<=4
+    const g = new ToolLoopGuard();
     const cmds = ['grep -R a', 'grep -R b', 'grep -R c', 'grep -R d'];
     for (let i = 0; i < 16; i += 1) {
       const v = feed(g, `id${i}`, 'Grep', { pattern: cmds[i % 4] }, `hits-${i}`);
@@ -263,13 +256,11 @@ describe('ToolLoopGuard', () => {
   it('轮转中途出现新调用会把窗口 distinct 顶出上限,不误判', () => {
     const g = new ToolLoopGuard();
     for (let i = 0; i < 48; i += 1) {
-      // 每 8 次插入一个全新 input:任何 16 连续窗口 distinct ≥ 5
       const input = i % 8 === 7 ? { cmd: `novel-${i}` } : { cmd: `fix-${i % 4}` };
       expect(feed(g, `id${i}`, 'Bash', input, `o${i}`).kind).toBe('ok');
     }
   });
 
-  // ── 合法长 turn / 原生轮询工具 ───────────────────────────────────────────
   it('TaskOutput 状态长期不变仍放行,不会被通用重复判据中断', () => {
     const g = new ToolLoopGuard();
     for (let i = 0; i < 250; i += 1) {
@@ -360,7 +351,6 @@ describe('ToolLoopGuard', () => {
     }
   });
 
-  // ── 配对 / 放行 ───────────────────────────────────────────────────────────
   it('没配到 tool_use 的孤立 result 直接放行', () => {
     const g = new ToolLoopGuard();
     expect(g.onToolResult('orphan', 'out').kind).toBe('ok');
@@ -374,23 +364,21 @@ describe('ToolLoopGuard', () => {
     }
   });
 
-  // ── reset ─────────────────────────────────────────────────────────────────
   it('resetTurn 清空全部计数', () => {
     const g = new ToolLoopGuard({ consecutiveLimit: 3 });
     feed(g, 'a0', 'Bash', { cmd: 'ls' }, 'o');
-    feed(g, 'a1', 'Bash', { cmd: 'ls' }, 'o'); // streak 到 2
+    feed(g, 'a1', 'Bash', { cmd: 'ls' }, 'o');
 
     g.resetTurn();
 
-    expect(feed(g, 'b0', 'Bash', { cmd: 'ls' }, 'o').kind).toBe('ok'); // streak 重新从 1
-    expect(feed(g, 'b1', 'Bash', { cmd: 'ls' }, 'o').kind).toBe('ok'); // 2
+    expect(feed(g, 'b0', 'Bash', { cmd: 'ls' }, 'o').kind).toBe('ok');
+    expect(feed(g, 'b1', 'Bash', { cmd: 'ls' }, 'o').kind).toBe('ok');
     expect(feed(g, 'b2', 'Bash', { cmd: 'ls' }, 'o')).toMatchObject({
       kind: 'hard',
       reason: 'consecutive',
     });
   });
 
-  // ── 第 4 层: 同类契约错误 streak(input 各不相同也计) ─────────────────────
   const MISSING = 'InputValidationError: Edit failed due to the following issue: The required parameter `file_path` is missing';
 
   it('同工具连续 3 次同类契约错误判 contract,input 各不相同也计(对应 grok 16 次 Edit 缺 file_path 实锤)', () => {
@@ -410,10 +398,9 @@ describe('ToolLoopGuard', () => {
     const g = new ToolLoopGuard();
     feed(g, 'e0', 'Edit', { old_string: 'a' }, MISSING, true);
     feed(g, 'e1', 'Edit', { old_string: 'b' }, MISSING, true);
-    // 成功输出重置 streak
     expect(feed(g, 'ok', 'Edit', { file_path: '/f', old_string: 'x', new_string: 'y' }, 'The file /f has been updated.').kind).toBe('ok');
-    expect(feed(g, 'e2', 'Edit', { old_string: 'c' }, MISSING, true).kind).toBe('ok'); // 重新从 1 计
-    expect(feed(g, 'e3', 'Edit', { old_string: 'd' }, MISSING, true).kind).toBe('ok'); // 2
+    expect(feed(g, 'e2', 'Edit', { old_string: 'c' }, MISSING, true).kind).toBe('ok');
+    expect(feed(g, 'e3', 'Edit', { old_string: 'd' }, MISSING, true).kind).toBe('ok');
     expect(feed(g, 'e4', 'Edit', { old_string: 'e' }, MISSING, true)).toMatchObject({ kind: 'hard', reason: 'contract' });
   });
 
@@ -423,8 +410,6 @@ describe('ToolLoopGuard', () => {
       const output = i % 2 === 0
         ? 'String to replace not found in file.'
         : 'Found 2 matches of the string to replace, but replace_all is false.';
-      // 类别交替 → 每次键都换,streak 恒为 1;但第 2/3 层若命中(input 相同)与本层无关,
-      // 这里让 input 每次都不同,隔离只测第 4 层。
       expect(feed(g, `alt-${i}`, 'Edit', { old_string: `s-${i}` }, output).kind).toBe('ok');
     }
   });
@@ -477,12 +462,12 @@ describe('ToolLoopGuard', () => {
   it('resetTurn 同样清空契约错误计数', () => {
     const g = new ToolLoopGuard();
     feed(g, 'c0', 'Edit', { old_string: 'a' }, MISSING, true);
-    feed(g, 'c1', 'Edit', { old_string: 'b' }, MISSING, true); // streak 2
+    feed(g, 'c1', 'Edit', { old_string: 'b' }, MISSING, true);
 
     g.resetTurn();
 
-    expect(feed(g, 'd0', 'Edit', { old_string: 'c' }, MISSING, true).kind).toBe('ok'); // 重新从 1
-    expect(feed(g, 'd1', 'Edit', { old_string: 'd' }, MISSING, true).kind).toBe('ok'); // 2
+    expect(feed(g, 'd0', 'Edit', { old_string: 'c' }, MISSING, true).kind).toBe('ok');
+    expect(feed(g, 'd1', 'Edit', { old_string: 'd' }, MISSING, true).kind).toBe('ok');
     expect(feed(g, 'd2', 'Edit', { old_string: 'e' }, MISSING, true)).toMatchObject({ kind: 'hard', reason: 'contract' });
   });
 
@@ -516,7 +501,6 @@ describe('ToolLoopGuard', () => {
     const g = new ToolLoopGuard();
 
     expect(feed(g, 'bad-a', 'Edit', { old_string: 'a' }, MISSING, true, 'batch-a').kind).toBe('ok');
-    // 结果顺序若为 malformed Edit → successful Read, 不应把第一批失败抹掉。
     expect(feed(g, 'read-a', 'Read', { file_path: 'context.txt' }, 'read ok', false, 'batch-a').kind).toBe('ok');
 
     expect(feed(g, 'bad-b', 'Edit', { old_string: 'b' }, MISSING, true, 'batch-b').kind).toBe('ok');
@@ -575,8 +559,6 @@ describe('ToolLoopGuard', () => {
     expect(feed(g, 'batch-a', 'Edit', { old_string: 'c' }, MISSING, true, 'batch-a').kind).toBe('ok');
     expect(feed(g, 'batch-b', 'Edit', { old_string: 'd' }, MISSING, true, 'batch-b').kind).toBe('ok');
 
-    // Switching back to the legacy callback shape starts a fresh streak rather
-    // than inheriting the two legacy failures from before the batch stream.
     expect(feed(g, 'legacy-c', 'Edit', { old_string: 'e' }, MISSING, true).kind).toBe('ok');
     expect(feed(g, 'legacy-d', 'Edit', { old_string: 'f' }, MISSING, true).kind).toBe('ok');
     expect(feed(g, 'legacy-e', 'Edit', { old_string: 'g' }, MISSING, true)).toMatchObject({
@@ -600,7 +582,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
   it('does not count CI polling separated by real waits (2026-10 PR #18 false positive)', () => {
     const { guard, advance } = clockGuard();
     for (let i = 0; i < 40; i++) {
-      // Codex 先 sleep 55s 再查同一个 job;结果长时间不变是正常等待。
       expect(feed(guard, `sleep-${i}`, 'mcp:clock:sleep', { duration_ms: 55_000 }, 'Sleep completed.').kind).toBe('ok');
       advance(66_000);
       expect(feed(guard, `poll-${i}`, 'exec', ci, '{"status":"in_progress"}').kind).toBe('ok');
@@ -620,7 +601,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     const { guard, advance } = clockGuard();
     const wait = (i: number) => ({ command: `sleep 58; grep GATE_EXIT gate.log # ${i % 2}` });
     let id = 0;
-    // 模型一次发出 3-6 条等待命令,工具逐条排队执行:发出时刻相差 1 秒,结果每分钟到一个。
     for (const batch of [6, 6, 3, 3, 6]) {
       const ids: string[] = [];
       for (let i = 0; i < batch; i++) {
@@ -654,7 +634,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
       polls += 1;
       advance(minute);
     }
-    // 首次调用在 t=0,第 61 次在 t=60min 时达到时长上限。
     expect(polls).toBe(61);
     expect(verdict).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 61, final: true });
   });
@@ -664,8 +643,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     guard.onToolUse('slow', 'exec', ci);
     advance(61 * minute);
     expect(guard.onToolResult('slow', 'done').kind).toBe('ok');
-    // 第一次快速调用距慢调用开始已超过 30 秒,按节奏不计数;之后三次计数到 4。
-    // 相同结果才持续几秒,只能是待复核的疑似,不因首次调用耗时长而直接判定。
     for (let i = 0; i < 4; i++) {
       advance(1_000);
       const verdict = feed(guard, String(i), 'exec', ci, 'done');
@@ -695,7 +672,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     for (let i = 5; i <= 24; i++) expect(call(i).kind).toBe('ok');
     expect(call(25)).toMatchObject({ kind: 'hard', count: 25, final: false });
     for (let i = 26; i <= 29; i++) expect(call(i)).toMatchObject({ final: false });
-    // 快速完全相同调用的最终上限不受复核放行影响。
     expect(call(30)).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 30, final: true });
   });
 
@@ -711,7 +687,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
       advance(minute);
       expect(feed(guard, `poll-${i}`, 'exec', ci, 'in_progress').kind).toBe('ok');
     }
-    // 放行额度已被节奏轮询用完,新的快速重复照常报疑似。
     for (let i = 5; i <= 7; i++) expect(fast(i).kind).toBe('ok');
     expect(fast(8)).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, final: false });
   });
@@ -759,8 +734,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(evidence).toHaveLength(12);
     expect(evidence[0]).toMatchObject({ toolName: 'exec', input: { cmd: 'step 3' }, output: 'out 3' });
     expect(evidence[10]).toMatchObject({ isError: true, startedAt: 26_000, finishedAt: 28_000 });
-    // 只为限制内存截取未脱敏原文;脱敏与发送截断由发送方负责。
-    // 截取点落在连续串中间:整段连续串一起丢掉,不留残缺前缀。
     expect(evidence[11]?.output).toBe('…(+5000 chars)');
     guard.resetTurn();
     expect(guard.recentEvidence()).toEqual([]);
@@ -768,7 +741,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
 
   it('drops a token fragment cut by the capture limit but keeps earlier context', () => {
     const guard = new ToolLoopGuard();
-    // 3990 字符的普通内容之后紧跟一个跨越 4000 截取点的长连续串(形同令牌)。
     const output = `${'ok '.repeat(1330)}${'Z'.repeat(60)} tail`;
     feed(guard, '1', 'exec', { cmd: 'env' }, output);
     const captured = guard.recentEvidence()[0]?.output ?? '';
@@ -805,8 +777,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(captured).not.toBe(input);
   });
 
-  // 2026-10-18 误报:脚本里同一调用在突发里重复(0.8s 一次)不是模型逐次重复;
-  // 隔着采样时间的重复仍须计数。
   it('ignores a call repeated in a burst but counts it once sampling gaps separate it', () => {
     const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
     for (let i = 0; i < 30; i++) {
@@ -821,8 +791,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(last).toMatchObject({ kind: 'hard', reason: 'consecutive' });
   });
 
-  // codex P1(#6388):判据只看该调用自己的开始时间。后台脚本以其它调用持续快速返回结果,
-  // 不能让隔着采样时间的模型重复被当作突发而永远不计数;完成顺序、并发也不影响。
   it('counts model repeats even while a script keeps returning unrelated results quickly', () => {
     const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
     let last: ToolLoopGuardVerdict = { kind: 'ok' };
@@ -840,8 +808,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(last).toMatchObject({ kind: 'hard', reason: 'pingpong', count: 12 });
   });
 
-  // codex P1/P2(#6388):突发关系在调用开始时确定,并发的相邻调用无论按什么顺序返回都不影响;
-  // 结果到达时才看会漏掉尚未返回的邻居,或被迟到的旧调用覆盖。
   it('decides burst repeats at call start, whatever order overlapping calls complete in', () => {
     const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
     const verdicts: ToolLoopGuardVerdict[] = [];
@@ -858,7 +824,6 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(verdicts.filter((verdict) => verdict.kind === 'hard')).toEqual([]);
   });
 
-  // codex P2(#6388):突发结果不参与判定,也不能消耗复核放行额度。
   it('does not spend the review grace window on burst repeats', () => {
     const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
     guard.acceptCurrentPattern(4);
@@ -874,17 +839,13 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(last.kind).toBe('ok');
   });
 
-  // codex P1(#6388):突发重复只有续接了当前连续段才评估时长上限,
-  // 否则早已陈旧的连续段会被算到无关的突发调用头上。
   it('does not apply the duration cap of a stale streak to an unrelated burst result', () => {
     const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000, finalStreakMs: 20_000 });
     const verdicts: ToolLoopGuardVerdict[] = [];
     for (let tick = 0; tick < 40; tick++) {
       advance(1_000);
-      // A script polls once a second (a burst after the first), with a different result each time.
       guard.onToolUse(`x-${tick}`, 'browser', { action: 'poll' });
       verdicts.push(guard.onToolResult(`x-${tick}`, `busy ${tick}`));
-      // The model repeats one call four times, three seconds apart, then stops.
       if (tick % 3 === 0 && tick < 12) verdicts.push(feed(guard, `a-${tick}`, 'browser', { action: 'snapshot' }, 'same'));
     }
     expect(verdicts.filter((verdict) => verdict.kind === 'hard' && verdict.final)).toEqual([]);
@@ -919,17 +880,6 @@ describe('classifyToolContractError', () => {
   });
 });
 
-/**
- * 测试价值(properties from fix history)
- * - 生产入口与可观察结果:ToolLoopGuard.onToolUse/onToolResult/acceptCurrentPattern 的判定序列,以及
- *   lastResultObserved(session 据此取消进行中的循环复核)。判定为 hard 时任务会被中断,误判即用户任务被误停,
- *   漏判即死循环烧 token。
- * - Bug 依据(每条性质注明):04e20018ecb、d2fb5281761、a25b6881d18、1b4ef81bb48、6bba0615073、b489a55bb67、
- *   c06695bc096、e6fca5862f8、4167ab94867、e058c2ccb52、c3197c0d290、eb64bd4475e、d76931ac2e8。
- * - 现有覆盖缺口:上方用例各自只回放修复时的那一条时序;这里用随机时序/完成顺序/插入位置覆盖整类输入。
- * - 最小失败输入:见各性质注释(在修复前版本上实测得到的收缩反例)。
- * - tier:unit(纯内存,注入时钟,无真实等待)。实测耗时:整个文件单独运行约 1.4s(新增 10 条性质约 0.2s)。
- */
 describe('ToolLoopGuard properties from fix history', () => {
   type TraceEvent =
     | { at: number; kind: 'start'; id: string; name: string; input: unknown }
@@ -938,7 +888,6 @@ describe('ToolLoopGuard properties from fix history', () => {
 
   interface ResultVerdict { id: string; verdict: ToolLoopGuardVerdict; observed: boolean }
 
-  /** 按时间顺序回放一段轨迹(同一时刻按数组顺序),返回每个结果的判定。 */
   function replay(events: readonly TraceEvent[], options: ConstructorParameters<typeof ToolLoopGuard>[0] = {}): ResultVerdict[] {
     let now = 0;
     const guard = new ToolLoopGuard({ ...options, now: () => now });
@@ -959,9 +908,6 @@ describe('ToolLoopGuard properties from fix history', () => {
 
   const hardCount = (verdicts: readonly ResultVerdict[]) => verdicts.filter(({ verdict }) => verdict.kind === 'hard').length;
 
-  // c3197c0d290 / 4167ab94867:同一调用的重叠重复按什么顺序完成,都不改变判定——突发关系只由开始时刻决定。
-  // 修复前(c3197c0d290^)收缩反例:三组相同 snapshot(输出相同),开始间隔 [0]、[1900,2000]、[1900,0],
-  // 第二组按反序完成时 hard 次数与按开始顺序完成时不同(4167ab94867 只修了一半,在它上面同样失败)。
   it('verdicts of overlapping identical calls do not depend on completion order', () => {
     const group = fc.record({
       call: fc.integer({ min: 0, max: 1 }),
@@ -996,10 +942,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a01, numRuns: 300 });
   });
 
-  // c3197c0d290(突发不消耗复核放行额度)/ eb64bd4475e(突发不算参与判定,不取消复核):
-  // 在模型逐次调用之间插入同一调用的突发重复,模型调用的判定序列不变,且突发结果 lastResultObserved=false。
-  // 修复前(c3197c0d290^)收缩反例:5 次间隔 2000ms 的模型 snapshot,第 3 次前 accept(2) 且其后 100ms 有一次
-  // 突发(输出不同);突发吃掉一次放行额度,模型调用的判定序列随之改变。
   it('burst repeats between model calls change neither model verdicts nor review grace', () => {
     const round = fc.record({
       gap: fc.integer({ min: 2_000, max: 4_000 }),
@@ -1042,13 +984,7 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a02, numRuns: 300 });
   });
 
-  // e058c2ccb52:从未出现过的 name+input+output 结果不可能是「相同结果持续太久」的最终判定;
-  // 修复前突发结果会继承早已陈旧的连续段的时长上限。修复前收缩反例:poller 每秒一次输出各异,
-  // 修复前(e058c2ccb52^)收缩反例:只有脚本每 589ms 轮询一次、前段结果相同,20s 后一次从未出现过的结果
-  // 被判 final consecutive。
   it('a never-seen result is never a final duration-cap verdict', () => {
-    // 两个周期性角色:模型以 modelPeriod 重复 snapshot 若干次后停下;脚本以 pollPeriod 轮询
-    // (周期短于突发间隔时就是突发重复)。两者的输出都从「相同 / 另一个 / 从未出现过」里随机取。
     const actor = fc.record({
       period: fc.integer({ min: 300, max: 6_000 }),
       offset: fc.integer({ min: 0, max: 3_000 }),
@@ -1074,10 +1010,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a03, numRuns: 300 });
   });
 
-  // e6fca5862f8(及其取代的 22a3c88832e / 4a8dd73fe19 / e9afeecf3e5 / 9ec3934fc70 设计):脚本里有界轮询的突发
-  // 不掩盖、也不打断模型逐次重复同一调用;第 4 次相同的模型调用必报 consecutive。
-  // 修复前(e6fca5862f8^,按「距上一结果的间隔」判连发)收缩反例:[pollPeriod=200, modelPeriod=2000, phase=0]——
-  // 模型调用紧跟轮询结果发出被当成连发,永远不计数。
   it('a model repeating one call is still caught while a script polls in bursts', () => {
     fc.assert(fc.property(
       fc.integer({ min: 200, max: 1_900 }),
@@ -1104,8 +1036,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     ), { seed: 0x10a04, numRuns: 200 });
   });
 
-  // 04e20018ecb:不按调用总数硬中断。name+input 两两不同的调用(无契约错误)无论多少次都不判循环。
-  // 修复前(04e20018ecb^)收缩反例:101 个互不相同的 Read 调用触发 turn-cap。
   it('pairwise-distinct calls never trip the guard, however many there are', () => {
     fc.assert(fc.property(
       fc.integer({ min: 1, max: 160 }),
@@ -1122,10 +1052,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     ), { seed: 0x10a05, numRuns: 120 });
   });
 
-  // b489a55bb67 / c06695bc096:节奏轮询(距上一次普通调用开始或上一次结果到达 ≥30s)不计入疑似判据;
-  // 同批发出、结果依次隔 30s 以上才回来的等待轮询也是节奏轮询。修复前(c06695bc096^)收缩反例:
-  // 同一时刻发出 3 个相同调用、结果每隔 30s 到达一个(再接一批 2 个),被判 consecutive;b489a55bb67^(无节奏判据)
-  // 用单调用批次即失败:4 次相同调用各隔 30s。
   it('paced polling never raises a suspicion within the final duration cap', () => {
     const batch = fc.record({
       calls: fc.array(fc.integer({ min: 0, max: 1 }), { minLength: 1, maxLength: 4 }),
@@ -1150,10 +1076,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a06, numRuns: 200 });
   });
 
-  // 1b4ef81bb48 / 6bba0615073:等待/轮询类工具(wait、sleep、write_stdin、collab:wait、子 agent 状态、tail 日志)
-  // 自身不判循环,插在普通调用之间也不改变普通调用的判定(既不推进也不打断)。
-  // 修复前(6bba0615073^)收缩反例:browser x、collab:wait、browser x ×3——collab:wait 打断了普通调用的连续段;
-  // 1b4ef81bb48^ 上同样的轨迹换成 mcp:clock:sleep 即失败。
   it('polling and wait tools never trip and are invisible to the other calls', () => {
     const polling = fc.constantFrom(
       { name: 'collab:wait', input: { ids: ['a'] } },
@@ -1173,7 +1095,6 @@ describe('ToolLoopGuard properties from fix history', () => {
       const ordinary: TraceEvent[] = [];
       let at = 0;
       steps.forEach((s, i) => {
-        // 轮询调用不推进时钟,保证两条轨迹里普通调用的时刻完全一致。
         if (!s.polling) at += gaps[i] ?? 0;
         const id = `${s.polling ? 'p' : 'o'}${i}`;
         const pair: TraceEvent[] = [
@@ -1189,9 +1110,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a07, numRuns: 300 });
   });
 
-  // d76931ac2e8:结果正文缺失(null)不是「相同结果」。consecutive 判定的 count 恰等于以本结果结尾、
-  // 中间没有缺失或其它结果的完全相同结果段长度。修复前(d76931ac2e8^)收缩反例:[null, 'same']——null 结果直接
-  // 抛 TypeError(Codex 省略结果正文时整个回合失败)。
   it('a consecutive verdict counts exactly the unbroken run of identical known results', () => {
     const step = fc.record({ other: fc.boolean(), output: fc.constantFrom<string | null>('same', 'same', null) });
     fc.assert(fc.property(fc.array(step, { minLength: 1, maxLength: 40 }), (steps) => {
@@ -1216,8 +1134,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     }), { seed: 0x10a08, numRuns: 300 });
   });
 
-  // d2fb5281761:1-4 种调用的任意轮转(输出可以每次都变)在 16 个结果内必被判疑似。
-  // 修复前(d2fb5281761^)收缩反例:Edit target 0/1/2 三种调用轮转 16 次、输出不变,没有任何判定。
   it('any rotation over at most four calls is flagged within sixteen results', () => {
     fc.assert(fc.property(
       fc.uniqueArray(fc.record({ name: fc.constantFrom('Edit', 'exec', 'browser'), target: fc.integer({ min: 0, max: 9 }) }), {
@@ -1237,8 +1153,6 @@ describe('ToolLoopGuard properties from fix history', () => {
     ), { seed: 0x10a09, numRuns: 200 });
   });
 
-  // a25b6881d18:同一工具同类契约错误连续 3 个模型回合(input 各不相同,同批里夹着别的成功结果、顺序任意)必止损。
-  // 修复前(a25b6881d18^)收缩反例:3 次 input 不同的 Edit「String to replace not found in file.」不触发任何判定。
   it('three consecutive rounds of the same contract error are stopped whatever else the batch holds', () => {
     const round = fc.record({
       others: fc.integer({ min: 0, max: 3 }),
@@ -1267,7 +1181,6 @@ describe('ToolLoopGuard properties from fix history', () => {
         }
         at += 5_000;
       });
-      // 无批次标识的旧调用方按相邻结果计数,夹在中间的其它结果本就会打断计数,所以只回放契约错误本身。
       const verdicts = replay(batched ? events : events.filter((event) => event.kind === 'accept' || event.id.startsWith('err-')));
       const last = verdicts.find(({ id }) => id === errorIds[2]);
       expect(last?.verdict).toMatchObject({ kind: 'hard', reason: 'contract' });

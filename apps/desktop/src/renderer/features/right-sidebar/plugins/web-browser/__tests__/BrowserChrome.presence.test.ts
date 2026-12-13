@@ -36,9 +36,6 @@ it('keeps external focus when the browser returns before its More exit animation
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
     const style = getStyle(element);
     if (element.getAttribute('role') === 'menu') {
-      // jsdom does not run CSS animations or return live computed styles.
-      // Match the shared DropdownMenu float-in/out browser boundary, keeping
-      // BrowserChrome, Radix Presence and delayed close autofocus real.
       Object.defineProperty(style, 'animationName', { configurable: true, get: () =>
         element.getAttribute('data-state') === 'closed' ? 'float-out' : 'float-in' });
     }
@@ -57,9 +54,8 @@ it('keeps external focus when the browser returns before its More exit animation
 
     view.rerender(createElement(BrowserChrome, { ...props, visible: false }));
     expect(menu.getAttribute('data-state')).toBe('closed');
-    expect(menu.isConnected).toBe(true); // Presence is waiting for float-out.
+    expect(menu.isConnected).toBe(true);
     view.rerender(createElement(BrowserChrome, props));
-    // The closing modal still aria-hides new triggers until Presence exits.
     trigger = view.container.querySelector<HTMLButtonElement>(
       'button[aria-label="rightSidebar.browser.moreTools"]',
     )!;
@@ -75,7 +71,6 @@ it('keeps external focus when the browser returns before its More exit animation
     expect(screen.queryByRole('menu')).toBeNull();
     expect(screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' })).toBe(trigger);
 
-    // A later ordinary dismissal must not inherit the earlier hidden close.
     act(() => trigger.focus());
     fireEvent.keyDown(trigger, { key: 'Enter' });
     const reopened = await screen.findByRole('menu');
@@ -91,9 +86,6 @@ it('keeps external focus when the browser returns before its More exit animation
   }
 });
 
-// Unit regression: existing presence coverage only exercised keyboard dismissal.
-// Clicking a toolbar action used to blur page inputs; pointer-opened menus then
-// restored their trigger instead of the original page. Use real focus defaults.
 it('keeps page input focus for toolbar clicks and restores it after a pointer menu action', async () => {
   const user = userEvent.setup();
   const capture = vi.fn();
@@ -119,9 +111,6 @@ it('keeps page input focus for toolbar clicks and restores it after a pointer me
   expect(restoreNative).not.toHaveBeenCalled();
 });
 
-// Native guest focus is represented by the host body, not a DOM webview.
-// Regression #10449: pointer menu dismissal must use the native restoration
-// boundary; keyboard dismissal and a hidden host must never request it. Unit.
 it('restores a native page only after pointer dismissal while its host remains visible', async () => {
   const user = userEvent.setup();
   const restore = vi.fn();

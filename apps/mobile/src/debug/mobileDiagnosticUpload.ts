@@ -17,7 +17,6 @@ export function diagnosticUploadConfigured(): boolean {
   return parseDiagnosticUploadTarget(rawTarget, AUTH_REGION) !== null;
 }
 
-/** Only called by the settings action; no background upload or persistent retry queue. */
 export async function uploadMobileDiagnostics(): Promise<DiagnosticUploadResult> {
   if (uploading) return { kind: "failed" };
   uploading = true;

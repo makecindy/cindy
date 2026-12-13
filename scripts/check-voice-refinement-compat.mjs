@@ -1,4 +1,3 @@
-// Run with vite-node so this uses the same TS request builder as the clients.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';

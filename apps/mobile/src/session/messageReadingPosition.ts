@@ -8,7 +8,6 @@ import type { MobileHistoryAnchor, MobileHistoryAnchorCandidate } from './messag
 export type MessageReadingPosition = {
   anchor: MobileHistoryAnchor | null;
   atEnd: boolean;
-  /** Source endpoint when the viewport was saved, independent of loaded details. */
   readingTail?: HistoryReadingTail;
 };
 
@@ -174,7 +173,6 @@ function parseSavedPosition(raw: unknown): MessageReadingPosition | null {
   return readingTail ? { anchor, atEnd: candidate.atEnd, readingTail } : { anchor, atEnd: candidate.atEnd };
 }
 
-/** Hydrate persisted reading bookmarks for the active account without clobbering live writes/clears. */
 export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner().accountKey): Promise<void> {
   const capturedOwner = syncOwner();
   if (!storage || !accountKey || capturedOwner.accountKey !== accountKey) return queue;
@@ -219,7 +217,6 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
       restored.push([entryKey, { device: entry.device, session: entry.session, value }]);
     }
     if (!restored.length) return;
-    // Place restored entries ahead of any newer live writes so live writes stay most recent.
     const existing = [...positions.entries()];
     positions.clear();
     for (const [entryKey, entry] of [...restored, ...existing]) {
@@ -237,7 +234,6 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
   return done;
 }
 
-/** Persist the current account's bounded reading bookmarks immediately. */
 export function flushMessageReadingPositions(): Promise<void> {
   if (writeTimer) {
     clearTimeout(writeTimer);
@@ -268,7 +264,6 @@ export function flushMessageReadingPositions(): Promise<void> {
 
 registerBackgroundCacheFlusher('reading-positions', flushMessageReadingPositions);
 
-/** Remove persisted bookmarks for one account (on switch) or all accounts (on logout). */
 export function clearPersistedMessageReadingPositions(accountKey?: string): Promise<void> {
   const activeOwner = syncOwner();
   if (!accountKey || activeOwner.accountKey === accountKey) {
@@ -294,12 +289,10 @@ export function clearPersistedMessageReadingPositions(accountKey?: string): Prom
         }
       }
     } catch {
-      // Best-effort cleanup; auth owner generation already isolates memory.
     }
   });
 }
 
-/** Small, account-scoped bookmarks only; message content stays in the existing history cache. */
 export function messageReadingPosition(device: string, session: string) {
   const capturedOwner = syncOwner();
   const key = bookmarkScopeKey(device, session);

@@ -36,7 +36,6 @@ export type WecomBotRegistrationPhase =
   | 'cancelled'
   | 'error';
 
-/** 设置页与伙伴页共用同一套企业微信扫码 UI; 由调用方注入各自的 IPC 与轮次通道。 */
 export interface WecomBotRegistrationTransport {
   begin: () => Promise<WecomBotRegistrationBeginResult>;
   cancel: (runId?: number) => Promise<unknown>;
@@ -131,7 +130,6 @@ export function useWecomBotRegistration(
 
   useEffect(() => {
     if (waitingForScan && secondsLeft === 0) {
-      // 倒计时只收起二维码，不主动取消在途轮询，避免最后一秒确认的凭证被丢弃。
       setPhase('expired');
     }
   }, [waitingForScan, secondsLeft]);

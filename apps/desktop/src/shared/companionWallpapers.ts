@@ -11,29 +11,22 @@ import {
 
 export const COMPANION_WALLPAPERS_CHANGED_CHANNEL = 'companion-wallpapers:changed';
 
-/** Upper bound on persisted per-companion wallpaper entries on this device. */
 export const MAX_COMPANION_WALLPAPER_ENTRIES = 256;
 
 const COMPANION_KEY_RE = /^[A-Za-z0-9._:-]{1,256}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface CompanionWallpaperSettings {
-  /** Present when this companion overrides the app wallpaper; absent means follow app wallpaper. */
   wallpaperId?: WallpaperId;
   wallpaperOverlay?: number;
-  /** null removes an explicit visibility override (uses theme-derived default). */
   wallpaperVisibility?: number | null;
-  /** Explicit desktop transparency when wallpaperId is 'none'; absent/null means opaque. */
   desktopVisibility?: number | null;
-  /** Blur radius in CSS pixels; null removes the override (default: off). */
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
-  /** Read-only, host-owned client-wallpaper media URL; never accepted from renderer patch. */
   customWallpaperUrl?: string;
 }
 
 export interface CompanionWallpaperPatch {
-  /** null clears the companion override so it follows the app wallpaper again. */
   wallpaperId?: WallpaperId | null;
   wallpaperOverlay?: number;
   wallpaperVisibility?: number | null;
@@ -126,7 +119,6 @@ export function normalizeCompanionWallpapers(raw: unknown): CompanionWallpaperMa
   return result;
 }
 
-/** Merge a patch into an existing companion entry, preserving host-owned custom media. */
 export function applyCompanionWallpaperPatch(
   existing: CompanionWallpaperSettings | undefined,
   patch: CompanionWallpaperPatch,
@@ -174,11 +166,6 @@ export function applyCompanionWallpaperPatch(
   return normalizeCompanionWallpaperEntry(next);
 }
 
-/**
- * Resolve the active wallpaper rendered behind the whole window.
- * When the active companion has an explicit override, it replaces the app's
- * wallpaper fields while preserving app-level motion reduction (`motion`).
- */
 export function resolveEffectiveWallpaper(
   app: ResolvedWallpaperState,
   companion?: CompanionWallpaperSettings | null,

@@ -1,6 +1,5 @@
 import type { BrowserActRequest } from '../_generated/extension/src/browser/client-actions.types.js';
 
-/** Resolve the already-selected tab once, including actions inside a batch. */
 export function resolveActionTargetIds(
   action: BrowserActRequest,
   requestedTargetId: string | undefined,

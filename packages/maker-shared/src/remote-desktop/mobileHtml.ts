@@ -10,7 +10,6 @@ export function remoteDesktopViewerHtml(
     nativeMedia?: boolean;
   },
 ): string {
-  // Only theme token colors enter markup. No device names, SDP, or remote HTML.
   const color = (v: string) =>
     /^#[0-9a-f]{3,8}$/i.test(v) ? v : "transparent";
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'"><style>

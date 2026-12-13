@@ -1,4 +1,3 @@
-/** Files of the offline recognition model, as placed by LocalAsrModelStore. */
 export type LocalAsrModelSpec = {
   model: string;
   tokens: string;

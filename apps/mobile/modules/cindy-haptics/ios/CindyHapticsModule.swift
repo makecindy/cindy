@@ -28,7 +28,6 @@ public final class CindyHapticsModule: Module {
       if self.feedbackView !== window {
         self.releaseFeedback()
         self.feedbackView = window
-        // Create on the main queue and associate feedback with the active scene.
         if #available(iOS 17.5, *) {
           self.selection = UISelectionFeedbackGenerator(view: window)
           self.impact = UIImpactFeedbackGenerator(style: .light, view: window)
@@ -46,7 +45,6 @@ public final class CindyHapticsModule: Module {
       let now = ProcessInfo.processInfo.systemUptime
       guard now - self.lastFeedback >= 0.08 else { return false }
       self.lastFeedback = now
-      // UIKit keeps system haptic policy in control. Never fall back to AudioServices vibration.
       switch kind {
       case "selection":
         self.selection?.selectionChanged()
@@ -67,8 +65,6 @@ public final class CindyHapticsModule: Module {
       return true
     }.runOnQueue(.main)
     OnDestroy { [weak self] in
-      // UIKit retains view-attached generators as interactions. Dropping our
-      // references alone does not detach them from a surviving window.
       guard let self else { return }
       DispatchQueue.main.async { self.releaseFeedback() }
     }

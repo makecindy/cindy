@@ -1,5 +1,3 @@
-// Run under the exact, checksum-locked Electron used to package the application.
-// The shipped Cindy fuse stays unchanged; no debug entry is added to the product.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -39,6 +37,6 @@ const result = spawnSync(electron, ['-e', program, path.resolve(packaged)], {
 });
 if (result.status !== 0) throw Error(`PACKAGED_NATIVE_PROBE_FAILED:${result.stderr}`);
 const proof = JSON.parse(result.stdout.trim());
-if (!proof.passed || proof.electronVersion !== '42.11.12') throw Error('PACKAGED_NATIVE_ABI_MISMATCH');
+if (!proof.passed || proof.electronVersion !== '42.11.16') throw Error('PACKAGED_NATIVE_ABI_MISMATCH');
 fs.writeFileSync(output, JSON.stringify(proof));
 console.log('PACKAGED_SQLITE_VEC_PTY_VERIFIED');

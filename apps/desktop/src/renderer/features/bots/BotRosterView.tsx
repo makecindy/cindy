@@ -16,12 +16,12 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
+import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
 import { useProviders } from '@/hooks/useProviders';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 
-// Only the provider-setup detour retains a draft; ordinary close/unmount discards it.
 let providerSetupDraft: {
   owner: DataOwnerGeneration;
   dataOwnerId: string | null;
@@ -38,7 +38,6 @@ interface BotRosterViewProps {
   inline?: boolean;
 }
 
-/** A name creates a usable profile; identity and working habits develop in its own chat. */
 export function BotRosterView(props: BotRosterViewProps = {}) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   return <BotCreationForm key={owner.generation} {...props} />;
@@ -73,7 +72,9 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     if (deepLinkImport) setImporting(true);
   }, [deepLinkImport, deepLinkSourceId]);
   const [name, setName] = useState(restoredDraft?.name ?? '');
-  const [portrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
+  const [selectedPortrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
+  const [defaultPortrait, setDefaultPortrait] = useState<string>();
+  const portrait = target && isLiveBlackCatAvatar(selectedPortrait) ? defaultPortrait : selectedPortrait ?? defaultPortrait;
   const [initialPortrait] = useState(() => restoredDraft?.initialPortrait ?? Math.floor(Math.random() * BOT_PORTRAIT_COUNT));
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,15 +84,21 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     alive.current = true;
     let cancelled = false;
     void galleryPortrait(initialPortrait).then(value => {
-      if (!cancelled) setPortrait(current => current ?? value);
+      if (!cancelled) setDefaultPortrait(value);
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
-  // Creation publishes its own optimistic profile before the request settles.
   const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const hostClientMode = window.electronAPI?.hostClientMode === true;
+  const modelChain = (modelOverride ?? getEffectiveBotModelChain()).slice(0, 1);
+  const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp' && !modelChain[0]?.modelGroup;
   const close = () => { if (onClose) onClose(); else navigate('/bots'); };
   const create = async () => {
     if (!name.trim() || duplicate || unavailable || submitting.current || !portrait) return;
+    if (!target && unsupportedModel) {
+      setError(t('bots.guided.modelRequired'));
+      return;
+    }
     submitting.current = true;
     setCreating(true);
     setError(null);
@@ -121,7 +128,8 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       }
       const bot = await addBotProfileAndWait({ name: name.trim(), description: '',
         ...(modelOverride ? { capabilities: { ...modelOverride[0], modelChain: modelOverride, modelChainOverride: modelOverride } } : {}),
-        avatarImageBase64: portrait.split(',')[1], prepareInvitation: true });
+        ...(isLiveBlackCatAvatar(portrait) ? { avatar: LIVE_BLACK_CAT_AVATAR } : { avatarImageBase64: portrait.split(',')[1] }),
+        prepareInvitation: true });
       if (!alive.current) return;
       if (onCreated) onCreated(bot); else navigate(`/bots/${bot.id}`);
       onClose?.();
@@ -169,7 +177,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     </div>
     {importing ? <BotImportForm key={dataOwnerId} initialSourceId={deepLinkSourceId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="flex items-center gap-5">
-        <BotPortraitPicker value={portrait} disabled={creating || !!pending} onChange={setPortrait} />
+        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} disabled={creating || !!pending} onChange={setPortrait} />
         <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">
           {t('bots.creationName')}
           <input autoFocus value={name} maxLength={200} disabled={creating || !!pending} onChange={event => setName(event.target.value)}
@@ -198,7 +206,8 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
         {!target && <div className="mt-5">
           <BotModelChainEditor
             label={t('bots.settingsTabs.model')}
-            value={(modelOverride ?? getEffectiveBotModelChain()).slice(0, 1)}
+            value={unsupportedModel ? [] : modelChain}
+            allowPluginEngines={!hostClientMode}
             disabled={creating}
             onChange={(routes) => { setModelOverride(routes.slice(0, 1)); setError(null); }}
             onNavigateToProviders={() => {
@@ -207,7 +216,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
             }}
           />
           <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
-            {t(modelOverride ? 'bots.guided.modelForThisBot' : 'bots.guided.modelFollowsDefault')}
+            {t(unsupportedModel ? 'bots.guided.modelRequired' : modelOverride ? 'bots.guided.modelForThisBot' : 'bots.guided.modelFollowsDefault')}
           </p>
         </div>}
         {(unavailable || error || duplicate) && (
@@ -236,7 +245,6 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !creating) close(); }}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
           <Dialog.Content aria-describedby={undefined} onPointerDownOutside={(event) => event.preventDefault()} onCloseAutoFocus={event => { if (restoreFocus) { event.preventDefault(); restoreFocus(); } }}
             className={`modal-panel fixed left-1/2 top-1/2 z-modal-raised max-h-[90vh] w-[calc(100vw-32px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 ${importing ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'} p-6 text-[var(--text-primary)] outline-none sm:p-8`}>

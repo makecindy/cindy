@@ -14,7 +14,6 @@ export type ManageUserQuestionsCallback = (
   input: Parameters<Session['manageAsyncUserQuestions']>[0],
 ) => ReturnType<Session['manageAsyncUserQuestions']>;
 
-/** Dedicated root-only capability, including Codex questions created through its native tool. */
 export function registerManageUserQuestionsTool(
   registry: XdtHelperToolRegistry,
   getContext: () => LiziMcpSessionContext | undefined,
@@ -51,8 +50,6 @@ export function registerManageUserQuestionsTool(
   });
 }
 
-// Codex owns async questions through its native protocol. Exposing this second
-// path there would give the same card two independent lifecycle owners.
 export function supportsAsyncQuestionTool(context: LiziMcpSessionContext): boolean {
   return context.agentKind === 'claude-code' || context.agentKind === 'pi';
 }
@@ -70,7 +67,10 @@ export function registerAsyncQuestionTool(
       + 'This returns per-question request_ids and the task’s pending_count, not an answer. Users can answer or skip each question independently; answers arrive as user input. '
       + 'Unanswered questions remain available after execution ends; a later answer can start a new turn. Never infer a choice. '
       + 'Use manage_user_questions to review pending questions and withdraw obsolete ones before finishing. '
-      + 'Use your synchronous question tool when work must wait for the answer. Not for permissions or approvals.',
+      + 'Use this instead of your synchronous question tool unless clarifying the user’s latest request before starting work. '
+      + 'For a go-ahead to push, publish or take another action, finish independent work and end your turn without taking that action; the answer starts a new turn. '
+      + 'A pending synchronous question blocks the entire task, including messages from the user’s other tasks. '
+      + 'Not for tool-permission prompts or plan approvals, which have their own flows.',
     inputShape: {
       questions: z.array(z.object({
         question: z.string().trim().min(1),

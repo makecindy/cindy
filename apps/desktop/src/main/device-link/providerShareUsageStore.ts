@@ -1,16 +1,4 @@
 import type { StandbyUsageTotal } from './providerShareAvailabilityUsage.js';
-/**
- * 供应商分享的用量账本(分享者电脑上)：按(日期、分享、受邀者、Agent、供应商、模型)聚合 token 与轮次。
- *
- * 每行另带 `byMember`：这一行里各台组内电脑分别用了多少(组内电脑的稳定键，本机是 `local`，转给组内电脑的是
- * 那台的键)。行的键与合计仍是原来那套，旧版本读到时照常累计合计、原样带着 `byMember` 写回，降级不丢用量；
- * 合计比各台之和多出来的部分(加这个字段之前记的、降级期间旧版本记的，或单行分布超容量的)读出来算没区分电脑(null)。
- *
- * Agent 在分享者电脑上运行时本机直接记录；委托组内电脑直连时，由执行电脑发送带去重 ID 的用量回执。
- * 文件放在 userData/remote-agent 下，
- * 原子替换写入；分享与成员 id 由服务端生成、全局唯一，查询时只返回当前账号拥有的分享。
- * 删除成员后记录保留(管理页不再显示)；同一人重新加入时服务端沿用原成员 id，用量接续。
- */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -35,7 +23,6 @@ const DEFAULT_MAX_DELTA_ENTRIES = 500;
 const DEFAULT_MAX_DELTA_BYTES = 256 * 1024;
 const UUID_RE = /^[0-9a-f-]{36}$/;
 const MEMBER_KEY = /^[A-Za-z0-9_.:-]{1,300}$/;
-/** 一行里最多分几台组内电脑(防止损坏的文件无限膨胀)。 */
 const MAX_MEMBERS_PER_ROW = 512;
 
 const COUNTERS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
@@ -49,11 +36,9 @@ export interface ProviderShareUsageRow extends Counters {
   providerId: string | null;
   model: string;
   lastAt: number;
-  /** 各台组内电脑分别用了多少；没有这个字段的旧行全部算没区分电脑。 */
   byMember?: Record<string, Counters>;
 }
 
-/** Minimal O-issued assignment proof for a delayed, content-free executor receipt. */
 export interface ProviderShareDirectReceiptRoute {
   ownerScope: string;
   ownerDeviceId: string;
@@ -69,13 +54,10 @@ export interface ProviderShareDirectReceiptRoute {
   model: string;
   generation: string;
   expiresAt: number;
-  /** Written before M receives the grant; only committed routes accept usage. */
   createdAt?: number;
   committedAt?: number;
   revokedAt?: number;
-  /** Exact server membership incarnation, never compared with a local clock. */
   memberJoinedAt?: string;
-  /** A prepared executor can account for admitted tasks, but its own ID has no task history. */
   standbyOnly?: true;
   standbyLimit?: number | null;
   linkedShareAgentNet?: true;
@@ -89,31 +71,23 @@ export interface ProviderShareMemberGeneration {
   joinedAt: string;
   present: boolean;
   pendingCleanup: boolean;
-  /** Retryable local/legacy relay scopes, saved before runHost may remove its index. */
   cleanupScopes?: Array<{ controller: string; relay?: string }>;
 }
 
 export type ProviderShareDirectTaskIdentity = Pick<ProviderShareDirectReceiptRoute,
   'ownerScope' | 'ownerDeviceId' | 'shareId' | 'memberId' | 'guestDeviceId' | 'sessionId'>;
 
-/**
- * Durable native-session whereabouts, NOT an execution grant. O must issue a new
- * short-lived delegation and M must validate it before this location can be used.
- * generation is only a compare-and-clear fence against late fallback/renewal notices.
- */
 export interface ProviderShareDirectTaskLocation extends Omit<ProviderShareDirectReceiptRoute,
   'expiresAt' | 'createdAt' | 'committedAt' | 'revokedAt'> {
   committedAt: number;
 }
 
-/** O keeps every M that may retain this guest's history until deletion is acknowledged. */
 export interface ProviderShareDirectCleanupTarget {
   ownerScope: string;
   shareId: string;
   memberId: string;
   guestDeviceId: string;
   executorDeviceId: string;
-  /** Monotonic for this guest/executor; an old forget cannot erase a newer grant. */
   cleanupEpoch: number;
   pendingId?: string;
   cleaned?: boolean;
@@ -135,7 +109,6 @@ export type ProviderShareUsageRange = '7d' | 'month' | 'all';
 export interface ProviderShareModelUsage extends Counters {
   kind: string;
   providerId: string | null;
-  /** 在哪台组内电脑运行；null = 没区分电脑。 */
   memberKey: string | null;
   model: string;
 }
@@ -147,7 +120,6 @@ export interface ProviderShareMemberUsage {
   models: ProviderShareModelUsage[];
 }
 
-/** 一个受邀者按天的用量：每天按(Agent、供应商、模型、组内电脑)分行。 */
 export interface ProviderShareMemberDailyUsage {
   shareId: string;
   memberId: string;
@@ -156,16 +128,10 @@ export interface ProviderShareMemberDailyUsage {
 }
 
 export interface ProviderShareUsageHistoryOptions {
-  /**
-   * 最多展开多少条按电脑拆分后的明细。按日期从新到旧遍历原始行，
-   * 防止一个长期账本在生成回包前膨胀成数百万条中间对象。
-   */
   maxRows?: number;
-  /** 仅展开仍在当前分享里的成员；JSON 编码的 [shareId, memberId]。 */
   memberKeys?: ReadonlySet<string>;
 }
 
-/** 账本用的本地日期(YYYY-MM-DD)。 */
 export function providerUsageLocalDay(at: number): string {
   const date = new Date(at);
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -174,7 +140,6 @@ export function providerUsageLocalDay(at: number): string {
 
 const localDay = providerUsageLocalDay;
 
-/** 时间段的起始日期(含)；all 返回 null。 */
 export function providerShareUsageRangeStart(range: ProviderShareUsageRange, now = Date.now()): string | null {
   if (range === 'all') return null;
   const date = new Date(now);
@@ -192,7 +157,6 @@ function addCounters(target: Counters, source: Counters): void {
   for (const key of COUNTERS) target[key] += source[key];
 }
 
-/** 读盘时校验 `byMember`；超出容量时保留前面的分布，其余算没区分电脑，合计不受影响。 */
 function parseByMember(value: unknown): Record<string, Counters> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const entries = Object.entries(value as Record<string, unknown>);
@@ -206,10 +170,6 @@ function parseByMember(value: unknown): Record<string, Counters> | undefined {
   return out;
 }
 
-/**
- * 一行按组内电脑拆开：各台的部分，加上合计比各台之和多出来、记为没区分电脑(null)的部分。各台之和不超过合计
- * (降级期间旧版本只加合计；防止损坏的文件让某台超过合计)。没有用量的部分不返回。
- */
 function splitByMember(row: ProviderShareUsageRow): Array<[string | null, Counters]> {
   const parts: Array<[string | null, Counters]> = [];
   const rest: Counters = Object.fromEntries(COUNTERS.map((field) => [field, row[field]])) as Counters;
@@ -221,7 +181,6 @@ function splitByMember(row: ProviderShareUsageRow): Array<[string | null, Counte
     parts.push([key, capped]);
   }
   parts.push([null, rest]);
-  // 金额相减会留下浮点零头：只有轮次、token 或像样的金额才算有用量。
   return parts.filter(([, counters]) =>
     COUNTERS.some((field) => (field === 'sdkCostUsd' ? counters[field] > 1e-9 : counters[field] > 0)));
 }
@@ -237,7 +196,6 @@ function parseRow(value: unknown): ProviderShareUsageRow | null {
   if (!valid) return null;
   const byMember = parseByMember(row.byMember);
   const { byMember: storedByMember, ...rest } = row as unknown as ProviderShareUsageRow;
-  // 先丢掉文件里的原始值，再写回经过校验的版本；旧行没有该字段。
   void storedByMember;
   return byMember ? { ...rest, byMember } : rest;
 }
@@ -324,7 +282,6 @@ const directTaskLocationKey = (task: ProviderShareDirectTaskIdentity) => JSON.st
 
 function parseDirectTaskLocation(value: unknown): ProviderShareDirectTaskLocation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  // Reuse the bounded identity parser without keeping a lease or revocation state.
   const route = parseDirectReceiptRoute({ ...value, expiresAt: 1, createdAt: undefined, revokedAt: undefined });
   if (!route || route.committedAt === undefined) return null;
   const { expiresAt, createdAt, revokedAt, ...location } = route;
@@ -357,11 +314,8 @@ function parseDirectCleanupTarget(value: unknown): ProviderShareDirectCleanupTar
 
 export interface ProviderShareUsageStoreOptions {
   now?: () => number;
-  /** Base entry count at/above which hot writes use the atomic delta overlay (default 64). */
   deltaMinBaseEntries?: number;
-  /** Max entries accumulated in the delta overlay before compacting into the base snapshot. */
   maxDeltaEntries?: number;
-  /** Max UTF-8 bytes of the delta overlay before compacting into the base snapshot. */
   maxDeltaBytes?: number;
 }
 
@@ -546,11 +500,8 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   const directCleanupTargets = new Map<string, ProviderShareDirectCleanupTarget>();
   let cleanupPersistenceFailed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  // Missing data on/before this local date can affect a rolling snapshot until it ages out.
   let incompleteThroughDay: string | null = null;
   let writing: Promise<void> = Promise.resolve();
-  // Usage is authoritative in memory. Checkpoints are best effort until an explicit flush;
-  // route publication, revocation and cleanup continue to require atomic replacement.
   let dirty = false;
   const dirtyRowKeys = new Set<string>();
   const dirtyStandbyKeys = new Set<string>();
@@ -559,8 +510,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   const dirtyUsageIds = new Map<string, number>();
   let dirtyIncomplete = false;
   let migrationNeedsBaseCompaction = false;
-  // Base snapshot anchor + incremental atomic delta overlay avoid re-serializing multi-MB
-  // historical rows & task locations on every direct route grant/commit/revoke.
   let baseSnapshotId: string | null = null;
   let deltaState: DeltaState = emptyDeltaState();
   let hadDeltaOnDisk = false;
@@ -628,10 +577,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   function publishLoadedLedger(baseRawText: string | null, deltaRawText: string | null): Map<string, ProviderShareUsageRow> {
     if (rows) return rows;
-    // Publish no cache until the entire safety ledger (base + matching delta) has been
-    // read and checked. A transient read error must remain retryable, never become a new baseline.
     if (baseRawText === null) {
-      // An orphan delta without its base snapshot indicates missing base state; fail closed.
       if (deltaRawText !== null) throw new Error('Provider share usage ledger is unavailable');
       rows = new Map();
       return rows;
@@ -659,8 +605,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     const readSafetyMap = <T>(field: string, parse: (raw: unknown) => T | null,
       keyOfValue: (value: T) => string): Map<string, T> => {
       const values = parsed[field];
-      // Optional fields were absent in earlier valid v1 files. Present but
-      // malformed fields/entries are unreadable safety state, not empty state.
       if (values === undefined) return new Map();
       if (!Array.isArray(values)) throw new Error(`Invalid provider share usage ledger: ${field}`);
       const result = new Map<string, T>();
@@ -679,8 +623,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     const loadedRoutes = readSafetyMap('directReceiptRoutes', parseDirectReceiptRoute, directReceiptRouteKey);
     const loadedTargets = readSafetyMap('directCleanupTargets', parseDirectCleanupTarget, directCleanupKey);
     const loadedLocations = readSafetyMap('directTaskLocations', parseDirectTaskLocation, directTaskLocationKey);
-    // Read oversized valid images in full. Admission limits reject new entries;
-    // slicing here could discard a pending forget or the only old M destination.
     const legacyRoutes = [...loadedRoutes.values()];
     for (const source of [...legacyRoutes, ...loadedLocations.values()]) {
       const target = parseDirectCleanupTarget(source)!;
@@ -728,7 +670,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
     }
 
-    // Apply matching atomic delta overlay (if present) before publishing state.
     let loadedDelta = emptyDeltaState();
     let loadedHasDelta = false;
     let loadedStaleDelta = false;
@@ -748,10 +689,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         throw new Error('Invalid provider share usage delta: header');
       }
       if (loadedBaseSnapshotId === null) {
-        // Base has no `snapshotId` (old-format v1 rewrite by a client that ignores `.delta.json`),
-        // while a delta sidecar is still present on disk. The causal order between the old-format
-        // base rewrite and the sidecar is ambiguous (the sidecar may contain newer route
-        // revocations, cleanup fences, or usage updates); fail closed rather than discarding it.
         throw new Error('Provider share usage ledger is unavailable');
       }
       if (deltaObj.baseSnapshotId === loadedBaseSnapshotId) {
@@ -814,9 +751,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         };
         loadedHasDelta = true;
       } else {
-        // Base carries a different valid `snapshotId` stamped by a delta-aware full compaction
-        // (which merged the prior delta before atomically replacing `filePath` and crashed before
-        // unlinking `deltaPath`). Ignore the superseded sidecar and remove it on next flush.
         loadedStaleDelta = true;
       }
     }
@@ -831,7 +765,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     }
     const loadNow = now();
     const loadedRouteDelKeys: string[] = [];
-    // All parsing/migration succeeded; publish the complete snapshot together.
     for (const [key, row] of loadedStandby) standbyTotals.set(key, row);
     for (const [key, member] of loadedMembers) memberGenerations.set(key, member);
     for (const [key, entry] of loadedUsageIds) recentUsageIds.set(key, entry[1]);
@@ -850,7 +783,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     staleDeltaOnDisk = loadedStaleDelta;
     migrationNeedsBaseCompaction = migratedLegacyLocations;
     rows = loadedRows;
-    // Explicit emptiness prevents a cleared location from being remigrated.
     if (migrateLocations || shouldPersistIncomplete) {
       if (shouldPersistIncomplete) dirtyIncomplete = true;
       scheduleFlush();
@@ -943,8 +875,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     }
     for (const [id, at] of flushedUsageIds) target.recentUsageIdsSet.set(id, at);
     if (patch.rowsDel) for (const key of patch.rowsDel) delEntry(target.rowsSet, target.rowsDel, key);
-    // Derive post-prune truth from `map` / `standbyTotals` so a row or standby watermark
-    // just evicted by `prune()` is never resurrected into the delta file.
     if (patch.rowsSet) {
       for (const [key] of patch.rowsSet) {
         const current = map.get(key);
@@ -978,8 +908,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     for (const [id, at] of target.recentUsageIdsSet) {
       if (at < usageCutoff) target.recentUsageIdsSet.delete(id);
     }
-    // Keep a tombstone in `routesDel` when an overlay route expires so an older
-    // unrevoked copy in the base snapshot can never be resurrected if the clock moves back.
     const currentNow = now();
     for (const [key, route] of [...target.routesSet]) {
       if (isDirectReceiptRouteExpired(route, currentNow)) {
@@ -1016,8 +944,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     for (const key of deletedStandby) dirtyStandbyKeys.add(key);
     const hadPruned = deletedRows.length > 0 || deletedStandby.length > 0 || prunedRoutes;
 
-    // Snapshot and clear pending dirty usage tracking BEFORE awaiting disk I/O so
-    // synchronous record() calls arriving mid-write accumulate into the NEXT batch.
     const hadDirty = dirty;
     const flushedRowKeys = new Set(dirtyRowKeys);
     const flushedStandbyKeys = new Set(dirtyStandbyKeys);
@@ -1075,9 +1001,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         return;
       }
 
-      // Base snapshot compaction: ensure full prune ran before publishing base image.
       if (lastPrunedDay !== today || map.size > MAX_ROWS) prune(map);
-      // Synchronous lookups and receipts can see a commit only after the atomic replacement succeeds.
       const commit = writeOptions.commit;
       const receiptRoutes = commit
         ? new Map(directReceiptRoutes).set(directReceiptRouteKey(commit.route), commit.route) : directReceiptRoutes;
@@ -1108,8 +1032,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
       void ensureStaleTmpCleaned();
     } catch (error) {
-      // Restore unflushed dirty keys/IDs (including pruned tombstones) without clobbering
-      // concurrent updates, and retry checkpoint so pruned records never reappear on restart.
       for (const key of flushedRowKeys) dirtyRowKeys.add(key);
       for (const key of flushedStandbyKeys) dirtyStandbyKeys.add(key);
       for (const key of flushedRouteDelKeys) dirtyRouteDelKeys.add(key);
@@ -1131,8 +1053,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     (timer as { unref?: () => void }).unref?.();
   }
 
-  /** Include mutation AND rollback in the write queue, so another write cannot
-   * persist a failed commit's tentative route/location before rollback runs. */
   function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
     const pending = writing.then(operation);
     writing = pending.then(() => undefined, () => undefined);
@@ -1163,8 +1083,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     'ownerScope' | 'ownerDeviceId' | 'shareId' | 'memberId'>, joinedAt?: string): boolean {
     load();
     const saved = memberGenerations.get(memberGenerationKey(member));
-    // Older files have no membership baseline. First authoritative snapshot adopts
-    // it; it cannot reconstruct a deletion that predates this feature's first observation.
     if (!saved) return joinedAt === undefined;
     if (!saved.present || saved.pendingCleanup || (joinedAt !== undefined && saved.joinedAt !== joinedAt)) return false;
     for (const target of directCleanupTargets.values()) {
@@ -1206,11 +1124,9 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   }
 
   return {
-    /** Asynchronously warm base + matching delta into memory off the main thread. */
     preload(): Promise<void> {
       return loadAsync().then(() => undefined);
     },
-    /** Same member/provider only, today's local calendar date plus six preceding dates. */
     memberTokenSnapshot(shareIds: ReadonlySet<string>, providerId: string, memberId: string, at = now()) {
       const start = providerShareUsageRangeStart('7d', at)!;
       const end = localDay(at);
@@ -1219,8 +1135,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       let loaded: Map<string, ProviderShareUsageRow>;
       try { loaded = load(); }
       catch {
-        // Usage remains unavailable, and unreadable cleanup/authorization state
-        // must never be replaced with an empty ledger just to recover metering.
         return { available: false, windowStart: start, windowEnd: end,
           nextWindowAt: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime(), models: [] };
       }
@@ -1234,8 +1148,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         models: [...totals].map(([model, tokens]) => ({ model, tokens })) };
     },
     memberGenerationReady,
-    /** Persist every observed member, including relay-only members, before admission.
-     * Removal/reapproval is equality of server joinedAt, not client clock ordering. */
     async reconcileMemberGenerations(ownerScope: string, ownerDeviceId: string,
       shares: readonly { shareId: string; members: readonly { memberId: string; joinedAt: string }[] }[]): Promise<ProviderShareMemberGeneration[]> {
       return serializeMutation(async () => {
@@ -1325,18 +1237,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         catch (error) { memberGenerations.set(key, current); throw error; }
       });
     },
-    /** Exact scoped lookup; returning a location never authorizes resume/fork/image access. */
     getDirectTaskLocation(ownerScope: string, ownerDeviceId: string, shareId: string,
       memberId: string, guestDeviceId: string, sessionId: string): ProviderShareDirectTaskLocation | null {
       return findDirectTaskLocation({ ownerScope, ownerDeviceId, shareId, memberId, guestDeviceId, sessionId });
     },
-    /** Object-identity form of getDirectTaskLocation for callers already holding the complete scope. */
     findDirectTaskLocation,
-    /** Explicit task removal; stale generations cannot erase a newer assignment. */
     clearDirectTaskLocation,
-    /** Call after accepting a move to the legacy relay path, not when merely revoking a lease. */
     markDirectTaskRelayed: clearDirectTaskLocation,
-    /** Mark deleted members durably before attempting O→M cleanup. Repeats keep the same pending ID. */
     async enqueueDirectCleanup(ownerScope: string,
       match: (target: ProviderShareDirectCleanupTarget) => boolean): Promise<void> {
       return serializeMutation(async () => {
@@ -1385,7 +1292,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         }
       });
     },
-    /** Active assignments only; delayed receipt acceptance uses the independent grace window. */
     listActiveDirectReceiptRoutes(ownerScope: string): ProviderShareDirectReceiptRoute[] {
       load();
       return [...directReceiptRoutes.values()]
@@ -1467,8 +1373,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
           throw new Error('Direct receipt route cannot be committed');
         }
         if (!memberGenerationReady(route, route.memberJoinedAt)) throw new Error('Provider share member cleanup is pending');
-        // Retried commits cannot overwrite a newer model, or resurrect a location
-        // explicitly cleared when G moved to the relay path.
         if (route.committedAt !== undefined) return;
         const locationKey = directTaskLocationKey(route);
         const previousLocation = directTaskLocations.get(locationKey);
@@ -1491,8 +1395,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     async recordDirectReceipt(ownerScope: string, ownerDeviceId: string, executorDeviceId: string,
       receipt: ProviderShareDirectReceipt): Promise<boolean> {
       await loadAsync();
-      // Accepted replays need no new mutation or write. New receipts wait for transactions
-      // including rollback, so a failed standby import cannot erase acknowledged counters.
       if (!recentUsageIds.has(receipt.usageId)) await writing;
       let route: ProviderShareDirectReceiptRoute | undefined;
       for (const saved of directReceiptRoutes.values()) {
@@ -1520,7 +1422,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       });
       return recorded;
     },
-    /** Cumulative cloud counters and their watermarks commit in the same ledger image. */
     importStandbyTotal(shareId: string, total: StandbyUsageTotal): Promise<void> {
       return serializeMutation(async () => {
         const map = await loadAsync();
@@ -1554,22 +1455,18 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         }
       });
     },
-    /** Idempotent in memory; counters and IDs survive restart after the next checkpoint. */
     recordOnce(usageId: string, shareId: string, memberId: string,
       usage: { kind: string; providerId: string | null; memberKey: string; samples: readonly GuestUsageSample[] }): boolean {
       load();
       if (recentUsageIds.has(usageId)) return false;
       const at = now();
       for (const [id, recordedAt] of recentUsageIds) if (recordedAt < at - USAGE_RETRY_DEDUP_MS) recentUsageIds.delete(id);
-      // Never evict an ID that M can still retry: reject new receipts until
-      // space returns, rather than silently counting a replay twice.
       if (recentUsageIds.size >= MAX_RECENT_USAGE_IDS) throw new Error('REMOTE_AGENT_BUSY');
       this.record(shareId, memberId, usage);
       recentUsageIds.set(usageId, at);
       dirtyUsageIds.set(usageId, at);
       return true;
     },
-    /** memberKey：这一轮在哪台组内电脑运行(本机为 `local`)。 */
     record(
       shareId: string,
       memberId: string,
@@ -1599,7 +1496,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
           else if (Object.keys(row.byMember).length < MAX_MEMBERS_PER_ROW) {
             row.byMember[memberKey] = { ...counters };
           }
-          // 已有电脑继续累计；容量满时新电脑只加行合计，查询按没区分电脑返回，不挤掉已存的分布。
         }
         row.lastAt = at;
         map.set(key, row);
@@ -1608,10 +1504,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       scheduleFlush();
     },
 
-    /**
-     * 按受邀者汇总(只含 shareIds 里的分享)，每人按(Agent、供应商、模型、组内电脑)分行；合计比各台之和多出来的
-     * 部分记为没区分电脑。最近使用时间不受时间段限制。
-     */
     query(shareIds: ReadonlySet<string>, range: ProviderShareUsageRange): ProviderShareMemberUsage[] {
       const start = providerShareUsageRangeStart(range, now());
       const members = new Map<string, ProviderShareMemberUsage>();
@@ -1635,10 +1527,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       return [...members.values()];
     },
 
-    /**
-     * 按受邀者、按天的明细(只含 shareIds 里的分享)：「用量」块在界面上按时间段、组内电脑筛选。
-     * 每天按(Agent、供应商、模型、组内电脑)分行，组内电脑的拆法与 query 相同；新的日子在前。
-     */
     history(shareIds: ReadonlySet<string>, options: ProviderShareUsageHistoryOptions = {}): ProviderShareMemberDailyUsage[] {
       const members = new Map<string, ProviderShareMemberDailyUsage>();
       const maxRows = options.maxRows === undefined
@@ -1671,7 +1559,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
           expandedRows++;
         }
       }
-      // 保留只有较早记录、因预算未展开到的成员，供管理页显示其最近使用时间。
       for (const [memberKey, latest] of lastUsedAt) {
         if (members.has(memberKey)) continue;
         const [shareId, memberId] = JSON.parse(memberKey) as [string, string];
@@ -1685,7 +1572,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
     async flush(): Promise<void> {
       await loadAsync();
-      // The returned operation rejects on disk failure; the queue remains usable for retry.
       await serializeMutation(async () => {
         if (dirty || hasDelta() || cleanupPersistenceFailed || staleDeltaOnDisk
           || migrationNeedsBaseCompaction || dirtyRouteDelKeys.size > 0 || dirtyLocationDelKeys.size > 0) {
@@ -1704,7 +1590,6 @@ let store: ProviderShareUsageStore | null = null;
 export function installProviderShareUsageStore(userDataDir: string): ProviderShareUsageStore {
   if (!store) {
     store = createProviderShareUsageStore(path.join(userDataDir, 'remote-agent', 'provider-share-usage.json'));
-    // Preload base + matching delta sidecar asynchronously off the main thread at startup.
     void store.preload().catch(() => undefined);
   }
   return store;
@@ -1714,7 +1599,6 @@ export function getProviderShareUsageStore(): ProviderShareUsageStore | null {
   return store;
 }
 
-/** Await after producers stop, before the normal quit/owner-disposal path closes storage. */
 export async function flushProviderShareUsageStore(): Promise<void> {
   await store?.flush();
 }

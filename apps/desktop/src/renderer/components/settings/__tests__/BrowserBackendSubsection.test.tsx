@@ -109,8 +109,6 @@ describe('BrowserBackendSubsection', () => {
   });
 });
 
-// Regression 2026-11-07: a usable plugin with a stale selection was mislabeled as outdated.
-// Render the real setup row; cover updating vs selection with no update/store action (unit/jsdom).
 it.each(['plugin-updating', 'plugin-selection-required'] as const)('explains %s without claiming the plugin is outdated', reason => {
   const setup = vi.fn();
   render(<BrowserBackendSubsection active="user-browser" pending={false} recovering={false}

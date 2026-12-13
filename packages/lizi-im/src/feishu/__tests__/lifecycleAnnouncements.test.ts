@@ -1,13 +1,8 @@
-/**
- * Regression: a secondary socket shutting down falsely reports the shared bot
- * offline. Exercises real FeishuIM init/dispose/inbound/reply with an SDK fake;
- * existing conflict tests use one scope and cannot observe two instances.
- * Minimal input: two scopes with the same bot credentials, then secondary exit.
- * Unit tier, no network or disk; standalone wall time: 407ms.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { reactToMessageAutomatically } from '../../channelIM.js';
 import type { IMHost } from '../../types.js';
 import { createFeishuIM, type FeishuIM } from '../index.js';
+import * as outbound from '../outbound.js';
 import { messages } from '../messages.js';
 import { runInScope } from '../moduleScope.js';
 import { stop } from '../wsClient.js';
@@ -112,6 +107,39 @@ afterEach(async () => {
   sdk.create.mockClear();
 });
 
+describe('Feishu automatic replies', () => {
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    'keeps reactions=%s independent of progressCard=%s',
+    async (reactions, progressCard) => {
+      const im = await connect(makeHost(''), {
+        reactionsEnabled: () => reactions,
+        resultOnlyReplies: () => !progressCard,
+        shouldAnnounceLifecycle: () => false,
+      });
+      const add = vi.spyOn(outbound, 'addReaction').mockResolvedValue('reaction-id');
+      const send = vi.spyOn(outbound, 'sendCardRaw').mockResolvedValue({ messageId: 'om_new' });
+      const patch = vi.spyOn(outbound, 'patchCardRaw').mockResolvedValue(undefined);
+      try {
+        const token = await reactToMessageAutomatically(im, 'om_question', 'Typing');
+        expect(token).toBe(reactions ? 'reaction-id' : null);
+        const stream = await im.startStreamingText('ou_owner');
+        stream.replace('progress');
+        expect(send).toHaveBeenCalledTimes(progressCard ? 1 : 0);
+        await stream.finalize('answer');
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(patch).toHaveBeenCalledTimes(progressCard ? 1 : 0);
+        expect(add).toHaveBeenCalledTimes(reactions ? 1 : 0);
+        expect(await im.reactToMessage('om_question', 'THUMBSUP')).toBe('reaction-id');
+        expect(add).toHaveBeenLastCalledWith('om_question', 'THUMBSUP');
+      } finally {
+        add.mockRestore();
+        send.mockRestore();
+        patch.mockRestore();
+      }
+    },
+  );
+});
+
 describe('Feishu lifecycle announcements across shared-profile instances', () => {
   it('announces a committed clear, but not a clear rejected by admission', async () => {
     const host = makeHost('');
@@ -143,12 +171,6 @@ describe('Feishu lifecycle announcements across shared-profile instances', () =>
     expect(sentTexts()).toEqual([messages.lifecycle.online, messages.lifecycle.offline, messages.lifecycle.online]);
   });
 
-  /**
-   * Host profile holds must close ingress without an offline notice, while
-   * retaining credentials so the same instance can reconnect after release.
-   * Smallest input: one configured socket, a pause, then a reconnect.
-   * Tier: transport unit test with the production FeishuIM and an SDK fake.
-   */
   it('pauses a configured connection without an offline notice and resumes it', async () => {
     const host = makeHost('', true);
     const im = await connect(host, { ipc: false, shouldAnnounceLifecycle: () => true });
@@ -192,7 +214,6 @@ describe('Feishu lifecycle announcements across shared-profile instances', () =>
     secondary.onMessage(onMessage);
     await receive(0, 'om_secondary');
     await secondary.sendText('ou_owner', 'secondary reply');
-    // A logical stop reaches announceLifecycle('offline'); reconnect alone does not.
     await runInScope(secondary.scope, () => stop({ reason: 'test-logical-stop' }));
     expect(sdk.sockets[0].close).toHaveBeenCalledOnce();
     expect(secondary.getStatus().kind).toBe('idle');
@@ -205,8 +226,6 @@ describe('Feishu lifecycle announcements across shared-profile instances', () =>
     expect(host.secrets.write).not.toHaveBeenCalled();
   });
 
-  // 关闭生命周期通知后，停止再重连不应在下一条私聊里补发「我之前离线过」提醒；
-  // 停止时还开着、随后才关闭的情况也一样。
   it.each([
     ['disabled before stop', false],
     ['disabled after stop', true],

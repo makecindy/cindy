@@ -37,9 +37,6 @@ export default {
       return;
     }
     if (ui.case === 'cindy-brands') {
-      // 2026-11-30 user decision: a source holding models of many makers gets a second-level menu on top of its list —
-      // pills, icons only, the chosen one spelled out. Maker pills appear only inside that source's cell;
-      // 2026-12-01: the All view has its own top pills (All / Recent / Favorites), never maker pills.
       await page.locator('[data-rail-item="all"]').click();
       const tabs = page.locator('[data-picker-sub-tabs]');
       assert.equal(await tabs.locator('[data-picker-sub-tab="deepseek"]').count(), 0, 'no maker pills in the All view');
@@ -47,7 +44,6 @@ export default {
       await tabs.waitFor();
       const pills = tabs.locator('[data-picker-sub-tab]');
       assert.ok(await pills.count() >= 10, `one pill per maker, got ${await pills.count()}`);
-      // 2026-12-01 user decision (Option B): pinned sub-tabs stay locked to a single row and scroll horizontally when overflowing.
       const rowHeight = await tabs.evaluate((el) => el.getBoundingClientRect().height);
       assert.ok(rowHeight <= 48, `sub-tabs wrapped into multiple rows: ${rowHeight}px`);
       const all = await ui.t('newChat.modelSelector.unified.railAll');
@@ -55,7 +51,6 @@ export default {
       const rows = page.getByRole('option');
       const total = await rows.count();
       await ui.capture('makers-all');
-      // 2026-12-01 user decision: sub-tabs stay pinned at top while the right-side search row scrolls away with the list.
       const pinnedBefore = await page.locator('[data-pinned-sub-tabs]').boundingBox();
       const searchBefore = await page.locator('[data-model-search-row]').boundingBox();
       const scroller = page.locator('[data-model-list-scroll]');
@@ -70,30 +65,23 @@ export default {
       await ui.capture('makers-scrolled');
       await scroller.evaluate((el) => { el.scrollTop = 0; });
       const deepseek = tabs.locator('[data-picker-sub-tab="deepseek"]');
-      // Not chosen: the icon alone, its (localized) name in the tooltip. Chosen: the name is spelled out beside it.
       assert.equal((await deepseek.textContent()).trim(), '');
       const makerName = await deepseek.getAttribute('aria-label');
       await deepseek.click();
       assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), makerName);
       const names = await rows.allTextContents();
       assert.ok(names.length > 0 && names.length < total && names.every((name) => /DeepSeek/.test(name)), `only that maker's models: ${names.join(' | ')}`);
-      // Every row keeps what a model row has in this picker (it is the same list, only narrowed).
       await rows.first().hover();
       await ui.capture('makers-deepseek');
-      // Leaving the cell and coming back within the same opening keeps the chosen maker pill;
-      // a source with a single maker has no pills at all.
       await page.locator('[data-rail-item="provider:openai"]').click();
       assert.equal(await tabs.count(), 0, 'a source with one maker has no pills');
       await page.locator('[data-rail-item="provider:xd"]').click();
       assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), makerName);
-      // Back to All in the pills restores the full list for Cindy AI.
       await tabs.locator('[data-picker-sub-tab=":all"]').click();
       assert.equal(await rows.count(), total);
       return;
     }
     if (ui.case === 'uploaded-icon') {
-      // E2E: the picker previously left an uploaded SVG in the page palette on selection.
-      // Existing rail checks use built-in marks. Sample the painted SVG after real clicks.
       const { default: sharp } = await import('sharp');
       const source = page.locator('[data-rail-item="provider:anthropic"]');
       const icon = source.locator('img');
@@ -112,7 +100,6 @@ export default {
       await ui.capture('selected-upload');
       await page.locator('[data-rail-item="provider:openai"]').click();
       await expectPalette(ui.theme);
-      // A translucent accent leaves the selected surface in the page's own scheme.
       await page.evaluate(() => document.documentElement.style.setProperty(
         '--accent-cta-bg', 'light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 8%))',
       ));
@@ -133,7 +120,6 @@ export default {
       return;
     }
     if (ui.case.startsWith('custom-ids')) {
-      // Wait for the same rows on both sides of --compare; the old version has no ID text.
       await page.getByText('DeepSeek-V4.1-Flash', { exact: true }).waitFor();
       await page.getByText('DeepSeek V4.1 Flash', { exact: true }).waitFor();
       await ui.capture('custom-model-identities');
@@ -152,12 +138,9 @@ export default {
       await ui.capture('all-view');
       return;
     }
-    // 切到「全部 → 最近」格:三条最近使用,其中 GPT-5.6(codex) 带 Ultrafast、GPT-5.6(cc) 带 Fast。
     await page.locator('[data-rail-item="all"]').click();
     await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railRecent'), exact: true }).click();
     await page.getByText('GPT-5.6').first().waitFor();
-    // 分别断言两种速度的三元组后缀(速度只存在 title="引擎 · 档位 · 速度" 里,
-    // SpeedIcon 是纯图形):用 ui.t 取当前 locale 文案,$= 结尾匹配不会让「快速」误中「超快」。
     await page.locator(`[data-unified-triple][title$=" · ${await ui.t('newChat.modelSelector.speed.ultrafast')}"]`).waitFor();
     await page.locator(`[data-unified-triple][title$=" · ${await ui.t('newChat.modelSelector.speed.fast')}"]`).waitFor();
     await ui.capture('recent-view');
