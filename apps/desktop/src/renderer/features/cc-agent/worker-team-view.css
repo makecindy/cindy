@@ -56,6 +56,63 @@
   gap: 12px;
 }
 
+.worker-team-existing-member {
+  container: worker-team-member / inline-size;
+}
+
+.worker-team-existing-member-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%) auto;
+  grid-template-areas:
+    'identity badge archive'
+    'model model model'
+    'project project project';
+  align-items: center;
+}
+
+.worker-team-existing-member-identity {
+  grid-area: identity;
+}
+
+.worker-team-existing-member-badge {
+  grid-area: badge;
+  align-self: start;
+  margin-block-start: 4px;
+  margin-inline-start: 6px;
+}
+
+.worker-team-existing-member-archive {
+  grid-area: archive;
+  align-self: start;
+  justify-self: end;
+  margin-inline-start: 6px;
+}
+
+.worker-team-existing-member-model {
+  grid-area: model;
+  margin-block-start: 4px;
+}
+
+.worker-team-existing-member-project {
+  grid-area: project;
+  margin-block-start: 4px;
+}
+
+@container worker-team-member (max-width: 190px) {
+  .worker-team-existing-member-layout {
+    grid-template-columns: minmax(0, 1fr) fit-content(56%) auto;
+    grid-template-areas:
+      'identity identity archive'
+      'model badge badge'
+      'project project project';
+  }
+
+  .worker-team-existing-member-badge {
+    align-self: center;
+    justify-self: end;
+  }
+}
+
 .worker-team-device {
   background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
 }
@@ -79,31 +136,24 @@
   stroke: var(--status-info);
 }
 
-.worker-team-creation-particles {
-  pointer-events: none;
+.worker-team-lead-line:has(> .worker-team-creation-particle) > path {
+  stroke-opacity: 0.35;
 }
 
 .worker-team-creation-particle {
+  pointer-events: none;
   opacity: 0;
-  transform-box: fill-box;
-  offset-anchor: center;
+  offset-anchor: 0 0;
   offset-rotate: 0deg;
   stroke: none;
-}
-
-.worker-team-creation-particle-halo {
   fill: var(--status-info);
-  fill-opacity: 0.35;
-}
-
-.worker-team-creation-particle-core {
-  fill: var(--text-primary-on-dark);
 }
 
 @keyframes worker-team-particle-travel {
-  from { offset-distance: 0%; opacity: 0; }
-  16%, 82% { opacity: 1; }
-  to { offset-distance: 100%; opacity: 0; }
+  from { offset-distance: 0%; opacity: 0; transform: scale(0); }
+  24% { opacity: 1; transform: scale(1); }
+  80% { offset-distance: 100%; opacity: 1; transform: scale(1); }
+  to { offset-distance: 100%; opacity: 0; transform: scale(0); }
 }
 
 .worker-team-device[data-creating='true'] {

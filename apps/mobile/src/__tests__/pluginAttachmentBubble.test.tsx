@@ -55,6 +55,7 @@ vi.mock('@legendapp/list/react-native', () => ({
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
+  useViewabilityAmount: () => {},
 }));
 vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,

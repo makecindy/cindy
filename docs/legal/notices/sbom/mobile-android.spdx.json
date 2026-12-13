@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/f6cd6198b955d10f838fdd48745b45f4c0580488aad3b475dfda120ec423d480",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/efe24626223a501dd0f7a16d784d1232d6afcf9f064eec832eae11e436c1cac6",
   "creationInfo": {
-    "created": "2026-12-13T09:00:48Z",
+    "created": "2026-12-13T12:09:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7474,23 +7474,6 @@
     },
     {
       "name": "minimatch",
-      "SPDXID": "SPDXRef-Package-37b2e23b08106590",
-      "versionInfo": "10.2.5",
-      "downloadLocation": "https://github.com/isaacs/minimatch",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BlueOak-1.0.0",
-      "licenseDeclared": "BlueOak-1.0.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/minimatch@10.2.5"
-        }
-      ]
-    },
-    {
-      "name": "minimatch",
       "SPDXID": "SPDXRef-Package-3de0170125af78fb",
       "versionInfo": "11.0.12",
       "downloadLocation": "https://github.com/isaacs/minimatch",
@@ -7503,6 +7486,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/minimatch@11.0.12"
+        }
+      ]
+    },
+    {
+      "name": "minimatch",
+      "SPDXID": "SPDXRef-Package-2a529497ae758abf",
+      "versionInfo": "11.0.13",
+      "downloadLocation": "https://github.com/isaacs/minimatch",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BlueOak-1.0.0",
+      "licenseDeclared": "BlueOak-1.0.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/minimatch@11.0.13"
         }
       ]
     },
@@ -12616,12 +12616,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-37b2e23b08106590"
+      "relatedSpdxElement": "SPDXRef-Package-3de0170125af78fb"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3de0170125af78fb"
+      "relatedSpdxElement": "SPDXRef-Package-2a529497ae758abf"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

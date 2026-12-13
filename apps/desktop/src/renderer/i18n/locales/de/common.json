@@ -5604,8 +5604,15 @@
         "begin": "Bot autorisieren",
         "retry": "Erneut autorisieren",
         "connecting": "Bot wird verbunden…",
-        "cardActionHint": "Ein per QR-Code erstellter Bot abonniert nur Nachrichtenereignisse. Für Kartenbuttons musst du das Kartenaktion-Ereignis in der Open Platform ergänzen.",
-        "cardActionHintAction": "Open Platform öffnen ↗"
+        "cardActionHint": "Zum Senden von Karten sind Kartenberechtigungen nötig. Für Kartenschaltflächen ist zusätzlich ein Karten-Callback erforderlich.",
+        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
+      },
+      "cardSetup": {
+        "permission": "Kartenberechtigungen aktivieren",
+        "callback": "Karten-Callbacks einrichten",
+        "version": "Versionen verwalten",
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe.",
+        "permissionStep": "Aktiviere zum Senden von Karten die Berechtigung zum Erstellen und Aktualisieren von Karten (cardkit:card:write)."
       }
     },
     "wechatBot": {
@@ -24373,6 +24380,7 @@
       "memberPermissionLabel": "Berechtigung: {{mode}}",
       "removeSelectedMember": "Dieses Mitglied entfernen",
       "selectMember": "Mitglied zum Bearbeiten auswählen",
+      "addMemberToEdit": "Füge ein neues Mitglied hinzu, um seine Einstellungen zu bearbeiten",
       "selectMemberHint": "Hier kannst du Aufgabe, Modell, Berechtigungen, Projekt und Computer ändern. Ein Klick in einen freien Bereich hebt die Auswahl auf.",
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
@@ -24381,6 +24389,11 @@
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
+      "hardLimitWithResolution": "Das Team hat {{active}} Mitglieder. Das Limit liegt bei {{limit}}. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}.",
+      "overHardLimit": "Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus diesem Entwurf. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "submitDeviceOffline": "{{name}} ist offline",
+      "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",

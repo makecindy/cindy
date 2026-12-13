@@ -28,7 +28,7 @@ import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -501,6 +501,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -885,7 +886,7 @@ export function MessageRenderer({
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
-  const tableDocuments = useTableDocumentList(richContent);
+  const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -3515,7 +3516,7 @@ export function MessageRenderer({
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
         alwaysRender={tableDocuments.alwaysRender}
-        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
+        viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
@@ -3875,6 +3876,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3885,11 +3887,13 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -6851,6 +6855,23 @@ const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   return <McpAppCard {...props} active={heavyContentVisible} />;
 });
 
+function MarkdownWebViewBlock({ children, shown, kind }: {
+  children: ReactNode;
+  shown: boolean;
+  kind: 'math' | 'mermaid';
+}) {
+  const rowActive = useContext(MessageHeavyContentVisibilityContext);
+  const { ref, onLayout, visible } = useMarkdownBlockViewport(rowActive, shown);
+  if (!ref && kind === 'math') return children;
+  return (
+    <View ref={ref} onLayout={onLayout} testID={kind === 'mermaid' ? 'message.mermaidPreviewButton' : undefined}>
+      <MessageHeavyContentVisibilityContext.Provider value={rowActive || visible}>
+        {children}
+      </MessageHeavyContentVisibilityContext.Provider>
+    </View>
+  );
+}
+
 const ViewabilityGatedMermaidDiagram = memo(function ViewabilityGatedMermaidDiagram({
   source,
   testID,
@@ -6932,6 +6953,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
   richStateKey,
@@ -6950,6 +6972,7 @@ function MarkdownBodyBase({
   svgPreview = true,
   text,
 }: {
+  richNodeVisible?: boolean;
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
@@ -7262,7 +7285,7 @@ function MarkdownBodyBase({
       : undefined;
     if (block.type === 'mermaid') {
       return (
-        <View key={block.key} testID="message.mermaidPreviewButton">
+        <MarkdownWebViewBlock key={block.key} kind="mermaid" shown={richNodeVisible}>
           <ViewabilityGatedMermaidDiagram source={block.text} testID="message.mermaidDiagram" />
           {onOpenPayload ? (
             <Pressable
@@ -7273,7 +7296,7 @@ function MarkdownBodyBase({
               testID="message.mermaidPreviewTap"
             />
           ) : null}
-        </View>
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'svg') {
@@ -7287,11 +7310,9 @@ function MarkdownBodyBase({
     }
     if (block.type === 'math') {
       return (
-        <ViewabilityGatedMathFormula
-          key={block.key}
-          source={block.text}
-          testID="message.mathFormula"
-        />
+        <MarkdownWebViewBlock key={block.key} kind="math" shown={richNodeVisible}>
+          <ViewabilityGatedMathFormula source={block.text} testID="message.mathFormula" />
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'code') {
@@ -7439,7 +7460,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, richNodeVisible, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -8165,6 +8186,9 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
+  const inViewport = useContext(MessageListItemInViewportContext);
+  const positioning = useMessageHistoryPositioning();
+  const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
@@ -8183,43 +8207,56 @@ function MediaPreview({
       ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
       ?? null,
   );
-  const imageRetryUsedRef = useRef(false);
+  const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
-  const resolveThumbnail = useCallback((forceRefresh: boolean, signal?: AbortSignal) => {
+  const resolveThumbnail = useCallback((forceRefresh: boolean) => {
     if (!onResolveRemoteMedia) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    thumbnailRequest.current = { controller, forceRefresh };
+    const acceptResult = () => {
+      if (thumbnailRequest.current?.controller !== controller) return false;
+      if (!signal.aborted) return true;
+      thumbnailRequest.current = null;
+      setResolveState({ status: 'idle' });
+      return false;
+    };
     setResolveState({ status: 'loading' });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: media.kind === 'image' },
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) {
+        if (acceptResult()) {
           resolvedSourceRef.current = media.url;
           setResolveState({ status: 'ready', media: resolved });
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
+        if (acceptResult()) setResolveState({ status: 'error', error });
       });
-    return () => {
-      cancelled = true;
-    };
   }, [media.kind, media.previewable, media.url, onResolveRemoteMedia]);
+
+  useEffect(() => () => {
+    thumbnailRequest.current?.controller.abort();
+    thumbnailRequest.current = null;
+  }, [autoResolve, resolveThumbnail]);
 
   useEffect(() => {
     if (!autoResolve) return;
+    const request = thumbnailRequest.current;
+    if (!allowThumbnail) {
+      if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
+      return;
+    }
+    if (request) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    imageRetryUsedRef.current = false;
-    const controller = new AbortController();
-    const cancel = resolveThumbnail(false, controller.signal);
-    return () => {
-      cancel?.();
-      controller.abort();
-    };
-  }, [autoResolve, resolveThumbnail]);
+    resolveThumbnail(false);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
 
-  const phase = mediaThumbnailPhase(media, resolveState, !!onResolveRemoteMedia);
+  const phase = mediaThumbnailPhase(media,
+    resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
+    !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
     ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
@@ -8231,11 +8268,10 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (imageRetryUsedRef.current) {
+    if (thumbnailRequest.current?.forceRefresh) {
       setResolveState({ status: 'error' });
       return;
     }
-    imageRetryUsedRef.current = true;
     resolveThumbnail(true);
   }, [media.previewable, onImageError, resolveThumbnail]);
 
@@ -11173,7 +11209,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

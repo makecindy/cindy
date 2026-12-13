@@ -294,9 +294,12 @@
         "never": "온라인 기록 없음",
         "unknown": "마지막 온라인 시간 알 수 없음",
         "justNow": "방금 온라인",
-        "minutesAgo": "{{count}}분 전 온라인",
-        "hoursAgo": "{{count}}시간 전 온라인",
-        "daysAgo": "{{count}}일 전 온라인",
+        "minutesAgo_one": "{{count}}분 전 온라인",
+        "minutesAgo_other": "{{count}}분 전 온라인",
+        "hoursAgo_one": "{{count}}시간 전 온라인",
+        "hoursAgo_other": "{{count}}시간 전 온라인",
+        "daysAgo_one": "{{count}}일 전 온라인",
+        "daysAgo_other": "{{count}}일 전 온라인",
         "onDate": "마지막 온라인 {{date}}"
       }
     },

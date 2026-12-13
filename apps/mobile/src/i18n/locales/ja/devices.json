@@ -294,9 +294,12 @@
         "never": "オンラインになったことがありません",
         "unknown": "最終オンライン時刻は不明です",
         "justNow": "たった今オンライン",
-        "minutesAgo": "{{count}} 分前にオンライン",
-        "hoursAgo": "{{count}} 時間前にオンライン",
-        "daysAgo": "{{count}} 日前にオンライン",
+        "minutesAgo_one": "{{count}} 分前にオンライン",
+        "minutesAgo_other": "{{count}} 分前にオンライン",
+        "hoursAgo_one": "{{count}} 時間前にオンライン",
+        "hoursAgo_other": "{{count}} 時間前にオンライン",
+        "daysAgo_one": "{{count}} 日前にオンライン",
+        "daysAgo_other": "{{count}} 日前にオンライン",
         "onDate": "最終オンライン {{date}}"
       }
     },
