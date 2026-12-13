@@ -502,6 +502,7 @@ test('every extracted core and the Host entry load with zero electron and zero o
   ].map(entry => path.join(repo, entry));
   const script = `
     import { registerHooks } from 'node:module';
+    import path from 'node:path';
     import { pathToFileURL } from 'node:url';
     const banned = new Set(['electron', 'original-fs']);
     const runtime = [];
@@ -517,8 +518,9 @@ test('every extracted core and the Host entry load with zero electron and zero o
         b.onResolve({ filter: /\\?(raw|inline)$/ }, () => ({ path: 'raw', namespace: 'raw' }));
         b.onLoad({ filter: /.*/, namespace: 'raw' }, () => ({ contents: '', loader: 'text' }));
         b.onResolve({ filter: /.*/ }, args => {
+          if (args.kind === 'entry-point') return undefined;
           if (banned.has(args.path) || args.path.startsWith('electron/')) { statics.push(args.path); return { path: args.path, external: true }; }
-          if (!args.path.startsWith('.') && !args.path.startsWith('/') && !args.path.startsWith('@cindy/')) return { path: args.path, external: true };
+          if (!args.path.startsWith('.') && !path.isAbsolute(args.path) && !args.path.startsWith('@cindy/')) return { path: args.path, external: true };
           return undefined;
         });
       } }] });
