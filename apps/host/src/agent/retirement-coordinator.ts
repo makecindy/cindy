@@ -84,7 +84,7 @@ function isReleasedDailyLog(name: string, today: string) {
   return day <= today && localLogDate(new Date(day + 'T12:00:00')) === day;
 }
 
-export async function sharedProfileFingerprint(root: string) {
+export async function sharedProfileFingerprint(root: string, fencedRegistry?: string) {
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
   const today = localLogDate(new Date());
@@ -116,6 +116,7 @@ export async function sharedProfileFingerprint(root: string) {
     const names = (await readdir(directory)).sort();
     for (const name of names) {
       const path = join(directory, name);
+      if (path === fencedRegistry && directory === root && name === '.dev-instances') continue;
       if (directory === root && (name === WRITER_ADMISSION_LEDGER_FILE || name === WRITER_ADMISSION_LEDGER_FILE + '-journal' ||
           name === WRITER_ADMISSION_MARKER_FILE || /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name) ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||

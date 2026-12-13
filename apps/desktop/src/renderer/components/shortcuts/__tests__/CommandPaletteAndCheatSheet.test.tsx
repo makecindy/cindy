@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,8 @@ import type { AppShortcutId } from '../../../../shared/appShortcuts';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  warning: vi.fn(),
+  resetMachine: vi.fn(),
   dispatchCommand: vi.fn(() => true),
   dispatchInput: vi.fn(),
   platform: 'darwin' as NodeJS.Platform,
@@ -109,7 +111,17 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: mocks.sessions }),
 }));
 
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => null }));
+
+vi.mock('@/lib/toast', () => ({ toast: { warning: mocks.warning } }));
+
+vi.mock('@/features/device-link/selectedMachineStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/selectedMachineStore')>()),
+  setSelectedMachineIdTransient: mocks.resetMachine,
+}));
+
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  useInitialRemoteRecentWorkdirsLoading: () => new Map(),
   useRemoteProjectSessions: () => mocks.remoteSessions,
   requestRemoteSessionStatus: mocks.requestRemoteSessionStatus,
 }));
@@ -145,7 +157,33 @@ vi.mock('@/lib/appShortcutStore', async () => {
 
 import { CommandPaletteDialog } from '../CommandPaletteDialog';
 import { ShortcutCheatSheetDialog } from '../ShortcutCheatSheetDialog';
-import { consumePendingProjectFocus, getPendingProjectFocus } from '@/state/pendingProjectFocus';
+import { useSidebarProjectFocus } from '@/features/cc-agent/hooks/useSidebarProjectFocus';
+import { type MachineSelection, MACHINE_ALL } from '@/features/device-link/selectedMachineStore';
+import {
+  consumePendingProjectFocus,
+  getPendingProjectFocus,
+  requestProjectFocus,
+  useProjectLocated,
+} from '@/state/pendingProjectFocus';
+
+function renderSidebarFocus(
+  projectKeys: string[],
+  selectedMachineId: MachineSelection = MACHINE_ALL,
+  isLoadingSidebarSessions = false,
+) {
+  const expand = vi.fn();
+  const projects = projectKeys.map((projectKey) => ({ projectKey }));
+  const { unmount } = renderHook(() => useSidebarProjectFocus({
+    projects,
+    projectKeyScope: mocks.platform,
+    expand,
+    sidebarScrollRef: { current: null },
+    selectedMachineId,
+    isLoadingSessions: false,
+    isLoadingSidebarSessions,
+  }));
+  return { expand, unmount };
+}
 
 function optionLabels(): string[] {
   return screen.getAllByRole('option').map((option) => option.querySelector('.font-medium')?.textContent ?? '');
@@ -190,6 +228,7 @@ function setPlatform(platform: NodeJS.Platform) {
 describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
     mocks.taskListMode = 'tasks';
     mocks.remoteSessions = [];
     mocks.switcherDevices = [];
@@ -199,6 +238,7 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     consumePendingProjectFocus();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
@@ -550,11 +590,80 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
       }),
     );
     expect(getPendingProjectFocus()?.sessionId).toBeUndefined();
-    consumePendingProjectFocus();
+    expect(getPendingProjectFocus()?.onlyIfVisible).toBe(true);
+    const projectKey = 'local:/Users/dev/project-alpha';
+    const { expand, unmount } = renderSidebarFocus([projectKey]);
+    expect(expand).toHaveBeenCalledWith(projectKey);
+    const located = renderHook(() => useProjectLocated(projectKey));
+    await waitFor(() => expect(located.result.current).toBe(true));
+    unmount();
+    expect(getPendingProjectFocus()).toBeNull();
 
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
     await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-only-arch'));
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it.each([
+    { tab: /filterStatus\.archived/, machine: MACHINE_ALL },
+    { tab: /filterStatus\.all/, machine: ['other-device'] },
+  ] as const)('opens archived results from $tab silently when the sidebar has no matching project', async ({ tab, machine }) => {
+    const { expand } = renderSidebarFocus([], machine);
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(statusTab(tab));
+    fireEvent.click(screen.getByText('Login cleanup notes'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-delta-arch'));
+    expect(mocks.warning).not.toHaveBeenCalled();
+    expect(mocks.resetMachine).not.toHaveBeenCalled();
+    expect(expand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('keeps active task navigation silent under a machine filter', () => {
+    renderSidebarFocus([], ['other-device']);
+    act(() => requestProjectFocus('local:/missing', { sessionId: 'sess-alpha' }));
+    expect(mocks.warning).not.toHaveBeenCalled();
+    expect(mocks.resetMachine).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('locates the archived project once remote loading completes', async () => {
+    const key = 'device:other:/work/project';
+    const { unmount } = renderSidebarFocus([], MACHINE_ALL, true);
+    act(() => requestProjectFocus(key, { onlyIfVisible: true }));
+    expect(getPendingProjectFocus()?.workingDir).toBe(key);
+    unmount();
+    const { expand } = renderSidebarFocus([key]);
+    expect(expand).toHaveBeenCalledWith(key);
+    const located = renderHook(() => useProjectLocated(key));
+    await waitFor(() => expect(located.result.current).toBe(true));
+    expect(mocks.warning).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('retries explicit project links across machines before warning', async () => {
+    const { unmount } = renderSidebarFocus([], ['other-device']);
+    act(() => requestProjectFocus('local:/missing'));
+    expect(mocks.resetMachine).toHaveBeenCalledWith(MACHINE_ALL);
+    expect(mocks.warning).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()?.workingDir).toBe('local:/missing');
+    unmount();
+    const { expand } = renderSidebarFocus(['local:/missing']);
+    expect(expand).toHaveBeenCalledWith('local:/missing');
+    const located = renderHook(() => useProjectLocated('local:/missing'));
+    await waitFor(() => expect(located.result.current).toBe(true));
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('still warns for an explicit missing project link', () => {
+    renderSidebarFocus([]);
+    act(() => requestProjectFocus('local:/missing'));
+    expect(mocks.warning).toHaveBeenCalledWith('ccAgent.sidebar.deepLink.projectNotFound');
     expect(getPendingProjectFocus()).toBeNull();
   });
 
@@ -672,7 +781,7 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
   });
 
-  it('uses inbox wording and a check icon for archived tasks in inbox mode', () => {
+  it('uses inbox wording and a check icon for archived tasks in inbox mode', async () => {
     mocks.taskListMode = 'inbox';
     render(
       <MemoryRouter>
@@ -686,6 +795,9 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(optionLabels()).toContain('Login cleanup notes');
     expect(optionIconClass('Login cleanup notes')).toContain('circle-check');
     expect(optionIconClass('Login cleanup notes')).not.toContain('archive');
+    fireEvent.click(screen.getByText('Login cleanup notes'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-delta-arch'));
+    expect(getPendingProjectFocus()).toBeNull();
   });
 
   it('files handled IM tasks under the inbox handled tab, as the inbox sidebar does', () => {

@@ -210,6 +210,21 @@ function padding() {
   return (container.firstElementChild as HTMLElement).style.paddingBottom;
 }
 
+it('lifts the composer by the window-local keyboard overlap in Duo Split View', () => {
+  native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
+  act(() => root.render(<Harness adaptive={geometry} />));
+  const originalEvent = keyboardEvent(664, 278);
+  const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
+  emit('keyboardWillShow', event);
+  expect(height()).toBe(278);
+  expect(padding()).toBe('278px');
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
+  expect(height()).toBe(310);
+  emit('keyboardWillHide', event);
+  expect(height()).toBe(0);
+});
+
 describe('pending question input visibility', () => {
   let controls: ReturnType<typeof usePendingQuestionScroll>;
   function QuestionHarness({ requestId }: { requestId: string | null }) {

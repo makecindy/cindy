@@ -13810,14 +13810,20 @@
       "resume": "恢复同伴",
       "delete": "永删之",
       "deleteTitle": "永久删除同伴",
-      "deleteDescription": "删 {{name}} 后，同伴之数据、记忆、工作目录、通道连接与自运差事皆将移除，不可复原。差事历史与独立 worktree 则存。",
+      "deleteDescription": "删 {{name}} 后，除其同伴之名，断群聊与外道，并尽清本机目录、自运、对话与 worktree。此举不可复原。",
       "working": "方更…",
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",
-      "restarted": "已重启，遣讯即可续之。"
+      "restarted": "已重启，遣讯即可续之。",
+      "deleteNamedTitle": "删「{{name}}」乎？",
+      "deleteDescriptionKeepProject": "删 {{name}} 后，除其同伴之名，断群聊与外道，然仍留本机目录、卷宗与自运，作常务项目续用。",
+      "deleteOfflineDescription": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台尽清本机目录、自运、对话与 worktree。",
+      "deleteOfflineDescriptionKeepProject": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台留其本机目录、卷宗与自运为常务项目。",
+      "keepLocalProject": "保留本机项目目录与自运",
+      "deleted": "同伴已删"
     },
     "backToChat": "归言谈",
     "memory": {
@@ -24070,6 +24076,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所选模型或协同设定已不可用。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24128,6 +24135,11 @@
       "taskComputer": "任务所在之机"
     },
     "teamView": {
+      "appendTitle": "为团队增员",
+      "alreadyOnTeam": "已在团队",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待增 {{count}} 人",
+      "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
@@ -24212,6 +24224,7 @@
       "invalidMember": "请察所标之成员设置。",
       "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
+      "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
@@ -27297,6 +27310,10 @@
     "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
+    "hideAccounts": "隐名籍",
+    "hiddenAccountsHint": "名籍已隐，复显可改径。",
+    "privateRoute": "径 {{index}}",
+    "privateSource": "源 {{index}}",
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",

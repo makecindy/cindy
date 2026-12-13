@@ -12,9 +12,12 @@ export function isOffscreenOrEmptyKeyboardFrame(frame: KeyboardMetrics, viewport
   return frame.screenY >= viewport.height - 0.5 || (frame.width <= 0 && frame.height <= 0);
 }
 
-export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
+export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): number {
   if (isOffscreenOrEmptyKeyboardFrame(frame, viewport)) return 0;
-  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
+  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) {
+    return windowOverlap === undefined ? fallbackKeyboardHeight(viewport)
+      : Math.max(0, Math.min(viewport.height, windowOverlap));
+  }
   const width = Platform.OS === 'ios' && Platform.isPad
     ? Math.max(0, Math.min(viewport.width, frame.screenX + frame.width) - Math.max(0, frame.screenX))
     : frame.width;

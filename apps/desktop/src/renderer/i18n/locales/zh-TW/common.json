@@ -13810,14 +13810,20 @@
       "resume": "恢復夥伴",
       "delete": "永久刪除",
       "deleteTitle": "永久刪除夥伴",
-      "deleteDescription": "刪除 {{name}} 後，夥伴的資料、記憶、工作目錄、通道連線與自動化任務將被移除，無法復原。任務歷史與獨立 worktree 會保留。",
+      "deleteDescription": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，並徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。此操作無法復原。",
       "working": "正在更新…",
       "actionFailed": "操作未完成，請稍後重試。",
       "deleteFailed": "刪除沒有完成。",
       "restart": "重新啟動夥伴",
       "restartDescription": "停止目前執行並重新準備，保留對話記錄、記憶和檔案。",
       "restarting": "正在重新啟動…",
-      "restarted": "已重新啟動，傳送訊息即可繼續。"
+      "restarted": "已重新啟動，傳送訊息即可繼續。",
+      "deleteNamedTitle": "刪除「{{name}}」？",
+      "deleteDescriptionKeepProject": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，但會保留本機專案目錄、檔案與自動化，作為普通專案繼續使用。",
+      "deleteOfflineDescription": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動在背景徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。",
+      "deleteOfflineDescriptionKeepProject": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動將本機目錄、檔案與自動化保留為普通專案。",
+      "keepLocalProject": "保留本機專案目錄與自動化",
+      "deleted": "夥伴已刪除"
     },
     "backToChat": "返回對話",
     "memory": {
@@ -24070,6 +24076,7 @@
       "firstMessageSent": "第一句話已傳給 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所選模型或協同設定已無法使用。",
       "title": "建立進度",
       "summary": "{{created}} / {{total}} 已就緒",
       "headingCreating": "正在建立 {{created}} / {{total}}",
@@ -24128,6 +24135,11 @@
       "taskComputer": "任務所在電腦"
     },
     "teamView": {
+      "appendTitle": "新增團隊成員",
+      "alreadyOnTeam": "已在團隊",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待新增 {{count}} 人",
+      "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
       "anotherComputerHint": "選一台電腦來加入成員",
@@ -24212,6 +24224,7 @@
       "invalidMember": "請檢查標示的成員設定。",
       "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
+      "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",
@@ -27297,6 +27310,10 @@
     "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
+    "hideAccounts": "隱藏帳號資訊",
+    "hiddenAccountsHint": "帳號資訊已隱藏。關閉開關後即可編輯路由。",
+    "privateRoute": "路由 {{index}}",
+    "privateSource": "來源 {{index}}",
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",

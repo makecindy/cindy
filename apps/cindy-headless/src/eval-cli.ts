@@ -20,6 +20,7 @@ function requireFlag(name: string): string { const value = flag(name); if (!valu
 async function main(): Promise<void> {
   if (command === 'plan') {
     const outputPath = requireFlag('--output');
+    if (['--manifest', '--output', '--paired', '--scheduled'].includes(outputPath)) throw new Error('--output is required');
     const manifest = validateManifest(JSON.parse(await readFile(requireFlag('--manifest'), 'utf8')));
     const plan = args.includes('--paired')
       ? expandPairedPlan(validatePairedManifest(manifest))
