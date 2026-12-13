@@ -1,3 +1,4 @@
+import type { OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
@@ -12,7 +13,7 @@ export async function bindSessionSubscriptionAccount(
   sessionId: string,
   providerId: string,
   accountId: string,
-  options: { replace?: boolean } = {},
+  options: { replace?: boolean; onReplaced?: OnTaskAccountReplaced } = {},
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
@@ -26,7 +27,7 @@ export async function bindSessionSubscriptionAccount(
   const apiMatch = ref.kind === 'openai'
     && apiKeyPoolMembers(ref.providerId).some((member) => member.id === accountId);
   if (!nativeMatch && !apiMatch) return false;
-  await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId);
+  await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId, undefined, options.onReplaced);
   return true;
 }
 

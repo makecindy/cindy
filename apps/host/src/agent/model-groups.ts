@@ -287,8 +287,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
     readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
-    pinLocalSource: (sessionId, { providerId, accountId, replace }) =>
-      accountId && replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }) : false,
+    pinLocalSource: (sessionId, { providerId, accountId, replace, onReplaced }) =>
+      accountId && replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace, onReplaced }) : false,
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,

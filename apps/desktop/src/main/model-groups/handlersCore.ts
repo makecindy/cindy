@@ -1,3 +1,4 @@
+import type { OnTaskAccountReplaced } from './taskAccountRestore.js';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
@@ -59,7 +60,10 @@ export interface ModelGroupHandlersPorts {
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
-  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string; replace?: true }): Promise<boolean> | boolean;
+  pinLocalSource?(sessionId: string, route: {
+    providerId: string; accountId?: string; replace?: true;
+    onReplaced?: OnTaskAccountReplaced;
+  }): Promise<boolean> | boolean;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
 
@@ -318,22 +322,36 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
             })) return;
           } else if (saved && !cancelDeferred) return;
         }
-        persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+        const verifyAccount = confirm && !!accountId;
+        let restoreAccount: (() => Promise<void>) | undefined;
+        try {
+          if (verifyAccount) {
+            const pinned = await ports.pinLocalSource?.(sessionId, {
+              providerId, accountId, replace: true, onReplaced: restore => { restoreAccount = restore; },
+            });
+            assertCurrent();
+            if (pinned !== true || ports.readTaskAccount(sessionId, providerId) !== accountId) return;
+          }
+          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+          restoreAccount = undefined;
+        } finally {
+          if (restoreAccount) await restoreAccount();
+        }
         if (cancelDeferred) {
           const canceled = await cancelDeferred(sessionId);
           assertCurrent();
           if (saved && saved.kind !== 'manual' && !canceled) return;
         }
+        if (verifyAccount && cancelDeferred && ports.readTaskAccount(sessionId, providerId) !== accountId) return;
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
-        const pinned = !agentDeviceId && await ports.pinLocalSource?.(sessionId, {
-          providerId, ...(accountId ? { accountId } : {}), ...(confirm && accountId ? { replace: true } : {}),
-        });
+        if (!agentDeviceId && !verifyAccount && ports.pinLocalSource) {
+          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+        }
         if (!confirm) return;
         assertCurrent();
         if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
         const entry = readModelGroupSessionBinding(sessionId, { repair: false });
         if (!entry || entry.pickedKey !== pickedKey) return;
-        if (accountId && (pinned !== true || ports.readTaskAccount(sessionId, providerId) !== accountId)) return;
         return {
           deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
           ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),

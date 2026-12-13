@@ -1,3 +1,4 @@
+import type { OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -517,7 +518,7 @@ export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
   accountId: string,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; onReplaced?: OnTaskAccountReplaced },
 ): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
@@ -526,7 +527,7 @@ export async function bindSessionPluginEngineAccount(
   const key = `task:${sessionId}`;
   const existing = readPluginEngineBinding(ref.engineKey, key);
   if (existing && !options?.replace) return existing.accountId === accountId;
-  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId, options?.onReplaced);
   return true;
 }
 

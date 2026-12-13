@@ -1,3 +1,4 @@
+import { taskAccountRestore, type OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -150,9 +151,14 @@ export async function writePluginEngineBindings(
   keys: readonly string[],
   accountId: string,
   via?: string,
+  onReplaced?: OnTaskAccountReplaced,
 ): Promise<void> {
   const through = via ? { via } : {};
+  let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, bindingKey(engineKey, keys[0]!), accountId, via);
+    }
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
       delete bindings[bindingKey(engineKey, key)];
@@ -160,6 +166,7 @@ export async function writePluginEngineBindings(
     }
     return { bindings };
   });
+  if (restore) onReplaced?.(restore);
 }
 
 export async function deletePluginEngineBindings(

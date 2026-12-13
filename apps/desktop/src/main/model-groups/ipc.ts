@@ -73,10 +73,10 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     await beforeMutation?.();
     return false;
   },
-  pinLocalSource: async (sessionId, { providerId, accountId, replace }) => {
+  pinLocalSource: async (sessionId, { providerId, accountId, replace, onReplaced }) => {
     if (accountId) {
       const bind = pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount;
-      const pinned = await bind(sessionId, providerId, accountId, { replace }).catch(() => false);
+      const pinned = await bind(sessionId, providerId, accountId, { replace, onReplaced }).catch(() => false);
       if (replace && !pinned) return false;
     }
     if (readProviderGroup(providerId)) {

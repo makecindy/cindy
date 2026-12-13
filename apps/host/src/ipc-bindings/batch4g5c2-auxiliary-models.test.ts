@@ -46,7 +46,7 @@ import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
 import { createModelGroupAlignmentRuntime } from '../../../desktop/src/main/model-groups/alignmentSessionCore.ts';
-import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import type { ModelGroupCandidate } from '../../../desktop/src/shared/modelGroups.ts';
 import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
@@ -937,10 +937,31 @@ test('Host confirms only an account applied to the task, including replacement',
     sessionId, selection, route: { ...target, accountId }, confirmBinding: true,
   });
   assert.equal(await bind('removed'), undefined);
-  await writeAccountBindings([`task:${sessionId}`], 'openai', 'previous');
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+  const previous = 'cindy-abcdef123456-12345678-1234-1234-1234-123456789abc';
+  const file = ownerScopedUserDataPath('model-group-session-bindings.json');
+  const rename = fs.renameSync;
+  const failWrite = () => t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === file) throw new Error('Route storage unavailable');
+    return rename(from, to);
+  });
+  const first = failWrite();
+  await assert.rejects(bind('default'), { code: 'PRECONDITION_FAILED' });
+  first.mock.restore();
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), undefined);
+  await writeAccountBindings([`task:${sessionId}`], 'openai', previous);
+  assert.equal(bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({ ...target, accountId: previous })), true);
+  const replacement = failWrite();
+  await assert.rejects(bind('default'), { code: 'PRECONDITION_FAILED' });
+  replacement.mock.restore();
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), previous);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), previous);
   assert.deepEqual(await bind('default'), {
     deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey({ ...target, accountId: 'default' }),
   });
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), 'default');
+  assert.equal(await bind('removed'), undefined);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), 'default');
   assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
 });
 

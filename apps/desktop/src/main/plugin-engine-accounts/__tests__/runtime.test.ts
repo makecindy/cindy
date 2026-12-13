@@ -2093,6 +2093,24 @@ it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION
   }
 });
 
+it.each(['empty', 'existing', 'superseded'])('restores the task pin only if the failed route still owns it (%s)', async mode => {
+  const sessionId = 'restore-pin';
+  const key = `task:${sessionId}`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  if (mode !== 'empty') await writePluginEngineBindings(ENGINE, [key], A, PROVIDER);
+  let restore!: () => Promise<void>;
+  expect(await bindSessionPluginEngineAccount(sessionId, PROVIDER, B, {
+    replace: true, onReplaced: undo => { restore = undo; },
+  })).toBe(true);
+  expect(readSessionBoundPluginEngineAccount(sessionId, PROVIDER)).toBe(B);
+  if (mode === 'superseded') await writePluginEngineBindings(ENGINE, [key], B, 'other');
+  await restore();
+  expect(readPluginEngineBinding(ENGINE, key)).toEqual(mode === 'empty' ? undefined :
+    mode === 'superseded' ? { accountId: B, via: 'other' } : { accountId: A, via: PROVIDER });
+});
+
 it('clears a session plugin-engine account binding without affecting other tasks', async () => {
   await updatePluginEnginePool(ENGINE, pool => ({
     ...pool,
