@@ -97,13 +97,13 @@ async function startDesktop(): Promise<void> {
     ...Object.values(BRAND_IDENTITY.userDataDirNameByRegion),
     ...BRAND_IDENTITY.legacyUserDataDirNames,
   ]) ? app.getPath('userData') : null;
-  const configureGpu = (repairBackup: boolean) => configureGpuRenderingPolicy({
+  const configureGpu = (repairBackup: boolean, userDataDir = app.getPath('userData')) => configureGpuRenderingPolicy({
     repairBackup,
     platform: process.platform,
     env: process.env,
     commandLine: app.commandLine,
     disableHardwareAcceleration: () => app.disableHardwareAcceleration(),
-    userDataDir: app.getPath('userData'),
+    userDataDir,
     appVersion: app.getVersion(),
   });
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
@@ -115,7 +115,7 @@ async function startDesktop(): Promise<void> {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
     if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
-      earlyGpuPolicy = configureGpu(false);
+      earlyGpuPolicy = configureGpu(false, linuxTarget ?? source);
       bufferCindyVersionOpenEvents();
       await attachAdoptedDesktop(linuxTarget ?? source, process.env);
       if (linuxPaths && linuxTarget) {
