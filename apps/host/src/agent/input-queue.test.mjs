@@ -2527,6 +2527,20 @@ test('panel holders retire independently and a queued compact rechecks the origi
   assert.equal(h.maker.getSession(id), null);
 });
 
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);

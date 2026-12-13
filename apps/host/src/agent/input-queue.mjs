@@ -208,6 +208,7 @@ export function createInputQueue(deps) {
     const acceptedCallbacks = createQueuedAcceptedCallbacks();
     const groupRuns = new Map();
     const groupDispatch = new AsyncLocalStorage();
+    const projectionRestore = new AsyncLocalStorage();
     const getGroupRun = (id, clientId) => groupRuns.get(id)?.get(clientId);
     const forgetGroupInput = (id, clientId) => {
       const runs = groupRuns.get(id);
@@ -444,7 +445,10 @@ export function createInputQueue(deps) {
     }
     const legacyControllerInput = item => item.fromDeviceLinkClient === true && !item.origin && !item.durableDelivery;
     const loadQueueSnapshot = deps.loadQueueSnapshot && (async id => {
-      const snapshot = await deps.loadQueueSnapshot(id);
+      const check = projectionRestore.getStore();
+      if (check) check();
+      const snapshot = check ? await deps.loadQueueSnapshot(id, { repair: false }) : await deps.loadQueueSnapshot(id);
+      if (check) check();
       const items = Array.isArray(snapshot) ? snapshot : snapshot.items;
       if (!items.some(legacyControllerInput)) return snapshot;
       const stored = await deps.readSession(id, { allowInactive: true });
@@ -684,7 +688,7 @@ export function createInputQueue(deps) {
         }
       },
     });
-    async function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true, checkRestore } = {}) {
       assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
@@ -692,7 +696,10 @@ export function createInputQueue(deps) {
         if (closing && !ownerStopping) refuseWhileHeld();
         if (closing || state.closed) throw new Error('session is closed');
         assertCurrent();
-        if (restoreQueue) await coordinator.ensureQueueRestored(id);
+        if (checkRestore) {
+          checkRestore();
+          await projectionRestore.run(checkRestore, () => coordinator.ensureQueueRestored(id));
+        } else if (restoreQueue) await coordinator.ensureQueueRestored(id);
         assertCurrent();
         holdIfHeld(id);
         assertTaskNotBeingRemoved(id);
@@ -2192,6 +2199,14 @@ export function createInputQueue(deps) {
           assertExpectedClearBoundary(id, expected);
           return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
         });
+      },
+      setExpandedLocal(id, expanded, opts, check) {
+        const boundary = parseControlBoundary(id, opts);
+        return command(id, () => {
+          check();
+          assertControlBoundary(id, boundary);
+          return project(coordinator.setExpanded(id, expanded));
+        }, { checkRestore: check });
       },
       setExpanded: (id, expanded) => command(id, () => project(coordinator.setExpanded(id, expanded))),
       setDocumentPanelLock(id, lifetime, locked) {

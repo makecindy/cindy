@@ -988,6 +988,7 @@ export function MessageRenderer({
   const tailFollowerRef = useRef<MobileTailFollower | null>(null);
   const inlineEditorCountRef = useRef(0);
   const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
+  const followingDisclosureKeyRef = useRef<string | null>(null);
   const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
     const listState = listRef.current?.getState();
     const trailingGapSpace = !conversationHeader && listState
@@ -1003,7 +1004,22 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     setIsAwayFromBottom(true);
-  }, () => setProcessLeadingSpace(null));
+  }, () => {
+    followingDisclosureKeyRef.current = null;
+    setProcessLeadingSpace(null);
+  });
+  const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
+    const state = userMessageKey ? listRef.current?.getState() : null;
+    if (followingDisclosureKeyRef.current !== userMessageKey) followingDisclosureKeyRef.current = null;
+    if (userMessageKey && !conversationHeader && state && state.scrollLength > 0 && state.contentLength > 0
+      && nearBottomRef.current && !anchoredTurnTopKeyRef.current && !processViewport.inspecting.current
+      && !readingOlderRef.current && !focusedItemKeyRef.current && !inlineEditorCountRef.current
+      && !isDraggingRef.current && !isMomentumScrollingRef.current) {
+      followingDisclosureKeyRef.current = userMessageKey;
+      if (state.contentLength <= state.scrollLength + 1) return;
+    }
+    processViewport.inspect(shrinkingBy);
+  }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
   } | null>(null);
@@ -3037,6 +3053,24 @@ export function MessageRenderer({
     setIsAwayFromBottom,
   ]);
 
+  const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    reconcileReopeningAnchor();
+    if (followingDisclosureKeyRef.current !== itemKey) return;
+    const state = listRef.current?.getState();
+    if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
+    if (state.contentLength > state.scrollLength + 1) {
+      if (nearBottomRef.current && !isDraggingRef.current) processViewport.inspect(0);
+      return;
+    }
+    followingDisclosureKeyRef.current = null;
+    if (processViewport.inspecting.current) {
+      processViewport.resume();
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+    }
+  }, [processViewport.inspect, processViewport.inspecting, processViewport.resume, reconcileReopeningAnchor, setIsAwayFromBottom]);
+
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
@@ -3451,7 +3485,7 @@ export function MessageRenderer({
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
-    <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
+    <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
@@ -3476,7 +3510,7 @@ export function MessageRenderer({
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={reconcileReopeningAnchor}
+        onItemSizeChanged={handleItemSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
@@ -4694,7 +4728,7 @@ function MessageBubble({
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
           onPress={() => {
-            inspectViewport?.(0);
+            inspectViewport?.(0, item.key);
             setLongMessageExpanded((expanded) => !expanded);
           }}
           style={styles.collapseToggleText}

@@ -1,8 +1,8 @@
 import type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
-import { wireIMessageOrchestrator } from './imessage/adapter';
+import * as bots from './host';
+import { createBotImTransport, removeWechatCompanionBinding, DINGTALK_CONFIG, WECOM_CONFIG } from './shared/botImTransportFactoryCore.js';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
 
-import { TELEGRAM_DEFAULT_BEHAVIOR } from '@cindy/im';
 import path from 'node:path';
 
 import { ipcMain, BrowserWindow, dialog, shell, type IpcMainEvent } from 'electron';
@@ -26,12 +26,6 @@ import {
   wechatCompatibilityPolicy,
   wechatIm,
   wecomIm,
-  createBotDingTalkIM,
-  createBotDiscordIM,
-  createBotIMessageIM,
-  createBotFeishuIM,
-  createBotTelegramIM,
-  createBotWecomIM,
 } from './host';
 import { wireFeishuOrchestrator } from './feishu';
 import { FEISHU_ORCHESTRATOR_CONFIG } from './shared/feishuOrchestratorConfig';
@@ -67,7 +61,6 @@ import {
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
 import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
-import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { assertOwnerScopeSettledForWrite, ownerScopedImSecrets } from './ownerScopedStorage';
 import { backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
@@ -164,21 +157,7 @@ function broadcastToAllWindows(channel: string, payload: unknown): void {
   }
 }
 
-const DINGTALK_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
 const WECHAT_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: IM_DEFAULT_SETTINGS.permissionMode,
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
-const WECOM_CONFIG: ImOrchestratorConfig = {
   agentKind: IM_DEFAULT_SETTINGS.agentKind,
   defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
   defaultPermissionMode: IM_DEFAULT_SETTINGS.permissionMode,
@@ -225,72 +204,15 @@ export function startImOrchestrators(): void {
     removeWechatCompanionBinding: (update, isCurrent) => {
       const generation = captureImAccountGeneration();
       if (generation === null) return Promise.reject(new Error('ACCOUNT_CHANGED'));
-      return wechatIm.updateCompanionBinding(() => {
+      return removeWechatCompanionBinding(wechatIm, update, isCurrent, () => {
         if (!isImAccountGenerationCurrent(generation)) throw new Error('ACCOUNT_CHANGED');
-        update();
-      }, { cancelPendingIf: () => {
-        if (!isImAccountGenerationCurrent(generation)) throw new Error('ACCOUNT_CHANGED');
-        return isCurrent();
-      } });
-    },
-    create: (record) => {
-      const prefix = secretKeyPrefixFor(record.id);
-      if (record.channel === 'imessage') {
-        const im = createBotIMessageIM(prefix, record.id);
-        const orchestrator = wireIMessageOrchestrator(im, DINGTALK_CONFIG, { instanceKey: `imessage#${record.id}`, companionBotId: record.botId, connectionId: record.id });
-        return { kind: 'imessage', im, orchestrator };
-      }
-      if (record.channel === 'telegram') {
-        const im = createBotTelegramIM(prefix, {
-          behavior: () => {
-            const groupActivation = readBotImConnection(record.id)?.groupActivation;
-            return { ...TELEGRAM_DEFAULT_BEHAVIOR, ...(groupActivation ? { groupActivation } : {}) };
-          },
-        });
-        const orchestrator = wireTelegramOrchestrator(im, TELEGRAM_CONFIG, {
-          instanceKey: `telegram#${record.id}`,
-          companionBotId: record.botId,
-          sessionAuthIpc: false,
-        });
-        return { kind: 'telegram', im, orchestrator };
-      }
-      if (record.channel === 'feishu') {
-        const im = createBotFeishuIM(prefix, record.id);
-        const orchestrator = wireFeishuOrchestrator(im, FEISHU_ORCHESTRATOR_CONFIG, {
-          adapterPorts: desktopFeishuAdapterPorts,
-          instanceKey: `feishu#${record.id}`,
-          companionBotId: record.botId,
-        });
-        return { kind: 'feishu', im, orchestrator };
-      }
-      if (record.channel === 'wecom') {
-        const im = createBotWecomIM(prefix);
-        const orchestrator = wireWecomOrchestrator(im, WECOM_CONFIG, {
-          instanceKey: `wecom#${record.id}`,
-          companionBotId: record.botId,
-        });
-        return { kind: 'wecom', im, orchestrator };
-      }
-      if (record.channel === 'dingtalk') {
-        const im = createBotDingTalkIM(prefix);
-        const orchestrator = wireDingTalkOrchestrator(im, DINGTALK_CONFIG, {
-          instanceKey: `dingtalk#${record.id}`,
-          companionBotId: record.botId,
-        });
-        return { kind: 'dingtalk', im, orchestrator };
-      }
-      const im = createBotDiscordIM(prefix, {
-        channelAccess: {
-          read: () => readBotImConnection(record.id)?.discordChannelAccess ?? { channels: [] },
-        },
       });
-      const orchestrator = wireDiscordOrchestrator(im, DISCORD_ORCHESTRATOR_CONFIG, {
-        instanceKey: `discord#${record.id}`,
-        companionBotId: record.botId,
-        sessionAuthIpc: false,
-      });
-      return { kind: 'discord', im, orchestrator };
     },
+    create: record => createBotImTransport(record, bots, {
+      feishu: desktopFeishuAdapterPorts,
+      telegram: (im, config, options) => wireTelegramOrchestrator(im, config, { ...options, sessionAuthIpc: false }),
+      discord: (im, config, options) => wireDiscordOrchestrator(im, config, { ...options, sessionAuthIpc: false }),
+    }),
     settingsIdentity: () => ({
       telegramToken: ownerScopedImSecrets.read('telegram-bot-token')?.trim() || null,
       feishuAppId: ownerScopedImSecrets.read('feishu_bot_app_id')?.trim() || null,
