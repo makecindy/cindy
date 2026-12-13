@@ -65,6 +65,7 @@ const viewportHarness = vi.hoisted(() => ({
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
+  onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
 }));
 
 vi.mock("react-native", async () => {
@@ -203,6 +204,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
   },
   useRecyclingState: (initial: any) => useState(initial),
+  useViewabilityAmount: (callback: typeof viewportHarness.onAmount) => { viewportHarness.onAmount = callback; },
   useViewability: () => {},
 }));
 vi.mock("lucide-react-native", () => ({
@@ -459,9 +461,11 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-it('admits only the onscreen Markdown block in an Android reply taller than twenty viewports', () => {
+it.each([
+  ['android', false], ['android', true], ['ios', false], ['ios', true],
+] as const)('admits only onscreen Markdown blocks beyond twenty viewports on %s (companion=%s)', (platform, companion) => {
   const originalPlatform = Platform.OS;
-  Platform.OS = 'android';
+  Platform.OS = platform;
   vi.useFakeTimers();
   resetMobileMessageWebViewMetrics();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -477,7 +481,7 @@ it('admits only the onscreen Markdown block in an Android reply taller than twen
   const render = (foreground = true, active = true) => act(() => root.render(
     <MessageHistoryPositioning.Provider value={foreground}>
       <MessageHistoryActive.Provider value={active}>
-        <MessageRenderer items={items} />
+        <MessageRenderer items={items} companion={companion} />
       </MessageHistoryActive.Provider>
     </MessageHistoryPositioning.Provider>,
   ));
@@ -495,28 +499,43 @@ it('admits only the onscreen Markdown block in an Android reply taller than twen
     const list = viewportHarness.list;
     expect(list.data).toHaveLength(1);
     expect(host.querySelectorAll('[data-testid="message.mathFormula"]')).toHaveLength(2);
-    expect(list.viewabilityConfig.itemVisiblePercentThreshold).toBeGreaterThan(800 / 24000 * 100);
-    const coverage = list.viewabilityConfigCallbackPairs.find((pair: any) => pair.viewabilityConfig.viewAreaCoveragePercentThreshold > 0);
+    expect(list.viewabilityConfig.itemVisiblePercentThreshold).toBe(5);
+    const report = (size: number, sizeVisible: number, key = items[0]!.key) => act(() => {
+      viewportHarness.onAmount!({ key, size, sizeVisible, scrollSize: 800 });
+    });
     const scroll = (y: number) => {
       offset = y;
       act(() => list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 24000 }, layoutMeasurement: { height: 800 } } }));
-      tick(100);
     };
-    const cover = (visible: boolean) => act(() => coverage.onViewableItemsChanged({
-      viewableItems: visible ? [{ key: items[0]!.key, isViewable: true }] : [],
-    }));
+    report(550, 5);
+    report(16000, 799);
+    report(24000, 0);
+    report(24000, 800, 'recycled');
     tick();
     expectMounted(0, 0, 0);
-    cover(true);
+    expect(rect).not.toHaveBeenCalled();
+    report(16001, 800);
     tick();
     expectMounted(1, 0, 1);
-    scroll(20);
+    report(24000, 800);
+    rect.mockClear();
+    for (let step = 1; step <= 10; step++) {
+      scroll(step);
+      tick(5);
+    }
+    expect(rect).not.toHaveBeenCalled();
+    tick(80);
+    expect(rect).toHaveBeenCalledTimes(2);
     tick();
     expectMounted(1, 0, 1);
     scroll(12000);
+    tick(80);
     expectMounted(0, 0, 1);
     scroll(23200);
+    tick(79);
     expectMounted(0, 0, 1);
+    tick(1);
+    if (platform === 'android') expectMounted(0, 0, 1);
     tick();
     expectMounted(0, 1, 2);
     render(false);
@@ -528,12 +547,13 @@ it('admits only the onscreen Markdown block in an Android reply taller than twen
     render(false, false);
     tick();
     expectMounted(0, 0, 3);
+    report(24000, 0);
     render();
-    cover(false);
     tick();
     expectMounted(0, 0, 3);
   } finally {
     act(() => root.unmount());
+    viewportHarness.onAmount = undefined;
     rect.mockRestore();
     resetMobileMessageWebViewMetrics();
     vi.useRealTimers();

@@ -501,7 +501,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
-import { useMarkdownBlockViewport } from '@/session/useMarkdownBlockViewport';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -3876,6 +3876,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3886,11 +3887,13 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>

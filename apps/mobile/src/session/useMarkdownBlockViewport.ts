@@ -1,8 +1,23 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Platform, type ViewInstance } from 'react-native';
-import { useMessageHistoryPositioning } from './messageHistoryActivity';
+import { useViewabilityAmount, type ViewAmountToken } from '@legendapp/list/react-native';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { ViewInstance } from 'react-native';
+import { LegendListRowContext } from './listRowState';
+import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { MessageListVisibilityContext, type MessageListVisibility } from './messageListVisibility';
-import { TableDocumentRowContext } from './TableMessageDocument';
+
+export const OversizedMarkdownRowContext = createContext<string | null>(null);
+
+export function useOversizedMarkdownRow(rowKey: string, threshold: number) {
+  const [candidate, setCandidate] = useState<string | null>(null);
+  const current = useRef<string | null>(null);
+  useViewabilityAmount(useCallback(({ key, size, scrollSize, sizeVisible }: ViewAmountToken) => {
+    const next = scrollSize > 0 && sizeVisible > 0 && scrollSize * 100 < size * threshold ? key : null;
+    if (next === current.current) return;
+    current.current = next;
+    setCandidate(next);
+  }, [threshold]));
+  return candidate === rowKey ? candidate : null;
+}
 
 type CheckBlock = (viewport: { top: number; bottom: number } | undefined) => void;
 const observations = new WeakMap<MessageListVisibility, { checks: Set<CheckBlock>; dispose: () => void }>();
@@ -35,11 +50,12 @@ function observeBlocks(list: MessageListVisibility, check: CheckBlock) {
 
 export function useMarkdownBlockViewport(rowActive: boolean, shown: boolean) {
   const list = useContext(MessageListVisibilityContext);
-  const row = useContext(TableDocumentRowContext);
+  const row = useContext(OversizedMarkdownRowContext);
+  const active = useMessageHistoryActive();
   const foreground = useMessageHistoryPositioning();
   const ref = useRef<ViewInstance>(null);
-  const enabled = Platform.OS === 'android' && !!row && !!list?.viewport;
-  const candidate = enabled && shown && foreground && row.visible ? row : null;
+  const enabled = useContext(LegendListRowContext) && !!list?.viewport;
+  const candidate = enabled && shown && foreground && active ? row : null;
   const [visibleRow, setVisibleRow] = useState<typeof row>(null);
   const measure = useCallback<CheckBlock>((viewport) => {
     const bounds = ref.current?.getBoundingClientRect?.();
