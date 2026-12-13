@@ -178,7 +178,7 @@ export async function publishLibraryFile(
       if (ours(pinned)) fs.unlinkSync(pinned);
     } else {
       if (expected !== undefined) assertLibraryFileVersion(target, expected);
-      if (pin && process.platform === 'win32') await replacePinnedSibling(pinned, target, created.ino, true);
+      if (process.platform === 'win32') await replacePinnedSibling(pinned, target, created.ino, true);
       else if (synchronous) fs.renameSync(pinned, target);
       else await fs.promises.rename(temporary, file);
     }
