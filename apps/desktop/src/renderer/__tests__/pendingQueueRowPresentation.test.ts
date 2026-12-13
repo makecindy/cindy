@@ -11,6 +11,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { stringifyUserContent } from '@/lib/imageRef';
+import { manualQueueMergeRunLengths } from '../../shared/manualQueueMerge';
 import { updateQueuedMessageText } from '../../shared/agentInputQueue';
 
 import {
@@ -140,6 +141,41 @@ it('keeps an unsent input and delete visible when only retry is blocked for this
   await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
   fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
   expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+});
+
+describe('PendingQueueBubble merge actions', () => {
+  it.each([
+    ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
+    ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+  ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
+    const locked = new Set<string>();
+    const queue = pattern.split(' ').map((kind, index) => {
+      const row = queuedMessage({ clientId: String(index) });
+      row.chatMessage.clientId = row.clientId;
+      if (kind === 'locked') locked.add(row.clientId);
+      if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];
+      return row;
+    });
+    const entry = queue.at(-1)!;
+    const mergeCount = manualQueueMergeRunLengths(queue, locked).get(entry.clientId) ?? 0;
+    expect(mergeCount).toBe(expected);
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry, index: queue.length - 1, count: queue.length, mergeCount, onMerge: vi.fn(),
+      editingClientId: null, steeringClientIds: [], editLocks: [...locked], interactionLocks: [],
+      onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
+    expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.mergePrevious') }))).toBe(expected >= 2);
+    expect(Boolean(rendered.queryByRole('menuitem', {
+      name: i18n.t('newChat.pendingQueue.mergePreviousGroup', { count: mergeCount }),
+    }))).toBe(expected > 2);
+  });
 });
 
 describe('PendingQueueBubble steer action', () => {
