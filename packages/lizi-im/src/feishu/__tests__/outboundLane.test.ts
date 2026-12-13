@@ -1221,7 +1221,12 @@ describe('private notification topic output', () => {
     },
   );
 
-  it.each(['body', 'thrown'] as const)('does not downgrade a known topic on 230072 (%s)', async shape => {
+  it.each([
+    ['body', false],
+    ['thrown', false],
+    ['body', true],
+    ['thrown', true],
+  ] as const)('does not downgrade a known topic on 230072 (%s, pinned=%s)', async (shape, pinned) => {
     const lane = 'g/oc_topic_chat/omt_existing';
     outbound.pushPatchableOpener(lane, 'om_opener', 'om_trigger');
     outbound.claimPatchableOpener(lane);
@@ -1231,7 +1236,9 @@ describe('private notification topic output', () => {
     } else {
       larkMocks.reply.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: 230072 }));
     }
-    await expect(outbound.sendText(lane, 'topic answer')).rejects.toThrow();
+    const replyTo = pinned ? outbound.advanceRoundAnchor(lane) ?? undefined : undefined;
+    if (pinned) expect(replyTo).toEqual({ messageId: 'om_trigger', replyInThread: true });
+    await expect(outbound.sendCardRaw(lane, { body: 'topic answer' }, { replyTo })).rejects.toThrow();
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
     expect(larkMocks.reply.mock.calls[0]?.[0].data).toHaveProperty('reply_in_thread', true);
     expect(larkMocks.create).not.toHaveBeenCalled();

@@ -555,7 +555,7 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     if ('topicBefore' in opts.replyTo) return null;
     return 'chatId' in opts.replyTo
       ? { kind: 'chat_id', id: opts.replyTo.chatId }
-      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
+      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread, Boolean(lane.threadId));
   }
 
   const state = S().laneAnchors.get(userId) ?? {
@@ -800,7 +800,7 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
         item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
         (cutoff === undefined || Number(item.create_time) <= cutoff))?.message_id;
       if (cutoff === undefined) break;
-      if (anchorId) return replyTarget(anchorId, false);
+      if (anchorId) return replyTarget(anchorId, false, true);
       const next = res.data?.page_token;
       if (!res.data?.has_more || !next || next === pageToken) {
         throw new Error(`[feishu/outbound] no reply anchor for topic lane ...${userId.slice(-8)} — message dropped`);
