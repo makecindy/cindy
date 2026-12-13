@@ -5542,8 +5542,15 @@
         "begin": "認証を開始",
         "retry": "再度認証する",
         "connecting": "ボットに接続中…",
-        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
-        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+        "cardActionHint": "カードの送信にはカード権限が必要です。ボタンを使うにはカードのコールバックも設定してください。",
+        "cardActionHintAction": "{{service}} の開発者コンソールを開く"
+      },
+      "cardSetup": {
+        "permission": "カード権限を有効にする",
+        "callback": "カードのコールバックを設定",
+        "version": "バージョンを管理",
+        "releaseHint": "コンソールの案内に従って新しいバージョンを公開し、審査が必要な場合は承認を待ちます。",
+        "permissionStep": "カードの送信には、カードの作成と更新の権限（cardkit:card:write）も有効にしてください。"
       }
     },
     "wechatBot": {

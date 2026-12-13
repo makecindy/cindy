@@ -5604,8 +5604,15 @@
         "begin": "Bot autorisieren",
         "retry": "Erneut autorisieren",
         "connecting": "Bot wird verbunden…",
-        "cardActionHint": "Ein per QR-Code erstellter Bot abonniert nur Nachrichtenereignisse. Für Kartenbuttons musst du das Kartenaktion-Ereignis in der Open Platform ergänzen.",
-        "cardActionHintAction": "Open Platform öffnen ↗"
+        "cardActionHint": "Zum Senden von Karten sind Kartenberechtigungen nötig. Für Kartenschaltflächen ist zusätzlich ein Karten-Callback erforderlich.",
+        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
+      },
+      "cardSetup": {
+        "permission": "Kartenberechtigungen aktivieren",
+        "callback": "Karten-Callbacks einrichten",
+        "version": "Versionen verwalten",
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe.",
+        "permissionStep": "Aktiviere zum Senden von Karten die Berechtigung zum Erstellen und Aktualisieren von Karten (cardkit:card:write)."
       }
     },
     "wechatBot": {

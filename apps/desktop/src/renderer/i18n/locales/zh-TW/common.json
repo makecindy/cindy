@@ -5542,8 +5542,15 @@
         "begin": "開始授權",
         "retry": "重新授權",
         "connecting": "正在連線機器人…",
-        "cardActionHint": "掃碼建立的機器人預設只訂閱訊息事件，卡片按鈕需要另外在開放平台新增事件訂閱",
-        "cardActionHintAction": "開啟開放平台 ↗"
+        "cardActionHint": "傳送卡片需要卡片權限，使用按鈕還需設定卡片回呼。",
+        "cardActionHintAction": "開啟 {{service}} 開發者後台"
+      },
+      "cardSetup": {
+        "permission": "開通卡片權限",
+        "callback": "設定卡片回呼",
+        "version": "管理版本",
+        "releaseHint": "依後台提示發布新版本，如需審核請等待通過。",
+        "permissionStep": "傳送卡片還需開通「建立與更新卡片」（cardkit:card:write）權限。"
       }
     },
     "wechatBot": {
