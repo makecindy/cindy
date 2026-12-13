@@ -1054,6 +1054,29 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(trigger.textContent).toBe(displayName);
   });
 
+  it.each([true, false])('keeps the bound BYOK route from the draft effort shortcut (dedicated callback: %s)', async (dedicated) => {
+    const providerId = pluginEngineHostRoutedProviderId(droid.key, byok.id);
+    const onSelect = vi.fn();
+    const onSelectEffort = vi.fn();
+    render(<ModelSelector purpose="chat" modelId="claude-opus-5" effort="" vendorKey="cc" remoteAgent={undefined}
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[pluginOnlyProvider]}
+      useMorphPopover showEffortShortcut
+      pluginEngines={{
+        engines: [boundDroid], active: { providerId, modelId: sonnetId },
+        onSelect, ...(dedicated ? { onSelectEffort } : {}),
+      }} />);
+    const shortcut = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(shortcut).toBeTruthy();
+    await act(async () => { fireEvent.click(shortcut!); });
+    const slider = await screen.findByRole('slider');
+    expect(slider.getAttribute('aria-valuetext')).toBe('high');
+    await act(async () => { fireEvent.keyDown(slider, { key: 'End' }); });
+    expect(dedicated ? onSelectEffort : onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId, modelId: sonnetId, effort: 'max',
+    });
+    expect(dedicated ? onSelect : onSelectEffort).not.toHaveBeenCalled();
+  });
+
   it('selects the only available BYOK engine once the open model options receive its ready state', async () => {
     const secondId = 'droid-2';
     const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId, secondId, 'disabled-droid'] } };

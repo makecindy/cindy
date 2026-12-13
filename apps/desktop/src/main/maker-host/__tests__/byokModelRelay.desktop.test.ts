@@ -270,7 +270,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     const agent = buildAcpAgentCore({
       logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}), supportsByokModelRelay: true,
       openHostModelProxy: bound ? openDesktopByokModelRelay : () => openPluginHarnessModelProxy({
-        providerId: 'cindy', modelId, protocol: 'anthropic-messages', upstreamModelId: modelId,
+        providerId: 'cindy', protocol: 'anthropic-messages', upstreamModelId: modelId,
         upstreamBaseUrl: gatewayUrl, resolveUpstreamHeaders: async () => ({}),
       }, { outboundFetch: fetch }),
       spawnHarness,
