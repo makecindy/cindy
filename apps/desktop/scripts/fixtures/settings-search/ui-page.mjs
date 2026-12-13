@@ -59,7 +59,10 @@ export default {
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
     if (ui.case === 'help') {
       const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
+      const openAssistant = panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') });
+      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
       const checkClosed = async () => {
+        await drawer.waitFor({ state: 'hidden' });
         await community.press('Tab');
         const viewport = await page.locator('#root').evaluate(root => ({
           scroll: root.scrollLeft,
@@ -69,13 +72,14 @@ export default {
         assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
       };
       await checkClosed();
-      await panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') }).click();
-      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      await openAssistant.click();
       const handle = drawer.getByRole('separator', { name: await ui.t('diffPanel.shell.resizeHandleAria') });
       await handle.focus();
       assert.ok(await handle.evaluate(el => el === document.activeElement));
       await page.keyboard.press('Escape');
-      await drawer.waitFor({ state: 'hidden' });
+      await checkClosed();
+      await openAssistant.click();
+      await drawer.getByRole('button', { name: await ui.t('diffPanel.shell.closeAria'), exact: true }).click();
       await checkClosed();
     }
     if (ui.data.tab === 'voice-input') {
