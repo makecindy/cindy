@@ -59,7 +59,8 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number; selection?: unknown } = {},
+  options: { cold?: boolean; finalWindow?: number; selection?: unknown;
+    selectionSource?: 'user' | 'fallback'; effortExplicit?: boolean } = {},
 ) {
   const catalog = pooledCatalog();
   if (options.selection !== undefined) {
@@ -101,6 +102,7 @@ async function selectPoolModel(
     maker: { getSession: () => active, getSessionMeta: async () => row, closeSession },
     agentSwitchPending: createPendingAgentSwitchRegistry(), agentSwitchDeps: {}, log,
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+    canApplyAutomaticRuntimeSelection: () => true,
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
     getCodexProxyAuthInjectionState: () => null,
@@ -121,8 +123,10 @@ async function selectPoolModel(
   setSessionProvider(id, 'openai');
   return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch,
     apply: () => select(id, target, 'openai', undefined, options.selection,
-      { source: 'user', applyingUserSelectionOnSend: true,
-        ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
+      options.selectionSource === 'fallback'
+        ? { source: 'fallback', effortExplicit: options.effortExplicit === true }
+        : { source: 'user', applyingUserSelectionOnSend: true,
+            ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
 
 describe('Pi account-pool model window selection', () => {
@@ -131,6 +135,16 @@ describe('Pi account-pool model window selection', () => {
     setSessionEffort('pi-pool-window', 'medium');
     await expect(fixture.apply()).resolves.toMatchObject({ deferred: false });
     expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(getSessionEffort('pi-pool-window')).toBeNull();
+  });
+
+  it('allows a fallback switch to a model with no effort tiers and drops the explicit effort to null', async () => {
+    const fixture = await selectPoolModel('hot', 'owner', { selection: { effort: 'high', fastMode: false },
+      selectionSource: 'fallback', effortExplicit: true });
+    setSessionEffort('pi-pool-window', 'high');
+    await expect(fixture.apply()).resolves.toMatchObject({ deferred: false, superseded: false });
+    expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(fixture.live.model).toBe(target);
     expect(getSessionEffort('pi-pool-window')).toBeNull();
   });
 
