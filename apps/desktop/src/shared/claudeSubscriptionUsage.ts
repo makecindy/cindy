@@ -43,23 +43,37 @@ function toOptionalString(v: unknown): string | null {
   return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
 }
 
-function parseLimitEntryWindow(entry: Record<string, unknown>): ClaudeUsageWindow | null {
+function toPositiveTimestamp(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+function stripWindowUpdatedAt<T extends ClaudeUsageWindow>(window: T): T {
+  if (!('updatedAt' in window)) return window;
+  const { updatedAt: _dropped, ...rest } = window;
+  return rest as T;
+}
+
+function parseLimitEntryWindow(entry: Record<string, unknown>, now: number): ClaudeUsageWindow | null {
   const percent = toFiniteNumber(entry.percent);
   if (percent === null) return null;
   return {
     utilization: clampPercent(percent),
+    utilizationSource: 'oauth-endpoint',
     resetsAt: toEpochSeconds(entry.resets_at),
     severity: toOptionalString(entry.severity),
+    updatedAt: now,
   };
 }
 
-function parseLegacyWindow(v: unknown): ClaudeUsageWindow | null {
+function parseLegacyWindow(v: unknown, now: number): ClaudeUsageWindow | null {
   if (!isPlainObject(v)) return null;
   const utilization = toFiniteNumber(v.utilization);
   if (utilization === null) return null;
   return {
     utilization: clampPercent(utilization),
+    utilizationSource: 'oauth-endpoint',
     resetsAt: toEpochSeconds(v.resets_at),
+    updatedAt: now,
   };
 }
 
@@ -96,7 +110,7 @@ export function parseClaudeOAuthUsageResponse(
   const limits = Array.isArray(data.limits) ? data.limits : [];
   for (const raw of limits) {
     if (!isPlainObject(raw)) continue;
-    const window = parseLimitEntryWindow(raw);
+    const window = parseLimitEntryWindow(raw, now);
     if (!window) continue;
     const kind = toOptionalString(raw.kind);
     if (kind === 'session') {
@@ -117,8 +131,8 @@ export function parseClaudeOAuthUsageResponse(
     }
   }
 
-  if (!fiveHour) fiveHour = parseLegacyWindow(data.five_hour);
-  if (!sevenDay) sevenDay = parseLegacyWindow(data.seven_day);
+  if (!fiveHour) fiveHour = parseLegacyWindow(data.five_hour, now);
+  if (!sevenDay) sevenDay = parseLegacyWindow(data.seven_day, now);
   const legacyScoped: Array<[unknown, string]> = [
     [data.seven_day_opus, 'Opus'],
     [data.seven_day_sonnet, 'Sonnet'],
@@ -127,7 +141,7 @@ export function parseClaudeOAuthUsageResponse(
   for (const [raw, displayName] of legacyScoped) {
     const family = displayName.toLowerCase();
     if (scoped.some((w) => scopedWindowBelongsToFamily(w, family))) continue;
-    const window = parseLegacyWindow(raw);
+    const window = parseLegacyWindow(raw, now);
     if (window) scoped.push({ ...window, modelDisplayName: displayName });
   }
 
@@ -246,36 +260,72 @@ function mergeHeaderWindow(
   incoming: ClaudeUsageWindow | null | undefined,
   updatedAt: number | null | undefined,
   previousSource: ClaudeSubscriptionUsageSnapshot['source'],
+  previousUpdatedAt: number | null | undefined,
   overrideOnExhaustion = false,
 ): ClaudeUsageWindow | null | undefined {
   const authority = previous?.utilizationSource ?? previousSource;
-  const known: ClaudeUsageWindow | null | undefined = previous && (authority === 'oauth-endpoint' || authority === 'unified-headers')
-    ? { ...previous, utilizationSource: authority }
-    : previous;
+  const previousObservedAt = authority === 'oauth-endpoint'
+    ? (toPositiveTimestamp(previous?.updatedAt)
+      ?? (previousSource === 'oauth-endpoint' ? toPositiveTimestamp(previousUpdatedAt) : null))
+    : null;
+  const known: ClaudeUsageWindow | null | undefined = previous && authority === 'oauth-endpoint'
+    ? {
+        ...stripWindowUpdatedAt(previous),
+        utilizationSource: 'oauth-endpoint',
+        ...(previousObservedAt !== null ? { updatedAt: previousObservedAt } : {}),
+      }
+    : previous && authority === 'unified-headers'
+      ? { ...stripWindowUpdatedAt(previous), utilizationSource: 'unified-headers' }
+      : previous
+        ? stripWindowUpdatedAt(previous)
+        : previous;
   if (!incoming) return known;
-  const changedWindow = previous?.resetsAt != null && incoming.resetsAt != null
-    && previous.resetsAt !== incoming.resetsAt;
+  const cleanIncoming = stripWindowUpdatedAt(incoming);
+  const changedWindow = previous?.resetsAt != null && cleanIncoming.resetsAt != null
+    && previous.resetsAt !== cleanIncoming.resetsAt;
   const expiredWindow = previous?.resetsAt != null && updatedAt != null
     && previous.resetsAt * 1000 <= updatedAt;
   if (!previous || changedWindow || expiredWindow)
-    return { ...incoming, utilizationSource: 'unified-headers' };
-  if (overrideOnExhaustion && incoming.utilization >= 100 && previous.utilization < 100) {
+    return { ...cleanIncoming, utilizationSource: 'unified-headers' };
+  if (overrideOnExhaustion && cleanIncoming.utilization >= 100 && previous.utilization < 100) {
     return {
-      ...incoming,
+      ...cleanIncoming,
       utilizationSource: 'unified-headers',
-      resetsAt: incoming.resetsAt ?? previous.resetsAt,
-      severity: incoming.severity ?? previous.severity,
+      resetsAt: cleanIncoming.resetsAt ?? previous.resetsAt,
+      severity: cleanIncoming.severity ?? previous.severity,
     };
   }
   if (authority === 'oauth-endpoint' && previous.resetsAt != null && updatedAt != null
       && previous.resetsAt * 1000 > updatedAt)
-    return { ...known!, severity: incoming.severity ?? previous.severity };
+    return { ...known!, severity: cleanIncoming.severity ?? previous.severity };
   return {
-    ...incoming,
+    ...cleanIncoming,
     utilizationSource: 'unified-headers',
-    resetsAt: incoming.resetsAt ?? previous.resetsAt,
-    severity: incoming.severity ?? previous.severity,
+    resetsAt: cleanIncoming.resetsAt ?? previous.resetsAt,
+    severity: cleanIncoming.severity ?? previous.severity,
   };
+}
+
+function carryScopedWindows(
+  previous: ClaudeScopedUsageWindow[] | undefined,
+  previousSource: ClaudeSubscriptionUsageSnapshot['source'],
+  previousUpdatedAt: number | null | undefined,
+): ClaudeScopedUsageWindow[] | undefined {
+  if (!previous) return previous;
+  return previous.map((window) => {
+    const authority = window.utilizationSource ?? previousSource;
+    if (authority !== 'oauth-endpoint') {
+      const clean = stripWindowUpdatedAt(window);
+      return authority === 'unified-headers' ? { ...clean, utilizationSource: 'unified-headers' } : clean;
+    }
+    const observedAt = toPositiveTimestamp(window.updatedAt)
+      ?? (previousSource === 'oauth-endpoint' ? toPositiveTimestamp(previousUpdatedAt) : null);
+    return {
+      ...stripWindowUpdatedAt(window),
+      utilizationSource: 'oauth-endpoint',
+      ...(observedAt !== null ? { updatedAt: observedAt } : {}),
+    };
+  });
 }
 
 export function mergeClaudeSubscriptionUsageSnapshot(
@@ -299,11 +349,12 @@ export function mergeClaudeSubscriptionUsageSnapshot(
     const alreadyRejected = (claim: 'five_hour' | 'seven_day') =>
       incoming.rateLimitStatus === 'rejected' && incoming.representativeClaim === claim;
     const nextFiveHour = mergeHeaderWindow(
-      prev.fiveHour, incoming.fiveHour, incoming.updatedAt, prev.source, !alreadyRejected('five_hour'),
+      prev.fiveHour, incoming.fiveHour, incoming.updatedAt, prev.source, prev.updatedAt, !alreadyRejected('five_hour'),
     );
     const nextSevenDay = mergeHeaderWindow(
-      prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source, !alreadyRejected('seven_day'),
+      prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source, prev.updatedAt, !alreadyRejected('seven_day'),
     );
+    const nextScoped = carryScopedWindows(prev.scoped, prev.source, prev.updatedAt);
     const overageReset = prev.usingOverage === true ? claudeOveragePlanReset(prev) : null;
     const usingOverage = incoming.usingOverage ?? (overageReset !== null && overageReset * 1000 <= (incoming.updatedAt ?? 0)
       ? false : prev.usingOverage);
@@ -311,6 +362,7 @@ export function mergeClaudeSubscriptionUsageSnapshot(
       ...prev,
       fiveHour: nextFiveHour,
       sevenDay: nextSevenDay,
+      ...(nextScoped !== undefined ? { scoped: nextScoped } : {}),
       rateLimitStatus: incoming.rateLimitStatus ?? prev.rateLimitStatus,
       representativeClaim: incoming.rateLimitStatus != null
         ? incoming.representativeClaim ?? null
