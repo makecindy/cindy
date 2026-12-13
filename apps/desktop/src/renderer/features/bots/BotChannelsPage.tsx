@@ -20,6 +20,7 @@ import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
+import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { type FeishuBotRegistrationTransport } from '@/hooks/useFeishuBotRegistration';
@@ -311,7 +312,7 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
   const [handover, setHandover] = useState<{
     botId: string;
     apps: string[];
-    feishuApp?: { appId: string | null; service: BotImFeishuService };
+    ownsPersonalFeishu: boolean;
   }>();
   useEffect(() => {
     let generation = 0;
@@ -319,18 +320,12 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
     const refresh = async () => {
       const request = ++generation;
       const found = new Set<string>();
-      let feishuApp: { appId: string | null; service: BotImFeishuService } | undefined;
       if (typeof api?.getPersonalChannel === 'function') {
         const states = await Promise.all((['telegram', 'feishu', 'wecom', 'dingtalk', 'discord'] as const)
           .map((channel) => api.getPersonalChannel!({ channel }).catch(() => null)));
         for (const state of states) if (state?.companionBotId === bot.id) found.add(state.channel);
-        if (found.has('feishu')) {
-          const state = await window.electronAPI.feishuBot?.getState?.().catch(() => null);
-          if (state?.hasSecret && (state.service === 'feishu' || state.service === 'lark')) {
-            feishuApp = { appId: state.appId, service: state.service };
-          }
-        }
       }
+      const ownsPersonalFeishu = found.has('feishu');
       try {
         const { hook } = await window.electronAPI.hookControl!.get();
         if (hook.companionBotId === bot.id) found.add('slack');
@@ -338,13 +333,12 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
           if (hook[provider]?.companionBotId === bot.id) found.add(provider);
         }
       } catch { }
-      if (request === generation) setHandover({ botId: bot.id, apps: [...found], feishuApp });
+      if (request === generation) setHandover({ botId: bot.id, apps: [...found], ownsPersonalFeishu });
     };
     void refresh();
     const offPersonal = api?.onPersonalChannelChanged?.(() => void refresh());
     const offOfficial = window.electronAPI.hookControl?.onStatusChanged?.(() => void refresh());
-    const offFeishu = window.electronAPI.feishuBot?.onStatusChange?.(() => void refresh());
-    return () => { generation++; offPersonal?.(); offOfficial?.(); offFeishu?.(); };
+    return () => { generation++; offPersonal?.(); offOfficial?.(); };
   }, [bot.id]);
   if (handover?.botId !== bot.id || handover.apps.length === 0) return null;
   return (
@@ -363,13 +357,34 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
       <Button type="button" variant="secondary" size="sm" onClick={() => navigate('/settings?tab=im-bot')}>
         {t('bots.channels.manageInSettings')}
       </Button>
-      {handover.feishuApp && (
-        <div className="w-full">
-          <FeishuCardSetupLinks {...handover.feishuApp} />
-        </div>
-      )}
+      {handover.ownsPersonalFeishu && <HandedOverFeishuSetup key={bot.id} />}
     </div>
   );
+}
+
+function HandedOverFeishuSetup() {
+  const [app, setApp] = useState<{ appId: string | null; service: BotImFeishuService }>();
+  useEffect(() => {
+    const api = window.electronAPI.feishuBot;
+    const coalesce = createCoalescedRefresh<void>();
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void coalesce(async () => {
+        if (request !== generation) return;
+        const state = await api?.getState?.().catch(() => null);
+        if (request !== generation) return;
+        setApp(state?.hasSecret && (state.service === 'feishu' || state.service === 'lark')
+          ? { appId: state.appId, service: state.service }
+          : undefined);
+      });
+    };
+    const off = api?.onStatusChange?.(refresh);
+    refresh();
+    return () => { generation++; off?.(); };
+  }, []);
+  if (!app) return null;
+  return <div className="w-full"><FeishuCardSetupLinks {...app} /></div>;
 }
 
 function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api: BotImConnectionApi | null; connectionId: string; botName: string; refreshVersion: number }) {

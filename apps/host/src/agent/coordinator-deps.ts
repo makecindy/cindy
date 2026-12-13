@@ -16,6 +16,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
@@ -76,6 +77,7 @@ export interface HostCoordinatorExecutor {
   send: Deps['sendToAgent'];
   steer: Deps['steerToAgent'];
   abort(sessionId: string, exclusiveReservation?: undefined, allowProfileHold?: false, assertAuthority?: () => void): Promise<void>;
+  closeRuntime(sessionId: string): Promise<unknown>;
   isRunning(sessionId: string): boolean;
   isSettling(sessionId: string): boolean;
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
@@ -200,6 +202,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
+    closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
     getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
@@ -296,6 +299,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
     },
+    transferQueueAttachments: (id, from, to) => {
+      ctx.attachmentOwnership.transferCurrent(id, from, to);
+      const owner = ctx.attachmentOwnership.getCurrentOwnerId(id, to);
+      if (owner) ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markDurable(id, to, owner));
+    },
     onDiscardedQueuedMessage: (id, item, opts) => {
       if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);
@@ -357,10 +365,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
 
@@ -388,6 +398,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       });
     },
     onUsageLimitedTurnError: undefined,
+    onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,

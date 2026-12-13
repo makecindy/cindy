@@ -24,7 +24,10 @@ export function useMarkSessionsRead() {
     async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
       const owner = deviceId ? undefined : getDataOwnerGeneration();
       if (owner && !owner.dataOwnerId) return false;
-      clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
+      clearSessionAttentionMany(
+        [...sessionIds],
+        deviceId ? { intent: 'explicit', deviceId } : { releaseManualHold: true },
+      );
       if (owner) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
         try {

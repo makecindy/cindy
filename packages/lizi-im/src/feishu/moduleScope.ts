@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IMHost } from '../types.js';
 import { defaultLogger, type Logger } from '../logger.js';
 import { FeishuEventBus } from './events.js';
+import type { FeishuRequestGuard } from './restHttp.js';
 
 export interface FeishuScopeOptions {
   host: IMHost | null;
@@ -12,6 +13,7 @@ export interface FeishuScopeOptions {
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  requestGuard?: FeishuRequestGuard;
 }
 
 export interface FeishuScope {
@@ -22,6 +24,7 @@ export interface FeishuScope {
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
   readonly redactRestErrors?: boolean;
+  readonly requestGuard?: FeishuRequestGuard;
   readonly events: FeishuEventBus;
   readonly slots: Map<symbol, unknown>;
 }
@@ -46,6 +49,7 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
     },
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
     redactRestErrors: options.redactRestErrors,
+    requestGuard: options.requestGuard,
     events: new FeishuEventBus(),
     slots: new Map(),
   };

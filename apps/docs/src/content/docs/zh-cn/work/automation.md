@@ -11,11 +11,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
   - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/pre-run-hook.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-12
-verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
+verified: 2026-12-13
+verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
 ---
 
 在想执行任务的电脑上打开自动化，也可以直接对 Cindy 说：「每周五下午五点，在这个项目统计本周完成的事项。」
@@ -26,6 +27,8 @@ verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 
 电脑必须在线并运行 Cindy。跨时区使用时，以自动化里保存的时区为准。
 
+在桌面端编辑另一台电脑上的自动化时，打开模型选择器，可以选择自动化所在电脑收到的共享供应商，再选择模型。保存后重新打开，仍会显示所选来源。要改回使用该电脑自己的模型，请在选择器中切回该电脑的供应商。
+
 绑定使用 ACP 插件引擎的伙伴主对话时，请清空模型覆盖，沿用伙伴当前模型；显式覆盖会在保存时被拒绝。若伙伴之后切到 ACP，可请 Cindy 检查已绑定的自动化：`schedule_get`、`schedule_list` 会用 `modelSelectionWarning` 提示失效覆盖。修复时，在同一次 `schedule_update` 中将 `modelAgentKind`、`model`、`providerId`、`effort`、`modelAgentDeviceId` 设为 `null`，并将 `fastMode` 设为 `false`。此限制针对伙伴主对话；普通桌面 ACP 任务仍支持临时模型选择。
 
 ## 启动前检查失败怎么办
@@ -33,6 +36,8 @@ verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 如果提示「启动前检查未通过，本轮未开始」，先核对自动化名称和检查脚本。Cindy 会在能识别时显示脚本文件名、错误码和连续失败次数。正常跳过不会计入失败次数。旧版电脑保存的记录可能只有简短提示。
 
 展开「错误详情」查看原始报错，点「诊断」把本次检查信息带到诊断草稿。核对后再发送。检查失败时，任务正文没有执行。
+
+如果看到 `MODULE_NOT_FOUND` 或 `Cannot find module`，先核对报错里的路径和自动化的工作目录。即使输出开头有其他警告，缺失的文件也可能是检查中止的原因。若有多条同名自动化，逐条核对路径，只暂停已确认指向废弃工作区的那一条。
 
 ## 归档后，自动化还会运行吗？
 

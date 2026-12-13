@@ -666,6 +666,38 @@ describe('SSH access controller: calls on the shared channel', () => {
     const ownerA = JSON.parse((await readText(path.join(w.root, 'controller-profile', 'owners', 'owner-a', 'ssh-device-access.json')))!);
     expect(ownerA.targets[TARGET]).toMatchObject({ status: 'pending', hostAdded: false });
   });
+
+  it('settles a committed restore cache and schedules refresh even if the calling document closes right after rename', async () => {
+    await start();
+    expect((await states())[0]).toMatchObject({ state: 'ready', alias: ALIAS });
+    w.hosts.delete(ALIAS);
+    controller.hostRemovedByUser(ALIAS);
+    await flush();
+    expect((await states())[0]).toMatchObject({ state: 'user-deleted' });
+
+    const recordFile = path.join(w.root, 'controller-profile', 'owners', 'owner-a', 'ssh-device-access.json');
+    let docAlive = true;
+    let closedAfterRename = false;
+    const realRename = fs.rename.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (src, dest) => {
+      await realRename(src, dest);
+      if (!closedAfterRename && path.resolve(String(dest)).toLowerCase() === path.resolve(recordFile).toLowerCase()) {
+        closedAfterRename = true;
+        docAlive = false;
+      }
+    });
+    try {
+      await expect(handleSshDeviceHostsRequest(controller, { operation: 'restore', deviceId: TARGET }, () => {
+        if (!docAlive) throw new Error('document closed');
+      })).rejects.toThrow('document closed');
+      expect(closedAfterRename).toBe(true);
+    } finally {
+      renameSpy.mockRestore();
+    }
+    await flush();
+    expect((await states())[0]).toMatchObject({ state: 'ready', alias: ALIAS });
+    expect(w.hosts.has(ALIAS)).toBe(true);
+  });
 });
 
 describe('SSH device hosts IPC body', () => {

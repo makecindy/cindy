@@ -5,7 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge } from "@cindy/device-link";
-import { installPeerStreamTransport } from "@/device-link/peerFileRegistry";
+import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
+import { installPeerStreamTransport, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
+import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
+import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
 
 const state = vi.hoisted(() => ({
   props: {} as any,
@@ -179,38 +184,47 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 }));
 vi.mock("@/config/env", () => ({
   DEVICE_LINK_API_BASE_URL: "https://example.test",
+  getOfficialDeviceLinkApiBaseUrl: () => "https://example.test",
   getActiveMobileSessionRealm: () => "global",
+  setDeviceLinkApiBaseOverride: () => {},
 }));
 vi.mock("@cindy/device-link", async (original) => ({
   ...(await original<typeof import("@cindy/device-link")>()),
   resolveDesktopIceServers: async () => [],
 }));
-vi.mock("@/device-link/peerFileRegistry", async (original) => ({
-  ...(await original<typeof import("@/device-link/peerFileRegistry")>()),
-  installPeerFileDownload: (callback: any) => {
-    state.download = callback;
-    return () => { state.download = undefined; };
-  },
-  installPeerInvoke: (callback: any) => {
-    state.read = callback;
-    return () => {
-      state.read = undefined;
-    };
-  },
-  installPeerUpload: (callback: any) => {
-    state.upload = callback;
-    return () => {
-      state.upload = undefined;
-    };
-  },
-  installPeerUploadProbe: () => () => {},
-  installPeerReset: (callback: any) => {
-    state.reset = callback;
-    return () => {
-      state.reset = undefined;
-    };
-  },
-}));
+vi.mock("@/device-link/peerFileRegistry", async (original) => {
+  const actual = await original<typeof import("@/device-link/peerFileRegistry")>();
+  return {
+    ...actual,
+    installPeerFileDownload: (callback: any) => {
+      state.download = callback;
+      return () => { state.download = undefined; };
+    },
+    installPeerInvoke: (callback: any) => {
+      state.read = callback;
+      return () => {
+        state.read = undefined;
+      };
+    },
+    installPeerUpload: (callback: any, available?: any) => {
+      state.upload = callback;
+      const unregister = actual.installPeerUpload(callback, available);
+      return () => {
+        state.upload = undefined;
+        unregister();
+      };
+    },
+    installPeerUploadProbe: () => () => {},
+    installPeerReset: (callback: any) => {
+      state.reset = callback;
+      const unregister = actual.installPeerReset(callback);
+      return () => {
+        state.reset = undefined;
+        unregister();
+      };
+    },
+  };
+});
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 const message = (value: unknown) =>
@@ -1044,3 +1058,493 @@ it("shares the 4-RPC per-connection budget across cancelled streamed uploads, qu
     for (const release of pendingReads.splice(0)) release();
   }
 });
+
+it("requireDirectStream uploads over Agent-Net direct stream and never downgrades to WebRTC or sets cooldown on legacy host or path change", async () => {
+  let path: "direct" | "relay" | null = "direct";
+  let streamSupported = false;
+  let switchPathDuring: "none" | "caps" | "stream-open" = "none";
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => path,
+  );
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  state.uploadBytes = payload;
+  const ticket = "55555555-5555-4555-8555-555555555555";
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      if (switchPathDuring === "caps") path = "relay";
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        streamAttachments: true,
+        ...(streamSupported ? { streamTransport: true } : {}),
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "stream-open") {
+      if (switchPathDuring === "stream-open") path = "relay";
+      return { connection: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" };
+    }
+    if (request.action === "stream-rpc") {
+      const parsed = JSON.parse(request.payload);
+      const req = parsed.args?.[0]?.request;
+      if (req?.op === "begin") return JSON.stringify({ ok: true, result: { ticket } });
+      return JSON.stringify({ ok: true, result: { ok: true } });
+    }
+    if (request.action === "close") return { ok: true };
+    return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+  });
+
+  try {
+    const metadata = { size: payload.length, sha256: "a".repeat(64), mimeType: "application/octet-stream" };
+
+    expect(
+      await state.upload("device", "file:///cache/legacy.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+
+    streamSupported = true;
+    switchPathDuring = "caps";
+    expect(
+      await state.upload("device", "file:///cache/caps-relay.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+
+    path = "direct";
+    switchPathDuring = "stream-open";
+    expect(
+      await state.upload("device", "file:///cache/open-relay.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+    expect(closes()).toHaveLength(1);
+
+    path = "direct";
+    switchPathDuring = "none";
+    const ref = await state.upload("device", "file:///cache/direct.bin", metadata, undefined, undefined, { requireDirectStream: true });
+    expect(ref).toMatch(/^cindy-peer-attach:\/\//);
+    expect(offers()).toHaveLength(0);
+  } finally {
+    off();
+  }
+});
+
+it("requireDirectStream never reuses an existing WebRTC connection when direct stream is unavailable", async () => {
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "close") return { ok: true };
+    return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+  });
+  state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
+  state.invokeHandler = (rpc) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket: "66666666-6666-4666-8666-666666666666" };
+    return { ok: true };
+  };
+  await connect();
+  expect(offers()).toHaveLength(1);
+  const webRtcInvoke = vi.fn((rpc) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket: "77777777-7777-4777-8777-777777777777" };
+    return { ok: true };
+  });
+  state.invokeHandler = webRtcInvoke;
+
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => "direct",
+  );
+
+  try {
+    const result = await state.upload(
+      "device",
+      "file:///cache/no-webrtc-reuse.bin",
+      { size: 4, sha256: "b".repeat(64), mimeType: "application/octet-stream" },
+      undefined,
+      undefined,
+      { requireDirectStream: true },
+    );
+    expect(result).toBeNull();
+    expect(offers()).toHaveLength(1);
+    expect(webRtcInvoke).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
+});
+
+it("stops sending data chunks, cleans up the created ticket, and falls back to encrypted cloud OSS when path switches from direct to relay after begin", async () => {
+  setMobileAuthOwner("alice");
+  let path: "direct" | "relay" | null = "direct";
+  const offStream = installPeerStreamTransport(
+    (device) => device === "device",
+    () => path,
+  );
+  const ticket = "88888888-8888-4888-8888-888888888888";
+  const seenOps: string[] = [];
+  const cancelledTickets: string[] = [];
+  const legacy = vi.fn();
+  const cloudUpload = vi.fn(async (options) => {
+    expect(await options.read(0, 4)).toEqual(new Uint8Array([0x78, 0x78, 0x78, 0x78]));
+    return { key: "agent-net-v3/relay-fallback", sha256: "f".repeat(64) };
+  });
+  const offMedia = installMobileAgentNetMedia({
+    available: (device) => device === "device",
+    requiresEncryption: () => true,
+    upload: cloudUpload,
+  });
+  state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        streamAttachments: true,
+        streamTransport: true,
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "stream-open") {
+      return { connection: "ffffffff-ffff-ffff-ffff-ffffffffffff" };
+    }
+    if (request.action === "stream-rpc") {
+      const parsed = JSON.parse(request.payload);
+      const req = parsed.args?.[0]?.request;
+      if (req?.op) seenOps.push(req.op);
+      if (req?.op === "begin") {
+        path = "relay";
+        return JSON.stringify({ ok: true, result: { ticket } });
+      }
+      if (req?.op === "cancel") {
+        cancelledTickets.push(req.ticket);
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      return JSON.stringify({ ok: true, result: { ok: true } });
+    }
+    return { ok: true };
+  });
+
+  try {
+    const attachment = await uploadMobileAttachmentFromFile(
+      { name: "photo.bin", size: 4, mimeType: "application/octet-stream" },
+      "file:///cache/photo.bin",
+      {
+        deviceId: "device",
+        token: "unit-unused-token",
+        deps: {
+          apiFetch: legacy,
+          readFileChunk: async (_uri, _position, length) =>
+            Buffer.alloc(length, 0x78).toString("base64"),
+        },
+      },
+    );
+    await vi.waitFor(() => expect(cancelledTickets).toEqual([ticket]));
+    expect(seenOps).toEqual(["begin", "cancel"]);
+    expect(offers()).toHaveLength(0);
+    expect(cloudUpload).toHaveBeenCalledOnce();
+    expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe("agent-net-v3/relay-fallback");
+    expect(legacy).not.toHaveBeenCalled();
+  } finally {
+    offMedia();
+    offStream();
+  }
+});
+
+it("rechecks direct path after waiting for an RPC slot so queued chunks never go over relay while best-effort cancel still cleans up", async () => {
+  let path: "direct" | "relay" | null = "direct";
+  const offStream = installPeerStreamTransport(
+    (device) => device === "device",
+    () => path,
+  );
+  const chunk = 1024 * 1024;
+  const payload = new Uint8Array(chunk * 3);
+  state.uploadBytes = payload;
+  const ticket = "99999999-9999-4999-8999-999999999999";
+  const sentOffsets: number[] = [];
+  const cancelledTickets: string[] = [];
+  const pendingReads: Array<() => void> = [];
+  const pendingWrites: Array<() => void> = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        streamAttachments: true,
+        streamTransport: true,
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "stream-open") {
+      return { connection: "11111111-2222-3333-4444-555555555555" };
+    }
+    if (request.action === "stream-rpc") {
+      const parsed = JSON.parse(request.payload);
+      if (parsed.channel === "file-browser:remote-op") {
+        await new Promise<void>((resolve) => { pendingReads.push(resolve); });
+        return JSON.stringify({ ok: true, result: "preview" });
+      }
+      const req = parsed.args?.[0]?.request;
+      if (req?.op === "begin") return JSON.stringify({ ok: true, result: { ticket } });
+      if (req?.op === "write") {
+        sentOffsets.push(req.offset);
+        await new Promise<void>((resolve) => { pendingWrites.push(resolve); });
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      if (req?.op === "cancel") {
+        cancelledTickets.push(req.ticket);
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      return JSON.stringify({ ok: true, result: { ok: true } });
+    }
+    return { ok: true };
+  });
+
+  try {
+    const metadata = { size: payload.length, sha256: "c".repeat(64), mimeType: "application/octet-stream" };
+    const upload = state.upload(
+      "device",
+      "file:///cache/slot-queued.bin",
+      metadata,
+      undefined,
+      undefined,
+      { requireDirectStream: true },
+    );
+    await vi.waitFor(() => expect(pendingWrites).toHaveLength(3));
+    const firstWriteDone = pendingWrites.shift()!;
+    firstWriteDone();
+    await Promise.resolve();
+    const read1 = read();
+    const read2 = read();
+    await vi.waitFor(() => expect(pendingReads).toHaveLength(2));
+    expect(sentOffsets).toEqual([0, chunk, chunk * 2]);
+
+    for (const release of pendingWrites.splice(0)) release();
+    for (const release of pendingReads.splice(0)) release();
+    await expect(read1).resolves.toEqual({ ok: true, result: "preview" });
+    await expect(read2).resolves.toEqual({ ok: true, result: "preview" });
+    expect(await upload).toMatch(/^cindy-peer-attach:\/\//);
+
+    sentOffsets.length = 0;
+    cancelledTickets.length = 0;
+    const readA = read();
+    const readB = read();
+    await vi.waitFor(() => expect(pendingReads).toHaveLength(2));
+
+    const queuedUpload = state.upload(
+      "device",
+      "file:///cache/slot-queued-2.bin",
+      metadata,
+      undefined,
+      undefined,
+      { requireDirectStream: true },
+    );
+    await vi.waitFor(() => expect(pendingWrites).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentOffsets).toEqual([0, chunk]);
+
+    path = "relay";
+    for (const release of pendingReads.splice(0)) release();
+    for (const release of pendingWrites.splice(0)) release();
+    await expect(readA).resolves.toEqual({ ok: true, result: "preview" });
+    await expect(readB).resolves.toEqual({ ok: true, result: "preview" });
+
+    expect(await queuedUpload).toBeNull();
+    await vi.waitFor(() => expect(cancelledTickets).toEqual([ticket]));
+    expect(sentOffsets).toEqual([0, chunk]);
+    expect(offers()).toHaveLength(0);
+  } finally {
+    for (const release of pendingReads.splice(0)) release();
+    for (const release of pendingWrites.splice(0)) release();
+    offStream();
+  }
+});
+
+it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as const)(
+  "falls back to encrypted OSS on mid-upload resetMobilePeer while preserving abort for %s",
+  async (scenario) => {
+    setMobileAuthOwner("alice");
+    setActiveSelfHostedRelay(null);
+    const offStream = installPeerStreamTransport(
+      (device) => device === "device",
+      () => "direct",
+    );
+    const seenOps: string[] = [];
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn(async (options) => {
+      expect(await options.read(0, 4)).toEqual(new Uint8Array([0x78, 0x78, 0x78, 0x78]));
+      return { key: "agent-net-v3/reset-fallback", sha256: "a".repeat(64) };
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: (device) => device === "device",
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const abort = new AbortController();
+    state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "22222222-3333-4444-5555-666666666666" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        const req = parsed.args?.[0]?.request;
+        if (req?.op) seenOps.push(req.op);
+        if (req?.op === "begin") {
+          resetMobilePeer("device");
+          if (scenario === "user-abort") abort.abort();
+          if (scenario === "owner-changed") setMobileAuthOwner("bob");
+          if (scenario === "relay-changed") {
+            setActiveSelfHostedRelay({
+              relayId: "relay-switched",
+              name: "Relay Switched",
+              baseUrl: "https://relay-switched.example",
+              credential: null,
+              signing: null,
+            });
+          }
+          return JSON.stringify({
+            ok: true,
+            result: { ticket: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
+          });
+        }
+        return JSON.stringify({ ok: true, result: { ok: true } });
+      }
+      return { ok: true };
+    });
+
+    try {
+      const work = uploadMobileAttachmentFromFile(
+        { name: "reset.bin", size: 4, mimeType: "application/octet-stream" },
+        "file:///cache/reset.bin",
+        {
+          deviceId: "device",
+          token: "unit-unused-token",
+          signal: abort.signal,
+          deps: {
+            apiFetch: legacy,
+            readFileChunk: async (_uri, _position, length) =>
+              Buffer.alloc(length, 0x78).toString("base64"),
+          },
+        },
+      );
+      if (scenario === "session-reset") {
+        const attachment = await work;
+        expect(seenOps).toEqual(["begin"]);
+        expect(cloudUpload).toHaveBeenCalledOnce();
+        expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe("agent-net-v3/reset-fallback");
+      } else {
+        await expect(work).rejects.toThrow(
+          scenario === "user-abort" ? "FILE_PEER_CANCELLED" : "AGENT_NET_OWNER_CHANGED",
+        );
+        expect(seenOps).toEqual(["begin"]);
+        expect(cloudUpload).not.toHaveBeenCalled();
+      }
+      expect(offers()).toHaveLength(0);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      setActiveSelfHostedRelay(null);
+      offMedia();
+      offStream();
+    }
+  },
+);
+
+it.each(["relay-switch", "user-abort"] as const)(
+  "forwards direct-path and cancel guards to link.invoke preSend while keeping cancel preSend allowed (%s)",
+  async (cause) => {
+    let path: "direct" | "relay" | null = "direct";
+    const offStream = installPeerStreamTransport(
+      (device) => device === "device",
+      () => path,
+    );
+    const ticket = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    const dispatchedOps: string[] = [];
+    const abort = new AbortController();
+    let releaseWrite!: () => void;
+    state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
+    state.rpc.mockImplementation(async (_device, _channel, [request], opts?: { preSend?: () => void }) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "33333333-4444-5555-6666-777777777777" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        const req = parsed.args?.[0]?.request;
+        if (req?.op === "begin") {
+          opts?.preSend?.();
+          dispatchedOps.push("begin");
+          return JSON.stringify({ ok: true, result: { ticket } });
+        }
+        if (req?.op === "write") {
+          await new Promise<void>((resolve) => { releaseWrite = resolve; });
+          opts?.preSend?.();
+          dispatchedOps.push("write");
+          return JSON.stringify({ ok: true, result: { ok: true } });
+        }
+        if (req?.op === "cancel") {
+          opts?.preSend?.();
+          dispatchedOps.push("cancel");
+          return JSON.stringify({ ok: true, result: { ok: true } });
+        }
+      }
+      return { ok: true };
+    });
+
+    try {
+      const pending = state.upload(
+        "device",
+        "file:///cache/presend.bin",
+        { size: 4, sha256: "d".repeat(64), mimeType: "application/octet-stream" },
+        abort.signal,
+        undefined,
+        { requireDirectStream: true },
+      );
+      await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
+      if (cause === "relay-switch") path = "relay";
+      else abort.abort();
+      releaseWrite();
+      if (cause === "relay-switch") {
+        expect(await pending).toBeNull();
+      } else {
+        await expect(pending).rejects.toThrow("FILE_PEER_CANCELLED");
+      }
+      await vi.waitFor(() => expect(dispatchedOps).toEqual(["begin", "cancel"]));
+      expect(offers()).toHaveLength(0);
+    } finally {
+      offStream();
+    }
+  },
+);

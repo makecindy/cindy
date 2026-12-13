@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -88,6 +88,37 @@ it.each([false, true])('only offers model selection for a confirmed binding remo
   expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledOnce();
+});
+
+it.each([
+  `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+  'REHYDRATE_FAILED: The agent does not offer model "premium"',
+])('offers a separate model picker and queue retry for undispatched ACP startup failures (%s)', async error => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (props: Partial<React.ComponentProps<typeof ErrorBanner>> = {}) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner agentKind="acp" error={error} inputNotDispatched queuedSendRecovery retryText="original"
+      onRetry={retry} onReselectFailedModel={choose} {...props} />
+  </I18nextProvider>;
+  const { rerender } = render(banner());
+  const picker = () => screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel });
+  expect(screen.getByText(zhCN.chat.errorBanner.acpModelNotOffered)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(picker()!);
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+  for (const props of [
+    { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'pi' as const },
+    { onReselectFailedModel: undefined }, { error: 'LAZY_CREATE_FAILED: The agent did not select model "premium"' },
+    { error: 'SEND_FAILED: The agent does not offer model "premium"' },
+  ]) {
+    rerender(banner(props));
+    expect(picker()).toBeNull();
+  }
 });
 
 it('offers model selection until the refused window is reselected', async () => {

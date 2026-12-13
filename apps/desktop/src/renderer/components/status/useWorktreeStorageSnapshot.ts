@@ -101,7 +101,7 @@ function pruneSnapshotCaches(owner: DataOwnerGeneration, now = Date.now()): void
   }
 
   for (const [key, entry] of snapshotCache) {
-    const maxAge = mountedCacheKeys.has(key) ? SNAPSHOT_CACHE_STALE_RETENTION_MS : SNAPSHOT_CACHE_TTL_MS;
+    const maxAge = mountedCacheKeys.has(key) ? Infinity : SNAPSHOT_CACHE_TTL_MS;
     if (!key.startsWith(ownerPrefix) || now - entry.fetchedAt > maxAge) {
       snapshotCache.delete(key);
     }
@@ -174,7 +174,12 @@ function readCachedSnapshot(cacheKey: string, owner = getDataOwnerGeneration()):
   if (!cacheKey.startsWith(makeOwnerPrefix(owner))) return null;
   const entry = snapshotCache.get(cacheKey);
   if (!entry) return null;
-  if (Date.now() - entry.fetchedAt > SNAPSHOT_CACHE_STALE_RETENTION_MS) return null;
+  if (
+    Date.now() - entry.fetchedAt > SNAPSHOT_CACHE_STALE_RETENTION_MS &&
+    ![...activeHookSubscribers].some((subscriber) => subscriber.cacheKey === cacheKey)
+  ) {
+    return null;
+  }
   return entry;
 }
 
@@ -590,7 +595,7 @@ export function useWorktreeStorageSnapshot(params: {
       window.clearTimeout(timer);
       requestSeqRef.current += 1;
     };
-  }, [activeRepo, cacheKey, isCurrentlyCleaning, refresh]);
+  }, [activeRepo, cacheKey, isFresh, isCurrentlyCleaning, refresh]);
 
   useEffect(() => {
     const prev = wasRunningRef.current;

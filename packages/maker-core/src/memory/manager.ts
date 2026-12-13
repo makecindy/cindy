@@ -994,25 +994,36 @@ export class MakerMemoryManager {
     return { removedCount: total };
   }
 
-  async resetAll(): Promise<{ removedCount: number }> {
+  async resetAll(assertWritable?: () => void): Promise<{ removedCount: number }> {
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    let total = 0;
+    let revoked: { error: unknown } | null = null;
+    const admitRemoval = () => {
+      try {
+        assertWritable?.();
+      } catch (error) {
+        revoked = { error };
+        this.logger.warn('resetAll: writer revoked; remaining directories kept', { removedCount: total });
+        throw error;
+      }
+    };
     this.resetInFlight += 1;
     try {
       this.closeResettableStores();
       const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
-      let total = 0;
       const fs = await import('node:fs/promises');
       this.assertScopeUnchanged(scopeAtEntry);
       const userDir = path.join(path.dirname(memoryRoot), USER_MEMORY_SUBDIR);
       try {
         if ((await fs.stat(userDir, { bigint: true })).isDirectory()) {
           this.assertScopeUnchanged(scopeAtEntry);
+          admitRemoval();
           await fs.rm(userDir, { recursive: true, force: true });
           total += 1;
         }
       } catch (e) {
-        if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+        if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
         if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           this.logger.warn('resetAll: failed to remove user memory dir', { error: String(e) });
         }
@@ -1034,10 +1045,11 @@ export class MakerMemoryManager {
           const botOwned = await isLegacyBotMemoryDir(dir);
           this.assertScopeUnchanged(scopeAtEntry);
           if (botOwned) continue;
+          admitRemoval();
           await fs.rm(dir, { recursive: true, force: true });
           total += 1;
         } catch (e) {
-          if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+          if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
           this.logger.warn('resetAll: failed to remove workdir memory dir', {
             dir,
             error: String(e),

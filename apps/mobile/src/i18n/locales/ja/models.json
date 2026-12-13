@@ -50,7 +50,8 @@
       "high": "高",
       "xhigh": "超高",
       "max": "最高",
-      "ultra": "究極"
+      "ultra": "究極",
+      "persistent": "持続"
     }
   },
   "contextWindowSwitch": {
@@ -174,6 +175,8 @@
       "off": "このルートではオフ",
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
+      "belowReserve": "最低保留クォータに達しました",
+      "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
       "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",

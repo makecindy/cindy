@@ -169,6 +169,8 @@ export const imBotSettings = defineSettings({
       'settings.feishuBot.cardSetup.permission',
       'settings.feishuBot.cardSetup.callback',
       'settings.feishuBot.cardSetup.version',
+      'bots.channels.feishuReply.reactions',
+      'bots.channels.feishuReply.progressCard',
     ],
     aliases: ['Feishu', '飞书', '飞书机器人'],
   },
