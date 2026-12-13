@@ -25,7 +25,7 @@ export type FeishuCardToolInput = z.infer<typeof input>;
 function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: unknown) {
   if (error instanceof ScheduledFeishuGroupPermissionError) {
     const outcome = op === 'create' ? '卡片没有发出。' : '本次卡片操作未执行。';
-    const guidance = feishuPermissionGuidance(error.service, error.appId, error.permissions);
+    const guidance = feishuPermissionGuidance(error.service, error.appId, error.permissions, 'group-membership');
     return `请告诉用户：${outcome}${guidance}请先用文字完成这次回复。`;
   }
   let notice: string;
