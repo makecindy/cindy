@@ -22,6 +22,7 @@ interface NativeAgentNetRtc {
 export const remotePresentation = requireOptionalNativeModule<{
   nativeVideo?: boolean;
   thermalState?(): DeviceThermalState | null;
+  takeProcessExits?(): Promise<unknown>;
   readClipboard?(): Promise<string>;
   writeClipboard?(json: string): Promise<void>;
   clipboardVersion?(): Promise<string>;
@@ -42,6 +43,12 @@ export function readNativeThermalState(): DeviceThermalState | null {
   } catch {
     return null;
   }
+}
+
+export function takeNativeProcessExits(): Promise<unknown> {
+  if (!remotePresentation || typeof remotePresentation.takeProcessExits !== "function")
+    return Promise.resolve([]);
+  return remotePresentation.takeProcessExits();
 }
 
 export function getNativeAgentNetRtc(): NativeAgentNetRtc | undefined {

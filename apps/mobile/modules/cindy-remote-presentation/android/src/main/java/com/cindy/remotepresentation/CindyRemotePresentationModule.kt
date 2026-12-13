@@ -67,6 +67,7 @@ class CindyRemotePresentationModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("CindyRemotePresentation")
+    OnCreate { appContext.reactContext?.let { ProcessExitRecorder.install(it) } }
     OnActivityEntersForeground { clipboardGeneration.incrementAndGet() }
     OnDestroy {
       Handler(Looper.getMainLooper()).post {
@@ -76,6 +77,10 @@ class CindyRemotePresentationModule : Module() {
     }
     AsyncFunction("playback") { _: Boolean -> Unit }
     Function("thermalState") { thermalState() }
+    AsyncFunction("takeProcessExits") {
+      val context = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any?>>()
+      ProcessExitRecorder.take(context)
+    }
     AsyncFunction("clipboardVersion") { foreground(); clipboardVersion() }.runOnQueue(Queues.MAIN)
     AsyncFunction("readClipboard") Coroutine { ->
       val clip = withContext(Dispatchers.Main.immediate) {

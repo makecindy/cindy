@@ -16,6 +16,7 @@ import { getMobileMarkdownRenderMetrics } from "../session/mobileMarkdownRenderM
 import { getMobileMessageWebViewMetrics } from "../session/mobileMessageWebViewMetrics";
 import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
 import { readRuntimeHealthMetrics } from "./runtimeHealth";
+import { logPreviousProcessExits, takeNativeProcessExitsSafely } from "./processExits";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
   MAX_DIAGNOSTIC_EVENTS,
@@ -305,8 +306,12 @@ export function startLocalDiagnostics(): () => void {
   let uiProbe: ReturnType<typeof createUiThreadProbe> | null = null;
   void hydrateDiagnostics().then(() => {
     if (dirty) void flushDiagnostics().catch(() => {});
-    if (!stopped)
-      mobileDebugLog("info", "lifecycle", "app started", { appState: state });
+    if (stopped) return;
+    mobileDebugLog("info", "lifecycle", "app started", { appState: state });
+    if (enabled)
+      void logPreviousProcessExits(takeNativeProcessExitsSafely).then((count) => {
+        if (count > 0) void flushDiagnostics().catch(() => {});
+      });
   });
   const listener = subscribeAppForegroundState((next) => {
     if (next === "active") { prune(); expireCardRecording(); }
