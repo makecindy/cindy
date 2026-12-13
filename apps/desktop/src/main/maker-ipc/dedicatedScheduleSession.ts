@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type {
   DedicatedScheduleSessionRequest,
   ProvisionedDedicatedScheduleSession,
 } from '@cindy/mcps';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { getDbClient } from '../localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, recentWorkdirs, sessions } from '../localDb/schema.js';
 import { openSession, type OpenedSessionRow, type SessionOpenBody } from '../localDb/sessionOpening.js';
 import { deleteUnsentSessionRow, removeEmptyDialogueDir } from '../localDb/provisionalSessions.js';
 import { resolveSessionProject } from '../mcp-integrations/projectManagementCore.js';
@@ -281,6 +281,16 @@ export function createDedicatedScheduleSessionProvisioner(
           candidates.push(trimmed);
         };
         for (const wt of ports.worktree.listAll()) addCandidate(wt.baseRepo);
+        try {
+          const registered = await db
+            .select({ path: recentWorkdirs.path })
+            .from(recentWorkdirs)
+            .orderBy(desc(recentWorkdirs.lastUsedAt))
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
+          await checkCurrent();
+          for (const row of registered) addCandidate(row.path);
+        } catch {
+        }
         try {
           const rows = await db
             .selectDistinct({ projectDir: sessions.projectDir })

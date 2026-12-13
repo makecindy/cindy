@@ -11372,6 +11372,42 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
     }
   });
 
+  it('resets the permission-block streak when a failed run intervenes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'blocked' | 'failed' = 'blocked';
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          if (mode === 'failed') throw new Error('boom');
+          return { sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+      for (const next of ['blocked', 'failed', 'blocked'] as const) {
+        mode = next;
+        clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+        await scheduler.tick();
+      }
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      mode = 'blocked';
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
   it('does not keep a silentWhenIdle run silent when it was blocked on unattended permission', async () => {
     const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
     const storage = new InMemoryStorage();

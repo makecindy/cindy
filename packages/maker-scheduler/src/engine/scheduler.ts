@@ -1808,10 +1808,13 @@ export class Scheduler extends EventEmitter {
         },
       );
     if (skippedPersisted) {
+      this.consecutivePermissionBlocks.delete(schedule.id);
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
       const updated = timed || !wasAborted || stallAborted ? await finish() : undefined;
-      const autoPaused = !wasAborted && !stallAborted && runError === undefined
+      const completedCleanly = !wasAborted && !stallAborted && runError === undefined;
+      if (!completedCleanly && !deferred) this.consecutivePermissionBlocks.delete(schedule.id);
+      const autoPaused = completedCleanly
         ? await this.handlePermissionBlockCircuitBreaker(schedule, runId, updated ?? null, permissionBlocked)
         : false;
       if (!autoPaused) {

@@ -43,6 +43,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dedicated-schedule-session-'));
     sqlite = new Database(':memory:');
     createSqliteTableFromDrizzle(sqlite, sessions);
+    createSqliteTableFromDrizzle(sqlite, schema.recentWorkdirs);
     createSqliteTableFromDrizzle(sqlite, botSessionLinks);
     createSqliteTableFromDrizzle(sqlite, messages);
     const client = createDbClientForHandle({
@@ -664,6 +665,42 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     expect(res.worktreeStatus).toBe('ready');
     expect(createdBaseRepos).toEqual([pluginsRepo]);
+  });
+
+  it('finds a registered project that has no sessions or worktrees yet', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    const registeredPlugins = path.join(tmpDir, 'plugins-registered');
+    await seedSourceSession('src-reg', { projectDir: clientRepo, workingDir: clientRepo });
+    drizzle(sqlite!, { schema }).insert(schema.recentWorkdirs).values({ path: registeredPlugins, lastUsedAt: 1 }).run();
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      resolveSessionProject: async ({ projectDir }) => ({
+        ok: true as const,
+        projectDir: projectDir ?? clientRepo,
+      }),
+      resolveGitHubRepos: async (dir) => {
+        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === registeredPlugins) return new Set(['makecindy/cindy-official-plugins']);
+        return new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-reg',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos).toEqual([registeredPlugins]);
   });
 
   it('falls back to a dialogue workspace with skipped-repo-mismatch when no local checkout matches expectedRepo', async () => {
