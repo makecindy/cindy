@@ -26,6 +26,22 @@ describe('userMessageLinkify', () => {
     ]);
   });
 
+  it('leaves matching emphasis markers outside the image link', () => {
+    const first = '/tmp/图_1.png';
+    const second = 'C:\\Art\\a_b.png.v2.JPEG';
+    const text = `看 _${first}_ 和 __${second}__。`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('keeps real underscores and non-image suffixes out of image links', () => {
+    expect(findLinkifyMatches('/tmp/a.png_ /tmp/b.png_backup tag_/tmp/c.png_')).toEqual([]);
+    expect(findLinkifyMatches('_/tmp/d.svg.tsx_ __/tmp/e.png_backup__')).toEqual([]);
+    expect(findLinkifyMatches('__/tmp/f.png_ _/tmp/g.png__')).toEqual([]);
+  });
+
   it('preserves the two image targets around an unspaced arrow', () => {
     const first = '/tmp/old.png';
     const second = '/tmp/new.png';
