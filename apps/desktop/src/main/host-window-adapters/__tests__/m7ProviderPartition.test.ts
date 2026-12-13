@@ -77,3 +77,16 @@ it('allows only the latest Qianfan action to dispatch and rechecks a retired doc
   await expect(stale).rejects.toThrow();
   expect(calls).toEqual(['disconnect/q', 'connect/q']);
 });
+
+it('keeps a Bailian confirmation and its in-flight action independent of Qianfan actions in the same window', async () => {
+  const { connect, confirm, partition, calls, scope } = fixture();
+  const id = await connect();
+  await partition.connection(scope, 'qianfan', { providerId: 'q', action: 'connect' });
+  await confirm(scope, id);
+  const bailian = partition.connection(scope, 'bailian', { providerId: 'b', action: 'disconnect' });
+  const qianfan = partition.connection(scope, 'qianfan', { providerId: 'q', action: 'disconnect' });
+  await expect(bailian).resolves.toEqual({ status: 'unsupported' });
+  await expect(qianfan).resolves.toMatchObject({ status: 'unavailable' });
+  expect(calls.slice(0, 3)).toEqual(['connect/b/', 'connect/q', 'confirm/b/internal']);
+  expect(calls.slice(3).sort()).toEqual(['disconnect/b/', 'disconnect/q']);
+});

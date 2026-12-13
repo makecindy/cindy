@@ -362,13 +362,37 @@ test('Claude cancellation is scoped to a live generation and document, not a reu
   const next = run(a.caller, key);
   assert.equal(cancel(a.caller, { ...key, loginGeneration: first.loginGeneration }), false);
   assert.equal(cancel(b.caller, { ...key, loginGeneration: next.loginGeneration }), false);
+  assert.equal(cancel(b.caller, { ...key, loginGeneration: peer.loginGeneration }), false);
   assert.equal(cancel(a.caller, { loginKey: 'wrong', loginGeneration: next.loginGeneration }), false);
   assert.equal(cancel(a.caller, { ...key, loginGeneration: next.loginGeneration }), true);
   resume.open();
-  await Promise.all([rejected, assert.rejects(next.done)]);
-  assert.deepEqual(await peer.done, { ok: true, authorized: true });
-  assert.equal(state.effects.filter(e => e === 'bind').length, 1);
+  await Promise.all([rejected, assert.rejects(peer.done), assert.rejects(next.done)]);
+  assert.equal(state.effects.filter(e => e === 'bind').length, 0);
 });
+
+for (const family of ['provider', 'claude'] as const) {
+  test(family + ' login in another window of the same account cannot rebind after a completed logout', async t => {
+    const { h, a, b, state } = await fixture(t);
+    const entered = barrier(), resume = barrier();
+    state.onCli = state.onToken = async () => { entered.open(); await resume.pending; };
+    const login = family === 'provider' ? h['maker:provider:oauth:login'](a.caller, 'custom', { loginKey: 'first' })
+      : h['maker:claude-oauth:login'](a.caller, { loginKey: 'first' });
+    const rejected = assert.rejects(login.done);
+    await entered.pending;
+    let settled = false;
+    const logout = (family === 'provider' ? h['maker:provider:oauth:logout'](b.caller, 'custom')
+      : h['maker:claude-oauth:logout'](b.caller)).finally(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    resume.open();
+    await rejected;
+    assert.deepEqual(await logout, family === 'provider' ? { ok: true } : { authorized: false });
+    assert.equal(state.writes, 0);
+    assert.equal(state.effects.includes('bind'), false);
+    assert.equal(state.bound, false);
+    assert.equal(a.checks.at(-1)!(), false);
+  });
+}
 
 for (const family of ['provider', 'xai'] as const) {
   test(family + ' only sends the initiating window a code and cancels the captured login', async t => {

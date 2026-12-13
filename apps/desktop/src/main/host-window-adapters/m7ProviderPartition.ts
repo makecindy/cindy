@@ -43,7 +43,7 @@ export interface PartitionPorts {
 export function createProviderPartition(ports: PartitionPorts) {
   type Ticket = { scope: ProviderOperation; id: string; original: string; alias: string };
   const tickets = new WeakMap<object, Ticket>();
-  const attempts = new WeakMap<object, symbol>();
+  const attempts = new WeakMap<object, Map<Source, symbol>>();
   async function run(scope: ProviderOperation, input: ProviderAccountUsageRequest, expected?: Source, change?: Request): Result {
     scope.assertCurrent();
     const request = Object.freeze({ ...input });
@@ -65,12 +65,13 @@ export function createProviderPartition(ports: PartitionPorts) {
         ticket.scope.assertCurrent();
         original = ticket.original;
       } else if (action !== 'connect' && action !== 'disconnect') throw new Error('Invalid quota action');
-      tickets.delete(partition);
-      attempts.set(partition, attempt);
+      if (source === 'bailian') tickets.delete(partition);
+      const latest = attempts.get(partition) ?? new Map<Source, symbol>();
+      attempts.set(partition, latest.set(source, attempt));
     }
     const deliver = () => {
       scope.assertDelivery();
-      if ((change && attempts.get(partition) !== attempt) || source !== ports.source(scope.target, request))
+      if ((change && attempts.get(partition)?.get(source) !== attempt) || source !== ports.source(scope.target, request))
         throw new Error('Quota connection changed');
     };
     const check = () => { deliver(); scope.assertCurrent(); };

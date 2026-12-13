@@ -26,6 +26,7 @@ type Family = 'provider' | 'claude' | 'xai';
 type Login = { loginKey: string; method?: LoginMethod };
 type Cancel = { loginGeneration: string; loginKey: string };
 type Session = { scope: LoginOperation; controller: AbortController; done?: Promise<unknown> };
+type Fence = { loginGeneration: string; controller: AbortController; done?: Promise<unknown> };
 type Connection = Parameters<ReturnType<typeof createProviderPartition>['connection']>[2];
 
 export function createProviderAccountFlows(ports: Ports) {
@@ -33,6 +34,7 @@ export function createProviderAccountFlows(ports: Ports) {
 
   const sessions = new WeakMap<object, Map<string, Session>>();
   const partitions = new WeakMap<object, string>();
+  const fences = new Map<string, Fence>();
 
   function capture(caller: ProviderCaller): ProviderOperation {
     const { original, signal } = caller;
@@ -74,6 +76,9 @@ export function createProviderAccountFlows(ports: Ports) {
     if (typeof id !== 'string' || !id || id.length > 256) throw new Error('Invalid provider');
     return JSON.stringify([family, id]);
   }
+  function accountKey(target: ProviderWindow, key: string) {
+    return JSON.stringify([target.profile, target.owner, key]);
+  }
   function start(caller: ProviderCaller, family: Family, id: string, input: Login | null) {
     const base = capture(caller);
     const key = sessionKey(family, id);
@@ -85,11 +90,14 @@ export function createProviderAccountFlows(ports: Ports) {
     const active = sessions.get(base.document) ?? new Map<string, Session>();
     sessions.set(base.document, active);
     const previous = active.get(key);
+    const account = accountKey(base.target, key);
+    const prior = fences.get(account);
     const controller = new AbortController();
     const signal = AbortSignal.any([base.signal, controller.signal]);
     const check = () => {
       signal.throwIfAborted();
-      if (active.get(key)?.scope.loginGeneration !== loginGeneration) throw new Error('Login superseded');
+      if (active.get(key)?.scope.loginGeneration !== loginGeneration ||
+        fences.get(account)?.loginGeneration !== loginGeneration) throw new Error('Login superseded');
     };
     let finished = false;
     const scope = Object.freeze({ ...base, signal, loginGeneration, loginKey,
@@ -101,20 +109,23 @@ export function createProviderAccountFlows(ports: Ports) {
       assertDelivery() { check(); base.assertDelivery(); },
     });
     const entry: Session = { scope, controller };
+    const fence: Fence = { loginGeneration, controller };
     active.set(key, entry);
+    fences.set(account, fence);
     if (previous?.done) previous.controller.abort();
+    if (prior?.done) prior.controller.abort();
     caller.registerReplyCheck(() => {
       try { scope.assertDelivery(); return true; } catch { return false; }
     });
     const done = (async () => {
-      await previous?.done?.catch(() => undefined);
+      await Promise.all([previous?.done, prior?.done].map(pending => pending?.catch(() => undefined)));
       scope.assertCurrent();
       const result = await ports.login(scope, family, id, input ? 'login' : 'logout', method);
       if ('ok' in result && !result.ok) scope.assertCurrent();
       else scope.assertDelivery();
       return result;
-    })().finally(() => { finished = true; entry.done = undefined; });
-    entry.done = done;
+    })().finally(() => { finished = true; entry.done = undefined; fence.done = undefined; });
+    entry.done = fence.done = done;
     return { loginGeneration, done };
   }
 
@@ -124,7 +135,8 @@ export function createProviderAccountFlows(ports: Ports) {
     const key = sessionKey(family, id);
     const entry = active?.get(key);
     if (!entry?.done || entry.scope.loginGeneration !== request.loginGeneration ||
-      entry.scope.loginKey !== request.loginKey || !sameProviderWindow(scope.target, entry.scope.target)) return false;
+      entry.scope.loginKey !== request.loginKey || !sameProviderWindow(scope.target, entry.scope.target) ||
+      fences.get(accountKey(scope.target, key))?.loginGeneration !== request.loginGeneration) return false;
     entry.scope.assertCurrent();
     scope.assertCurrent();
     if (entry !== active?.get(key)) return false;
