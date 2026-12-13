@@ -7548,7 +7548,7 @@ describe('sidebar topic reply navigation', () => {
     { kind: 'ordinary focus', personalMention: false, stalled: false, expected: [800, 700, 600, 500, 400] },
     { kind: 'stalled personal mention', personalMention: true, stalled: true, expected: [800, 700] },
   ])('follows only advancing topic history for $kind', async ({ kind, personalMention, stalled, expected }) => {
-    const group = detail({ id: `topic-history-${kind}`, serverBacked: true, historyRevision: 'focus-history' });
+    const group = detail({ id: `topic-history-${kind}`, serverBacked: true, historyRevision: `focus-history-${++revision}` });
     const root = msg({ id: rootId, content: 'History topic' });
     const original = msg({ id: messageId, sequence: 100, authorKind: 'bot', authorBotId: 'mimi', threadRootId: rootId, content: 'Old personal mention original' });
     mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {

@@ -282,13 +282,14 @@ export function createRemoteMediaResolveQueue(
             if (followIdx >= 0) {
               current.forcedFollowUp?.splice(followIdx, 1);
               waiter.reject(abortError());
+              return;
             }
-            return;
+            if (media.kind !== 'image' || !media.thumbnail) return;
           }
           const idx = current.waiters.indexOf(waiter);
           if (idx >= 0) current.waiters.splice(idx, 1);
           waiter.reject(abortError());
-          if (current.waiters.length === 0) {
+          if (!current.inFlight && current.waiters.length === 0) {
             entries.delete(key);
             const orderIdx = pendingOrder.indexOf(key);
             if (orderIdx >= 0) pendingOrder.splice(orderIdx, 1);

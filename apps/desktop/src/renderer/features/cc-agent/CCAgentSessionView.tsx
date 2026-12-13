@@ -1311,7 +1311,10 @@ function CCAgentSessionContent({
     (voiceCall.deviceId ?? null) === (voiceTargetDeviceId ?? null);
   const voiceModeOpen = voiceCall.open && voiceCallMatchesSession;
   const activeVoiceCallId = voiceCallMatchesSession ? voiceCall.callId : null;
-  const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
+  const sessionBinding = useSessionBinding(
+    remoteDeviceId ? undefined : sessionId,
+    hideRuntimeControls && currentServerSession?.source === 'bot' ? currentServerSession.imAttached : undefined,
+  );
   const rightSidebarDeviceLinkDeviceId =
     remoteDeviceId ?? session?.deviceLinkDeviceId ?? (session ? null : undefined);
   const composerBotMentions = useTaskBotMentions(
@@ -3038,7 +3041,7 @@ function CCAgentSessionContent({
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
-  const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
+  const modelGroupsInTask = !hideRuntimeControls && !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
     modelGroupsInTask ? modelGroupsTaskDeviceId : null, modelGroupsInTask && viewVisible && !awaitingCreation,
@@ -3341,8 +3344,8 @@ function CCAgentSessionContent({
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
   useEffect(() => {
-    if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
-  }, [sessionId, session, interruptedFromSession]);
+    if (sessionId && session && !interruptedFromSession && !hideRuntimeControls) refreshPendingAlerts();
+  }, [sessionId, session, interruptedFromSession, hideRuntimeControls]);
   const prevSyntheticPendingRef = useRef<{ sessionId: string | undefined; pending: boolean }>({
     sessionId: undefined,
     pending: false,
@@ -6167,7 +6170,7 @@ function CCAgentSessionContent({
   const learnCardsRestoredRef = useRef<string | null>(null);
   const learnRestoreKey = sessionId ? `${sessionId}:${remoteDeviceId ?? ''}` : null;
   useEffect(() => {
-    if (!sessionId || !historyLoaded || !learnRestoreKey) return;
+    if (!sessionId || !historyLoaded || !learnRestoreKey || hideRuntimeControls) return;
     if (learnCardsRestoredRef.current === learnRestoreKey) return;
     let cancelled = false;
     void (async () => {
@@ -6188,10 +6191,10 @@ function CCAgentSessionContent({
     return () => {
       cancelled = true;
     };
-  }, [historyLoaded, insertSystemCard, sessionId, learnRestoreKey]);
+  }, [historyLoaded, insertSystemCard, sessionId, learnRestoreKey, hideRuntimeControls]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || hideRuntimeControls) return;
     const off = subscribeLearnEvents(sessionId, (payload) => {
       if (payload.type !== 'state-changed') return;
       if (payload.run.sessionId !== sessionId && payload.run.originSessionId !== sessionId) return;
@@ -6201,7 +6204,7 @@ function CCAgentSessionContent({
       }
     });
     return off;
-  }, [insertSystemCard, sessionId]);
+  }, [insertSystemCard, sessionId, hideRuntimeControls]);
 
   useEffect(() => {
     pendingConsumedRef.current = false;
@@ -7247,7 +7250,7 @@ function CCAgentSessionContent({
               data-chat-composer-stack
             >
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
-              {!readOnly && !session?.remoteHostId && (
+              {!hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />
               )}
               <div className="contents" data-plugin-ui-keep-visible>
@@ -7370,7 +7373,7 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
+              {!hideRuntimeControls && !isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
