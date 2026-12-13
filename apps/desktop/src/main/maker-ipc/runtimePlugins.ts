@@ -17,6 +17,65 @@ export function appendRuntimePluginContext(message: HandoffWireMessage, context:
   return context ? prependNoteToWireUserMessage(message, pluginMessageText('', context).trimStart()) : message;
 }
 
+export type RuntimePluginSendStage = 'turn' | 'prompt' | 'context';
+
+const INTERNAL_RUNTIME_PLUGIN_REASON_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+
+function sanitizeRuntimePluginReasonCode(reason: string): string | undefined {
+  const trimmed = reason.trim();
+  return INTERNAL_RUNTIME_PLUGIN_REASON_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeRuntimePluginLogReason(reason: string): string | undefined {
+  const normalized = reason.replace(/[\r\n\t]+/g, ' ').trim();
+  return normalized ? normalized.slice(0, 120) : undefined;
+}
+
+export function formatRuntimePluginControlFailureMessage(
+  stage: RuntimePluginSendStage,
+  error: RuntimePluginControlError,
+): string {
+  const base = stage === 'prompt'
+    ? 'The selected system prompt provider is unavailable.'
+    : 'The selected runtime plugin stopped this reply.';
+  const reasonCode = sanitizeRuntimePluginReasonCode(error.reason);
+  if (reasonCode && (!error.pluginId || error.failure)) {
+    return `${base} (${reasonCode})`;
+  }
+  return base;
+}
+
+export function logRuntimePluginSendRejection(
+  log: {
+    info(message: string, fields?: Record<string, unknown>): void;
+    warn?(message: string, fields?: Record<string, unknown>): void;
+  },
+  sessionId: string,
+  stage: RuntimePluginSendStage,
+  error: unknown,
+): void {
+  const write = log.warn ? log.warn.bind(log) : log.info.bind(log);
+  if (error instanceof RuntimePluginControlError) {
+    const reason = sanitizeRuntimePluginLogReason(error.reason);
+    write('runtime plugin stopped send preparation', {
+      sessionId,
+      stage,
+      action: error.action,
+      pluginId: error.pluginId || null,
+      failure: error.failure,
+      ...(reason ? { reason } : {}),
+    });
+    return;
+  }
+  const errorMessage = error instanceof Error ? sanitizeRuntimePluginLogReason(error.message) : undefined;
+  write('runtime plugin send preparation failed unexpectedly', {
+    sessionId,
+    stage,
+    errorType: error instanceof Error ? error.name : typeof error,
+    ...(errorMessage ? { error: errorMessage } : {}),
+  });
+}
+
 export function createTaskRuntimePlugins(deps: {
   control: ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
@@ -29,6 +88,7 @@ export function createTaskRuntimePlugins(deps: {
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
+  skippedTurn?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
 }) {
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal,
@@ -49,19 +109,41 @@ export function createTaskRuntimePlugins(deps: {
       if (!checkCompanion && !settings?.['will-start-turn']?.length && !ordinaryTargets?.length) return Promise.resolve({});
       return (async () => {
         const text = runtimePluginInputText(message);
-        const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => {
-          const route = await deps.readRoute(sessionId);
-          if (!route) throw new Error('Task runtime unavailable');
-          return { sessionId, route, text };
-        }, async (result, data, assertCurrent) => {
-          if (result.action !== 'route') return;
-          if (!await deps.routeAvailable(result.route)) throw new Error('Unavailable model route');
-          assertCurrent();
-          await deps.applyRoute(sessionId, result.route, assertCurrent);
-          deps.changed(sessionId, result.ghostId, 'turn');
-          return { ...data, route: result.route };
-        }, signal);
-        if (turn) await turn;
+        if (settings?.['will-start-turn']?.length) {
+          const turnTargets = settings['will-start-turn'];
+          const requiredTurnFailure = (reason: 'unsupported-engine' | 'task-unavailable') => {
+            for (const { onFailure, pluginId } of deps.readSettings(sessionId)?.['will-start-turn'] ?? []) {
+              if (onFailure === 'skip' || onFailure === 'block') {
+                return new RuntimePluginControlError(onFailure, pluginId, true, reason);
+              }
+            }
+          };
+          let turnRouteLookupFailed = false;
+          const turnRoute = await deps.readRoute(sessionId).catch(() => {
+            turnRouteLookupFailed = true;
+            return null;
+          });
+          if (signal?.aborted) return {};
+          if (!turnRoute) {
+            const failure = requiredTurnFailure(turnRouteLookupFailed ? 'task-unavailable' : 'unsupported-engine');
+            if (failure) throw failure;
+            if (!turnRouteLookupFailed) {
+              for (const { pluginId } of turnTargets) deps.skippedTurn?.(sessionId, pluginId, 'unsupported-engine');
+            }
+          } else {
+            const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => ({
+              sessionId, route: turnRoute, text,
+            }), async (result, data, assertCurrent) => {
+              if (result.action !== 'route') return;
+              if (!await deps.routeAvailable(result.route)) throw new Error('Unavailable model route');
+              assertCurrent();
+              await deps.applyRoute(sessionId, result.route, assertCurrent);
+              deps.changed(sessionId, result.ghostId, 'turn');
+              return { ...data, route: result.route };
+            }, signal);
+            if (turn) await turn;
+          }
+        }
         const readCompanionTargets = checkCompanion && deps.readCompanionPayloadTargets;
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
@@ -76,18 +158,21 @@ export function createTaskRuntimePlugins(deps: {
         const noticeSkippedRequestControl = () => {
           for (const { pluginId } of ordinaryTargets ?? []) deps.skipped?.(sessionId, pluginId, 'unsupported-engine');
         };
+        const isManagedAcpRequestSupported = async () =>
+          deps.managedAcpRequestSupported ? await deps.managedAcpRequestSupported(sessionId).catch(() => false) : false;
         let routeLookupFailed = false;
         const selected = await deps.readRoute(sessionId).catch(async () => {
           routeLookupFailed = true;
           const failure = requiredControlFailure();
-          if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
+          if (failure && !await isManagedAcpRequestSupported()) throw failure;
           return undefined;
         });
         if (!selected) {
           if (!routeLookupFailed) {
             const failure = requiredControlFailure();
-            if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
-            noticeSkippedRequestControl();
+            const managedAcpSupported = (failure || ordinaryTargets?.length) ? await isManagedAcpRequestSupported() : false;
+            if (failure && !managedAcpSupported) throw failure;
+            if (!managedAcpSupported) noticeSkippedRequestControl();
           }
           return {};
         }
