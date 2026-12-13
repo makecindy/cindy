@@ -787,7 +787,17 @@ describe('maker:event hot path ordering', () => {
     expectOrder(
       reconcileSource,
       'consumeLastTopLevelAssistantPersistId(sessionId);',
-      'markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId)',
+      'markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId, abortedInputClientIds)',
+    );
+    expectOrder(
+      reconcileSource,
+      'const abortedInputClientIds = agentInputCoordinatorHolder?.getActiveInputClientIds?.(sessionId);',
+      'markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId, abortedInputClientIds)',
+    );
+    expectOrder(
+      reconcileSource,
+      'const abortedInputClientIds = agentInputCoordinatorHolder?.getActiveInputClientIds?.(sessionId);',
+      'markCompletionWakeRoundEnded(sessionId, abortedInputClientIds);',
     );
     expectOrder(
       reconcileSource,
