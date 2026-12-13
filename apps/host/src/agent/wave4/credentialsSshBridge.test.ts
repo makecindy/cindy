@@ -62,13 +62,21 @@ async function host(t: TestContext) {
       return { profile, inventory: 'complete', telegram: 'unused', discord: 'unused', feishu: 'unused', writerPids: [] };
     },
   }, () => state.held);
+  const resources: (() => void)[] = [];
+  const cleanup = (fn: () => void) => { resources.push(fn); };
+  cleanup(() => occupancy.release());
   t.after(() => {
-    occupancy.release();
+    let firstError: unknown;
+    for (const dispose of resources.reverse()) {
+      try { dispose(); }
+      catch (error) { firstError ??= error; }
+    }
     if (process.platform === 'linux') {
       if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
       else process.env.CINDY_HOST_APP_DATA_DIR = previous;
     }
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    if (firstError !== undefined) throw firstError;
   });
   const windows = new Map<string, { document: object; retired: AbortController }>();
   const open = (name: string) => {
@@ -103,7 +111,7 @@ async function host(t: TestContext) {
   const hold = () => { state.held = true; state.writable = false; state.hold++; };
   const unhold = () => { state.held = false; state.writable = true; };
   const account = () => { state.owner = { dataOwnerId: 'B', ownerGeneration: state.owner.ownerGeneration + 1 }; };
-  return { dir, root, occupancy, state, revoked, window, open, navigate, windows, context, hold, unhold, account, checks };
+  return { dir, root, occupancy, state, revoked, window, open, navigate, windows, context, hold, unhold, account, checks, cleanup };
 }
 
 type Host = Awaited<ReturnType<typeof host>>;
@@ -206,7 +214,7 @@ async function recovery(t: TestContext) {
   const h = await host(t);
   const original = h.open('task');
   const db = new Database(path.join(h.dir, 'owner.sqlite'));
-  t.after(() => db.close());
+  h.cleanup(() => db.close());
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, permission_mode TEXT, status TEXT, plan_mode_enabled INTEGER,
     updated_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, source TEXT,
     remote_host_id TEXT, orca_role TEXT, agent_kind TEXT);
@@ -380,7 +388,7 @@ test('SSH device hosts restore requires the same device authority instance until
     log: { warn() {}, info() {} },
   } as unknown as Parameters<typeof createSshAccessController>[0]);
   controller.activate();
-  t.after(() => controller.deactivate());
+  f.h.cleanup(() => controller.deactivate());
   f.setDevice({ accessTarget: null, accessController: controller });
   const [item] = await invoke(f.h, f.bridge, 'ssh-device-hosts:request', 'ssh', { operation: 'read' }) as { state: string }[];
   assert.equal(item!.state, 'user-deleted');
@@ -401,7 +409,7 @@ async function cloudLogin(t: TestContext) {
   h.open('opener');
   h.open('login');
   const server = new DatabaseSync(path.join(h.dir, 'remote.sqlite'));
-  t.after(() => server.close());
+  h.cleanup(() => server.close());
   server.exec('CREATE TABLE verified(device TEXT NOT NULL)');
   const opener = { id: 4, revision: 1 }, loginWindow = { id: 7, revision: 1 };
   let active: NonNullable<CloudLoginWindowState['target']> | undefined;
@@ -548,7 +556,7 @@ async function cloudSettings(t: TestContext) {
   h.open('a');
   h.open('b');
   const db = new DatabaseSync(path.join(h.dir, 'settings.sqlite'));
-  t.after(() => db.close());
+  h.cleanup(() => db.close());
   db.exec('CREATE TABLE changes(id TEXT PRIMARY KEY, session TEXT, request TEXT UNIQUE, response TEXT)');
   const sessions = new Map<string, { runtimeId: string; operationId: string }>();
   const failures: unknown[] = [];
@@ -595,13 +603,13 @@ async function cloudSettings(t: TestContext) {
   });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
-  t.after(() => { http.close(); http.closeAllConnections(); });
+  h.cleanup(() => { http.close(); http.closeAllConnections(); });
   const address = http.address();
   assert.ok(address && typeof address === 'object');
   const endpoint = 'http://127.0.0.1:' + address.port;
   const identity = { key: 'owner', generation: 17, baseUrl: 'https://fixture.invalid', accessToken: 'fixture' };
   const lifetime = new AbortController();
-  t.after(() => lifetime.abort());
+  h.cleanup(() => lifetime.abort());
   const bridge = createWave4CredentialsSshBridge({ window: h.window, cloudSettings: {
     lifetime: lifetime.signal,
     identity: () => ({ ...identity }),
@@ -615,7 +623,7 @@ async function cloudSettings(t: TestContext) {
     },
     keepAlive: () => () => {},
   } });
-  t.after(() => bridge.dispose());
+  h.cleanup(() => bridge.dispose());
   const call = (name: string, channel: keyof Bridge['handlers'], payload: unknown, signal?: AbortSignal) =>
     signal ? invokeWithSignal(h, bridge, channel, name, signal, payload) : invoke(h, bridge, channel, name, payload);
   async function prepare(name: string) {
@@ -752,7 +760,7 @@ for (const reason of ['epoch', 'account', 'lease', 'caller'] as const) {
 
 test('the bridge module imports in plain Node without Electron modules', async t => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wave4-import-')));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
   const target = pathToFileURL(fileURLToPath(new URL('./credentialsSshBridge.ts', import.meta.url))).href;
   const script = [
     "import { registerHooks } from 'node:module';",
@@ -762,7 +770,7 @@ test('the bridge module imports in plain Node without Electron modules', async t
     'process.stdout.write(JSON.stringify({ seen, exports: Object.keys(mod).sort(), electron: process.versions.electron ?? null }));',
   ].join('\n');
   const { stdout } = await run(process.execPath, ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
-    '--input-type=module', '-e', script], { cwd: hostDir, env: { ...process.env, HOME: home, TMPDIR: home } });
+    '--input-type=module', '-e', script], { cwd: hostDir, timeout: 60_000, env: { ...process.env, HOME: home, TMPDIR: home } });
   assert.deepEqual(JSON.parse(stdout), { seen: [], electron: null, exports: ['WAVE4_CLOUD_WINDOW_CHANNELS',
     'WAVE4_CREDENTIALS_CHANNELS', 'WAVE4_SSH_CHANNELS', 'createWave4CredentialsSshBridge'] });
 });
