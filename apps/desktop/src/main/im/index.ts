@@ -5,7 +5,7 @@ import { configureCloudWechatManagement } from '../host-settings/managementBots.
 import { TELEGRAM_DEFAULT_BEHAVIOR } from '@cindy/im';
 import path from 'node:path';
 
-import { ipcMain, BrowserWindow, dialog, type IpcMainEvent } from 'electron';
+import { ipcMain, BrowserWindow, dialog, shell, type IpcMainEvent } from 'electron';
 import { and, eq, ne } from 'drizzle-orm';
 
 import { isHostClientMode } from '../host-client-mode.js';
@@ -54,7 +54,7 @@ import { resetChannelGroupContextCursors } from './shared/channelGroupWindow';
 import { getImOrchestrator, listImOrchestrators } from './shared/orchestrator';
 import {
   configureBotImConnectionRuntime,
-  setWechatCompanionBinding,
+  readBotProfileStatus,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
   beginBotImRetirement,
   startBotImConnections,
@@ -68,8 +68,8 @@ import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistra
 import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
-import { activeOwnerScopeKey } from '../appSessionState.js';
-import { ownerScopedImSecrets } from './ownerScopedStorage';
+import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { assertOwnerScopeSettledForWrite, ownerScopedImSecrets } from './ownerScopedStorage';
 import { backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
 import { prepareImDefaultSettingsChangeWith, type PreparedImDefaultSettingsChange } from './defaultSettingsPrepareCore';
 import type { ImDefaultSettingsChannel } from '../../shared/imDefaultSettings';
@@ -98,10 +98,14 @@ import {
 } from './shared/personalChannelIpc';
 import { throwIpcError } from '../utils/ipcValidate';
 import { registerCloudDomainCall } from '../host-settings/managementCalls';
+import { openManagementAuthorization } from '../host-settings/managementAuthorization.js';
+import { withBotProfileLocks } from '../maker-ipc/botProfileLock.js';
+import { createDomesticWechatOperations } from './wechat/WechatIM.js';
+import { captureDomesticImOwnership } from './domesticImOwnershipCore.js';
+import { runDomesticImOperation, type DomesticImChannel, type DomesticImPorts } from './domesticImOperationsCore.js';
 import { CLOUD_WECHAT_WORKING_DIR_SET } from '../../shared/cloudImSettings';
 import {
   readWechatChannelSettings,
-  resetWechatWorkingDir,
   writeWechatWorkingDir,
 } from './wechat/channelSettings';
 
@@ -352,57 +356,63 @@ export function startImOrchestrators(): void {
     },
   });
 
-  const setWechatCompanion = (botId: string | null, options?: { allowReassign?: boolean }) =>
-    connectionLifecycle.runWhileStarted(async () => {
-      const generation = captureImAccountGeneration();
-      if (generation === null) throwIpcError('PRECONDITION_FAILED', 'Account unavailable');
-      try {
-        await setWechatCompanionBinding(botId, (commit) => wechatIm.updateCompanionBinding(() => {
-          if (!isImAccountGenerationCurrent(generation)) throw new Error('ACCOUNT_CHANGED');
-          commit();
-        }), options);
-      } catch (error) {
-        const code = error instanceof Error ? error.message : '';
-        throwIpcError('PRECONDITION_FAILED',
-          ['WECHAT_CONNECTION_BUSY', 'BOT_INACTIVE', 'WECHAT_COMPANION_IN_USE'].includes(code)
-            ? code : 'WECHAT_COMPANION_UPDATE_FAILED');
-      }
-      BrowserWindow.getAllWindows().forEach((window) => {
-        if (!window.isDestroyed()) window.webContents.send('wechatBot:channel-settings-changed', readWechatChannelSettings());
-      });
-      return readWechatChannelSettings();
-    });
-  const unbindWechat = () =>
-    connectionLifecycle.runWhileStarted(async () => {
-      const ownerKey = activeOwnerScopeKey();
-      await wechatIm.unbind();
-      await clearPersonalChannelState('wechat', ownerKey);
-      return { ok: true };
-    });
+  const wechat = createDomesticWechatOperations(wechatIm, {
+    ownerRoot: owner => { assertOwnerScopeSettledForWrite(owner); return ownerScopedUserDataPath(); },
+    withLocks: withBotProfileLocks,
+    botActive: async id => await readBotProfileStatus(id) === 'active',
+    changed: (_owner, state) => broadcastToAllWindows('wechatBot:channel-settings-changed', state),
+  });
+  const unsupported = (): never => { throwIpcError('UNSUPPORTED_CAPABILITY', 'Not a WeChat operation'); };
+  const ports: DomesticImPorts = {
+    wechat, wecom: unsupported, dingtalk: unsupported,
+    get notifications(): never { return unsupported(); },
+    clearPersonalChannel: (platform, owner, check) => {
+      check();
+      return clearPersonalChannelState(platform, owner);
+    },
+  };
+  const runWechat = (channel: Extract<DomesticImChannel, `wechatBot:${string}`>, ...args: unknown[]) => {
+    const scope = captureDesktopWechatScope(channel === 'wechatBot:get-state');
+    const run = () => runDomesticImOperation(ports, scope, channel, args,
+      url => openManagementAuthorization(url, target => shell.openExternal(target)));
+    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion')
+      return connectionLifecycle.runWhileStarted(run);
+    return run();
+  };
+  const setWechatCompanion = async (botId: unknown, options?: unknown) => {
+    try { return await runWechat('wechatBot:set-companion', botId, options); }
+    catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code.startsWith('[INVALID_ARGUMENT]')) throwIpcError('INVALID_ARGUMENT', 'Invalid buddy');
+      if (code.startsWith('[')) throw error;
+      throwIpcError('PRECONDITION_FAILED',
+        ['WECHAT_CONNECTION_BUSY', 'BOT_INACTIVE', 'WECHAT_COMPANION_IN_USE'].includes(code)
+          ? code : 'WECHAT_COMPANION_UPDATE_FAILED');
+    }
+  };
   wechatSettingsApi = {
     getState: () => wechatIm.getState(),
     getChannelSettings: () => readWechatChannelSettings(),
     setCompanion: setWechatCompanion,
-    unbind: unbindWechat,
-    cancelAuthorization: () => { wechatIm.cancelAuthorization(); },
+    unbind: () => runWechat('wechatBot:unbind'),
+    cancelAuthorization: () => { wechatIm.cancelAuthorization(captureDesktopWechatScope()); },
   };
 
   ipcMain.handle('wechatBot:get-state', (event) => {
     assertTrustedAppRendererEvent(event);
-    return wechatIm.getState();
+    return runWechat('wechatBot:get-state');
   });
   ipcMain.handle('wechatBot:authorize', (event) => {
     assertTrustedAppRendererEvent(event);
-    return connectionLifecycle.runWhileStarted(() => wechatIm.authorize());
+    return runWechat('wechatBot:authorize');
   });
   ipcMain.handle('wechatBot:cancel-authorization', (event) => {
     assertTrustedAppRendererEvent(event);
-    wechatIm.cancelAuthorization();
-    return { ok: true };
+    return runWechat('wechatBot:cancel-authorization');
   });
   ipcMain.handle('wechatBot:unbind', (event) => {
     assertTrustedAppRendererEvent(event);
-    return unbindWechat();
+    return runWechat('wechatBot:unbind');
   });
   ipcMain.handle('wechatBot:get-channel-settings', (event) => {
     assertTrustedAppRendererEvent(event);
@@ -410,13 +420,7 @@ export function startImOrchestrators(): void {
   });
   ipcMain.handle('wechatBot:set-companion', (event, botId: unknown, options?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (botId !== null && (typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId))) {
-      throwIpcError('INVALID_ARGUMENT', 'Invalid buddy');
-    }
-    const allowReassign = Boolean(
-      options && typeof options === 'object' && (options as { allowReassign?: unknown }).allowReassign === true,
-    );
-    return setWechatCompanion(botId as string | null, allowReassign ? { allowReassign: true } : undefined);
+    return setWechatCompanion(botId, options);
   });
   ipcMain.handle('wechatBot:choose-working-directory', async (event) => {
     assertTrustedAppRendererEvent(event);
@@ -447,18 +451,18 @@ export function startImOrchestrators(): void {
       throw new Error('WECHAT_WORKING_DIR_UPDATE_FAILED');
     }
   });
-  ipcMain.handle('wechatBot:reset-working-directory', (event) => {
+  ipcMain.handle('wechatBot:reset-working-directory', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      return resetWechatWorkingDir();
+      return await runWechat('wechatBot:reset-working-directory');
     } catch {
       throw new Error('WECHAT_WORKING_DIR_UPDATE_FAILED');
     }
   });
   registerCloudDomainCall('wechatBot:get-channel-settings', () => readWechatChannelSettings());
-  registerCloudDomainCall('wechatBot:reset-working-directory', () => {
+  registerCloudDomainCall('wechatBot:reset-working-directory', async () => {
     try {
-      return resetWechatWorkingDir();
+      return await runWechat('wechatBot:reset-working-directory');
     } catch {
       throwIpcError('INTERNAL', 'WECHAT_WORKING_DIR_UPDATE_FAILED');
     }
@@ -670,6 +674,19 @@ async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
   }
 }
 
+let desktopWechatLifetime = new AbortController();
+function captureDesktopWechatScope(snapshot = false) {
+  const signal = snapshot ? new AbortController().signal : desktopWechatLifetime.signal;
+  return captureDomesticImOwnership({
+    owner: activeOwnerScopeKey,
+    profileHoldGeneration: () => captureImAccountGeneration() ?? (snapshot ? 0 : -1),
+    captureLease: (instance, holder) => ({
+      ...instance, holder, signal,
+      assertCurrent: () => assertOwnerScopeSettledForWrite(instance.owner),
+    }),
+  }, 'desktop', 'wechat', 'personal');
+}
+
 let retiringProfile = false;
 const connectionLifecycle = createSerializedConnectionLifecycle({
   startConnection: initializeImConnection,
@@ -767,10 +784,12 @@ export function startImConnection(): void {
 
   log.info('startImConnection: kicking off im.init()');
   if (!isHostClientMode()) void backfillImDefaultRoutesAtStartup();
+  if (desktopWechatLifetime.signal.aborted) desktopWechatLifetime = new AbortController();
   connectionLifecycle.start();
 }
 
 export async function stopImConnection(reason: string): Promise<void> {
+  desktopWechatLifetime.abort();
   if (reason === 'profile-handover') retiringProfile = true;
   const drain = retiringProfile ? beginBotImRetirement() : undefined;
   log.info(`stopImConnection: reason=${reason}`);
