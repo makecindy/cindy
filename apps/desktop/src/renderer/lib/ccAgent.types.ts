@@ -1,3 +1,4 @@
+import type { TurnModelChange } from '@cindy/maker-shared/model-route';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
@@ -94,7 +95,7 @@ export interface CcMeta {
   imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
-  modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  modelChange?: TurnModelChange;
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
