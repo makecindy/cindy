@@ -9088,4 +9088,72 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
     }
   }, 20_000);
+
+  it('invalidates pending local manual unread mark when cleared during DB lookup and preserves manual unread on native visibility refocus', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const focusedWindow = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      webContents: { id: 901 },
+    } as unknown as BrowserWindow;
+    const service = new AgentIslandService({
+      getMainWindow: () => focusedWindow,
+      nativeHost: { failed: false, publish: () => true, playSound: () => true },
+    });
+    service.setEnabled(true);
+    service.registerIpc();
+
+    const lookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => lookup.promise as never);
+
+    const pendingMark = service.handleManualUnreadMarked('s-race-local');
+    service.handleSessionAttentionCleared('s-race-local', 'explicit');
+    lookup.resolve({ status: 'active', title: 'Race', archivedAt: null });
+
+    expect(await pendingMark).toEqual({ marked: false });
+    expect(service.listManualUnreadSessionIds()).not.toContain('s-race-local');
+
+    const remoteOldTokenLookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => remoteOldTokenLookup.promise as never);
+    const pendingMarkWithOldRemote = service.handleManualUnreadMarked('s-race-remote-old');
+    service.handleSessionAttentionCleared('s-race-remote-old', 'explicit', 'turn-old-1', { fromRemote: true });
+    remoteOldTokenLookup.resolve({ status: 'active', title: 'Remote Old', archivedAt: null });
+    const markedOldRemote = await pendingMarkWithOldRemote;
+    expect(markedOldRemote.marked).toBe(true);
+    expect(service.listManualUnreadSessionIds()).toContain('s-race-remote-old');
+
+    const remoteTokenlessLookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => remoteTokenlessLookup.promise as never);
+    const pendingMarkWithTokenlessRemote = service.handleManualUnreadMarked('s-race-remote-tokenless');
+    service.handleSessionAttentionCleared('s-race-remote-tokenless', 'explicit', undefined, { fromRemote: true });
+    remoteTokenlessLookup.resolve({ status: 'active', title: 'Remote Tokenless', archivedAt: null });
+    const markedTokenlessRemote = await pendingMarkWithTokenlessRemote;
+    expect(markedTokenlessRemote.marked).toBe(true);
+    expect(service.listManualUnreadSessionIds()).toContain('s-race-remote-tokenless');
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Split',
+      archivedAt: null,
+    } as never);
+    const marked = await service.handleManualUnreadMarked('s-split-manual');
+    expect(marked.marked).toBe(true);
+    expect(marked.completionToken).toMatch(/^manual:/);
+
+    mocks.browserWindowFromWebContents.mockReturnValue(focusedWindow);
+    const setVisibleHandler = registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL);
+    await setVisibleHandler({ sender: focusedWindow.webContents }, ['s-split-manual', 's-other']);
+
+    expect(service.listManualUnreadSessionIds()).toContain('s-split-manual');
+    const replayed: unknown[] = [];
+    service.replaySessionActivity((payload) => replayed.push(payload));
+    expect(replayed).toContainEqual(
+      expect.objectContaining({
+        sessionId: 's-split-manual',
+        phase: 'completed',
+        attention: true,
+        completionToken: marked.completionToken,
+      }),
+    );
+  });
 });
