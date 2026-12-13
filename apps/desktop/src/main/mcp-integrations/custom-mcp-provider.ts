@@ -69,6 +69,7 @@ export class CustomMcpProvider implements McpProvider {
       url: this.config.url,
       transport: this.config.transport,
       headers: this.buildHeaders() ?? null,
+      stdio: this.config.stdio ?? null,
       supportsApps: this.supportsApps,
     });
   }
