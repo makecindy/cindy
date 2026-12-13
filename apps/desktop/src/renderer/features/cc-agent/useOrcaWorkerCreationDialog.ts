@@ -108,7 +108,7 @@ export function useOrcaWorkerCreationDialog({
       toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
       return;
     }
-    const limits = result.hardLimit === null ? null : {
+    const limits = result.hardLimit === null || !Number.isSafeInteger(result.hardLimit) ? null : {
       activeCount: roster ? roster.workers.filter(worker => isActiveWorkerStatus(worker.status)).length : activeCount,
       hardLimit: result.hardLimit,
       softLimit: result.softLimit,
@@ -182,7 +182,7 @@ export function useOrcaWorkerCreationDialog({
         revision: ++revision.current,
         workers,
         appendTeam: snapshotWorkerTeamAppend(appendTeam.id, workers, deviceId ?? null, t),
-        limits: hardLimit === null ? null : { activeCount, hardLimit, softLimit },
+        limits: hardLimit === null || !Number.isSafeInteger(hardLimit) ? null : { activeCount, hardLimit, softLimit },
       });
     } finally {
       archivePending.current = false;
