@@ -51,7 +51,6 @@ export function feishuPersonalPermissionsJson(): string {
   return JSON.stringify({ scopes: { tenant: FEISHU_PERSONAL_IMPORT_SCOPES, user: [] } }, null, 2);
 }
 
-// The membership preflight accepts any of these. Prefer the read-only scope in the setup guide.
 const GROUP_MEMBERSHIP_SCOPES = new Map([
   ['im:chat:readonly', '获取群组信息'],
   ['im:chat.group_info:readonly', '读取群组信息'],
@@ -70,7 +69,6 @@ export function feishuPermissionGuidance(
   const recommended = context === 'group-membership' && scopes.every(scope => GROUP_MEMBERSHIP_SCOPES.has(scope))
     ? [...GROUP_MEMBERSHIP_SCOPES].find(([scope]) => scopes.includes(scope))
     : undefined;
-  // A flat permission_violations list does not establish that every scope is required.
   const selected = recommended ? [recommended[0]] : scopes.length === 1 ? scopes : [];
   const url = scopes.length > 0 ? feishuCardSetupLinks(service, appId, selected)?.app?.permission : undefined;
   const action = url ? `打开[权限管理](${url})` : '在开发者后台找到当前绑定的应用，打开权限管理';
