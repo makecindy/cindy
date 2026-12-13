@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { extractIpcError } from '@/utils/ipcError';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -307,6 +308,11 @@ export function ScheduleFormDialog({
   useEffect(() => { setSubmitError(null); }, [open, initial]);
   const showSubmitError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
+    const ipc = extractIpcError(error);
+    if (parseScheduleUnsupportedReason((ipc?.message ?? message).replace(/^\[INVALID_PARAMS\] /, '')) === 'bound-model-selection') {
+      toast.error(t('logic.errors.scheduleBoundModelSelectionUnsupported'));
+      return;
+    }
     const code = parseAgentErrorCode(message)?.code;
     if (code && i18n.exists(`chat.remoteError.${code}`)) {
       setSubmitError(message);

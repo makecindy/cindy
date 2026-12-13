@@ -309,6 +309,15 @@ describe('RunHistoryCard 前置检查结果', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(/Scheduled model test/)).toBeTruthy();
   });
+  it('explains a bound Host model refusal and keeps the wire error in details', () => {
+    const errorMsg = '[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:bound-model-selection] Unsupported override';
+    renderRun({ id: 'bound-group', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, status: 'failed', errorMsg });
+    expect(screen.getByText('logic.errors.scheduleBoundModelSelectionUnsupported')).toBeTruthy();
+    expect(screen.queryByText(errorMsg)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(errorMsg)).toBeTruthy();
+  });
+
   it('localizes one-time rebuild recovery and preserves the stored diagnostics', () => {
     const errorMsg = 'schedule model switch requires rebuilding the session before dispatch (model "test"). The prompt was not sent. Use Run now to retry the automation.';
     renderRun({ id: 'rebuild', scheduleId: 'one-time', firedAt: 1, finishedAt: 2,

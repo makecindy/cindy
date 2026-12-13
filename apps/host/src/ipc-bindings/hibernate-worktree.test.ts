@@ -212,6 +212,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
       },
     }),
     modelGroupStart: {
+      attach: () => { throw new Error('unexpected group attachment'); },
       prepare: async () => {
         throw new Error('unused');
       },

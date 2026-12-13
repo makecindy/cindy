@@ -120,6 +120,7 @@ async function setupHostFixture(t: test.TestContext, options: {
         },
       }),
       modelGroupStart: {
+        attach: () => { throw new Error('unexpected group attachment'); },
         prepare: async () => null,
         canRoute: async () => false,
         exists: async () => false,
@@ -383,6 +384,7 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
       },
     }),
     modelGroupStart: {
+      attach: () => { throw new Error('unexpected group attachment'); },
       prepare: async () => null,
       canRoute: async () => false,
       exists: async () => false,
@@ -496,6 +498,7 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
     },
     schedulerQueue: () => inputQueue.schedulerQueue() as never,
     modelGroupStart: {
+      attach: () => { throw new Error('unexpected group attachment'); },
       prepare: async () => null,
       canRoute: async () => false,
       exists: async () => false,
@@ -665,6 +668,7 @@ test('Host decouples cwd-independent PR gate hooks from missing bound workdirs w
       },
     }),
     modelGroupStart: {
+      attach: () => { throw new Error('unexpected group attachment'); },
       prepare: async () => null,
       canRoute: async () => false,
       exists: async () => false,

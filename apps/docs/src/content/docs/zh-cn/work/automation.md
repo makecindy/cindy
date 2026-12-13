@@ -28,6 +28,8 @@ verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 
 在桌面端编辑另一台电脑上的自动化时，打开模型选择器，可以选择自动化所在电脑收到的共享供应商，再选择模型。保存后重新打开，仍会显示所选来源。要改回使用该电脑自己的模型，请在选择器中切回该电脑的供应商。
 
+在连接 Node Host 的客户端模式下，绑定已有任务时，选择「跟随任务」或该任务已绑定的同一条智能路由。Host 暂不支持临时切换到另一条路由。如果旧自动化因任务的路由变更而运行失败，请改为「跟随任务」后保存，再点「立即运行」。
+
 绑定使用 ACP 插件引擎的伙伴主对话时，请清空模型覆盖，沿用伙伴当前模型；显式覆盖会在保存时被拒绝。若伙伴之后切到 ACP，可请 Cindy 检查已绑定的自动化：`schedule_get`、`schedule_list` 会用 `modelSelectionWarning` 提示失效覆盖。修复时，在同一次 `schedule_update` 中将 `modelAgentKind`、`model`、`providerId`、`effort`、`modelAgentDeviceId` 设为 `null`，并将 `fastMode` 设为 `false`。此限制针对伙伴主对话；普通桌面 ACP 任务仍支持临时模型选择。
 
 ## 启动前检查失败怎么办

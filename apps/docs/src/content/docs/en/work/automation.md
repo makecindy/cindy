@@ -28,6 +28,8 @@ Keep Cindy running and the computer online. When traveling, check the time zone 
 
 When editing an automation on another computer from the desktop app, open the model picker to choose a provider shared with that computer and select a model. The picker remembers the source when you reopen the automation. To switch back, choose one of that computer's own providers.
 
+In client mode connected to a Node Host, choose **Follow session** or the same smart route already linked to the task. The Host cannot temporarily switch a linked task to another route. If an existing automation fails after the route changes, select **Follow session**, save, and choose **Run now**.
+
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
 
 ## What if a check stops a run before it starts?

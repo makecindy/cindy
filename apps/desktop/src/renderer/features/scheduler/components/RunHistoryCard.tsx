@@ -22,6 +22,7 @@ import {
   scheduleFailureMessageParams,
   scheduleRunMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import type { SessionReference } from '../../../../shared/sessionReference';
@@ -199,6 +200,8 @@ export function RunHistoryCard({
     : null;
   const errorKey = boundPluginEngineRefusal
     ? pluginEngineRecoveryKey ?? 'scheduler.runs.boundPluginEngineRecovery'
+    : errorDetail && parseScheduleUnsupportedReason(errorDetail.replace(/^\[INVALID_PARAMS\] /, '')) === 'bound-model-selection'
+    ? 'logic.errors.scheduleBoundModelSelectionUnsupported'
     : run.status === 'failed' && isOneTimeModelRebuildFailure(run.errorMsg)
     ? 'chat.unreadFailedScheduleBanner.modelRebuildRetry'
     : isScheduleActionExpired(run.errorMsg)

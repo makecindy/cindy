@@ -133,6 +133,15 @@ function mount(initial: Schedule) {
     save: () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' })) };
 }
 
+it('keeps the form open and explains a Host refusal to override the bound model', async () => {
+  const h = mount(schedule());
+  h.onSubmit.mockRejectedValueOnce(new Error('[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:bound-model-selection] Unsupported override'));
+  h.save();
+  await waitFor(() => expect(state.error).toHaveBeenCalledExactlyOnceWith('logic.errors.scheduleBoundModelSelectionUnsupported'));
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
+});
+
 it('keeps localized switch guidance and redacted diagnostics after a rejected save', async () => {
   const h = mount(schedule());
   h.onSubmit.mockRejectedValueOnce(new Error('[SSH_HARNESS_SWITCH_UNSUPPORTED] technical diagnostic api_key=private-value'));

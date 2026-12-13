@@ -93,18 +93,10 @@ function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntil
   return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
 }
 
-export async function resolveBoundScheduleModelGroup(
-  ports: BoundScheduleModelGroupPorts,
-  request: BoundScheduleModelGroupRequest,
-): Promise<BoundScheduleModelGroupResolution> {
-  const now = ports.now();
-  const config = await ports.config();
-  const selection: ModelGroupSelection = { type: 'route', id: request.groupId };
-  const targetRoute = modelGroupRouteFor(config, selection, now);
-  if (targetRoute.outcome === 'missing') {
-    return { kind: 'missing' };
-  }
-
+export async function resolveBoundScheduleBinding(
+  request: Pick<BoundScheduleModelGroupRequest, 'sessionId' | 'groupId' | 'target'>,
+  readPermanentBinding: BoundScheduleModelGroupPorts['readPermanentBinding'],
+) {
   const savedBaseline = parseScheduledModelBaseline(request.target.scheduledModelBaseline);
   const permanentTarget: BoundSchedulePermanentTarget = savedBaseline && !savedBaseline.pendingBotProfileVersion
     ? {
@@ -124,19 +116,30 @@ export async function resolveBoundScheduleModelGroup(
         agentDeviceId: request.target.agentDeviceId ?? null,
       };
 
+  const hasActiveScheduledBaseline = Boolean(savedBaseline && !savedBaseline.pendingBotProfileVersion);
   if (request.target.source === 'bot' && isPluginEngineKind(permanentTarget.agentKind)) {
-    return { kind: 'follow-target' };
+    return { followTarget: true, hasActiveScheduledBaseline };
   }
 
-  const permanentSelection = await ports.readPermanentBinding(request.sessionId, permanentTarget);
-  if (
-    permanentSelection
-    && permanentSelection.type === 'route'
-    && permanentSelection.id === request.groupId
-    && !permanentSelection.deviceId
-  ) {
-    return { kind: 'follow-target' };
+  const selection = await readPermanentBinding(request.sessionId, permanentTarget);
+  const followTarget = selection?.type === 'route' && selection.id === request.groupId && !selection.deviceId;
+  return { followTarget, hasActiveScheduledBaseline };
+}
+
+export async function resolveBoundScheduleModelGroup(
+  ports: BoundScheduleModelGroupPorts,
+  request: BoundScheduleModelGroupRequest,
+): Promise<BoundScheduleModelGroupResolution> {
+  const now = ports.now();
+  const config = await ports.config();
+  const selection: ModelGroupSelection = { type: 'route', id: request.groupId };
+  const targetRoute = modelGroupRouteFor(config, selection, now);
+  if (targetRoute.outcome === 'missing') {
+    return { kind: 'missing' };
   }
+
+  const { followTarget, hasActiveScheduledBaseline } = await resolveBoundScheduleBinding(request, ports.readPermanentBinding);
+  if (followTarget) return { kind: 'follow-target' };
 
   const sshHostId = request.target.remoteHostId || undefined;
   const location = request.localOnly || sshHostId ? { agentDeviceId: null } : undefined;
@@ -150,7 +153,6 @@ export async function resolveBoundScheduleModelGroup(
     ...(request.fastMode ? { fastMode: request.fastMode } : {}),
   };
 
-  const hasActiveScheduledBaseline = Boolean(savedBaseline && !savedBaseline.pendingBotProfileVersion);
   const hasRunNativeThread = !!request.target.sdkSessionId
     && typeof request.target.lastTurnEndedAt === 'number'
     && Number.isFinite(request.target.lastTurnEndedAt)

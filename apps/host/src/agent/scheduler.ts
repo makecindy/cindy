@@ -30,6 +30,9 @@ import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { resolveBoundScheduleBinding } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
+import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { readActiveModelGroupBindingForDispatch } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
@@ -94,7 +97,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   logger: SchedulerHostStartDeps['logger'];
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner' | 'hasInflightScheduledRun'>;
   schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
-  modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  modelGroupStart: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists' | 'attach'>;
   resolveBoundModelGroup: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>;
   commitBoundModelGroupDecision: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
@@ -335,7 +338,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           readAutoReviewHistory: ports.readAutoReviewHistory,
           async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride) {
             if (selection) {
-              throw new Error('Bound scheduled model selection must be rejected before saving');
+              throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection',
+                "This device cannot override a linked task's model. Edit the automation to follow the task's model and run it again."));
             }
             assertFireWritable();
             const release = await acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
@@ -365,9 +369,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               return inherited;
             },
           } : {}),
-          bootstrapSession: (...args) => {
-            if (ports.profileHold()) throw new ProfileHeldBeforeSession();
-            return ports.bootstrapSession(...args);
+          async bootstrapSession(options, signal, assertCurrent, inheritDesktopPrompt) {
+            assertFireWritable();
+            const token = 'modelGroupStart' in options ? options.modelGroupStart : undefined;
+            const session = await ports.bootstrapSession(options, signal, assertCurrent, inheritDesktopPrompt);
+            if (typeof token === 'string' && token) {
+              signal?.throwIfAborted();
+              assertCurrent?.();
+              assertFireWritable();
+              ports.modelGroupStart.attach(session.id, token);
+            }
+            return session;
           },
           async beforeDispatchUserTurn(id, signal) {
             assertOwner();
@@ -539,19 +551,35 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
     projectAutomations: 'explicit',
+    async validateScheduleModel(schedule) {
+      const assertOwner = captureScheduledOwnerGuard();
+      const sessionId = schedule.targetSessionId;
+      const groupId = schedule.modelGroup?.trim();
+      if (sessionId && groupId && schedule.executionMode !== 'script') {
+        const target = await getSessionRowSnapshotStrict(sessionId);
+        assertOwner();
+        assertActive();
+        if (target && target.status !== 'deleted' && !(target.status === 'archived' && isManagedScheduledTarget(target))) {
+          const { followTarget } = await resolveBoundScheduleBinding(
+            { sessionId, groupId, target },
+            async (id, permanent) => (await readActiveModelGroupBindingForDispatch(id, permanent))?.selection ?? null,
+          );
+          assertOwner();
+          assertActive();
+          if (!followTarget) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
+        }
+      }
+      if (!projects || schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
+        schedule.model?.trim() || (!sessionId && !schedule.persistentSession)) return;
+      const inherits = await host.getProjectAutomationLoader()
+        .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
+      assertOwner();
+      assertActive();
+      if (inherits) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
+    },
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
-      async validateScheduleModel(schedule) {
-        if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
-          schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;
-        const assertOwner = captureScheduledOwnerGuard();
-        const inherits = await host.getProjectAutomationLoader()
-          .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
-        assertOwner();
-        assertActive();
-        if (inherits) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
-      },
       async validateProjectSchedule(schedule, config) {
         const assertOwner = captureScheduledOwnerGuard();
         const project = await readOwnTeammateProject(schedule.workingDir);

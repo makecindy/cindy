@@ -53,6 +53,10 @@ import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjec
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
+import { createModelGroupSessionStart } from '../../desktop/src/main/model-groups/sessionStart.ts';
+import { resolveBoundScheduleModelGroup } from '../../desktop/src/main/model-groups/boundScheduleRouting.ts';
+import { bindModelGroupSession, readActiveModelGroupBindingForDispatch } from '../../desktop/src/main/model-groups/sessionBindings.ts';
+import { modelGroupCandidateKey } from '../../desktop/src/shared/modelGroups.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
 import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/script-runner.ts';
 import { recordScheduleRunCostDirect } from '../../desktop/src/main/scheduler-host/runCostLedger.ts';
@@ -440,6 +444,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
   let projectBootstrapBarrier;
   const groupPreparations = [];
+  const boundGroupResolutions = [];
+  const boundGroupCommits = [];
+  const otherRoute = { agentKind: 'pi', providerId: 'chosen-source', model: 'chosen-model' };
   const agentLocation = createHostScheduleAgentLocation(() => remoteLink);
   const windowProtection = createContextOverflowRollover({
     getSessionRow: async id => opened.db.prepare('SELECT sdk_session_id AS sdkSessionId, agent_kind AS agentKind, status FROM sessions WHERE id = ?').get(id),
@@ -488,18 +495,26 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
       getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
     }),
-    modelGroupStart: {
-      async prepare(groupId) {
-        groupPreparations.push(groupId);
-        return { token: 'fixture-group-token', route: {
-          agentKind: 'claude-code', model: 'fixture-model', providerId: 'fixture-source', agentDeviceId: null,
-        } };
+    modelGroupStart: createModelGroupSessionStart({
+      async resolve({ selection, dryRun }) {
+        if (!dryRun) groupPreparations.push(selection.id);
+        return { outcome: 'routed', route: { agentKind: 'cc', model: 'fixture-model', providerId: 'fixture-source' } };
       },
-      canRoute: async () => true,
-      exists: async () => true,
+      bind: bindModelGroupSession,
+      now: Date.now,
+      createToken: () => 'fixture-group-token',
+    }),
+    resolveBoundModelGroup(request) {
+      boundGroupResolutions.push(request.groupId);
+      return resolveBoundScheduleModelGroup({
+        now: Date.now,
+        config: () => ({ routes: [{ id: request.groupId, name: 'Group', strategy: 'order', candidates: [otherRoute] }] }),
+        readPermanentBinding: async (id, target) => (await readActiveModelGroupBindingForDispatch(id, target))?.selection,
+        candidateFacts: unexpected,
+        resolve: async () => ({ outcome: 'routed', route: otherRoute, decisionId: 'pick-other' }),
+      }, request);
     },
-    resolveBoundModelGroup: async () => ({ kind: 'follow-target' }),
-    commitBoundModelGroupDecision: () => {},
+    commitBoundModelGroupDecision: id => boundGroupCommits.push(id),
     async applyPiModelSelectionUnderLock(assertWritable, id, model, providerId, previousRoute, options) {
       piTransactions++;
       assert.equal((await storage.get(id))?.agentKind, 'pi');
@@ -774,6 +789,42 @@ setInterval(() => {}, 1000);
   }
   assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
     'an unsupported bound model override must fail before a schedule is stored');
+  const groupTarget = 'bound-group-pi';
+  const originalRoute = { agentKind: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
+  await storage.create({ id: groupTarget, title: groupTarget, ...originalRoute, workDir: profile });
+  const groupInput = { ...input, agentKind: 'pi', targetSessionId: groupTarget, modelGroup: 'bound-group' };
+  const denied = /\[INVALID_PARAMS\] \[SCHEDULE_UNSUPPORTED:bound-model-selection\]/;
+  await assert.rejects(invoke('create', groupInput), denied);
+  assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride);
+  const bindGroup = id => bindModelGroupSession(groupTarget, { type: 'route', id }, modelGroupCandidateKey(originalRoute));
+  assert.ok(bindGroup('bound-group'));
+  const sameGroup = await invoke('create', groupInput);
+  await assert.rejects(invoke('update', sameGroup.id, { name: 'Rejected edit', modelGroup: 'other-group' }), denied);
+  assert.deepEqual(await invoke('get', sameGroup.id), sameGroup);
+  assert.deepEqual(boundGroupResolutions, []);
+  const sentBeforeGroup = sent.length;
+  await invoke('run-now', sameGroup.id);
+  const [followed] = await invoke('list-runs', sameGroup.id, 1);
+  assert.equal(followed.status, 'success', JSON.stringify(followed));
+  assert.equal(followed.sessionId, groupTarget);
+  assert.equal(sent.length, sentBeforeGroup + 1);
+  assert.ok(bindGroup('changed-group'));
+  await invoke('run-now', sameGroup.id);
+  const [drifted] = await invoke('list-runs', sameGroup.id, 1);
+  assert.equal(drifted.status, 'failed', JSON.stringify(drifted));
+  assert.match(drifted.errorMsg, denied);
+  assert.deepEqual(boundGroupResolutions, ['bound-group', 'bound-group']);
+  assert.deepEqual(boundGroupCommits, []);
+  assert.equal(sent.length, sentBeforeGroup + 1);
+  assert.equal(opened.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'user'").get(groupTarget).n, 1);
+  assert.equal((await readActiveModelGroupBindingForDispatch(groupTarget, await storage.get(groupTarget)))?.selection.id, 'changed-group');
+  await invoke('update', sameGroup.id, { modelGroup: null });
+  await invoke('run-now', sameGroup.id);
+  const [repaired] = await invoke('list-runs', sameGroup.id, 1);
+  assert.equal(repaired.status, 'success', JSON.stringify(repaired));
+  assert.equal(sent.length, sentBeforeGroup + 2);
+  assert.equal((await storage.get(groupTarget)).model, originalRoute.model);
+  await invoke('delete', sameGroup.id);
   for (const agentKind of ['pi', 'claude-code', 'codex']) {
     const targetId = `bound-${agentKind}-fixture`;
     const sentBefore = sent.length;
@@ -867,6 +918,18 @@ setInterval(() => {}, 1000);
   assert.deepEqual(groupPreparations, ['fixture-group']);
   assert.equal(bootstrapped.at(-1)?.model, 'fixture-model');
   await invoke('delete', groupPlan.id);
+  const persistentGroup = await invoke('create', { ...input, modelGroup: 'fixture-group', persistentSession: true });
+  await invoke('run-now', persistentGroup.id);
+  const [firstGroupRun] = await invoke('list-runs', persistentGroup.id, 1);
+  assert.equal(firstGroupRun.status, 'success', JSON.stringify(firstGroupRun));
+  assert.equal((await invoke('get', persistentGroup.id)).targetSessionId, firstGroupRun.sessionId);
+  await invoke('update', persistentGroup.id, { name: 'Same group, next round' });
+  await invoke('run-now', persistentGroup.id);
+  const [nextGroupRun] = await invoke('list-runs', persistentGroup.id, 1);
+  assert.equal(nextGroupRun.status, 'success', JSON.stringify(nextGroupRun));
+  assert.equal(nextGroupRun.sessionId, firstGroupRun.sessionId);
+  assert.deepEqual(groupPreparations, ['fixture-group', 'fixture-group']);
+  await invoke('delete', persistentGroup.id);
   sent.length = 0;
   bootstrapped.length = 0;
   const timer = await invoke('create', input);
