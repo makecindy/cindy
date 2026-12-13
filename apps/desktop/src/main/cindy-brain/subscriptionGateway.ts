@@ -1523,6 +1523,7 @@ export class GhostTurnTranslator {
       now(): number;
       sink: TurnEventSink;
       graceMs?: number;
+      trackModelRequests?: boolean;
     },
   ) {}
 
@@ -1555,7 +1556,7 @@ export class GhostTurnTranslator {
           this.state = 'running';
           this.startedAt = now();
           this.startedAgent = base.agent;
-          if (base.agent === 'claude-code' || base.agent === 'codex') {
+          if (this.opts.trackModelRequests !== false && (base.agent === 'claude-code' || base.agent === 'codex')) {
             this.modelRequests = new ModelRequestUsageTurn(sessionId);
           }
           this.continuationUsage = undefined;

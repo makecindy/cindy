@@ -3779,6 +3779,7 @@ export function createGhostSessionTap(sessionId: string): {
     prPublishTranslator = new GhostTurnTranslator({
       sessionId,
       agent: agentKind ?? 'unknown',
+      trackModelRequests: false,
       now: () => Date.now(),
       sink: {
         turnStart: () => {
