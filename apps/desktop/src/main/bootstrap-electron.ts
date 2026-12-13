@@ -1601,6 +1601,7 @@ let makerProviderRefreshConfigured = false;
 const migrationConfirmations = new EventEmitter();
 let migrationAttachment = new AbortController();
 let confirmedMigrationClient: (() => HostClient | undefined) | undefined;
+let sidebarHostAttachment: AbortSignal | undefined;
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
 function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
@@ -2222,6 +2223,7 @@ function installHostClientMode(): boolean {
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
+      if (sidebarHostAttachment !== signal) sidebarHostAttachment = undefined;
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
       if (shouldResetMigrationAttachment({ status: 'connected', pinnedInstanceId: delegation.instanceId,
         currentInstanceId: connectedInstance, nextInstanceId: instanceId })) {
@@ -2240,7 +2242,9 @@ function installHostClientMode(): boolean {
           () => confirmedMigrationClient?.(), attachment);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
-        await applyHostAuthStateImpl(auth);
+        const applied = applyHostAuthStateImpl(auth);
+        sidebarHostAttachment = signal;
+        await applied;
         if (signal.aborted) return;
         finishRosterAttach(auth);
         await pinnedCardMode.replay();
@@ -2254,6 +2258,7 @@ function installHostClientMode(): boolean {
     },
     onConnectionState: (state) => {
       if (state.status !== 'connected') {
+        sidebarHostAttachment = undefined;
         confirmedMigrationClient = undefined;
         if (shouldResetMigrationAttachment({ status: 'disconnected', pinnedInstanceId: delegation.instanceId })) {
           migrationAttachment.abort();
@@ -10838,7 +10843,13 @@ async function initializeReadyDesktop(): Promise<void> {
   registerModelVisibilityOwnerClaimIpc();
   registerModelVisibilitySyncIpc();
   if (!hostClientMode) registerComposerDraftSyncIpc();
-  registerSidebarSettingsIpc();
+  registerSidebarSettingsIpc(hostClientMode ? () => {
+    const auth = delegatedHostAuth.state;
+    if (!sidebarHostAttachment || !auth?.isAuthenticated || auth.ownerBoundaryPending || auth.hostUnavailable || !isDataOwnerPushStamp(auth)) {
+      return null;
+    }
+    return { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration, attachment: sidebarHostAttachment };
+  } : undefined);
   registerTaskManagementIpc();
   registerProjectOrderIpc();
   registerRemotePrecreatedWorktreeLedgerIpc();

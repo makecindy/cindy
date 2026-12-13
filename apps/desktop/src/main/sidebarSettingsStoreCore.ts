@@ -498,7 +498,7 @@ export function broadcastSidebarSettingsFromFile(): void {
   broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }
 
-export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
+export async function savePinnedOrder(rawRequest: unknown, assertWritable?: () => void): Promise<string[]> {
   const request = requireWriteRequest(rawRequest);
   const mutation = requirePinnedMutation(request.mutation);
   assertRequestedOwner(request);
@@ -523,9 +523,10 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
         );
         changed = !sameStringArray(current.value.pinnedOrder, nextOrder);
         return { pinnedOrder: nextOrder };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable }),
     );
     assertScopeCurrent(scopeKey);
+    assertWritable?.();
   } catch (err) {
     if (isIpcError(err)) throw err;
     if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) {
@@ -620,9 +621,9 @@ export async function setProjectHidden(rawRequest: unknown, guard?: (() => void)
 
 export async function setMainViewHidden(
   rawRequest: unknown,
-  assertCurrent?: () => void,
+  assertWritable?: () => void,
 ): Promise<string[]> {
-  assertCurrent?.();
+  assertWritable?.();
   const request = requireWriteRequest(rawRequest);
   const ghostId = requireGhostId(request.ghostId);
   if (typeof request.hidden !== 'boolean') {
@@ -642,7 +643,6 @@ export async function setMainViewHidden(
   try {
     nextSettings = await enqueueWrite(scopeKey, () =>
       store.updateAtomic((current) => {
-        assertCurrent?.();
         requireSidebarStoreAccess({ rejectSnapshotChange: true });
         const currentIds = current.value.hiddenMainViewGhostIds;
         const alreadyHidden = currentIds.includes(ghostId);
@@ -656,9 +656,10 @@ export async function setMainViewHidden(
             ? [...currentIds, ghostId]
             : currentIds.filter((entry) => entry !== ghostId),
         };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable }),
     );
     assertScopeCurrent(scopeKey);
+    assertWritable?.();
   } catch (err) {
     if (isIpcError(err)) throw err;
     if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) {
