@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
+  COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
   remoteInputRefusal } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
@@ -641,7 +641,11 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.deepEqual(await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [actor.externalId, 'next-device']), { ok: false, code: 'BUSY' });
   assert.deepEqual(await invoke(COMPANION_CLOUD_FLUSH_CHANNEL, [actor.externalId]), { ok: false, code: 'BUSY' });
   const sideEffectsBeforeMerge = [imported.size, preferences.size, patchCount];
-  assert.deepEqual(await invoke(COMPANION_CLOUD_MERGE_CHANNEL, [actor.externalId, ['other-copy']]), { ok: false, code: 'HOME_OUTDATED' });
+  for (const channel of ['maker:companion-cloud:merge', 'maker:companion-cloud:merge-cindy']) {
+    const reply = await desktop.invoke('node-fixture', { channel, args: [actor.externalId, ['other-copy']] });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  }
   assert.deepEqual([imported.size, preferences.size, patchCount], sideEffectsBeforeMerge);
   assert.equal(patchCount, 0);
   homeClock += 60_001;

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import type { AgentInputCreateOpts } from '../../../shared/agentInputQueue';
 import { knownNonOrcaSessionIds } from '../orcaMcpHydrationCache';
@@ -513,7 +514,10 @@ describe('ordinary Orca discovery at session startup', () => {
         expect(mcpNames.includes('cindy_orca')).toBe(canUseHttp);
         if (scenario === 'rebuild with failed row lookup') {
           await session.send({ type: 'user', content: 'first write while row unavailable' });
-          expect(prompts[0]).toEqual([{ type: 'text', text: 'first write while row unavailable' }]);
+          expect(prompts[0]).toEqual([
+            { type: 'text', text: RESTRICTED_DIRECTORY_REFRESH },
+            { type: 'text', text: 'first write while row unavailable' },
+          ]);
           await session.close();
           appendOrcaDiscoveryPrompt(next, { ...row, sdkSessionId: nativeId }, isEnabled, managed, next.id, discoveryHandoff);
           session = await engine.startSession(next);
@@ -528,10 +532,17 @@ describe('ordinary Orca discovery at session startup', () => {
         'rebuild after CLI slash', 'rebuild after write failure'].includes(scenario);
       expect(text.split(sharedText)).toHaveLength(wantsDiscovery || scenario === 'rebuild after success' ? 2 : 1);
       const ordinary = prompts[ordinaryIndex];
-      if (scenario === 'review') expect(ordinary).toEqual([{ type: 'text', text: 'ordinary request' }]);
-      if (wantsDiscovery) expect(ordinary).toEqual([
-        { type: 'text', text: sharedText }, { type: 'text', text: 'ordinary request' },
-      ]);
+      const resumesNativeHistory = rebuilt || scenario === 'native resume';
+      if (resumesNativeHistory || wantsDiscovery || scenario === 'review') {
+        const expectedBriefing = [
+          wantsDiscovery ? sharedText : '',
+          resumesNativeHistory ? RESTRICTED_DIRECTORY_REFRESH : '',
+        ].filter(Boolean).join('\n\n');
+        expect(ordinary).toEqual([
+          ...(expectedBriefing ? [{ type: 'text', text: expectedBriefing }] : []),
+          { type: 'text', text: 'ordinary request' },
+        ]);
+      }
       if (roleText) expect(ordinary?.[0]?.text).toBe(roleText);
       expect(prompts.at(-1)).toEqual([{ type: 'text', text: 'next request' }]);
     } finally {

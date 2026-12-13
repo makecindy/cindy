@@ -9,7 +9,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { PluginReviewEditorForm, PluginReviewModerationStatus } from './PluginReviewEditor';
-import { usePluginReviews } from './lib/usePluginReviews';
+import { pluginReviewKey, usePluginReviews } from './lib/usePluginReviews';
 import { useReviewScrollAnchor } from './lib/useReviewScrollAnchor';
 
 function ReviewContent({ review, own, moderationStatus }: {
@@ -53,7 +53,8 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const summary = state.summary;
   const average = summary?.average;
   const hasRating = summary && average != null && summary.count > 0;
-  const [editing, setEditing] = useState(false);
+  const [editFrom, setEditFrom] = useState<'rating' | 'text' | null>(null);
+  const editing = editFrom !== null;
   const [saved, setSaved] = useState(false);
   const mine = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -61,8 +62,8 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const sentinel = useRef<HTMLDivElement>(null);
   const preserveReviewPosition = useReviewScrollAnchor();
   const reducedMotion = useReducedMotion();
-  const identity = JSON.stringify(request);
-  useEffect(() => { setEditing(false); setSaved(false); }, [identity]);
+  const identity = state.target && pluginReviewKey(state.target);
+  useEffect(() => { setEditFrom(null); setSaved(false); }, [identity]);
   const { loadMore, loadingMore, pageError, busy } = state;
   const nextCursor = state.page?.nextCursor;
   useEffect(() => {
@@ -77,16 +78,17 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const closeEditor = (submitted: boolean) => {
     preserveReviewPosition(mine.current);
     if (mine.current?.contains(document.activeElement)) toggle.current?.focus({ preventScroll: true });
-    setEditing(false);
+    setEditFrom(null);
     setSaved(submitted);
   };
   const editableTarget = state.canWrite ? state.target : null;
-  const editorOpen = editing && Boolean(editableTarget);
+  const firstReview = state.ready && state.review === null;
+  const editorOpen = (editing || firstReview) && Boolean(editableTarget);
   const signInRequired = state.target?.installedVersion && state.target.canReadOwnReview === false;
-  const action = editableTarget && !state.loading ? <Button ref={toggle} size="sm" variant="cta"
+  const action = editableTarget && state.review && !state.loading ? <Button ref={toggle} size="sm" variant="cta"
         compact className="relative h-auto min-h-7 max-w-full whitespace-normal py-1 leading-tight" aria-expanded={editing}
-        onClick={() => { if (editing) closeEditor(false); else { setSaved(false); setEditing(true); } }} disabled={!state.ready}>
-        {t(state.review ? 'settings.ghosts.reviews.edit' : 'settings.ghosts.reviews.action')}
+        onClick={() => { if (editing) closeEditor(false); else { setSaved(false); setEditFrom('rating'); } }} disabled={!state.ready}>
+        {t('settings.ghosts.reviews.edit')}
         {saved ? <span aria-hidden="true" className="plugin-review-detail-saved" onAnimationEnd={() => setSaved(false)}><Check size={14} /></span> : null}
       </Button> : signInRequired ? <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.signIn')}</p> : null;
   const noReviews = state.page?.items.length === 0;
@@ -95,6 +97,8 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const privateReview = ownReview && (status === 'pending' || status === 'rejected')
     && !state.page?.items.some(item => item.id === ownReview.id && item.updatedAt === ownReview.updatedAt && item.text === ownReview.text)
     ? ownReview : null;
+  const canAddText = Boolean(editableTarget && ownReview && !ownReview.text.trim());
+  const pinnedReview = canAddText ? ownReview : privateReview;
   const onlyRatings = Boolean(hasRating && state.page?.items.length &&
     !state.page.nextCursor && state.page.items.length === summary.count &&
     state.page.items.every(review => !review.text.trim()));
@@ -131,16 +135,23 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
         {action}
       </div>}
       <div className={hasRating ? 'min-w-0 [@container(min-width:560px)]:col-start-2 [@container(min-width:560px)]:row-start-1' : undefined}>
-        {privateReview && !editing ? <article aria-label={t('settings.ghosts.reviews.mine')}
+        {pinnedReview && !editing ? <article aria-label={t('settings.ghosts.reviews.mine')}
           className={`min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 ${hasRating ? 'mb-3' : 'mt-3'}`}>
-          <ReviewContent review={privateReview} own moderationStatus={privateReview.textModerationStatus} />
+          <ReviewContent review={pinnedReview} own moderationStatus={pinnedReview.textModerationStatus} />
+          {canAddText ? <Button type="button" variant="secondary" size="sm" className="mt-2"
+            disabled={!state.ready || busy} onClick={() => setEditFrom('text')}>
+            {t('settings.ghosts.reviews.action')}
+          </Button> : null}
         </article> : null}
-        <div ref={mine} className="plugin-review-motion" data-review-closing={!editing || undefined} data-reduced={reducedMotion || undefined}>
-          <Collapse open={editorOpen} openAfterPaint className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
-            {editing && editableTarget ? <div className="pb-3">
+        <div ref={mine} className="plugin-review-motion" data-review-closing={!editorOpen || undefined} data-reduced={reducedMotion || undefined}>
+          <Collapse open={editorOpen} openAfterPaint className="plugin-review-collapse" aria-hidden={!editorOpen || undefined} inert={!editorOpen || undefined}>
+            {editorOpen && editableTarget ? <div className={compact ? 'pt-3' : 'pb-3'}>
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
-                <h3 className="mb-2 text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>
-                <PluginReviewEditorForm key={pluginEditorKey(editableTarget)} state={state}
+                <h3 className="mb-2 text-14 font-medium text-[var(--text-primary)]">
+                  {t(state.review ? 'settings.ghosts.reviews.mine' : 'settings.ghosts.reviews.howWasIt')}
+                </h3>
+                <PluginReviewEditorForm key={identity} state={state}
+                  detail={{ start: editing ? undefined : setEditFrom, focusText: editFrom === 'text' }}
                   name={name} disabled={!state.ready} onSaved={() => closeEditor(true)} />
               </div>
             </div> : null}
@@ -150,7 +161,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
           className="plugin-detail-reviews-scroll min-w-0 border-t border-[var(--border-default)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
           aria-busy={loadingMore || undefined}
           onScroll={event => event.currentTarget.toggleAttribute('data-scrolled', event.currentTarget.scrollTop > 1)}>
-          {!onlyRatings ? state.page?.items.filter(review => review.id !== privateReview?.id).map(review => <article key={review.id} className="border-t border-[var(--border-default)] py-3 first:border-t-0">
+          {!onlyRatings ? state.page?.items.filter(review => review.id !== pinnedReview?.id).map(review => <article key={review.id} className="border-t border-[var(--border-default)] py-3 first:border-t-0">
             <ReviewContent review={review} own={review.id === state.review?.id} />
           </article>) : null}
           {onlyRatings ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.noText')}</p> : null}
@@ -166,8 +177,4 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
       </div>
     </div>
   </section>;
-}
-
-function pluginEditorKey(target: { ownerKey: string; serverRoot: string; pluginId: string }): string {
-  return JSON.stringify([target.ownerKey, target.serverRoot, target.pluginId]);
 }

@@ -310,6 +310,14 @@ export function asyncQuestionReplyDisplayText(text: string): string {
   return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
 }
 
+export function codexImportUserContentForDisplay(clientId: string, content: unknown): unknown {
+  if (!clientId?.startsWith('import:imp-codex-') && !clientId?.startsWith('codex-import:')) return content;
+  const message = typeof content === 'string' ? { text: content } : content;
+  if (!isRecord(message) || typeof message.text !== 'string') return content;
+  const reply = parseAsyncQuestionReplyWireText(message.text);
+  return reply?.isNativeFormat ? { ...message, text: reply.displayText } : message;
+}
+
 export function withdrawnQuestionDraftText(customInput: string, selectedLabels: Iterable<string>, savedAnswer?: string): string {
   const selected = [...selectedLabels];
   if (selected.length) return [...selected.filter((label) => label !== customInput.trim()), ...(customInput ? [customInput] : [])].join('\n');

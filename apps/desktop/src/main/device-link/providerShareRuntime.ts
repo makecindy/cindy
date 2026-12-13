@@ -1,3 +1,4 @@
+import { admitProviderShareCommand, receivedProviderCatalogs, setReceivedShareNote } from './providerShareCommandsCore.js';
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
 import { publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
 import {
@@ -34,13 +35,9 @@ import {
   DeviceLinkError,
   parseProviderSharePeer,
   providerShareGuestPeer,
-  providerShareFavoriteSource,
   scrubProviderShareLabel,
-  scrubSharedProviderCatalog,
   type InvokeResultPayload,
-  type ProviderShareFavoriteSource,
   type ProviderShareReceived,
-  type ProviderShareReceivedCatalog,
 } from '@cindy/device-link';
 
 import {
@@ -57,7 +54,7 @@ import {
   type ProviderUsageDayView,
   type ProviderUsageHistoryView,
 } from '../../shared/providerShare.js';
-import { getAuthState, getDeviceId } from '../authManager.js';
+import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
 import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
 import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
@@ -1220,17 +1217,9 @@ function captureProviderShareMemberWrite(memberId: string, providerId?: string):
 }
 
 async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
+  await admitProviderShareCommand(command.action, membershipFresh, assertCurrent, requireRunning,
+    captureProviderManagementScope, () => refreshProviderShareHost('management'), requireCompleteProviderShareSnapshot);
   assertCurrent();
-  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
-    requireRunning();
-    if (!membershipFresh) {
-      const assertOwner = captureProviderManagementScope();
-      await refreshProviderShareHost('management');
-      assertOwner();
-      assertCurrent();
-    }
-    requireCompleteProviderShareSnapshot();
-  }
   switch (command.action) {
     case 'get-fast-policy':
     case 'set-fast-policy': {
@@ -1534,82 +1523,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   return result;
 }
 
-function receivedFavoriteSource(share: ProviderShareReceived): ProviderShareFavoriteSource | undefined {
-  const favoriteSource: ProviderShareFavoriteSource = {
-    shareId: share.shareId,
-    memberId: share.memberId,
-    providerId: share.providerId,
-    owner: { region: share.owner.region },
-  };
-  try {
-    providerShareFavoriteSource(favoriteSource);
-    return favoriteSource;
-  } catch {
-    return undefined;
-  }
-}
-
-const CATALOG_READ_TIMEOUT_MS = 10_000;
 const LINK_TTL_SAFETY_MS = 5_000;
-
-const DENIED_PROVIDER_CATALOG = { providers: [], providerContinuity: { stale: true, remainingMs: 0 } };
-
-function isProviderCatalogDenial(error: unknown): boolean {
-  const row = error && typeof error === 'object'
-    ? error as { code?: unknown; message?: unknown } : {};
-  const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
-    : typeof row.message === 'string' && row.message.startsWith('[PROVIDER_SHARE_CROSS_REGION_DISABLED]')
-      ? 'PROVIDER_SHARE_CROSS_REGION_DISABLED'
-      : undefined;
-  if (code === 'PROVIDER_SHARE_CROSS_REGION_DISABLED') return false;
-  return isProviderAccessDeniedError(error);
-}
-
-async function receivedCatalogs(args: unknown[]): Promise<{ ready: boolean; shares: ProviderShareReceivedCatalog[] }> {
-  if (!running) return { ready: false, shares: [] };
-  const invoke = shareInvoke;
-  const listArgs = Array.isArray(args) ? args.slice(0, 1) : [];
-  const includeCatalog = !(
-    listArgs[0] && typeof listArgs[0] === 'object' && !Array.isArray(listArgs[0])
-    && (listArgs[0] as { includeCatalog?: unknown }).includeCatalog === false
-  );
-  const shares = getReceivedShares();
-  return {
-    ready: isReceivedSharesReady(),
-    shares: await Promise.all(shares.map(async (share): Promise<ProviderShareReceivedCatalog> => {
-      const agentDeviceId = `share:${share.shareId}`;
-      const favoriteSource = receivedFavoriteSource(share);
-      let catalog: unknown = null;
-      if (includeCatalog && invoke && share.status === 'active' && !pluginEngineKeyFromProviderId(share.providerId)) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const result = await Promise.race([
-            invoke(agentDeviceId, 'maker:provider:list', listArgs),
-            new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CATALOG_READ_TIMEOUT_MS); }),
-          ]);
-          if (result?.ok) catalog = scrubSharedProviderCatalog(result.result);
-          else if (result && isProviderCatalogDenial(result.error)) catalog = DENIED_PROVIDER_CATALOG;
-        } catch (error) {
-          catalog = isProviderCatalogDenial(error) ? DENIED_PROVIDER_CATALOG : null;
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
-      return {
-        agentDeviceId,
-        shareId: share.shareId,
-        providerId: share.providerId,
-        providerLabel: share.providerLabel,
-        deviceName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
-        owner: { displayName: share.owner.displayName, avatarUrl: share.owner.avatarUrl },
-        status: share.status,
-        hostOnline: share.hostOnline,
-        ...(favoriteSource ? { favoriteSource } : {}),
-        catalog,
-      };
-    })),
-  };
-}
 
 function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
   if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');
@@ -1637,11 +1551,9 @@ export function registerProviderShareIpc(): void {
   ipcMain.handle(PROVIDER_SHARE_IPC.SET_NOTE, async (event, owner: unknown, id: unknown, raw: unknown) => {
     const assertCurrent = receivedNoteCaller(event, owner);
     const shareId = text(id, 'shareId', 128);
-    if (typeof raw !== 'string' || raw.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH)
-      throwIpcError('INVALID_PARAMS', 'Invalid note');
-    await providerShareReceivedNotes.set(shareId, normalizeProviderShareMemberNote(raw), assertCurrent);
-    assertCurrent();
-    broadcastLocal(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
+    return setReceivedShareNote(shareId, raw, assertCurrent,
+      (id, note, guard) => providerShareReceivedNotes.set(id, note, guard),
+      () => broadcastLocal(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner));
   });
   ipcMain.handle(PROVIDER_SHARE_IPC.EXPORT_ROSTER, exportProviderShareRoster);
   configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('provider-share-guest-prefs.json') });
@@ -1686,12 +1598,14 @@ export function registerProviderShareIpc(): void {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Not available to shared tasks');
     if (!context) assertTrustedAppRendererEvent(event);
-    return receivedCatalogs(args);
+    if (!running) return { ready: false, shares: [] };
+    return receivedProviderCatalogs(args, { running, ready: isReceivedSharesReady(), shares: getReceivedShares(),
+      invoke: shareInvoke, assertOwner: captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()), epoch: providerShareAccessEpoch, find: findReceivedShare });
   });
   ipcMain.handle(PROVIDER_SHARE_IPC.COMMAND, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider sharing is local only');
     assertTrustedAppRendererEvent(event);
-    return execute(parseProviderShareCommand(raw));
+    return execute(parseProviderShareCommand(raw), captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()));
   });
 }
 

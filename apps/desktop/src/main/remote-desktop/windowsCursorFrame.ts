@@ -1,8 +1,61 @@
 import { isRemoteDesktopCursor, type RemoteDesktopCursorFrame } from '@cindy/device-link';
 
 type EncodeCursor = (bgra: Buffer, size: { width: number; height: number }) => Buffer;
-const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
+type SetFromBase64Result = { read: number; written: number };
+type SetFromBase64Options = {
+  alphabet?: 'base64' | 'base64url';
+  lastChunkHandling?: 'loose' | 'strict' | 'stop-before-partial';
+};
+type Base64ScratchBuffer = Uint8Array & {
+  setFromBase64?: (input: string, options?: SetFromBase64Options) => SetFromBase64Result;
+};
+
+const BASE64_CHUNK_CHARS = 65_532;
+const BASE64_SCRATCH_BYTES = (BASE64_CHUNK_CHARS >>> 2) * 3;
+const BASE64_STRICT_OPTIONS: SetFromBase64Options = {
+  alphabet: 'base64',
+  lastChunkHandling: 'strict',
+};
+let base64Scratch: Base64ScratchBuffer | null = null;
 const pngHeader = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+function isBase64DataChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2f
+  );
+}
+
+export function isStrictBase64Frame(value: string): boolean {
+  const len = value.length;
+  if (len === 0 || (len & 3) !== 0) return false;
+  if (!isBase64DataChar(value.charCodeAt(0))) return false;
+  const pad =
+    value.charCodeAt(len - 1) === 0x3d
+      ? value.charCodeAt(len - 2) === 0x3d
+        ? 2
+        : 1
+      : 0;
+  const scratch = (base64Scratch ??= new Uint8Array(BASE64_SCRATCH_BYTES) as Base64ScratchBuffer);
+  if (typeof scratch.setFromBase64 === 'function') {
+    try {
+      for (let off = 0; off < len; off += BASE64_CHUNK_CHARS) {
+        const end = off + BASE64_CHUNK_CHARS < len ? off + BASE64_CHUNK_CHARS : len;
+        const chunk = off === 0 && end === len ? value : value.slice(off, end);
+        const expected = (chunk.length >>> 2) * 3 - (end === len ? pad : 0);
+        const result = scratch.setFromBase64(chunk, BASE64_STRICT_OPTIONS);
+        if (result.read !== chunk.length || result.written !== expected) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return Buffer.from(value, 'base64').toString('base64') === value;
+}
 
 function cursorPng(
   raw: Record<string, unknown>,
@@ -22,7 +75,11 @@ function cursorPng(
   }
   const { bgra } = raw;
   const bytes = width * height * 4;
-  if (typeof bgra !== 'string' || bgra.length !== Math.ceil(bytes / 3) * 4 || !base64.test(bgra))
+  if (
+    typeof bgra !== 'string' ||
+    bgra.length !== Math.ceil(bytes / 3) * 4 ||
+    !isStrictBase64Frame(bgra)
+  )
     return null;
   const pixels = Buffer.from(bgra, 'base64');
   if (pixels.length !== bytes) return null;
@@ -35,7 +92,7 @@ export function decodeWindowsCursorFrame(
   scaleFactor: number,
   encode: EncodeCursor,
 ): string | RemoteDesktopCursorFrame {
-  if (text.length <= 240000 && base64.test(text)) return text;
+  if (text.length <= 240000 && isStrictBase64Frame(text)) return text;
   if (text.length > 1_750_000) throw new Error('INVALID_CURSOR_FRAME');
   const frame: unknown = JSON.parse(text);
   if (
@@ -44,7 +101,7 @@ export function decodeWindowsCursorFrame(
     !('jpeg' in frame) ||
     typeof frame.jpeg !== 'string' ||
     frame.jpeg.length > 1_333_336 ||
-    !base64.test(frame.jpeg)
+    !isStrictBase64Frame(frame.jpeg)
   )
     throw new Error('INVALID_CURSOR_FRAME');
   const result: RemoteDesktopCursorFrame = { jpeg: frame.jpeg, cursor: null };

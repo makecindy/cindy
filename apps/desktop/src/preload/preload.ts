@@ -1,3 +1,4 @@
+import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -58,7 +59,7 @@ import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
   type CopyTextToClipboardParams,
 } from '../shared/textClipboard';
-import type { ByokStatus } from '../shared/modelAccess.js';
+import type { ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
@@ -255,6 +256,9 @@ import { RESOURCE_USAGE_WINDOW_OPEN_CHANNEL } from '../shared/resourceUsageWindo
 import {
   APP_ATTENTION_COUNT_CHANNEL,
   SESSION_ATTENTION_CLEARED_CHANNEL,
+  SESSION_ATTENTION_MARKED_CHANNEL,
+  SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+  type MarkSessionUnreadResult,
 } from '../shared/sessionAttention';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
@@ -714,6 +718,7 @@ const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 );
 const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
+const fanOutOrcaSavedTeamsChanged = createIpcFanOut('maker:orca-saved-teams:changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -769,6 +774,7 @@ const fanOutFileBrowserTransfer = createIpcFanOut('maker:file-browser:transfer')
 const fanOutSearchEvent = createIpcFanOut('maker:search:event');
 const fanOutNotificationFocusSession = createIpcFanOut('notification:focus-session');
 const fanOutSessionAttentionCleared = createIpcFanOut(SESSION_ATTENTION_CLEARED_CHANNEL);
+const fanOutSessionAttentionMarked = createIpcFanOut(SESSION_ATTENTION_MARKED_CHANNEL);
 const fanOutDeepLinkNavigate = createIpcFanOut('deep-link:navigate');
 const fanOutRsbBrowserPopup = createIpcFanOut('rsb:browser-popup');
 const fanOutRsbNativePopupEvent = createIpcFanOut(RSB_NATIVE_POPUP_EVENT_CHANNEL);
@@ -1212,6 +1218,14 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 
 contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  orcaSavedTeams: {
+    get: (owner: OrcaSavedTeamsOwner): Promise<OrcaSavedTeamsReadResult> =>
+      ipcRenderer.invoke('maker:orca-saved-teams:get', owner),
+    apply: (owner: OrcaSavedTeamsOwner, operation: OrcaSavedTeamsMutation): Promise<OrcaSavedTeamsApplyResult> =>
+      ipcRenderer.invoke('maker:orca-saved-teams:apply', owner, operation),
+    onChanged: fanOutOrcaSavedTeamsChanged,
+  },
+
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
@@ -1544,12 +1558,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
-    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
+    alignmentPlan: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
+      ipcRenderer.invoke('model-groups:alignment-plan', request),
+    alignmentApply: (request: { routeId: string; planId: string }): Promise<{ planId: string; pending: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-apply', request),
+    alignmentUndo: (request: { routeId: string; planId: string }): Promise<{ undone: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-undo', request),
+    alignmentPending: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]> =>
+      ipcRenderer.invoke('model-groups:alignment-pending', request),
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
     }): Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult> =>
       ipcRenderer.invoke('model-groups:apply-switch-offer', request),
   },
@@ -1611,6 +1634,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ): Promise<{ ghost: unknown }> => ipcRenderer.invoke('ghosts:update', lizFilePath, opts),
     errandPrefsSync: (
@@ -1874,7 +1898,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:record-view-activation', activation),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
-    clearUsage: (subjectId: string | null): Promise<void> => ipcRenderer.invoke('ghosts:usage-clear', subjectId),
     readme: (id: string, locale?: string): Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null> =>
       ipcRenderer.invoke('ghosts:readme', id, locale),
     libraryOverview: (id: string): Promise<import('../shared/ghost').GhostLibraryOverview> =>
@@ -2635,7 +2658,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   modelAccess: {
     getByokStatus: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-status'),
-    retryByok: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-retry'),
+    retryByok: (pluginId?: string): Promise<ByokRetryStatus> => pluginId === undefined
+      ? ipcRenderer.invoke('model-access:byok-retry')
+      : ipcRenderer.invoke('model-access:byok-retry', pluginId),
     getStatus: (): Promise<ModelAccessStatusPayload> =>
       ipcRenderer.invoke('model-access:get-status'),
     retry: (): Promise<ModelAccessStatusPayload> => ipcRenderer.invoke('model-access:retry'),
@@ -3284,14 +3309,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     >,
   ): void => ipcRenderer.send('maker:sync-provider-model-memory', snapshot),
 
-  syncSessionModelPref: (pref: {
-    sessionId: string;
-    agent: 'claude-code' | 'codex';
-    providerId: string;
-    model: string;
-    effort?: string;
-    fast?: boolean | 'ultrafast';
-  }): void => ipcRenderer.send('maker:sync-session-model-pref', pref),
+  setSessionModelPref: (pref: import('../shared/sessionModelPreference').SessionModelPreference): Promise<void> =>
+    ipcRenderer.invoke('maker:set-session-model-pref', pref),
+  syncSessionModelPref: (receipt: import('../shared/sessionModelPreference').SessionPreferenceReceipt,
+    result: import('../shared/sessionModelPreference').SessionPreferenceAck): void =>
+    ipcRenderer.send('maker:sync-session-model-pref', receipt, result),
 
   onMakerDraftPrefApply: fanOutMakerDraftPrefApply,
   onMakerWorktreePrefApply: fanOutMakerWorktreePrefApply,
@@ -4390,11 +4412,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ): Promise<void> => ipcRenderer.invoke(MENUBAR_DEVICE_ICON_PREFS_CHANNEL, prefs),
   notificationMarkSessionAttention: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('notification:mark-session-attention', sessionId),
+  notificationMarkSessionUnread: (sessionId: string): Promise<MarkSessionUnreadResult> =>
+    ipcRenderer.invoke('notification:mark-session-unread', sessionId),
+  notificationListManualUnread: (): Promise<string[]> =>
+    ipcRenderer.invoke(SESSION_MANUAL_UNREAD_LIST_CHANNEL),
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
-  ): Promise<void> => ipcRenderer.invoke('notification:clear-session-attention', sessionId, intent),
+    expectedCompletionToken?: string,
+  ): Promise<void> =>
+    ipcRenderer.invoke(
+      'notification:clear-session-attention',
+      sessionId,
+      intent,
+      expectedCompletionToken,
+    ),
   onSessionAttentionCleared: fanOutSessionAttentionCleared,
+  onSessionAttentionMarked: fanOutSessionAttentionMarked,
   onNotificationFocusSession: fanOutNotificationFocusSession,
 
   onRsbBrowserPopup: (
@@ -5153,8 +5187,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:composer-draft:list'),
     mutate: (
       mutation: import('@cindy/device-link').ComposerDraftMutation,
+      owner?: DataOwnerPushStamp,
     ): Promise<import('@cindy/device-link').ComposerDraftMutateResult> =>
-      ipcRenderer.invoke('maker:composer-draft:mutate', mutation),
+      ipcRenderer.invoke('maker:composer-draft:mutate', mutation, owner),
     onChanged: (
       callback: (
         event: import('@cindy/device-link').ComposerDraftChangedEvent,
@@ -5966,7 +6001,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
-    bindStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-start', {}),
     bindRevoke: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-revoke'),
     addBinding: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:add-binding'),
@@ -7140,8 +7174,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
-    mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>
-      ipcRenderer.invoke('maker:companion-cloud:merge-cindy', keepBotId, fromBotIds),
     getCompanionAttachment: (botId: string, mediaId: string): Promise<import('../shared/botGroupChat').BotGroupAttachment> =>
       ipcRenderer.invoke('maker:companion-cloud:attachment', botId, mediaId),
     dismissCompanionArrivalNotices: (botId: string): Promise<void> =>
@@ -7329,11 +7361,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:local-model:abort', reason, name),
     localModelEnsure: (): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:ensure'),
-    localModelSetInPicker: (
-      name: string,
-      enabled: boolean,
-    ): Promise<{ ok: true; created: boolean }> =>
-      ipcRenderer.invoke('maker:local-model:set-in-picker', name, enabled),
     localModelDelete: (name: string): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:delete', name),
     localModelDiscardPaused: (name: string): Promise<{ ok: true }> =>
@@ -7853,7 +7880,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         role?: string;
         label?: string;
         model?: string;
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
         fast?: boolean | 'ultrafast';
         providerId?: string | null;
         workerPermissionMode?: 'auto' | 'bypassPermissions';
@@ -8624,6 +8651,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (
         sessionId: string,
         clientId: string | null,
@@ -8880,7 +8909,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:schedule:update', id, patch),
       delete: (id: string): Promise<void> => ipcRenderer.invoke('maker:schedule:delete', id),
       pause: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:pause', id),
-      resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
+      resume: (id: string, expected?: unknown): Promise<unknown> => expected === undefined
+        ? ipcRenderer.invoke('maker:schedule:resume', id)
+        : ipcRenderer.invoke('maker:schedule:resume', id, expected),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>

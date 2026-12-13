@@ -1,4 +1,4 @@
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import type { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -34,7 +34,7 @@ export type HostSendOutcome = {
   accepted: false;
   code: HostSendFailureCode;
   message: string;
-  [HOST_STARTUP_ERROR_REASON]?: typeof ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+  [HOST_STARTUP_ERROR_REASON]?: ReturnType<typeof byokModelRelayErrorReason>;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';

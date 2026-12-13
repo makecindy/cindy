@@ -5,8 +5,20 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
+const parseGitDiffSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('../diffParser.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../diffParser.js')>();
+  parseGitDiffSpy.mockImplementation(actual.parseGitDiff);
+  return {
+    ...actual,
+    parseGitDiff: parseGitDiffSpy,
+  };
+});
+
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
-import { runGit } from '../gitRunner';
+import { runGit, withGitReviewDispatchCheck } from '../gitRunner';
+import { readReviewFileDiff } from '../readCore';
 import { readStatus } from '../statusReader';
 import { mapWithConcurrency, readCappedFileDiff, readDiffs, readDiffSummaryEntries, readFileDiff } from '../diffReader';
 import type { ReviewScope } from '../types';
@@ -537,5 +549,303 @@ describe('git-review diffReader', () => {
       isTooLarge: true,
       hunks: [],
     });
+  });
+
+  it('deduplicates numstat, index size, and merge-attr spawns in readDiffs without probing numstat on untracked files', async () => {
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 's0\n');
+    await fs.writeFile(path.join(repoPath, 'staged-del.txt'), 'gone\n');
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'u0\n');
+    await runGit(['add', 'staged.txt', 'staged-del.txt', 'unstaged.txt'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'dedup fixtures'], { cwd: repoPath });
+
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 's1\n');
+    await runGit(['add', 'staged.txt'], { cwd: repoPath });
+    await runGit(['rm', 'staged-del.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'u1\n');
+    await fs.writeFile(path.join(repoPath, 'untracked.txt'), 'new text\n');
+    await fs.writeFile(path.join(repoPath, 'untracked.bin'), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+
+    const status = await readStatus(scope());
+    const dispatched: string[][] = [];
+    const diffs = await withGitReviewDispatchCheck(
+      (_cwd, args) => dispatched.push([...args]),
+      () => readDiffs(scope(), status),
+    );
+
+    const numstatCalls = dispatched.filter((args) => args[0] === 'diff' && args.includes('--numstat'));
+    const lsFilesCalls = dispatched.filter((args) => args[0] === 'ls-files');
+    const checkAttrCalls = dispatched.filter((args) => args[0] === 'check-attr');
+    const catFileCalls = dispatched.filter((args) => args[0] === 'cat-file');
+
+    expect(numstatCalls).toHaveLength(2);
+    expect(numstatCalls.some((args) => args.some((arg) => arg.includes('untracked')))).toBe(false);
+    expect(lsFilesCalls).toHaveLength(0);
+    expect(checkAttrCalls).toHaveLength(1);
+    expect(catFileCalls).toHaveLength(1);
+    expect(diffs.staged.find((item) => item.path === 'staged.txt')).toMatchObject({ kind: 'text', additions: 1, deletions: 1 });
+    expect(diffs.staged.find((item) => item.path === 'staged-del.txt')).toMatchObject({ kind: 'text', status: 'deleted', size: null });
+    expect(diffs.unstaged.find((item) => item.path === 'unstaged.txt')).toMatchObject({ kind: 'text', additions: 1, deletions: 1 });
+    expect(diffs.unstaged.find((item) => item.path === 'untracked.txt')).toMatchObject({ kind: 'text', status: 'untracked', additions: 1 });
+    expect(diffs.unstaged.find((item) => item.path === 'untracked.bin')).toMatchObject({ kind: 'binary', isBinary: true, status: 'untracked' });
+  });
+
+  it('bounds readReviewFileDiff git spawns to at most 4 for tracked modified, renamed, and binary-renamed files', async () => {
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 's0\n');
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'u0\n');
+    await fs.writeFile(path.join(repoPath, 'old-rename.txt'), 'rename body\n');
+    await fs.writeFile(path.join(repoPath, 'old-bin.dat'), Buffer.from([0x89, 0x50, 0x00, 0x01, 0x02]));
+    await runGit(['add', '-A'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'single file tracked fixtures'], { cwd: repoPath });
+
+    await fs.writeFile(path.join(repoPath, 'staged.txt'), 's1\n');
+    await runGit(['add', 'staged.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'unstaged.txt'), 'u1\n');
+    await runGit(['mv', 'old-rename.txt', 'new-rename.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'new-rename.txt'), 'rename body\nmore\n');
+    await runGit(['add', 'new-rename.txt'], { cwd: repoPath });
+    await runGit(['mv', 'old-bin.dat', 'new-bin.dat'], { cwd: repoPath });
+
+    const baseScope = scope();
+    const fullStatus = await readStatus(baseScope);
+    const fullDiffs = await readDiffs(baseScope, fullStatus);
+    const readStatusSpy = vi.fn(readStatus);
+    const deps = { resolveScope: async () => baseScope, readStatus: readStatusSpy };
+
+    const measure = async (request: { source: 'staged' | 'unstaged'; path: string; oldPath?: string | null }) => {
+      const dispatched: string[][] = [];
+      const data = await withGitReviewDispatchCheck(
+        (_cwd, args) => dispatched.push([...args]),
+        () => readReviewFileDiff('s1', {
+          source: request.source,
+          path: request.path,
+          oldPath: request.oldPath ?? null,
+          commitOid: null,
+          branchBaseRef: null,
+        }, deps),
+      );
+      return { data, dispatched };
+    };
+
+    const stagedRes = await measure({ source: 'staged', path: 'staged.txt' });
+    expect(stagedRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(stagedRes.data.diff).toEqual(fullDiffs.staged.find((item) => item.path === 'staged.txt'));
+
+    const unstagedRes = await measure({ source: 'unstaged', path: 'unstaged.txt' });
+    expect(unstagedRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(unstagedRes.dispatched.find((args) => args[0] === 'status')).toContain(':(top,literal)unstaged.txt');
+    expect(unstagedRes.dispatched.find((args) => args[0] === 'diff' && args.includes('--numstat'))).toContain(':(top,literal)unstaged.txt');
+    expect(unstagedRes.data.diff).toEqual(fullDiffs.unstaged.find((item) => item.path === 'unstaged.txt'));
+
+    const renameRes = await measure({ source: 'staged', path: 'new-rename.txt', oldPath: 'old-rename.txt' });
+    expect(renameRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(renameRes.data.diff).toEqual(fullDiffs.staged.find((item) => item.path === 'new-rename.txt'));
+
+    const binRenameRes = await measure({ source: 'staged', path: 'new-bin.dat', oldPath: 'old-bin.dat' });
+    expect(binRenameRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(binRenameRes.data.diff).toMatchObject({ path: 'new-bin.dat', oldPath: 'old-bin.dat', kind: 'binary', isBinary: true });
+
+    expect(readStatusSpy).not.toHaveBeenCalled();
+  });
+
+  it('bounds readReviewFileDiff git spawns for deleted, untracked text/binary, and clean files without numstat on untracked', async () => {
+    await fs.writeFile(path.join(repoPath, 'del-staged.txt'), 'bye staged\n');
+    await fs.writeFile(path.join(repoPath, 'del-unstaged.txt'), 'bye unstaged\n');
+    await runGit(['add', '-A'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'single file delete fixtures'], { cwd: repoPath });
+
+    await runGit(['rm', 'del-staged.txt'], { cwd: repoPath });
+    await fs.rm(path.join(repoPath, 'del-unstaged.txt'));
+    await fs.writeFile(path.join(repoPath, 'untracked-text.txt'), 'alpha\nbeta\n');
+    await fs.writeFile(path.join(repoPath, 'untracked-bin.dat'), Buffer.from([0x00, 0xff, 0x10]));
+
+    const baseScope = scope();
+    const fullStatus = await readStatus(baseScope);
+    const fullDiffs = await readDiffs(baseScope, fullStatus);
+    const readStatusSpy = vi.fn(readStatus);
+    const deps = { resolveScope: async () => baseScope, readStatus: readStatusSpy };
+
+    const measure = async (request: { source: 'staged' | 'unstaged'; path: string; oldPath?: string | null }) => {
+      const dispatched: string[][] = [];
+      const data = await withGitReviewDispatchCheck(
+        (_cwd, args) => dispatched.push([...args]),
+        () => readReviewFileDiff('s1', {
+          source: request.source,
+          path: request.path,
+          oldPath: request.oldPath ?? null,
+          commitOid: null,
+          branchBaseRef: null,
+        }, deps),
+      );
+      return { data, dispatched };
+    };
+
+    const delStagedRes = await measure({ source: 'staged', path: 'del-staged.txt' });
+    expect(delStagedRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(delStagedRes.data.diff).toEqual(fullDiffs.staged.find((item) => item.path === 'del-staged.txt'));
+
+    const delUnstagedRes = await measure({ source: 'unstaged', path: 'del-unstaged.txt' });
+    expect(delUnstagedRes.dispatched.length).toBeLessThanOrEqual(4);
+    expect(delUnstagedRes.data.diff).toEqual(fullDiffs.unstaged.find((item) => item.path === 'del-unstaged.txt'));
+
+    const untrackedTextRes = await measure({ source: 'unstaged', path: 'untracked-text.txt' });
+    expect(untrackedTextRes.dispatched.length).toBeLessThanOrEqual(3);
+    expect(untrackedTextRes.dispatched.some((args) => args[0] === 'diff' && args.includes('--numstat'))).toBe(false);
+    expect(untrackedTextRes.data.diff).toEqual(fullDiffs.unstaged.find((item) => item.path === 'untracked-text.txt'));
+
+    const untrackedBinRes = await measure({ source: 'unstaged', path: 'untracked-bin.dat' });
+    expect(untrackedBinRes.dispatched.length).toBeLessThanOrEqual(2);
+    expect(untrackedBinRes.dispatched.some((args) => args[0] === 'diff' && args.includes('--numstat'))).toBe(false);
+    expect(untrackedBinRes.data.diff).toMatchObject({ path: 'untracked-bin.dat', kind: 'binary', isBinary: true });
+
+    const cleanRes = await measure({ source: 'unstaged', path: 'seed.txt' });
+    expect(cleanRes.dispatched).toHaveLength(1);
+    expect(cleanRes.data.diff).toBeNull();
+
+    expect(readStatusSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves staged rename detection in readReviewFileDiff when oldPath is omitted', async () => {
+    await fs.writeFile(path.join(repoPath, 'old-rename.txt'), 'line1\nline2\nline3\nline4\n');
+    await fs.writeFile(path.join(repoPath, 'old-rm.txt'), 'alpha\nbeta\ngamma\ndelta\n');
+    await fs.writeFile(path.join(repoPath, 'old-bin.dat'), Buffer.from([0x89, 0x50, 0x00, 0x01, 0x02]));
+    await runGit(['add', '-A'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'rename omit oldPath fixtures'], { cwd: repoPath });
+
+    await runGit(['mv', 'old-rename.txt', 'new-rename.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'new-rename.txt'), 'line1\nline2\nline3\nline4\nline5\n');
+    await runGit(['add', 'new-rename.txt'], { cwd: repoPath });
+
+    await runGit(['mv', 'old-rm.txt', 'new-rm.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'new-rm.txt'), 'alpha\nbeta\ngamma\ndelta\nunstaged-line\n');
+
+    await runGit(['mv', 'old-bin.dat', 'new-bin.dat'], { cwd: repoPath });
+
+    const baseScope = scope();
+    const fullStatus = await readStatus(baseScope);
+    const fullDiffs = await readDiffs(baseScope, fullStatus);
+    const deps = { resolveScope: async () => baseScope, readStatus: vi.fn(readStatus) };
+
+    const stagedRename = await readReviewFileDiff('s1', {
+      source: 'staged',
+      path: 'new-rename.txt',
+      oldPath: null,
+      commitOid: null,
+      branchBaseRef: null,
+    }, deps);
+    expect(stagedRename.diff).toEqual(fullDiffs.staged.find((item) => item.path === 'new-rename.txt'));
+    expect(stagedRename.diff).toMatchObject({
+      path: 'new-rename.txt',
+      oldPath: 'old-rename.txt',
+      status: 'renamed',
+      additions: 1,
+      deletions: 0,
+    });
+
+    const stagedBinaryRename = await readReviewFileDiff('s1', {
+      source: 'staged',
+      path: 'new-bin.dat',
+      oldPath: null,
+      commitOid: null,
+      branchBaseRef: null,
+    }, deps);
+    expect(stagedBinaryRename.diff).toEqual(fullDiffs.staged.find((item) => item.path === 'new-bin.dat'));
+    expect(stagedBinaryRename.diff).toMatchObject({
+      path: 'new-bin.dat',
+      oldPath: 'old-bin.dat',
+      status: 'renamed',
+      kind: 'binary',
+      isBinary: true,
+    });
+
+    const unstagedAfterRename = await readReviewFileDiff('s1', {
+      source: 'unstaged',
+      path: 'new-rm.txt',
+      oldPath: null,
+      commitOid: null,
+      branchBaseRef: null,
+    }, deps);
+    expect(unstagedAfterRename.diff).toEqual(fullDiffs.unstaged.find((item) => item.path === 'new-rm.txt'));
+    expect(unstagedAfterRename.diff).toMatchObject({
+      path: 'new-rm.txt',
+      oldPath: 'old-rm.txt',
+      additions: 1,
+      deletions: 0,
+    });
+  });
+
+  it('rejects over-line-limit and over-line-byte combined single-file diffs before invoking parseGitDiff', async () => {
+    const manyShortLines = 'x\n'.repeat(16_000);
+    await fs.writeFile(path.join(repoPath, 'staged-many.txt'), 'initial\n');
+    await fs.writeFile(path.join(repoPath, 'deleted-many.txt'), manyShortLines);
+    await fs.writeFile(path.join(repoPath, 'long-line.txt'), 'short\n');
+    await runGit(['add', '-A'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'many short lines fixtures'], { cwd: repoPath });
+
+    await fs.writeFile(path.join(repoPath, 'staged-many.txt'), manyShortLines);
+    await runGit(['add', 'staged-many.txt'], { cwd: repoPath });
+    await fs.rm(path.join(repoPath, 'deleted-many.txt'));
+    await fs.writeFile(path.join(repoPath, 'long-line.txt'), `${'a'.repeat(1_100_000)}\n`);
+    await runGit(['add', 'long-line.txt'], { cwd: repoPath });
+
+    const baseScope = scope();
+    const deps = { resolveScope: async () => baseScope, readStatus: vi.fn(readStatus) };
+
+    parseGitDiffSpy.mockClear();
+    const stagedDispatched: string[][] = [];
+    const stagedMany = await withGitReviewDispatchCheck(
+      (_cwd, args) => stagedDispatched.push([...args]),
+      () => readReviewFileDiff('s1', {
+        source: 'staged',
+        path: 'staged-many.txt',
+        oldPath: null,
+        commitOid: null,
+        branchBaseRef: null,
+      }, deps),
+    );
+    expect(stagedMany.diff).toMatchObject({
+      path: 'staged-many.txt',
+      kind: 'too-large',
+      isTooLarge: true,
+    });
+    expect(stagedMany.diff?.error).toContain('changed-lines');
+    expect(parseGitDiffSpy).not.toHaveBeenCalled();
+    expect(stagedDispatched.length).toBeLessThanOrEqual(4);
+
+    parseGitDiffSpy.mockClear();
+    const deletedDispatched: string[][] = [];
+    const deletedMany = await withGitReviewDispatchCheck(
+      (_cwd, args) => deletedDispatched.push([...args]),
+      () => readReviewFileDiff('s1', {
+        source: 'unstaged',
+        path: 'deleted-many.txt',
+        oldPath: null,
+        commitOid: null,
+        branchBaseRef: null,
+      }, deps),
+    );
+    expect(deletedMany.diff).toMatchObject({
+      path: 'deleted-many.txt',
+      kind: 'too-large',
+      isTooLarge: true,
+    });
+    expect(deletedMany.diff?.error).toContain('changed-lines');
+    expect(parseGitDiffSpy).not.toHaveBeenCalled();
+    expect(deletedDispatched.length).toBeLessThanOrEqual(4);
+
+    parseGitDiffSpy.mockClear();
+    const longLine = await readReviewFileDiff('s1', {
+      source: 'staged',
+      path: 'long-line.txt',
+      oldPath: null,
+      commitOid: null,
+      branchBaseRef: null,
+    }, deps);
+    expect(longLine.diff).toMatchObject({
+      path: 'long-line.txt',
+      kind: 'too-large',
+      isTooLarge: true,
+    });
+    expect(longLine.diff?.error).toContain('max-line-bytes');
+    expect(parseGitDiffSpy).not.toHaveBeenCalled();
   });
 });

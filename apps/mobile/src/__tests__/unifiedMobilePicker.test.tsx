@@ -24,7 +24,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: vi.fn(async (key: string) => { asyncStore.delete(key); }),
   },
 }));
-const test = vi.hoisted(() => ({ view: null as any, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, storageError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
+const test = vi.hoisted(() => ({ view: null as any, prefsReady:true, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, storageError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
   entriesFor: null as null | ((providers: any[], agents?: any, overrides?: any) => any[]), activeSource: null as null | ((input: any) => string | null),
   balancePools: {} as Record<string, any> }));
 vi.mock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: (p:any) => {test.view=p;return null;} }));
@@ -40,7 +40,7 @@ vi.mock('@/session/mobileModelPreferences', async () => {
   const {useReducer} = await import('react');
   return {useMobileModelPreferences:()=>{
     const [,refresh] = useReducer(value => value + 1, 0);
-    return {ready:true,favoritesReady:test.favoritesReady,error:test.storageError??test.syncError,storageError:test.storageError,value:test.prefs,
+    return {ready:test.prefsReady,favoritesReady:test.favoritesReady,error:test.storageError??test.syncError,storageError:test.storageError,value:test.prefs,
       save:async (value:typeof test.prefs)=>{await test.save(value);refresh();}};
   }};
 });
@@ -57,7 +57,7 @@ beforeEach(async ()=>{
   await flushRemoteAgentModelMemory();
   asyncStore.clear();
   resetRemoteAgentModelMemory();
-  test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
+  test.prefsReady=true;test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
   providerId:'account',modelId:'model',displayName:'Model',candidates:['codex','claude-code'],recommended:'codex',nativeAgent:'codex',
   capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000},
   'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
@@ -2653,4 +2653,179 @@ it.each([
   await act(async () => test.view.options.onChange({ ...favoriteRow.config, effort: 'high' }));
   expect(onSelect).not.toHaveBeenCalled();
   expect(onAttach).not.toHaveBeenCalled();
+});
+
+it('enables model rows and retries failed agent capabilities when capabilities arrive while open', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn()
+    .mockRejectedValueOnce(new Error('LINK_TIMEOUT'))
+    .mockResolvedValue({ hasFastMode: true });
+  const renderSheet = async (capabilities: { hasFastMode: boolean } | null, agents: string[]) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'codex',
+      capabilities,
+      activeModelId: 'codex/model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents, loadCapabilities, onSelect },
+    } as any)));
+  };
+
+  await renderSheet(null, ['codex']);
+  expect(test.view.groups[0].rows[0].disabled).toBe(true);
+  expect(loadCapabilities).toHaveBeenCalledTimes(1);
+
+  await renderSheet({ hasFastMode: true }, ['codex']);
+  expect(test.view.groups[0].rows[0].disabled).toBe(false);
+  expect(loadCapabilities).toHaveBeenCalledTimes(2);
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it('updates already-cached primary capabilities when refreshed capabilities arrive while open', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async () => ({ hasFastMode: false }));
+  const renderSheet = async (capabilities: { hasFastMode: boolean }) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'codex',
+      capabilities,
+      activeModelId: 'codex/model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents: ['codex'], loadCapabilities, onSelect },
+    } as any)));
+  };
+
+  await renderSheet({ hasFastMode: false });
+  const row = test.view.groups[0].rows[0];
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.fastCapable).toBe(false);
+
+  await renderSheet({ hasFastMode: true });
+  expect(test.view.options.fastCapable).toBe(true);
+});
+
+it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const onSelectGroup = vi.fn(async () => false);
+  const onSelectPlugin = vi.fn(async () => false);
+  const { onClose } = await mount(onSelect, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [{ id: 'smart-1', title: 'Smart', subtitle: '2 sources', selected: false }],
+        onSelect: onSelectGroup,
+      },
+      pluginEngines: {
+        engines: [{
+          key: 'demo-plugin:demo',
+          providerId: 'acp-plugin:demo-plugin:demo',
+          name: 'Demo Engine',
+          availability: { state: 'available' as const },
+          models: [{ id: 'demo-1', displayName: 'Demo 1', efforts: ['medium' as const], defaultEffort: 'medium' as const }],
+          permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+          defaultPermissionMode: 'ask',
+        }],
+        active: null,
+        onSelect: onSelectPlugin,
+      },
+    },
+  });
+
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.modelGroups.onSelect('smart-1'));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.pluginEngines.onSelect(test.view.pluginEngines.groups[0].rows[0]));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.view.error).toBeNull();
+});
+
+it('allows model selection while local preferences are still hydrating and surfaces false returns on quick controls', async () => {
+  test.prefsReady = false;
+  const onSelect = vi.fn(async () => true);
+  const onConfigure = vi.fn(async () => false);
+  const { onClose } = await mount(onSelect, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      onConfigure,
+    },
+  });
+
+  expect(test.view.busy).toBe(false);
+
+  const activeRow = test.view.groups[0].rows[0];
+  expect(activeRow.selected).toBe(true);
+  await act(async () => test.view.rowQuick.onChange(activeRow, { ...activeRow.config, effort: 'high' }));
+  expect(onConfigure).toHaveBeenCalledOnce();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.onSelect(activeRow));
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.view.error).toBeNull();
+
+  const onPickEffort = vi.fn(async () => false);
+  const onQuickEffort = vi.fn(async () => false);
+  const onDetach = vi.fn(async () => false);
+  await mount(onSelect, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [{ id: 'smart-1', title: 'Smart', subtitle: '2 sources', selected: true }],
+        managedMeta: { routeName: 'Smart' },
+        onSelect: vi.fn(async () => true),
+        onDetach,
+        rowEffort: { efforts: ['medium', 'high'], onPick: onPickEffort },
+        quickEffort: {
+          efforts: ['medium', 'high'],
+          effort: 'medium',
+          effortLabel: 'Medium',
+          onChange: onQuickEffort,
+        },
+      },
+    },
+  });
+
+  await act(async () => test.view.modelGroups.rowEffort.onPick('smart-1', 'high'));
+  expect(onPickEffort).toHaveBeenCalledWith('smart-1', 'high');
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.modelGroups.quickEffort.onChange('high'));
+  expect(onQuickEffort).toHaveBeenCalledWith('high');
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.modelGroups.onDetach());
+  expect(onDetach).toHaveBeenCalledOnce();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.modelGroups.onToggleFavorite('smart-1'));
+  expect(test.save).not.toHaveBeenCalled();
 });

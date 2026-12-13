@@ -340,6 +340,311 @@ describe('native Codex account credentials', () => {
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(codexAccountState('account-a').authenticated).toBe(false);
   });
+  it.each([false, true])('rolls back after a model refresh without overwriting the new cache (previous cache: %s)', async (hadPreviousCache) => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    if (hadPreviousCache) fs.writeFileSync(cache, '{"models":[]}');
+    const refreshedCache = '{"models":[{"slug":"refreshed"}]}';
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(() => {
+      fs.writeFileSync(cache, refreshedCache);
+    });
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a')).toMatchObject({
+      authenticated: true,
+      identity: 'person-a@example.test',
+    });
+    expect(fs.readFileSync(cache, 'utf8')).toBe(refreshedCache);
+  });
+  it('never snapshots or restores model cache bytes reached through a link outside the account', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const outside = path.join(state.root, 'outside-models.json');
+    fs.writeFileSync(outside, '{"models":[{"slug":"outside"}]}');
+    const cache = path.join(home, 'models_cache.json');
+    fs.symlinkSync(outside, cache, 'file');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.existsSync(cache)).toBe(false);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('{"models":[{"slug":"outside"}]}');
+  });
+  it('skips the optional model cache restore when the account directory was replaced', async () => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const moved = `${home}-moved`;
+    fs.renameSync(home, moved);
+    fs.mkdirSync(home);
+    for (const file of fs.readdirSync(moved)) fs.renameSync(path.join(moved, file), path.join(home, file));
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.existsSync(cache)).toBe(false);
+  });
+  it.each(['write', 'close'] as const)('keeps credential rollback successful and leaves no partial cache on %s failure', async (failure) => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const publishedFiles = fs.readdirSync(home).sort();
+    const open = fs.openSync.bind(fs);
+    const write = fs.writeFileSync.bind(fs);
+    const close = fs.closeSync.bind(fs);
+    const cacheFds = new Set<number>();
+    vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      const fd = open(target, flags ?? 'r', mode);
+      if (target === cache || String(target).startsWith(path.join(home, '.models_cache.json.'))) cacheFds.add(fd);
+      return fd;
+    }) as typeof fs.openSync);
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((target, bytes, options) => {
+      if (failure === 'write' && typeof target === 'number' && cacheFds.has(target)) {
+        write(target, '{"models":');
+        throw Object.assign(new Error('cache write failed'), { code: 'EIO' });
+      }
+      write(target, bytes, options);
+    });
+    vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      close(fd);
+      if (failure === 'close' && cacheFds.has(fd)) throw Object.assign(new Error('cache close failed'), { code: 'EIO' });
+    });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(cacheFds.size).toBe(1);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.readdirSync(home).sort()).toEqual(publishedFiles);
+  });
+  it('never opens the model cache when an ancestor of the account directory is a link', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const parent = path.dirname(home);
+    fs.renameSync(parent, `${parent}-real`);
+    fs.symlinkSync(`${parent}-real`, parent, process.platform === 'win32' ? 'junction' : 'dir');
+    const openSync = vi.spyOn(fs, 'openSync');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(openSync.mock.calls.filter(([target]) => String(target).endsWith('models_cache.json'))).toEqual([]);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+  });
+  it.each(
+    ['auth.json', 'account.json', 'config.toml', 'disconnected', 'invalidated'].flatMap(name =>
+      (['symbolic', 'hard'] as const).map(kind => ({ name, kind }))),
+  )('rejects login publication before changing any files for $name ($kind link)', async ({ name, kind }) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const entry = path.join(home, name);
+    const outside = path.join(state.root, 'linked-entry');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    if (name === 'disconnected' || name === 'invalidated') fs.writeFileSync(entry, 'previous marker');
+    if (kind === 'symbolic') {
+      fs.renameSync(entry, outside);
+      fs.symlinkSync(outside, entry, 'file');
+    } else {
+      fs.linkSync(entry, outside);
+    }
+    const accountFiles = ['auth.json', 'account.json', 'config.toml', 'models_cache.json'];
+    const original = accountFiles.map(file => fs.readFileSync(path.join(home, file)));
+    const outsideBytes = fs.readFileSync(outside);
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toEqual({ ok: false, reason: 'invalid_account' });
+    expect(accountFiles.map(file => fs.readFileSync(path.join(home, file)))).toEqual(original);
+    expect(fs.readFileSync(outside)).toEqual(outsideBytes);
+    expect(fs.readFileSync(entry)).toEqual(outsideBytes);
+    const entryStat = fs.lstatSync(entry, { bigint: true });
+    if (kind === 'symbolic') expect(entryStat.isSymbolicLink()).toBe(true);
+    else expect(entryStat.nlink).toBe(2n);
+  });
+  it('refuses to restore credentials in place once the published file gains another hard link', async () => {
+    await loginCodexAccount('account-a', () => true);
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const auth = path.join(codexAccountHome('account-a'), 'auth.json');
+    const shared = path.join(state.root, 'shared-auth.json');
+    fs.linkSync(auth, shared);
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(shared, 'utf8')).toBe(state.raw);
+    expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
+  });
+  it.each(['auth.json', 'invalidated'])('restores the previous login before announcing a publication failure at %s', async (failedFile) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const marker = path.join(home, 'disconnected');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(marker, 'previous marker');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const files = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'models_cache.json'];
+    const readAccountFiles = () => files.map(file => fs.readFileSync(path.join(home, file)));
+    const original = readAccountFiles();
+    const announced = vi.fn(readAccountFiles);
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(announced);
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (failedFile === 'auth.json' && target === path.join(home, failedFile)) throw new Error('publication failed');
+      rename(source, target);
+      if (failedFile === 'invalidated' && target === path.join(home, 'auth.json')) {
+        fs.writeFileSync(path.join(home, failedFile), 'independent invalidation');
+      }
+    });
+    state.raw = credential('person-b');
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(readAccountFiles()).toEqual(original);
+    expect(announced).toHaveBeenCalledOnce();
+    expect(announced.mock.results[0]?.value).toEqual(original);
+    if (failedFile === 'invalidated') expect(fs.readFileSync(path.join(home, failedFile), 'utf8')).toBe('independent invalidation');
+  });
+  it.each(['auth.json', 'account.json'])('does not undo one half of a superseded login when %s changes', async (changedFile) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const auth = path.join(home, 'auth.json');
+    const changed = path.join(home, changedFile);
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (changedFile === 'auth.json' && target === path.join(home, 'account.json')) {
+        rename(source, target);
+        const replacement = path.join(state.root, 'replacement');
+        fs.writeFileSync(replacement, state.raw);
+        rename(replacement, auth);
+        return;
+      }
+      rename(source, target);
+      if (changedFile === 'account.json' && target === auth) {
+        const replacement = path.join(state.root, 'replacement');
+        fs.writeFileSync(replacement, fs.readFileSync(changed));
+        rename(replacement, changed);
+      }
+    });
+    state.raw = credential('person-b');
+    const statesAtReady = vi.fn(() => codexAccountState('account-a'));
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(statesAtReady);
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
+    expect(statesAtReady).toHaveBeenCalledOnce();
+    expect(statesAtReady.mock.results[0]?.value).toMatchObject({ authenticated: true, identity: 'person-b@example.test' });
+    expect(fs.existsSync(cache)).toBe(false);
+  });
+  it.each(['config changed', 'previous auth replaced', 'staged account linked'] as const)('restores the prior account after an interrupted publication: %s', async (interruption) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const auth = path.join(home, 'auth.json');
+    const account = path.join(home, 'account.json');
+    const config = path.join(home, 'config.toml');
+    const shared = path.join(state.root, 'shared-account');
+    const originalAuth = fs.readFileSync(auth);
+    const originalAccount = fs.readFileSync(account);
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{}');
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (target === auth) {
+        if (interruption === 'config changed') fs.writeFileSync(config, 'cli_auth_credentials_store = "file"\nprofile = "test"\n');
+        throw new Error('auth publication interrupted');
+      }
+      rename(source, target);
+      if (target === account && path.basename(source.toString()) === 'publish-account.json') {
+        if (interruption === 'previous auth replaced') {
+          const replacement = path.join(state.root, 'previous-auth');
+          fs.writeFileSync(replacement, originalAuth);
+          rename(replacement, auth);
+        }
+        if (interruption === 'staged account linked') fs.linkSync(account, shared);
+      }
+    });
+    state.raw = credential('person-b');
+    const statesAtReady = vi.fn(() => codexAccountState('account-a'));
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(statesAtReady);
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(fs.readFileSync(auth)).toEqual(originalAuth);
+    expect(fs.readFileSync(account)).toEqual(originalAccount);
+    expect(statesAtReady).toHaveBeenCalledOnce();
+    expect(statesAtReady.mock.results[0]?.value).toMatchObject({ authenticated: true, identity: 'person-a@example.test' });
+    expect(fs.readFileSync(cache, 'utf8')).toBe('{}');
+    if (interruption === 'config changed') expect(fs.readFileSync(config, 'utf8')).toContain('profile = "test"');
+    if (interruption === 'staged account linked') expect(JSON.parse(fs.readFileSync(shared, 'utf8')).label).toBe('person-b@example.test');
+  });
+  it('keeps a later login of the same account with identical credentials', async () => {
+    const stale = await loginCodexAccount('account-a', () => true);
+    const latest = await loginCodexAccount('account-a', () => true);
+    expect(latest).toMatchObject({ ok: true, identityChanged: false });
+    const home = codexAccountHome('account-a');
+    const published = ['auth.json', 'account.json', 'config.toml']
+      .map(file => fs.readFileSync(path.join(home, file), 'utf8'));
+    expect(stale.rollbackCredentials?.()).toBe(false);
+    expect(['auth.json', 'account.json', 'config.toml']
+      .map(file => fs.readFileSync(path.join(home, file), 'utf8'))).toEqual(published);
+    expect(published[0]).toBe(state.raw);
+    expect(codexAccountState('account-a')).toMatchObject({
+      authenticated: true,
+      identity: 'person-a@example.test',
+    });
+    expect(latest.rollbackCredentials?.()).toBe(true);
+    expect(stale.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it('keeps an invalidation recorded after the login was published', async () => {
+    const result = await loginCodexAccount('account-a', () => true);
+    const marker = path.join(codexAccountHome('account-a'), 'invalidated');
+    fs.writeFileSync(marker, 'refresh_token_revoked');
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('refresh_token_revoked');
+    expect(fs.readFileSync(path.join(codexAccountHome('account-a'), 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it.each(['disconnected', 'invalidated'])('rejects rollback when an absent %s marker has been replaced by a link', async (name) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const marker = path.join(home, name);
+    fs.writeFileSync(marker, 'previous marker');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(fs.existsSync(marker)).toBe(false);
+    const missing = path.join(state.root, 'absent-marker');
+    fs.symlinkSync(missing, marker, 'file');
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it.each(['account.json', 'config.toml'])('leaves linked %s and the published credentials unchanged on rollback', async (name) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const entry = path.join(home, name);
+    const target = path.join(state.root, name);
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    fs.renameSync(entry, target);
+    fs.symlinkSync(target, entry, 'file');
+    const published = fs.readFileSync(target);
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(target)).toEqual(published);
+    expect(fs.lstatSync(entry).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
+  });
   it.each([false, true])('resynchronizes rollback quota reads only for the original owner (owner changed: %s)', async (ownerChanged) => {
     await loginCodexAccount('account-a', () => true);
     state.raw = credential('person-b');

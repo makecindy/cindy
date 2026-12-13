@@ -99,9 +99,12 @@ it('updates the same local card in the background and retries only a definite fa
   render(<LeadTimeline sessionId={lead} />);
   expect(screen.getByRole('heading', { name: '正在创建团队' })).toBeTruthy();
   expect(screen.getByText('0 / 3 就绪')).toBeTruthy();
-  expect(screen.getByText('开发 2')).toBeTruthy();
+  const developer = within(screen.getByText('开发 2').closest('li')!);
   expect(screen.queryByText('developer-2')).toBeNull();
-  expect(screen.getByText('Windows 工作站 · Claude Code · Sonnet 4.6')).toBeTruthy();
+  expect(developer.getByText('Windows 工作站')).toBeTruthy();
+  expect(developer.getByText('Sonnet 4.6')).toBeTruthy();
+  expect(developer.getByRole('img', { name: 'Claude Code' }).getAttribute('title')).toBe('Claude Code');
+  expect(developer.queryByText('Claude Code')).toBeNull();
 
   await act(async () => {
     orcaTeamEnableRuns.background(viewId);
@@ -144,12 +147,18 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
-  const expected = explicit ? 'Windows 工作站 · Claude Code · Sonnet 4.6'
-    : `Windows 工作站 · ${i18n.t('orca.teamChatCard.companionModel')}`;
+  const expectModelChoice = (row: HTMLElement) => {
+    const content = within(row);
+    expect(content.getByText('Windows 工作站')).toBeTruthy();
+    expect(content.getByText(explicit ? 'Sonnet 4.6' : i18n.t('orca.teamChatCard.companionModel'))).toBeTruthy();
+    const mark = content.queryByRole('img', { name: 'Claude Code' });
+    expect(mark?.getAttribute('title') ?? null).toBe(explicit ? 'Claude Code' : null);
+    expect(content.queryByText('Claude Code')).toBeNull();
+  };
   const finishing = run.queue.start();
   try {
     render(<LeadTimeline sessionId={lead} />);
-    expect(within(screen.getByRole('listitem')).getByText(expected)).toBeTruthy();
+    expectModelChoice(screen.getByRole('listitem'));
   } finally {
     await act(async () => {
       receipt.resolve(created(lead, 1, false));
@@ -157,7 +166,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     });
   }
   const summary = screen.getByRole('region', { name: '团队全部建好' });
-  expect(within(summary).getByText(expected)).toBeTruthy();
+  expectModelChoice(within(summary).getByRole('listitem'));
 });
 
 it('rebuilds the Lead timeline with the original card after eviction and leaves the run in the menu', async () => {

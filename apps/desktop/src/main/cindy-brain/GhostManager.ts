@@ -284,10 +284,17 @@ export interface GhostManagerLogger {
   error?(message: string, meta?: Record<string, unknown>): void;
 }
 
+function declaredReceiptManifest(receipt: GhostInstallReceipt): GhostManifest {
+  return receipt.declaredDownloadHosts
+    ? { ...receipt.manifest, network: { ...receipt.manifest.network, hosts: receipt.declaredDownloadHosts } }
+    : receipt.manifest;
+}
+
 export interface ApprovedGhostInstallEvidence {
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
   packageSha256: string | null;
   approvedManifest: GhostManifest;
+  declaredDownloadHosts?: readonly string[];
   legacyMigrated: boolean;
 }
 
@@ -1884,7 +1891,7 @@ export class GhostManager {
         const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
         const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
         const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
-        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, receipt.receipt.manifest) ||
+        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, declaredReceiptManifest(receipt.receipt)) ||
             approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
         this.untrustedApprovals.delete(key);
         this.contendedUninstalls.delete(key);
@@ -2144,6 +2151,34 @@ export class GhostManager {
     return effectiveInstallOrigin(approval.receipt);
   }
 
+  pendingLegacyForgeUpdateTarget(ghostId: string): { ghost: InstalledGhost; packageSha256: string } | null {
+    this.ensureCurrentOwnerContextSync();
+    if (!isValidGhostId(ghostId) || this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.syncInstanceRegistry();
+    const matches = Object.values(registry.instances).filter((entry) => entry.active && entry.ghostId === ghostId);
+    const record = matches.length === 1 ? matches[0] : undefined;
+    if (!record || record.namespaceState !== 'pending' || record.contentRelId !== ghostId ||
+        record.instanceKey !== ghostId || record.source !== 'agent-forge') return null;
+    const receipt = this.readApprovedInstallReceipt(ghostId, record.receiptRevision ?? undefined);
+    if (!receipt || receipt.id !== ghostId || hasDeliveryNamespace(receipt) ||
+        receipt.installOrigin !== 'agent-forge' || !receipt.packageSha256 ||
+        record.packageSha256 !== receipt.packageSha256 || record.receiptRevision !== receipt.revision) return null;
+    const ghost = this.findInstalledInstance(record.instanceKey);
+    if (!ghost || ghost.builtin || ghost.namespaceState !== 'pending' || hasDeliveryNamespace(ghost)) return null;
+    try {
+      const file = resolveGhostContentPathSync(ghost.dir, GHOST_MANIFEST_FILE, { expect: 'file', label: 'legacy Forge manifest' });
+      const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES, {
+        containWithin: fs.realpathSync(ghost.dir),
+      });
+      if (!bytes) return null;
+      const parsed = parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+      if (!parsed.ok || !isDeepStrictEqual(parsed.manifest, receipt.manifest)) return null;
+    } catch {
+      return null;
+    }
+    return { ghost, packageSha256: receipt.packageSha256 };
+  }
+
   readApprovedInstallReceipt(id: string, expectedRevision?: string): GhostInstallReceipt | null {
     this.ensureCurrentOwnerContextSync();
     const relId = this.approvalRelIdFor(id);
@@ -2173,6 +2208,7 @@ export class GhostManager {
       packageSha256:
         packageSha256 && /^[a-f0-9]{64}$/.test(packageSha256) ? packageSha256 : null,
       approvedManifest: approval.receipt.manifest,
+      ...(approval.receipt.declaredDownloadHosts ? { declaredDownloadHosts: approval.receipt.declaredDownloadHosts } : {}),
       ...(approval.receipt.simulatorMarketRelease ? { simulatorMarketRelease: approval.receipt.simulatorMarketRelease } : {}),
       legacyMigrated: Boolean(
         migration
@@ -3463,6 +3499,8 @@ export class GhostManager {
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
           ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
+          ...(receipt.declaredDownloadHosts ? { deferredDownloadHosts: receipt.declaredDownloadHosts
+            .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4365,6 +4403,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4400,6 +4439,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4580,6 +4620,7 @@ export class GhostManager {
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
           approvedByokModelRelay: opts?.approvedByokModelRelay,
+          deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -4698,6 +4739,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4711,6 +4753,7 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
       marketRouteChange?: MarketRouteChange;
       withCredentialMutation?: <T>(operation: () => Promise<T>) => Promise<T>;
       simulatorPreviousRelId?: string;
@@ -4739,6 +4782,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4752,6 +4796,7 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      expectedLegacyForgePackageSha256?: string;
       marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -4817,6 +4862,15 @@ export class GhostManager {
     }
     const fromPart = selectedInstance?.instanceKey ?? this.storageKeyForContent(relId);
     const archiveId = opts.sourceStateArchiveId;
+    if (opts.expectedLegacyForgePackageSha256 !== undefined) {
+      const target = this.pendingLegacyForgeUpdateTarget(manifest.id);
+      if (!target || target.packageSha256 !== opts.expectedLegacyForgePackageSha256 ||
+          ghostInstallApprovalToken(target.ghost.approval) !== opts.expectedInstalledApproval ||
+          hasDeliveryNamespace(opts) || opts.installOrigin !== 'agent-forge' || archiveId !== undefined ||
+          this.contentPath(relId) !== target.ghost.dir) {
+        return { rejection: { code: 'state-changed', reason: '旧 Forge 插件实例或来源已变化，请重新检查' } };
+      }
+    }
     if (archiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(archiveId) || archiveId === fromPart ||
           !this.archiveHandlers && !this.options.onArchiveSourceState)) {
@@ -5051,6 +5105,7 @@ export class GhostManager {
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        deferredDownloadHosts: opts.deferredDownloadHosts,
         approvedByokModelRelay: [
           ...(opts.approvedByokModelRelay ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedByokModelRelay ?? [] : []),
