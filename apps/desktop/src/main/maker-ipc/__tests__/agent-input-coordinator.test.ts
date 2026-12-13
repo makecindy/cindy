@@ -124,6 +124,8 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
+import { canManuallyMergePair } from '../../../shared/manualQueueMerge.js';
+import { mergeManualQueueContent } from '../manualQueueMergeCore.js';
 import { manualQueueEditApproval } from '../../../shared/manualQueueEdit.js';
 import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices, buildMakerUserMessage, updateQueuedMessageText } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
@@ -25853,6 +25855,58 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
 });
 
 describe('AgentInputCoordinator manual queue merge', () => {
+  const file = { id: 'f', name: 'a.txt', path: '/a.txt', ext: 'txt', mimeType: 'text/plain', size: 1, category: 'file' as const };
+
+  it.each([['a'], ['b'], ['ab']])('rejects stale merge requests with pasted ranges on %s without changing either row', async (ids) => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge-paste';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const id of ['a', 'b']) {
+      const item = makeItem(id, 'abc', { files: [file] });
+      if (ids.includes(id)) item.chatMessage.pastedTextRanges = [{ start: 0, end: 3, display: 'paste' }];
+      h.coordinator.enqueue(sid, item);
+    }
+    const before = structuredClone(h.coordinator.getProjection(sid).pendingQueue);
+    expect(canManuallyMergePair(before[0]!, before[1]!)).toBe(false);
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow('Queue items cannot be merged');
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('uses the same visible metadata boundaries for menu eligibility and content merging', () => {
+    const a = makeItem('a', 'abc');
+    const b = makeItem('b', 'def');
+    const blocked: Partial<AgentInputQueuedMessage>[] = [
+      { chatMessage: { ...b.chatMessage, slashCommandRanges: [{ start: 1, end: 3 }] } },
+      { sessionRefs: [{ sessionId: 'other' }] },
+      { agentReferences: [{ kind: 'session', start: 0, end: 3, href: 'def', sessionId: 'other', title: 'Other' }] },
+      { waitingForRemoteAccount: true }, { supersedesUserClientId: 'old' }, { bypassGhostHooks: true }, { expiresAtMs: 0 },
+      { sessionReferencesRequireTrustedSnapshot: true },
+    ];
+    const paired: Partial<AgentInputQueuedMessage>[] = [
+      { voiceDictation: true }, { userName: 'other' }, { uiLanguage: 'en' }, { classicalStyle: 'style' },
+      { toolsDisabled: false },
+    ];
+    const check = (left: AgentInputQueuedMessage, right: AgentInputQueuedMessage, allowed: boolean) => {
+      expect(canManuallyMergePair(left, right)).toBe(allowed);
+      expect(canManuallyMergePair(right, left)).toBe(allowed);
+      expect(mergeManualQueueContent([left, right])?.text ?? null).toBe(allowed ? 'abc\n\ndef' : null);
+    };
+    const privateFields: Partial<AgentInputQueuedMessage>[] = [
+      { contextFiles: [file] }, { feishuCardReply: { cardId: 'c', inputDigest: 'd' } },
+      { quietArchiveOnSilentComplete: { startedAtMs: 1, createdForSilentDispatch: true } },
+    ];
+    for (const patch of privateFields) expect(mergeManualQueueContent([a, { ...b, ...patch }])).toBeNull();
+    for (const patch of [...blocked, ...paired]) check(a, { ...b, ...patch }, false);
+    for (const patch of paired) check({ ...a, ...patch }, { ...b, ...patch }, true);
+    const quoted = { ...b, chatMessage: { ...b.chatMessage, quotesEncoded: true } };
+    check(a, quoted, false);
+    check({ ...a, chatMessage: { ...a.chatMessage, quotesEncoded: true } }, quoted, true);
+    check({ ...a, files: [file], chatMessage: { ...a.chatMessage, pastedTextRanges: [], slashCommandRanges: [] } }, b, true);
+  });
+
   it.each(['a', 'b'])('keeps inputs separate when %s has a path mention', async id => {
     const h = createHarness();
     h.setRunning(true);

@@ -1,4 +1,4 @@
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -34,6 +34,8 @@ import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
   REVIEW_LIVE_DELIVERY,
+  ASYNC_QUESTION_ANSWER,
+  MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -56,6 +58,8 @@ import {
   type OneShotOptions,
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
+  assertModelRefreshDeliveryCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -179,6 +183,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexLocalAudioInput,
   supportsCodexPersistentEffort,
 } from './version-gates.js';
 import {
@@ -270,6 +275,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
@@ -302,6 +308,7 @@ import {
   type ItemGuardianApprovalReviewCompletedNotification,
   type ItemGuardianApprovalReviewStartedNotification,
   type GuardianWarningNotification,
+  type CodexModelListItem,
   type CodexModelListResponse,
   type CommandExecutionRequestApprovalParams,
   type CommandExecutionRequestApprovalResponse,
@@ -1240,9 +1247,58 @@ function userMessageText(content: UserMessage['content']): string {
     .join('\n');
 }
 
+export const CODEX_LOCAL_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+
+const CODEX_NATIVE_AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.m4a', '.webm', '.ogg']);
+
+function isCodexNativeAudioFile(rawPath: string, mimeType?: string): boolean {
+  if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) return false;
+  const normalizedMime = mimeType?.trim().toLowerCase();
+  if (normalizedMime?.startsWith('video/')) return false;
+  const base = basenameForMention(rawPath);
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0) return false;
+  return CODEX_NATIVE_AUDIO_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
+}
+
+async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > CODEX_LOCAL_AUDIO_MAX_BYTES) return null;
+    const base = basenameForMention(resolvedPath);
+    const dotIndex = base.lastIndexOf('.');
+    const ext = dotIndex > 0 ? base.slice(dotIndex).toLowerCase() : '';
+    const normalizedMime = mimeType?.trim().toLowerCase();
+    if (ext === '.webm' && !normalizedMime?.startsWith('audio/')) {
+      const readLength = Math.min(stat.size, WEBM_HEADER_PEEK_BYTES);
+      const buffer = new Uint8Array(readLength);
+      handle = await fs.open(resolvedPath, 'r');
+      let totalRead = 0;
+      while (totalRead < readLength) {
+        const part = await handle.read(buffer, totalRead, readLength - totalRead, totalRead);
+        if (part.bytesRead === 0) break;
+        totalRead += part.bytesRead;
+      }
+      const bytes = totalRead === readLength ? buffer : buffer.subarray(0, totalRead);
+      if (!isAudioOnlyWebm(bytes, { allowPartialSegment: stat.size > readLength })) return null;
+    }
+    return resolvedPath;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+export interface ToAppServerInputOptions {
+  supportsLocalAudio?: boolean;
+}
+
 export async function toAppServerInput(
   content: UserMessage['content'],
   workingDir?: string,
+  options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
   if (typeof content === 'string') {
     return [{ type: 'text', text: content }];
@@ -1250,15 +1306,27 @@ export async function toAppServerInput(
 
   const resizer = getDefaultImageResizer();
   const localImageJobs = new Map<number, Promise<string>>();
+  const localAudioJobs = new Map<number, Promise<string | null>>();
   content.forEach((block, idx) => {
-    if (block.type !== 'image') return;
-    const raw = block.path;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return;
-    localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+    if (block.type === 'image') {
+      const raw = block.path;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return;
+      localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+      return;
+    }
+    if (block.type === 'file' && options?.supportsLocalAudio === true && isCodexNativeAudioFile(block.path, block.mimeType)) {
+      const resolvedPath = resolveMentionPath(block.path, workingDir);
+      localAudioJobs.set(idx, resolveVerifiedLocalAudioPath(resolvedPath, block.mimeType));
+    }
   });
   const resizedPaths = new Map<number, string>();
   for (const [idx, p] of localImageJobs) {
     resizedPaths.set(idx, await p);
+  }
+  const localAudioPaths = new Map<number, string>();
+  for (const [idx, p] of localAudioJobs) {
+    const resolved = await p;
+    if (resolved) localAudioPaths.set(idx, resolved);
   }
 
   type PlannedInput = UserInput | { type: 'referencedPathsPreamble' } | { type: 'requestText'; text: string };
@@ -1288,12 +1356,17 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      const ref = referencedPathForBlock(block.path, workingDir, 'file');
-      if (block.manualMergeAttachment) {
-        plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+      const audioPath = localAudioPaths.get(idx);
+      if (audioPath) {
+        plannedInputs.push({ type: 'localAudio', path: audioPath });
       } else {
-        referencedPaths.push(ref);
-        insertPreambleOnce();
+        const ref = referencedPathForBlock(block.path, workingDir, 'file');
+        if (block.manualMergeAttachment) {
+          plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+        } else {
+          referencedPaths.push(ref);
+          insertPreambleOnce();
+        }
       }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
@@ -2880,6 +2953,7 @@ assertRouteCurrent();
   }
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
+    assertModelRefreshCurrent(options);
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
     if (!credentialMode) return this.refreshLocalModelsWithinDeadline(options);
@@ -2917,13 +2991,18 @@ assertRouteCurrent();
   ): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
-    const key = codexLocalAuthHostIdentity(
-      nativeSubscriptionAccount ? `local-account:${nativeSubscriptionAccount.id}:models` : options?.providerId ? `local-account:${options.providerId}:models` : credentialMode
-        ? localControlPlaneHostKey(credentialMode) : hostKey(),
-      credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
-    );
+    const key = credentialMode
+      ? codexLocalAuthHostIdentity(
+          nativeSubscriptionAccount
+            ? `local-account:${nativeSubscriptionAccount.id}:models`
+            : options?.providerId
+              ? `local-account:${options.providerId}:models`
+              : localControlPlaneHostKey(credentialMode),
+          credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
+        )
+      : hostKey();
     return this.withHostOperation(async () => ({
-      key: credentialMode ? key : hostKey(),
+      key,
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -2935,7 +3014,9 @@ assertRouteCurrent();
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
+      assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
+      assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
@@ -2943,6 +3024,7 @@ assertRouteCurrent();
       let cursor: string | null = null;
       try {
         do {
+          assertModelRefreshCurrent(options);
           const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
             Method.ModelList,
             {
@@ -2972,11 +3054,13 @@ assertRouteCurrent();
         throw error;
       }
 
+      assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
+      assertModelRefreshDeliveryCurrent(options);
       return true;
     });
   }
@@ -4180,7 +4264,7 @@ assertRouteCurrent();
         yieldContinuationIdleWaiters.push(resolve);
       });
     };
-    const emitCancelledYieldProductDone = (): void => {
+    const emitCancelledProductDone = (): void => {
       eventQueue.push({
         type: 'done',
         data: {
@@ -4499,7 +4583,7 @@ assertRouteCurrent();
       attempt: number;
       automaticRecoveryAttempted: boolean;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
       isCancelled: () => boolean;
       launchedPermissionMode: PermissionMode;
@@ -4952,7 +5036,7 @@ assertRouteCurrent();
       ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
       ...(imQuery ? [IM_WORKTREE_TOOL] : []),
-      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -6681,29 +6765,38 @@ assertRouteCurrent();
       return undefined;
     }
 
+    const supportsLocalAudioInput = (): boolean => {
+      if (opts.remoteHostId || hostedGuest) return false;
+      if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
+      const modelId = mutableCatalogModel ?? mutableModel;
+      return this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId) === true;
+    };
+
     const toTurnInput = async (
       content: UserMessage['content'],
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
+      const inputOptions: ToAppServerInputOptions = { supportsLocalAudio: supportsLocalAudioInput() };
       if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-          return toAppServerInput(content, opts.workingDir);
+          return toAppServerInput(content, opts.workingDir, inputOptions);
         }
         return toAppServerInput(
           await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
           opts.workingDir,
+          inputOptions,
         );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation requires a text command');
         }
-        return toAppServerInput(content, opts.workingDir);
+        return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
       const slash = parseLeadingSlashToken(
@@ -11460,7 +11553,7 @@ assertRouteCurrent();
     const cancelOverloadRetry = (reason: string): void => {
       const state = overloadRetry;
       if (!state?.timer) return;
-      clearTimeout(state.timer);
+      clearTimeout(state.timer.handle);
       state.timer = null;
       log.info('codex overload retry cancelled', { reason, threadId });
     };
@@ -11618,6 +11711,18 @@ assertRouteCurrent();
       logMessage: 'codex overload retry stopped — settling logical turn',
     });
 
+    const yieldCapacityBackoffToDesktopSteer = (sendOpts?: SendOptions): void => {
+      const state = overloadRetry;
+      if (state?.timer?.kind !== 'capacity' || state.sendGen !== sendGeneration || state.isCancelled()) return;
+      if (state.inFlight || isTurnInFlight || currentTurnId || isTurnStartPending) return;
+      if (interactionContinuation || yieldContinuationInFlight || activeYieldContinuationClaim()) return;
+      const input = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
+      if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
+      discardOverloadRetry('desktop steer during capacity backoff');
+      emitCancelledProductDone();
+    };
+
     const scheduleTurnReplayRetry = (
       deadTurnId: string | null,
       policy: TurnReplayRetryPolicy = CAPACITY_RETRY_POLICY,
@@ -11723,7 +11828,7 @@ assertRouteCurrent();
           threadId,
         });
       }
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         state.timer = null;
         if (closed || overloadRetry !== state) return;
         const continueHistory = continueSummaryHistory
@@ -11753,6 +11858,7 @@ assertRouteCurrent();
           });
         });
       }, delayMs);
+      state.timer = { kind: policy.kind, handle: timer };
       return { attempt, maxAttempts: policy.maxAttempts };
     };
 
@@ -13692,6 +13798,7 @@ assertRouteCurrent();
         }
         const steeredTurnId = currentTurnId;
         if (!isTurnInFlight || !steeredTurnId) {
+          yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
         const input = await toTurnInput(message.content);
@@ -13921,7 +14028,7 @@ assertRouteCurrent();
         const cancelledYield = cancelActiveYieldContinuation('aborted');
         if ((cancelledYield && isTurnStartPending) ||
           (cancelledInteraction && (!currentTurnId || isTurnStartPending))) {
-          emitCancelledYieldProductDone();
+          emitCancelledProductDone();
         }
         clearReconnectStall();
         const retryState = overloadRetry;

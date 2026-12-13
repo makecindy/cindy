@@ -357,7 +357,13 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         if (statusTransition) sessionsStore.rollbackStatusTransition(statusTransition);
         if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
         toast.error(t('ccAgent.sidebar.unarchiveFailed'));
-        if (!statusTransition && !isDeviceLinkSession) await refreshSessions();
+        if (!statusTransition && !isDeviceLinkSession) {
+          try {
+            await refreshSessions();
+          } catch (refreshErr) {
+            log.error('[session unarchive] refresh sessions failed', refreshErr);
+          }
+        }
         return;
       }
     },
