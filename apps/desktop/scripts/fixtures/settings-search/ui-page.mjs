@@ -57,6 +57,27 @@ export default {
       assert.equal(await page.getByRole('button', { name: await ui.t('settings.shortcuts.resetAll'), exact: true }).count(), 0);
     }
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
+    if (ui.case === 'help') {
+      const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
+      const checkClosed = async () => {
+        await community.press('Tab');
+        const viewport = await page.locator('#root').evaluate(root => ({
+          scroll: root.scrollLeft,
+          overflow: root.scrollWidth - root.clientWidth,
+          focused: Boolean(root.querySelector('aside[aria-hidden="true"] :focus')),
+        }));
+        assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
+      };
+      await checkClosed();
+      await panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') }).click();
+      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      const handle = drawer.getByRole('separator', { name: await ui.t('diffPanel.shell.resizeHandleAria') });
+      await handle.focus();
+      assert.ok(await handle.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+      await checkClosed();
+    }
     if (ui.data.tab === 'voice-input') {
       const row = panel.locator(ui.data.voiceMode ? '#settings-search-voice-conversation-realtime-model' : '#settings-search-voice-conversation-speech-model');
       const select = row.getByRole('combobox');
