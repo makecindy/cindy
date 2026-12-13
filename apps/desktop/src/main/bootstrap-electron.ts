@@ -957,6 +957,8 @@ import {
   disposeHookControl,
 } from './hook-control';
 import { startAccountIntegrationsAfterOwnerDbReady } from './accountIntegrationStartup';
+import { startVideoSettlementRecovery, stopVideoSettlementRecovery, reopenVideoSettlementForSession, gatewayVideoSettlementObserver } from './usage/gatewayVideoSettlementService.js';
+import { bindVideoSettlementObserver } from './usage/gatewayVideoSettlementObservation.js';
 import { registerSkillhubIpc } from './skillhub/registerIpc';
 import { listAllowedSkillhubProjectRoots } from './skillhub/allowedProjectRoots';
 import { createDesktopSkillhubMarketService } from './skillhub/marketService.desktop';
@@ -3105,7 +3107,10 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
     setCurrentDbClient(client, userId);
     usageReporting.prepareTokenReporting();
   },
-  clearCurrentDbClient,
+  clearCurrentDbClient(client) {
+    if (!client || tryGetDbClient() === client) stopVideoSettlementRecovery();
+    clearCurrentDbClient(client);
+  },
   log: dbClientLog,
 });
 
@@ -10366,7 +10371,9 @@ async function initializeReadyDesktop(): Promise<void> {
   setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
+  bindVideoSettlementObserver(gatewayVideoSettlementObserver);
   registerLocalDbIpc({
+    reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
     resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
@@ -10745,6 +10752,7 @@ async function initializeReadyDesktop(): Promise<void> {
             startImConnection,
             log: dbClientLog,
           });
+          startVideoSettlementRecovery();
           attemptStartScheduler();
           attemptStartEmbeddingHost();
           void recoverTaskMoveArrivals();
@@ -10758,6 +10766,7 @@ async function initializeReadyDesktop(): Promise<void> {
           startImConnection,
           log: dbClientLog,
         });
+        startVideoSettlementRecovery();
         attemptStartScheduler();
         attemptStartEmbeddingHost();
         void recoverTaskMoveArrivals();

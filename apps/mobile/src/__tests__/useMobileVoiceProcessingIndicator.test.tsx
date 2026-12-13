@@ -8,12 +8,12 @@ import { useMobileVoiceProcessingIndicator } from '@/session/useMobileVoiceProce
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let value: ReturnType<typeof useMobileVoiceProcessingIndicator>;
-function Probe({ state }: { state: MobileVoiceState }) {
-  value = useMobileVoiceProcessingIndicator(state);
+function Probe({ state, sending }: { state: MobileVoiceState; sending: boolean }) {
+  value = useMobileVoiceProcessingIndicator(state, { sending });
   return null;
 }
-async function render(state: MobileVoiceState) {
-  await act(async () => root.render(createElement(Probe, { state })));
+async function render(state: MobileVoiceState, sending = false) {
+  await act(async () => root.render(createElement(Probe, { state, sending })));
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -45,4 +45,18 @@ it('never shows the spinner when stop finishes within the delay, and re-arms per
   expect(value).toEqual({ showProcessing: false, stopping: false });
   await render('submitting');
   expect(value).toEqual({ showProcessing: false, stopping: true });
+});
+
+it('leaves progress to send during transcription and restores standalone voice feedback after failure', async () => {
+  await render('listening');
+  await render('submitting', true);
+  expect(value).toEqual({ showProcessing: false, stopping: false });
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(value.showProcessing).toBe(false);
+  await render('refining', true);
+  expect(value.showProcessing).toBe(false);
+  await render('error');
+  await render('submitting');
+  await act(async () => vi.advanceTimersByTimeAsync(150));
+  expect(value.showProcessing).toBe(true);
 });
