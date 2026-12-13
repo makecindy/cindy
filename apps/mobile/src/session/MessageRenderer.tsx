@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -6,6 +7,7 @@ import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
 import { resolveAttachmentPreviewSource } from './messagePayload';
+import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
   PreviewFooter,
@@ -134,7 +136,6 @@ import {
   Animated,
   Easing,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -8626,6 +8627,16 @@ export function MessagePayloadModal({
     ((payload.kind === "file" && payload.sourcePath) ||
       (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
   ) {
+    const platform = Platform?.OS ?? '';
+    const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
+    const isWebmMime =
+      payload.kind === "media" &&
+      typeof payload.media.mimeType === "string" &&
+      /^video\/webm(?:\s*;|$)/i.test(payload.media.mimeType.trim());
+    const videoCompat =
+      (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
+      videoCompatForPlatform(source, platform) ??
+      videoCompatForPlatform(payload.title, platform);
     return (
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
@@ -8633,15 +8644,36 @@ export function MessagePayloadModal({
         mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
-        resolve={(signal, forceRefresh) => payload.preparedAudioSource && !forceRefresh
-          ? Promise.resolve(payload.preparedAudioSource)
-          : resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal, forceRefresh)}
+        resolve={(signal, forceRefresh) => {
+          if (payload.preparedAudioSource && !forceRefresh) {
+            return Promise.resolve(payload.preparedAudioSource);
+          }
+          return resolveAttachmentPreviewSource(
+            payload,
+            onResolveRemoteMedia,
+            signal,
+            forceRefresh,
+            videoCompat,
+          );
+        }}
+        resolveForShare={
+          videoCompat
+            ? (signal) =>
+                resolveAttachmentPreviewSource(
+                  payload,
+                  onResolveRemoteMedia,
+                  signal,
+                  false,
+                  undefined,
+                )
+            : undefined
+        }
       />
     );
   }
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="slide"
       onRequestClose={onClose}
       presentationStyle="fullScreen"
@@ -8757,7 +8789,7 @@ export function MessagePayloadModal({
           <PreviewFooter />
         </View>
       )}
-    </Modal>
+    </NativePreviewModal>
   );
 }
 

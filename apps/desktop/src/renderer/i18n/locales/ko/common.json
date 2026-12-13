@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "이전 버전의 Cindy를 완전히 종료하세요. 그래도 인계가 끝나지 않으면 컴퓨터를 다시 시작한 뒤 다시 시도하세요.",
+    "WRITER_UPGRADE_REQUIRED": "Cindy를 업데이트한 다음 다시 열어 이 프로필을 사용하세요.",
+    "HOST_PROFILE_ADOPTED": "이 프로필은 이제 Cindy 백그라운드 서비스를 사용합니다. 이전 앱을 닫고 업데이트된 Cindy 클라이언트를 여세요.",
+    "WRITER_STILL_RUNNING": "다른 Cindy 프로세스가 이 프로필을 사용하고 있습니다. 완전히 종료한 뒤 다시 시도하세요.",
+    "HANDOVER_UNVERIFIED": "Cindy가 인계를 확인하지 못했습니다. 이전 앱을 닫고 프로필 위치를 확인한 뒤 다시 시도하세요."
+  },
   "antigravityVerification": {
     "title": "Google 계정 확인",
     "note": "QR 코드를 스캔하거나 Google 페이지를 열어 계정을 확인하세요. Antigravity에서 액세스를 확인하면 작업이 재개됩니다.",
@@ -1350,6 +1357,10 @@
     "zoomOut": "축소",
     "fit": "창에 맞춤",
     "display": "디스플레이",
+    "followWindow": "활성 창 따라가기",
+    "moveWindowHere": "활성 창을 이 화면으로 이동",
+    "windowOnDisplay": "{{display}}에 창이 있습니다 · 전환",
+    "moveWindowFailed": "이 창을 이동할 수 없습니다. 디스플레이를 전환해 보세요.",
     "gestureHint": "두 손가락으로 확대/축소 및 스크롤합니다. 화면 이동 모드에서는 이동합니다. 길게 누른 후 움직이면 드래그합니다.",
     "textPlaceholder": "컴퓨터에 텍스트 입력",
     "sendText": "텍스트 전송",
@@ -1370,6 +1381,7 @@
     "directConnection": "컴퓨터에 직접 연결",
     "videoRelay": "서버 영상 중계",
     "screenshotRelay": "서버 스크린샷 중계",
+    "networkRoundTrip": "왕복 시간 {{value}} ms",
     "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
@@ -2498,6 +2510,19 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
+      "limitedAppearance": {
+        "label": "화면 효과",
+        "mascot": "홀리데이 고양이",
+        "options": {
+          "off": "없음",
+          "christmas": "화이트 크리스마스"
+        },
+        "menu": {
+          "hideMascot": "고양이 숨기기",
+          "closeAll": "모두 끄기",
+          "openSettings": "외관 설정 열기"
+        }
+      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",
@@ -10992,10 +11017,12 @@
         "stars_one": "별 {{count}}개",
         "stars_other": "별 {{count}}개",
         "textOptional": "리뷰 내용 (선택 사항)",
+        "howWasIt": "사용해 보니 어떠셨나요?",
+        "experiencePrompt": "어떤 일에 사용하셨나요? 편리하거나 불편했던 점을 알려 주세요. (선택 사항)",
         "submit": "리뷰 제출",
         "update": "리뷰 수정",
         "cancel": "취소",
-        "action": "리뷰",
+        "action": "리뷰 쓰기",
         "distribution": "평점 분포",
         "open": "플러그인 평가",
         "collapse": "리뷰 닫기",
@@ -12722,6 +12749,14 @@
       "styleTweaksSubmitting": "코멘트 제출 중…",
       "styleReset": "재설정",
       "styleTextLabel": "텍스트",
+      "bookmarks": {
+        "title": "내 북마크",
+        "add": "북마크 추가",
+        "edit": "북마크 수정",
+        "remove": "북마크 삭제",
+        "empty": "페이지를 열고 주소 표시줄의 ☆을 클릭해 북마크에 추가하세요.",
+        "failed": "북마크에 접근할 수 없습니다. 다시 시도하세요."
+      },
       "moreTools": "더 보기",
       "openInSystemBrowser": "시스템 브라우저에서 열기",
       "copyLink": "링크 복사",
@@ -13938,6 +13973,7 @@
       "mask": {
         "toolAccess": "도구 권한",
         "catchup": {
+          "mentionedYou": "나를 멘션함",
           "title": "나를 멘션한 메시지",
           "me": "나",
           "markAll": "모두 읽음으로 표시",
@@ -16488,8 +16524,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 새로 시작해요 — 이전 대화는 지웠어요. 처음부터 다시 이야기해요~",
-          "help": "🤖 제가 할 수 있는 일이에요:\n\n/new         새로 시작하기 (현재 대화 컨텍스트 지우기)\n/project     특정 프로젝트 폴더로 전환해 작업 (bot 쪽에서 실행, 데스크톱은 이어받지 않음)\n/model       다른 모델로 바꾸기\n/permission  권한 모드 조정하기 (auto / bypass / ask 등)\n/ctr         데스크톱 앱의 프로젝트 원격 제어 (제어 중에 다시 보내면 작업 전환)\n/exctr       원격 제어를 끝내고 1:1 채팅으로 돌아오기\n/help        제가 할 수 있는 일 보기\n\n실행 중인 작업을 멈추고 싶다면 `!stop`을 보내 주세요. 현재 실행을 바로 중단하고 대기 중인 메시지도 취소해요. 작업은 남아 있어서 이어서 진행할 수 있어요.\n\n평소에는 그냥 메시지를 보내면 돼요. 듣고 있어요~",
+          "new": "🌱 새 작업을 만들었어요. 이전 메시지는 기존 작업에 그대로 남아 있어요.",
+          "help": "🤖 제가 할 수 있는 일이에요:\n\n/new         새 작업 만들기 (기존 작업의 메시지는 그대로 유지)\n/project     특정 프로젝트 폴더로 전환해 작업 (bot 쪽에서 실행, 데스크톱은 이어받지 않음)\n/model       다른 모델로 바꾸기\n/permission  권한 모드 조정하기 (auto / bypass / ask 등)\n/ctr         데스크톱 앱의 프로젝트 원격 제어 (제어 중에 다시 보내면 작업 전환)\n/exctr       원격 제어를 끝내고 1:1 채팅으로 돌아오기\n/help        제가 할 수 있는 일 보기\n\n실행 중인 작업을 멈추고 싶다면 `!stop`을 보내 주세요. 현재 실행을 바로 중단하고 대기 중인 메시지도 취소해요. 작업은 남아 있어서 이어서 진행할 수 있어요.\n\n평소에는 그냥 메시지를 보내면 돼요. 듣고 있어요~",
           "unknownCommand": "`{{cmd}}` 명령어는 모르겠어요 🤔\n사용할 수 있는 명령어: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 원격 제어를 끝냈어요. 1:1 채팅으로 돌아왔어요. 다시 데스크톱 앱을 제어하려면 /ctr을 보내 주세요",
           "detachedByRevoke": "⚠️ 데스크톱 앱에서 원격 제어를 해제했어요. 이후 메시지는 다시 1:1 채팅으로 와요.",
@@ -18584,6 +18620,8 @@
       "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
+      "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
+      "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
       "chooseAnotherModel": "다른 모델 선택",
       "replyFailed": "답변을 완료하지 못했습니다",
       "queuedSendRecovery": "이전 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 그대로 보낼 수 있습니다. 새 메시지를 보내면 이전 메시지를 대체합니다.",
@@ -20657,6 +20695,7 @@
         "delete": "삭제",
         "pin": "고정",
         "unpin": "고정 해제",
+        "markAsUnread": "읽지 않음으로 표시",
         "muteNotifications": "알림 끄기",
         "unmuteNotifications": "알림 켜기",
         "archived": "보관됨",
@@ -24095,19 +24134,24 @@
       "companionModel": "동반자의 자체 모델",
       "leadMemberUpdates": "리드는 이후 멤버 변경 사항을 전달받고 전체 목록도 확인할 수 있습니다",
       "viewProgress": "진행 상황 보기",
-      "retryFailed": "생성에 실패한 멤버 다시 시도"
+      "retryFailed": "생성에 실패한 멤버 다시 시도",
+      "taskComputer": "작업이 실행되는 컴퓨터"
     },
     "teamView": {
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
       "anotherComputerHint": "컴퓨터를 선택하여 멤버 추가",
       "onlyThisComputer": "이 컴퓨터만 사용할 수 있습니다. 모든 멤버가 여기에서 실행됩니다.",
+      "alreadyOnTeam": "팀에 참여 중",
+      "appendTitle": "팀 구성원 추가",
+      "appendMembers_other": "{{count}}명 추가",
       "emptyTeam": "아직 멤버가 없습니다",
       "taskDirectory": "작업 디렉터리",
       "followLeadProject": "Lead 따르기",
       "companionModel": "동반자의 모델",
       "acpEngine": "ACP",
       "companionBadge": "동반자",
+      "fillInitialTask": "자주 쓰는 초기 작업 입력: {{task}}",
       "waitForLead": "초기 작업이 없는 멤버는 Lead의 지시를 기다립니다.",
       "closeAddMember": "멤버 추가 닫기",
       "addMemberHint": "역할을 선택하여 멤버를 추가하고 오른쪽에서 설정을 조정하세요.",
@@ -24140,12 +24184,18 @@
         },
         "blank": "빈 구성",
         "modified": "미저장",
-        "saveChanges": "팀 변경 사항 저장",
         "restore": "저장한 팀으로 복원",
-        "removeModifiedWarning": "이 팀에 저장하지 않은 변경 사항이 있어요. 저장한 팀에서 제거하면 그 변경 사항도 사라져요.",
-        "keepFavorite": "그대로 두기"
+        "removeConfirmTitle": "저장한 팀을 제거할까요?",
+        "removeConfirmBody": "“{{name}}” 팀이 저장한 팀 목록에서 제거돼요. 이미 만든 팀과 멤버에는 영향이 없어요.",
+        "removeConfirm": "제거",
+        "update": "저장한 팀 업데이트",
+        "updateNamed": "저장한 팀 “{{name}}” 업데이트",
+        "updateMenu": "“{{name}}” 업데이트",
+        "saveOptions": "저장 옵션",
+        "saveAsNew": "새 팀으로 저장"
       },
       "templates": "공통 템플릿",
+      "modifiedTemplate": "변경됨",
       "developmentReview": "개발 + 검토",
       "developmentTest": "개발 + 테스트",
       "delivery": "완전 배포",
@@ -24163,6 +24213,7 @@
       "planner": "팀 구성",
       "engineAndModel": "엔진 및 모델",
       "permission": "권한",
+      "memberPermissionLabel": "권한: {{mode}}",
       "removeSelectedMember": "이 멤버 제거",
       "selectMember": "설정할 구성원을 선택하세요",
       "selectMemberHint": "여기서 작업, 모델, 권한, 프로젝트와 실행 컴퓨터를 변경할 수 있습니다. 캔버스의 빈 공간을 클릭하면 선택이 해제됩니다.",
@@ -27805,6 +27856,7 @@
       "footerOpenProject": "작업 보기",
       "footerBack": "뒤로",
       "footerClose": "닫기",
+      "footerSwitchStatus": "전환",
       "sections": {
         "projects": "프로젝트",
         "tasks": "작업",

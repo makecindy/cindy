@@ -10,9 +10,11 @@ import {
   FILE_PEER_COMMAND_TIMEOUT_MS,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
   FILE_PEER_PROGRESS_SAMPLE_MS,
+  MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
   parseFilePeerPreview,
   type FileTransferPath,
   type FilePeerRange,
+  type FilePeerVideoCompat,
   type NormalizedFilePeerPreview,
   canUsePeerInvoke,
   uploadPeerAttachment,
@@ -483,6 +485,7 @@ export function PeerFileTransport() {
       onProgress?: (loaded: number, total: number) => void,
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
+      videoCompat?: FilePeerVideoCompat,
     ): Promise<LocalMedia | null> => {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
@@ -649,7 +652,9 @@ export function PeerFileTransport() {
           return null;
         }
         if (range && !connection?.rangeReads) { complete = true; return null; }
-        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, url) : null;
+        const resumeUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
+        const openRpcTimeoutMs = videoCompat ? MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS : undefined;
+        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, resumeUrl) : null;
         if (resumeCandidate && (!connection?.rangeReads || !connection?.rpc)) {
           resumeCandidate.dispose();
           resumeCandidate = null;
@@ -666,11 +671,17 @@ export function PeerFileTransport() {
                 end: resumeCandidate.totalSize - 1,
                 version: resumeCandidate.version,
               };
-              const resumeRequest = { action: "open", connection: remote, url, range: resumeRange };
+              const resumeRequest = {
+                action: "open",
+                connection: remote,
+                url,
+                range: resumeRange,
+                ...(videoCompat ? { videoCompat } : {}),
+              };
               const resumeReply = JSON.parse(String(await invokePeerRpc(
                 id,
                 JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [resumeRequest] }),
-                undefined,
+                openRpcTimeoutMs,
                 undefined,
                 signal,
               ))) as InvokeResultPayload;
@@ -713,11 +724,12 @@ export function PeerFileTransport() {
             url,
             ...(range ? { range } : {}),
             ...(!range && preview ? { preview } : {}),
+            ...(videoCompat ? { videoCompat } : {}),
           };
           const reply = range ? JSON.parse(String(await invokePeerRpc(
             id,
             JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [request] }),
-            undefined,
+            openRpcTimeoutMs,
             undefined,
             signal,
           ))) as InvokeResultPayload : null;
@@ -880,10 +892,11 @@ export function PeerFileTransport() {
           && connection?.rpc
         ) {
           const staged = target;
+          const resumeKeyUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
           retainedForResume = partialResume.current.save({
             owner: cacheOwner,
             device,
-            url,
+            url: resumeKeyUrl,
             uri: staged.uri,
             received: totalReceived,
             totalSize,
@@ -932,8 +945,9 @@ export function PeerFileTransport() {
     };
     const queueRead = createFileReadQueue();
     const unregister = installPeerFileDownload(
-      (device, url, signal, readTrace, metadata, onProgress, range, onStart, preview) => {
+      (device, url, signal, readTrace, metadata, onProgress, range, onStart, preview, videoCompat) => {
         const normalizedPreview = !range ? parseFilePeerPreview(preview) : undefined;
+        const cacheUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
         const active = captureDevice(device);
         return queueRead(
           "connection",
@@ -947,39 +961,39 @@ export function PeerFileTransport() {
             check();
             if (range) {
               onStart?.();
-              const result = await transfer(device, url, signal, readTrace, onProgress, range);
+              const result = await transfer(device, url, signal, readTrace, onProgress, range, undefined, videoCompat);
               check(result);
               return result;
             }
             const cache = await fileCache;
             if (metadata?.skipCache) {
               if (normalizedPreview) {
-                await cache?.invalidateImagePreview?.(device, url, normalizedPreview).catch(() => undefined);
+                await cache?.invalidateImagePreview?.(device, cacheUrl, normalizedPreview).catch(() => undefined);
               } else {
-                partialResume.current.discard(cacheOwner, device, url);
-                await cache?.invalidate(device, url).catch(() => undefined);
+                partialResume.current.discard(cacheOwner, device, cacheUrl);
+                await cache?.invalidate(device, cacheUrl).catch(() => undefined);
               }
             }
             const cached = metadata?.skipCache
               ? null
               : normalizedPreview
-                ? (await cache?.readImagePreview?.(device, url, normalizedPreview, metadata, () => active() && !signal?.aborted).catch(() => null))
-                  ?? (await cache?.read(device, url, metadata, () => active() && !signal?.aborted).catch(() => null))
-                : await cache?.read(device, url, metadata, () => active() && !signal?.aborted).catch(() => null);
+                ? (await cache?.readImagePreview?.(device, cacheUrl, normalizedPreview, metadata, () => active() && !signal?.aborted).catch(() => null))
+                  ?? (await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null))
+                : await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null);
             check(cached);
             if (cached) {
               try { onProgress?.(cached.size, cached.size); } catch { }
               mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
               return cached;
             }
-            if (metadata && !normalizedPreview) await cache?.prune(device, url, metadata.size).catch(() => false);
+            if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
-            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview);
+            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat);
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
-                await cache?.storeImagePreview?.(device, url, normalizedPreview, metadata, result).catch(() => undefined);
+                await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
               } else if (!result.preview) {
-                await cache?.store(device, url, metadata, result).catch(() => undefined);
+                await cache?.store(device, cacheUrl, metadata, result).catch(() => undefined);
               }
             }
             check(result);
