@@ -11,6 +11,7 @@
     "all": "Semua",
     "mine": "Saya",
     "showAll": "Tampilkan semua pertanyaan",
+    "answeredQuestion": "Pertanyaan dijawab",
     "onlyMine": "Tampilkan hanya pertanyaan saya"
   },
   "githubPrs": {

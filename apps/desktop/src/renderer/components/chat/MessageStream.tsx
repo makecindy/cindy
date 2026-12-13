@@ -1,3 +1,4 @@
+import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -14,10 +15,7 @@ import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
-import {
-  answeredAsyncQuestionRequestId,
-  placeAnsweredAsyncQuestionsAtReplies,
-} from '@cindy/maker-shared/interaction';
+import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -1524,20 +1522,7 @@ export function buildRenderItems(
         : 'other';
     });
   }
-  const reorderedAsyncQuestions = placeAnsweredAsyncQuestionsAtReplies(
-    allMessages,
-    (message) => {
-      if (message.role === 'ask_user' && message.askUserStatus === 'answered' && message.askUserRequestId) {
-        return { kind: 'answered-ask', requestId: message.askUserRequestId };
-      }
-      if (message.role === 'user') {
-        const requestId = answeredAsyncQuestionRequestId(message.clientId);
-        return requestId ? { kind: 'answer-reply', requestId } : null;
-      }
-      return null;
-    },
-    (askRow, replyRow) => (replyRow?.createdAt ? { ...askRow, createdAt: replyRow.createdAt } : askRow),
-  );
+  const reorderedAsyncQuestions = placeAnsweredAskUserMessages(allMessages);
   if (reorderedAsyncQuestions !== allMessages) {
     allMessages = [...reorderedAsyncQuestions];
   }
@@ -2913,6 +2898,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       key={item.key}
       data-render-item-key={item.key}
       className="scroll-mt-20"
+      data-work-row={!companionAvatar && !startsUnread && groupTimestamp === undefined && !item.teammateJournal ? '' : undefined}
       data-message-client-ids={collectWorkGroupClientIds(item.children).join(' ')}
     >
       {startsUnread || groupTimestamp !== undefined ? (
@@ -3562,12 +3548,14 @@ export function MessageStream({
     : null, [renderMetadataItems, focusAnchorClientId]);
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
-    const next = visibleMetadataItems.map((item) => ({
+    const next = visibleMetadataItems.map((item, index) => ({
       key: item.key,
       retain:
         item.type !== 'message' ||
         item.message.isStreaming === true ||
         Boolean(item.message.systemCardType) ||
+        (item.message.role === 'user' && visibleMetadataItems[index + 1]?.type === 'work_group'
+          && isRealAutomationOrigin(item.message.automationOrigin)) ||
         (item.message.role !== 'user' &&
           item.message.role !== 'assistant' &&
           item.message.role !== 'thinking') ||

@@ -94,11 +94,11 @@ vi.mock("@/session/PdfDocumentPreview", () => ({
     createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
 }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({}));
+vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: () => Promise.resolve(''), fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
   preparePdfPreviewSource: () => { throw new Error('Android PDF page must not prepare an inline source'); },
 }));
-vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile }));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile, exportRemoteFile: state.exportFile }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));

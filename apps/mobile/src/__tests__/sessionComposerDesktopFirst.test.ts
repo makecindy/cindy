@@ -35,6 +35,14 @@ describe('mobile session composer desktop-first surface', () => {
       + '            commandsRef={slashCommandsRef}');
   });
 
+  it('uses the same draft handoff for hardware Return and the send button', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(source).toMatch(/const submitComposer = \([)] => \{[^}]*void send\(\);/);
+    expect(source).toContain('onPress={submitComposer}');
+    expect(source).toMatch(/onHardwareSubmit: composerShowSendButton[^\n]*\n\s*\? submitComposer : undefined/);
+    expect(source).toContain('onHardwareSubmit={controls.onHardwareSubmit}');
+  });
+
   it('keeps local send and queue activity out of message grouping', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(source).toContain('const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;');
