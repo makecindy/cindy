@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isValidPluginResourceId, parsePutMyPluginReview, parsePutMyPluginReviewResponse } from '@cindy/plugin-protocol';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -115,14 +115,23 @@ function sourceProjection(runtime: Runtime, icons: PluginMarketLocalIconRequest[
 
 async function pinIconFiles(call: Request, icons: PluginMarketLocalIconRequest[]) {
   const files = new Map<string, () => void>();
-  const indexes = new WeakMap<object, string>();
+  const indexes = new WeakMap<object, () => void>();
   const sources = readOnlyMarketSources(call.runtime.root('plugin-market'), call.check, root => {
     const reader = marketPackageReads(root, call.deliver);
     const tracked = {
       ...reader,
       async read(file: string, limit: number) {
         const data = await reader.read(file, limit);
-        if (MARKETPLACE_MANIFEST_PATHS.some(name => file.endsWith(path.sep + path.normalize(name)))) indexes.set(tracked, file);
+        const selected = MARKETPLACE_MANIFEST_PATHS.find(name => file.endsWith(path.sep + path.normalize(name)));
+        if (selected) {
+          const opened = data.stat;
+          const marketRoot = file.slice(0, -path.normalize(selected).length);
+          indexes.set(tracked, () => {
+            if (MARKETPLACE_MANIFEST_PATHS.find(name => existsSync(path.join(marketRoot, name))) !== selected) changed();
+            const stat = reader.file(file);
+            if (stat.dev !== opened.dev || stat.ino !== opened.ino || stat.ctimeNs !== opened.ctimeNs) changed();
+          });
+        }
         return data;
       },
     };
@@ -141,14 +150,17 @@ async function pinIconFiles(call: Request, icons: PluginMarketLocalIconRequest[]
           const reads = discoveredPackageReads.get(plugin) ?? changed();
           const file = path.join(plugin.dir, plugin.manifest.icon);
           const manifest = path.join(plugin.dir, 'ghost.json');
-          const index = indexes.get(reads) ?? changed();
-          const stamp = () => [index, manifest, file].map(target => {
+          const checkIndex = indexes.get(reads) ?? changed();
+          const stamp = () => [manifest, file].map(target => {
             const stat = reads.file(target);
             return [stat.dev, stat.ino, stat.ctimeNs].join(':');
           }).join('/');
           try {
             const original = stamp();
-            files.set(pluginId, () => { if (stamp() !== original) changed(); });
+            files.set(pluginId, () => {
+              checkIndex();
+              if (stamp() !== original) changed();
+            });
           } catch { call.check(); }
         }
       });

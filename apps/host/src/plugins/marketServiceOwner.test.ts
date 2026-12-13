@@ -697,6 +697,20 @@ test('local icons are tied to the installation that issued the key even before t
   assert.deepEqual(await f.commands.localIcons(f.open().request, [next]), [{ ...f.loaded, ...next }]);
 });
 
+test('a second document requesting detail after installation changes cannot renew the first icon key', async t => {
+  const f = await localMarket(t, { install: true });
+  const first = f.open();
+  const second = f.open();
+  assert.deepEqual(await f.read(first), [f.loaded]);
+  await f.manager.runExclusiveMutation(async () => {});
+  const detail = await f.commands['plugin-market:detail'](second.request, f.input.pluginId, { includeReadme: false });
+  assert.ok(detail.customIconKey);
+  const next = { pluginId: detail.pluginId, expectedIconKey: detail.customIconKey };
+  assert.notEqual(next.expectedIconKey, f.input.expectedIconKey);
+  assert.deepEqual(await f.commands.localIcons(second.request, [next]), [{ ...f.loaded, ...next }]);
+  await assert.rejects(f.read(first), { code: 'PRECONDITION_FAILED' });
+});
+
 test('a missing or replaced installation projection denies a local icon reply even without a revision bump', async t => {
   const f = await localMarket(t, { install: true });
   const doc = f.open();
@@ -789,6 +803,23 @@ test('a marketplace index replacement invalidates icons even when the plugin fil
   const doc = f.open();
   assert.deepEqual(await f.read(doc), [f.loaded]);
   await fs.writeFile(path.join(f.source, '.agents', 'plugins', 'marketplace.json'), JSON.stringify({ name: 'team', plugins: [] }));
+  assert.equal(doc.current(), false);
+  assert.deepEqual(await f.read(), [{ ...f.input, status: 'missing' }]);
+});
+
+test('a higher priority marketplace index invalidates a pending icon delivery', async t => {
+  const f = await localMarket(t);
+  const primary = path.join(f.source, '.agents', 'plugins', 'marketplace.json');
+  const fallback = path.join(f.source, '.claude-plugin', 'marketplace.json');
+  await fs.mkdir(path.dirname(fallback));
+  await fs.rename(primary, fallback);
+  const doc = f.open();
+  assert.deepEqual(await f.read(doc), [f.loaded]);
+  const lower = path.join(f.source, '.cursor-plugin', 'marketplace.json');
+  await fs.mkdir(path.dirname(lower));
+  await fs.writeFile(lower, JSON.stringify({ name: 'team', plugins: [] }));
+  assert.ok(doc.current());
+  await fs.writeFile(primary, JSON.stringify({ name: 'team', plugins: [] }));
   assert.equal(doc.current(), false);
   assert.deepEqual(await f.read(), [{ ...f.input, status: 'missing' }]);
 });
