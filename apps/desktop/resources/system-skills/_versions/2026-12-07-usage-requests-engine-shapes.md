@@ -1,0 +1,1 @@
+usage.requests: document per-engine segment landing spots (Pi flat vs nested in data.usage, CC/ACP top-level), the ACP nested-count row shape (counts inside row.usage, cacheCreationTokens, usageModel), and the cacheCreateTokens field name on Pi/CC segments.

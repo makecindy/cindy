@@ -1035,4 +1035,51 @@ describe('Session turn stall watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('仅在实际有效档位为 persistent 时拉长看门狗到 24 小时，降级档位维持 45 分钟', async () => {
+    vi.useFakeTimers();
+    const priorEnv = process.env.XDT_SESSION_TURN_STALL_MS;
+    delete process.env.XDT_SESSION_TURN_STALL_MS;
+    try {
+      const clampedStub = createStubHandle();
+      clampedStub.handle.getEffort = () => 'persistent';
+      clampedStub.handle.getEffectiveEffort = () => 'ultra';
+      const clampedSession = new Session({
+        id: 'session-clamped-persistent',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: clampedStub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+      });
+
+      await clampedSession.send('run clamped');
+      await vi.advanceTimersByTimeAsync(45 * 60_000 + 1);
+      expect(clampedStub.abort).toHaveBeenCalledTimes(1);
+      await clampedSession.close();
+
+      const activeStub = createStubHandle();
+      activeStub.handle.getEffort = () => 'persistent';
+      activeStub.handle.getEffectiveEffort = () => 'persistent';
+      const activeSession = new Session({
+        id: 'session-active-persistent',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: activeStub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+      });
+
+      await activeSession.send('run persistent');
+      await vi.advanceTimersByTimeAsync(23 * 60 * 60_000);
+      expect(activeStub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      expect(activeStub.abort).toHaveBeenCalledTimes(1);
+      await activeSession.close();
+    } finally {
+      if (priorEnv === undefined) delete process.env.XDT_SESSION_TURN_STALL_MS;
+      else process.env.XDT_SESSION_TURN_STALL_MS = priorEnv;
+      vi.useRealTimers();
+    }
+  });
 });

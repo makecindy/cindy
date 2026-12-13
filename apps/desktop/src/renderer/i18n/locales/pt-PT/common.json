@@ -2584,6 +2584,19 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Natal branco"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir definições de aspeto"
+        }
+      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",
@@ -4930,6 +4943,7 @@
           "menu": "Editar estimativa de preços da API",
           "title": "Estimativa de preços da API de {{model}}",
           "description": "Usada apenas para estimar a utilização na sua própria API ou via de subscrição. Não altera a faturação do fornecedor.",
+          "subscriptionEstimateHint": "Subscrição · estimado com base nos preços oficiais da API",
           "currency": "Moeda",
           "input": "Entrada",
           "output": "Saída",
@@ -15953,6 +15967,7 @@
     }
   },
   "common": {
+    "save": "Guardar",
     "dismiss": "Fechar"
   },
   "commonUi": {
@@ -17785,6 +17800,13 @@
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
       "showMore_many": "mais {{count}}",
+      "mergePrevious": "Unir à mensagem anterior",
+      "mergedMentionEdit": "Envie as referências a ficheiros ou pastas numa mensagem separada. A edição continua aberta.",
+      "confirmAttachmentEdit": "Rever a posição dos anexos",
+      "checkAttachmentGroups": "Guardar os anexos junto dos excertos indicados?",
+      "attachToWholeEdit": "Não foi possível identificar os grupos originais. Guardar os anexos restantes para toda a mensagem editada? Cancele para continuar a editar.",
+      "mergePreviousGroup": "Unir {{count}} mensagens consecutivas",
+      "mergeUnavailable": "Já não é possível unir estas mensagens.",
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Em pausa a partir desta mensagem",
@@ -20358,7 +20380,10 @@
       "waitingWorkflowProgress": "A aguardar o Workflow · {{done}}/{{total}} Agents",
       "turnStart": "A processar, {{name}}…",
       "issueTip": "{{name}}, experimente /issue para nos enviar comentários ou sugestões",
-      "runningTool": "{{tool}} em execução…"
+      "runningTool": "{{tool}} em execução…",
+      "waitingBackgroundTool": "A aguardar ferramenta em segundo plano: {{tool}}",
+      "waitingBackgroundTools": "A aguardar {{count}} ferramentas em segundo plano: {{tool}}",
+      "waitingBackgroundToolGeneric": "A aguardar ferramenta em segundo plano…"
     },
     "remoteSession": {
       "reconnecting": "A ligação ao dispositivo remoto foi perdida — a restabelecer ligação…",
@@ -21930,7 +21955,8 @@
     "high": "Alto",
     "xhigh": "Muito alto",
     "max": "Máximo",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistente"
   },
   "scheduler": {
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
@@ -24425,15 +24451,17 @@
       "label": "Modo de colaboração",
       "single": "Individual",
       "team": "Equipa",
-      "newHint": "Novo: organize vários membros em computadores diferentes"
+      "newHint": "Novo: organize vários membros em computadores diferentes",
+      "creatingHint": "A criar membros. Podes mudar de modo quando terminar."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nova tarefa · Configuração da equipa",
       "lead": "Lead",
       "writeToLead": "Escrever ao Lead",
       "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
       "members": "Membros da equipa: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
-      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
       "recheckMember": "Verifique as definições deste membro no novo computador.",
       "teamCount_one": "Equipa · {{count}} membro",
@@ -24441,8 +24469,12 @@
       "teamCount_other": "Equipa · {{count}} membros"
     },
     "teamProgress": {
-      "title": "Progresso da criação da equipa",
-      "summary": "{{created}} de {{total}} membros criados",
+      "title": "Progresso da criação",
+      "summary": "{{created}} / {{total}} prontos",
+      "headingCreating": "A criar {{created}} / {{total}}",
+      "creatingTeam": "A criar",
+      "batching": "Até dois membros por computador de cada vez. Os computadores podem trabalhar em paralelo.",
+      "backgroundHint": "A criação continua em segundo plano ao fechar. Será apresentado um resumo na conversa.",
       "initialInstructionNotSent": "A tarefa inicial não foi enviada",
       "initialInstructionUnconfirmed": "Não foi possível confirmar o envio da tarefa inicial",
       "rosterCandidate": "Mesmo nome na lista: {{name}}",
@@ -24452,6 +24484,7 @@
       "edit": "Editar equipa",
       "background": "Continuar em segundo plano",
       "done": "Concluir",
+      "checkingTeam": "A verificar a equipa…",
       "softLimitExceeded": "A equipa excede o tamanho recomendado.",
       "rosterUnavailable": "Não foi possível confirmar a lista de membros.",
       "noCandidates": "Não foram encontrados membros com o mesmo nome.",
@@ -24507,37 +24540,37 @@
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolhe uma função para adicionar um membro e ajusta as definições à direita.",
       "favorites": {
-        "title": "Favoritos",
-        "navigation": "Favoritos e modelos",
-        "new": "Novo favorito",
-        "saveNew": "Guardar como novo favorito",
-        "empty": "Ainda não há favoritos.",
-        "unavailable": "Este computador não pode guardar favoritos de equipa.",
+        "title": "Equipas guardadas",
+        "navigation": "Equipas guardadas e modelos",
+        "new": "Nova equipa guardada",
+        "saveNew": "Guardar como nova equipa",
+        "empty": "Ainda não há equipas guardadas.",
+        "unavailable": "Este computador não pode guardar equipas.",
         "customized": "Personalizado",
-        "save": "Guardar equipa nos favoritos",
-        "saved": "Guardado nos favoritos",
-        "remove": "Remover equipa dos favoritos",
-        "removeNamed": "Remover {{name}} dos favoritos",
+        "save": "Guardar equipa",
+        "saved": "Equipa guardada",
+        "remove": "Remover das equipas guardadas",
+        "removeNamed": "Remover {{name}} das equipas guardadas",
         "rename": "Mudar o nome",
         "renameNamed": "Mudar o nome de {{name}}",
-        "name": "Nome do favorito",
-        "limit": "Pode guardar até 50 favoritos. Remova um para guardar outro.",
+        "name": "Nome da equipa guardada",
+        "limit": "Pode guardar até 50 equipas. Remova uma para guardar outra.",
         "invalid": "Algumas definições precisam de atenção.",
         "conflict": "Esta equipa guardada foi atualizada noutro local.",
-        "writeFailed": "Não foi possível guardar as alterações nos favoritos.",
+        "writeFailed": "Não foi possível guardar as alterações à equipa.",
         "fix": {
           "executionDevice": "Verifique o computador onde este membro é executado.",
           "companion": "Verifique o amigo selecionado.",
           "model": "Verifique o modelo e as permissões.",
           "project": "Escolha uma pasta de projeto disponível.",
-          "directoryUnchecked": "Esta pasta ainda precisa de ser verificada. Volte a aplicar o favorito quando o computador estiver ligado.",
+          "directoryUnchecked": "Esta pasta ainda precisa de ser verificada. Volte a aplicar a equipa guardada quando o computador estiver ligado.",
           "worktree": "Escolha um ramo de worktree disponível."
         },
         "blank": "Configuração em branco",
-        "modified": "Modificado",
-        "saveChanges": "Guardar alterações",
-        "restore": "Restaurar versão guardada",
-        "removeModifiedWarning": "Este favorito tem alterações por guardar. Ao removê-lo, as alterações também serão descartadas.",
+        "modified": "Por guardar",
+        "saveChanges": "Guardar alterações à equipa",
+        "restore": "Restaurar a equipa guardada",
+        "removeModifiedWarning": "Esta equipa tem alterações por guardar. Ao removê-la das equipas guardadas, essas alterações também serão descartadas.",
         "keepFavorite": "Manter"
       },
       "templates": "Modelos de equipa",
@@ -27792,6 +27825,8 @@
       "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
       "limited": "Sem quota",
       "limitedUntil": "Sem quota até {{reset}}",
+      "belowReserve": "Atingiu a reserva mínima de quota",
+      "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",
@@ -27822,6 +27857,14 @@
       "autoSwitch": {
         "title": "Mudar de fonte automaticamente quando uma falhar",
         "hint": "Quando a fonte que esta rota está a usar falhar, mudar para a seguinte utilizável e anotá-lo por baixo dessa ronda. Desligado, a mudança só é sugerida no erro."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de quota",
+        "hint": "Não afeta fontes pagas por utilização",
+        "off": "Sem reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

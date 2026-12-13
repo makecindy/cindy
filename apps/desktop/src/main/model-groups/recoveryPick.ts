@@ -58,7 +58,7 @@ export function pickRecoveryCandidate(
     return cooldown + engine + location;
   };
   let eligible = route.candidates.flatMap((candidate, index) =>
-    modelGroupCandidateHasQuota(candidate, facts[index], now) ? [index] : []);
+    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []);
   if (!eligible.length) return null;
   const prefer = (predicate: (index: number) => boolean) => {
     const preferred = eligible.filter(predicate);
@@ -79,5 +79,8 @@ export function pickRecoveryCandidate(
     context,
     recoveryPriority,
   });
-  return picked.index !== null && !('limitedUntilMs' in picked.trace[picked.index]) ? picked : null;
+  return picked.index !== null
+    && !('limitedUntilMs' in picked.trace[picked.index])
+    && picked.trace[picked.index].why !== 'belowReserve'
+    ? picked : null;
 }

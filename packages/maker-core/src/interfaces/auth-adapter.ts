@@ -20,6 +20,7 @@ export interface NativeSubscriptionAccount {
   readonly sharedProviderId?: string;
   readonly contextProviderId?: string;
   configDir: string;
+  readonly historyDir?: string;
   defaultProfile?: boolean;
   assertCurrent(): void;
   readState(): Promise<AuthState>;

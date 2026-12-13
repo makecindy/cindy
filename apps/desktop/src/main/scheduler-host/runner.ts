@@ -180,6 +180,7 @@ const ALLOWED_EFFORT = new Set<string>([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 
 const ACTIVE_YIELD_WINDOW_MS = 10 * 60_000;

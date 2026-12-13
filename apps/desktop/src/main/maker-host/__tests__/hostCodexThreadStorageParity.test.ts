@@ -386,6 +386,70 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     });
     expect(snapshot(root)).toEqual(before);
   });
+  it('retains shared codex-home imported history while skipping external discovery under skipLegacyDiscovery', async () => {
+    const b = binding();
+    const sharedHome = path.join(h.profile, 'codex-home');
+    const importedFile = path.join(sharedHome, 'sessions', `rollout-imported-${id}.jsonl`);
+    fs.mkdirSync(path.dirname(importedFile), { recursive: true });
+    fs.writeFileSync(
+      importedFile,
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-11-14T00:00:00Z',
+        payload: {
+          id,
+          timestamp: '2026-11-14T00:00:00Z',
+          cwd: root,
+          originator: 'codex_cli_rs',
+          source: 'cli',
+          model_provider: 'openai',
+        },
+      }) + '\n',
+    );
+    expect(await b.resolveCodexThreadStorage(id, { skipLegacyDiscovery: true })).toEqual({
+      historyHome: sharedHome,
+      sqliteHome: sharedHome,
+      rolloutPath: importedFile,
+    });
+
+    const externalId = '22222222-2222-4222-8222-222222222222';
+    const externalHome = path.join(root, 'external-codex');
+    const externalFile = path.join(
+      externalHome,
+      'sessions',
+      `rollout-2026-11-14T00-00-00-${externalId}.jsonl`,
+    );
+    fs.mkdirSync(path.dirname(externalFile), { recursive: true });
+    fs.writeFileSync(
+      externalFile,
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-11-14T00:00:00Z',
+        payload: {
+          id: externalId,
+          timestamp: '2026-11-14T00:00:00Z',
+          cwd: root,
+          originator: 'codex_cli_rs',
+          source: 'cli',
+          model_provider: 'openai',
+        },
+      }) + '\n',
+    );
+    const sharedDb = new Database(path.join(sharedHome, 'state_1.sqlite'));
+    sharedDb.exec(
+      'CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, approval_mode TEXT NOT NULL, tokens_used INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER, model TEXT, reasoning_effort TEXT, thread_source TEXT, originator TEXT)',
+    );
+    sharedDb.close();
+    const prevCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = externalHome;
+    try {
+      expect(await b.resolveCodexThreadStorage(externalId, { skipLegacyDiscovery: true })).toBeUndefined();
+      expect(await index().readStorage(externalId)).toBeUndefined();
+    } finally {
+      if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodexHome;
+    }
+  });
 });
 it('reads Desktop profile changes at call time and refuses a closed Host runtime', async () => {
   expect(getDesktopCodexHome()).toBe(path.join(h.profile, 'codex-home'));

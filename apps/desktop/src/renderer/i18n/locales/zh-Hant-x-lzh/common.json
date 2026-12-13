@@ -2498,6 +2498,19 @@
       },
       "title": "儀容",
       "modeLabel": "顯示之式",
+      "limitedAppearance": {
+        "label": "界面之效",
+        "mascot": "節慶之貓",
+        "options": {
+          "off": "無",
+          "christmas": "聖誕白雪"
+        },
+        "menu": {
+          "hideMascot": "隱節慶之貓",
+          "closeAll": "悉關之效",
+          "openSettings": "往外觀之設"
+        }
+      },
       "appIcon": {
         "label": "Dock 之標",
         "description": "擇應用於 Dock 所用之標",
@@ -4794,6 +4807,7 @@
           "menu": "修 API 估價",
           "title": "{{model}} API 估價",
           "description": "僅用以估君自有 API 或訂閱通道之耗用，不易供方之實際帳單。",
+          "subscriptionEstimateHint": "訂閱 · 依官方 API 價估量",
           "currency": "幣種",
           "input": "入",
           "output": "出",
@@ -15732,6 +15746,7 @@
     }
   },
   "common": {
+    "save": "存之",
     "dismiss": "闔"
   },
   "commonUi": {
@@ -17537,6 +17552,13 @@
       "editCancelAria": "罷修（Esc）",
       "syntheticContinueLabel": "續未竟之差事（系統指令）",
       "syntheticTriggerLabel": "系統之令",
+      "mergePrevious": "併入前訊",
+      "mergedMentionEdit": "所引文件、目錄請另發。所改仍存。",
+      "confirmAttachmentEdit": "核附件所屬",
+      "checkAttachmentGroups": "依下列文段配附件而存乎？",
+      "attachToWholeEdit": "餘件所屬之段已不可辨。欲使餘件屬新文全篇而存乎？取消可續改。",
+      "mergePreviousGroup": "合併相連 {{count}} 訊",
+      "mergeUnavailable": "此數訊今不可併。",
       "holdAction": "暫止發送",
       "releaseHoldAction": "續發送",
       "heldRowLabel": "自此暫止",
@@ -20033,7 +20055,10 @@
       "waitingWorkflowProgress": "方候 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "方理之，{{name}}",
       "issueTip": "{{name}}，若有高見，可以 /issue 進言，吾洗耳恭聽",
-      "runningTool": "{{tool}} 方行…"
+      "runningTool": "{{tool}} 方行…",
+      "waitingBackgroundTool": "方候後臺之器：{{tool}}",
+      "waitingBackgroundTools": "方候後臺 {{count}} 器：{{tool}}",
+      "waitingBackgroundToolGeneric": "方候後臺之器畢…"
     },
     "remoteSession": {
       "reconnecting": "與遠端裝置之連線中斷，方重連…",
@@ -21537,7 +21562,8 @@
     "high": "深",
     "xhigh": "甚深",
     "max": "至深",
-    "ultra": "窮極"
+    "ultra": "窮極",
+    "persistent": "恆久"
   },
   "scheduler": {
     "feishuConfirm": "確認後，遣此計之果至「{{name}}」",
@@ -24012,9 +24038,11 @@
       "label": "協同之式",
       "single": "單人",
       "team": "團隊",
-      "newHint": "新用：一舉布眾員於數機"
+      "newHint": "新用：一舉布眾員於數機",
+      "creatingHint": "正建成員，既成可切換"
     },
     "newTaskTeam": {
+      "plannerTitle": "新立差事 · 團隊編排",
       "lead": "Lead",
       "writeToLead": "致 Lead",
       "createTogether": "首言既發，差事與團隊同建",
@@ -24023,11 +24051,15 @@
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已備成員：{{names}}",
       "sendAndEnable": "發言並啟協同",
-      "firstMessageSent": "首言已達 Lead"
+      "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "title": "組隊之進",
-      "summary": "共 {{total}} 員，已置 {{created}} 員",
+      "title": "建立進度",
+      "summary": "{{created}} / {{total}} 已就緒",
+      "headingCreating": "正建 {{created}} / {{total}}",
+      "creatingTeam": "正建",
+      "batching": "一機至多並建二員，諸機可同建。",
+      "backgroundHint": "關閉後仍於背景續建，既成則於對話示其要",
       "initialInstructionNotSent": "首務未發",
       "initialInstructionUnconfirmed": "首務是否已發待核",
       "rosterCandidate": "名冊中有同名者：{{name}}",
@@ -24037,6 +24069,7 @@
       "edit": "修團隊",
       "background": "退居背景續辦",
       "done": "畢",
+      "checkingTeam": "方核實…",
       "softLimitExceeded": "員額已逾所薦。",
       "rosterUnavailable": "暫不能核名冊。",
       "noCandidates": "名冊無同名者。",
@@ -24092,37 +24125,37 @@
       "closeAddMember": "閉增員窗",
       "addMemberHint": "擇一職即增其員，細目於右改之。",
       "favorites": {
-        "title": "收藏",
-        "navigation": "收藏與通用範式",
-        "new": "新藏",
-        "saveNew": "另存新藏",
-        "empty": "尚無所藏。",
-        "unavailable": "此任事之機暫不可收藏。",
+        "title": "常用團隊",
+        "navigation": "常用團隊與通用範式",
+        "new": "新常用團隊",
+        "saveNew": "另存為新常用團隊",
+        "empty": "尚無常用團隊。",
+        "unavailable": "此任事之機暫不可存常用團隊。",
         "customized": "已自定",
-        "save": "存為收藏",
-        "saved": "已藏",
-        "remove": "撤藏",
-        "removeNamed": "撤藏「{{name}}」",
+        "save": "存為常用團隊",
+        "saved": "已存為常用團隊",
+        "remove": "自常用團隊移除",
+        "removeNamed": "自常用團隊移除「{{name}}」",
         "rename": "易名",
         "renameNamed": "易「{{name}}」之名",
-        "name": "所藏之名",
-        "limit": "至多藏 50 項。先撤一項，乃可新藏。",
+        "name": "常用團隊之名",
+        "limit": "常用團隊至多存 50 隊。先移除一隊，乃可另存。",
         "invalid": "有規制須正。",
         "conflict": "此常用團隊已於他處更新。",
-        "writeFailed": "未能存所改。",
+        "writeFailed": "未能存團隊之改。",
         "fix": {
           "executionDevice": "請察此成員所用之機。",
           "companion": "請察所選同伴。",
           "model": "請察模型與權限。",
           "project": "請選擇可用之專案目錄。",
-          "directoryUnchecked": "此目錄尚未核驗。電腦連線後，請再用此收藏。",
+          "directoryUnchecked": "此目錄尚未核驗。電腦連線後，請再用此常用團隊。",
           "worktree": "請選擇可用之 worktree 分支。"
         },
         "blank": "空白編排",
-        "modified": "已改",
-        "saveChanges": "存所改",
-        "restore": "復收藏之舊",
-        "removeModifiedWarning": "此收藏尚有未存之改，除收藏則改亦失。",
+        "modified": "有改未存",
+        "saveChanges": "存團隊之改",
+        "restore": "復所存團隊之舊",
+        "removeModifiedWarning": "此團隊尚有未存之改，自常用團隊移除，則改亦失。",
         "keepFavorite": "暫緩"
       },
       "templates": "通用範式",
@@ -27312,6 +27345,8 @@
       "unavailable": "未連線，或此模型今不可擇",
       "limited": "限額已盡",
       "limitedUntil": "限額已盡，{{reset}} 復",
+      "belowReserve": "已及最低留額",
+      "belowReservePercent": "已及最低留額 {{percent}}%",
       "tight": "五小時限額將滿，姑不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",
@@ -27342,6 +27377,14 @@
       "autoSwitch": {
         "title": "遇阻自換源",
         "hint": "此路所用之源有阻，則自換次一可用者，並於該輪下書明。關之，則僅於出錯時提議換源。"
+      },
+      "reservePercent": {
+        "title": "最低留額",
+        "hint": "按量計費者不在此限",
+        "off": "不留 (0%)",
+        "option": "留 {{percent}}%",
+        "optionRecommended": "留 {{percent}}%（薦）",
+        "summary": "留 ≥{{percent}}%"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",

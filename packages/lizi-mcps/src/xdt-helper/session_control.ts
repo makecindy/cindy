@@ -690,7 +690,7 @@ export function registerGetSessionRuntimeTool(
   });
 }
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
 function formatProviderDeviceId(agentDeviceId: string | null | undefined): string {
   return agentDeviceId ?? LOCAL_AGENT_DEVICE;

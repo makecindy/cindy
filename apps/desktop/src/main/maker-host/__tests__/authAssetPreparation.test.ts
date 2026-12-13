@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -79,6 +79,36 @@ beforeEach(() => {
 });
 
 describe('asset preparation boundaries', () => {
+  it('projects skills and instructions from each linked profile to its own private home', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-linked-codex-assets-'));
+    const { prepareCodexGlobalSkillsLinks } = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
+    state.codexLinks.mockImplementation((home, options) => prepareCodexGlobalSkillsLinks(home, { ...options, homeDir: root }));
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      const profiles = ['work', 'personal'].map(id => {
+        const configDir = path.join(root, `.codex-${id}`);
+        const historyDir = path.join(root, 'private', id);
+        mkdirSync(path.join(configDir, 'skills', id), { recursive: true });
+        writeFileSync(path.join(configDir, 'skills', id, 'SKILL.md'), id);
+        writeFileSync(path.join(configDir, 'AGENTS.md'), `Use ${id} instructions.`);
+        return {
+          id, configDir, historyDir, defaultProfile: false, assertCurrent() {},
+          readState: async () => ({ authenticated: true }),
+        };
+      });
+      await Promise.all(profiles.map(async nativeSubscriptionAccount => {
+        const { id, configDir, historyDir } = nativeSubscriptionAccount;
+        expect(await adapter.getAuthEnv({ nativeSubscriptionAccount })).toEqual({ CODEX_HOME: configDir });
+        expect(readFileSync(path.join(historyDir, 'AGENTS.md'), 'utf8')).toBe(`Use ${id} instructions.`);
+        const { legacyCodexSkillsLink } = (await import('../codex-global-skills.js')).codexGlobalSkillsPaths(historyDir);
+        expect(readFileSync(path.join(legacyCodexSkillsLink, id, 'SKILL.md'), 'utf8')).toBe(id);
+        expect(state.bridge).toHaveBeenCalledWith(historyDir, expect.objectContaining({ sourceCodexHome: configDir }));
+      }));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reuses preparation after checking the newly created shared root', async () => {
     const actual = await vi.importActual<typeof import('../shared-global-skills.js')>('../shared-global-skills.js');
     const homeDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-cache-'));
