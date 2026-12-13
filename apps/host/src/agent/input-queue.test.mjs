@@ -6391,6 +6391,18 @@ test('idle release: a task still releases on schedule after a desktop hold', asy
   assert.equal(h.maker.getSession(id), null, 'the next scan releases the idle task');
 });
 
+test('idle release: the Orca Worker watcher reads no settings while Desktop holds the profile', async t => {
+  let reads = 0;
+  const h = createHarness({ readClaudeIdleMinutes: () => 30, readOrcaWorkerIdleMinutes: () => { reads += 1; return 0; } });
+  t.after(() => h.queue.dispose());
+  h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 0, 'a held profile is not read');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 1, 'the watcher resumes once the hold is released');
+});
+
 test('idle release: a Claude turn\'s start and end reach background-activity detection', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T00:00:00Z') });
   const { recordClaudeApiActivity, getClaudeSessionBackgroundActivity, resetClaudeBackgroundActivityForTests } =
