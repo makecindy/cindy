@@ -679,7 +679,7 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
           ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
           : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
       </button>
-      <SessionPrChip sessionId={senderSessionId} />
+      <SessionPrChip sessionId={senderSessionId} hostSessionId={hostSessionId} />
     </div>
   );
 }
@@ -701,10 +701,11 @@ export function pickSessionPrLink(
   return first ? { prNumber: first.prNumber, htmlUrl: first.htmlUrl, status: first.status } : null;
 }
 
-function SessionPrChip({ sessionId }: { sessionId?: string }) {
+function SessionPrChip({ sessionId, hostSessionId }: { sessionId?: string; hostSessionId?: string }) {
   const target = parseLinkedSessionTarget(sessionId);
   const bareSessionId = target?.sessionId ?? sessionId ?? '';
-  const deviceId = target?.deviceId;
+  const stickyDeviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
+  const deviceId = stickyDeviceId && stickyDeviceId !== 'local' ? stickyDeviceId : undefined;
   const { successfulStatuses } = usePrStatuses(bareSessionId);
   const { registerPrConsumer } = usePrActions();
   useEffect(() => {
@@ -755,7 +756,7 @@ export function BotBuddyReplyPill({ senderSessionId, senderTitle, hostSessionId,
           ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
           : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
       </button>
-      <SessionPrChip sessionId={senderSessionId} />
+      <SessionPrChip sessionId={senderSessionId} hostSessionId={hostSessionId} />
     </div>
   );
 }

@@ -26,6 +26,11 @@ vi.mock('@/contexts/PrRefsContext', () => ({
     invalidateRemotePrRefs: vi.fn(),
   }),
 }));
+vi.mock('@/features/device-link/stickySessionOrigin', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/stickySessionOrigin')>()),
+  getStickySessionDeviceId: (sessionId?: string | null) =>
+    sessionId?.startsWith('device-host::') ? 'device-host' : undefined,
+}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -34,12 +39,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
 import { BotBuddyReplyPill } from '../BotStartedTasks';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 
-function renderPill(sessionId: string) {
+function renderPill(sessionId: string, hostSessionId?: string) {
   return render(
     <MemoryRouter>
       <BotBuddyReplyPill
         senderSessionId={sessionId}
         senderTitle="Sender task"
+        hostSessionId={hostSessionId}
         preview="回信第一行"
         expanded={false}
         onToggle={() => undefined}
@@ -95,6 +101,11 @@ describe('SessionPrChip', () => {
     expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-2', undefined);
     unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the host device for a bare sender id in a remotely hosted session', () => {
+    renderPill('sender-9', 'device-host::host-1');
+    expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-9', 'device-host');
   });
 
   it('shows no chip while the sender session has no successful PR status', () => {
