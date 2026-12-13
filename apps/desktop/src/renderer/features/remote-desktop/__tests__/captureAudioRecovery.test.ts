@@ -161,6 +161,7 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
     });
   return {
     api,
+    command,
     video,
     nativeStop,
     refresh,
@@ -931,4 +932,92 @@ it('converges a rejected background retune on the next heartbeat tick', async ()
   await vi.advanceTimersByTimeAsync(4000);
   expect(setParameters).toHaveBeenCalledTimes(calls);
   expect(peer.close).not.toHaveBeenCalled();
+});
+
+it('starts native video at full settings fps for preferNativeVideo and avoids audio-less retry on failed in-flight capture-reset', async () => {
+  const h = setup();
+  const displayMedia = media(true);
+  h.capture.mockResolvedValue(displayMedia);
+  vi.mocked(nativeCaptureStream).mockClear();
+
+  h.command({
+    id: 'offer-prefer-native',
+    op: 'offer',
+    lease: 'lease',
+    sdp: 'offer',
+    attemptId: 'attempt-prefer',
+    sourceId: 'screen:1',
+    nativeCapture: true,
+    preferNativeVideo: true,
+    cursorOverlay: false,
+    settings: { audio: true, fps: 60, quality: 'hd' },
+  });
+  await flush();
+  expect(nativeCaptureStream).toHaveBeenCalledOnce();
+  expect(vi.mocked(nativeCaptureStream).mock.calls[0]?.[4]).toBe(60);
+  expect(displayMedia.video.stop).toHaveBeenCalledOnce();
+  expect(displayMedia.sound.stop).not.toHaveBeenCalled();
+  expect(h.reply).toHaveBeenCalledWith('offer-prefer-native', 'answer');
+
+  let resolveDisplayMedia!: (value: ReturnType<typeof media>) => void;
+  const inflightMedia = media(true);
+  h.capture.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveDisplayMedia = resolve;
+      }),
+  );
+  vi.mocked(nativeCaptureStream).mockClear();
+  h.command({
+    id: 'offer-inflight-reset',
+    op: 'offer',
+    lease: 'lease',
+    sdp: 'offer',
+    attemptId: 'attempt-reset',
+    sourceId: 'screen:1',
+    nativeCapture: true,
+    cursorOverlay: false,
+    settings: { audio: true, fps: 60, quality: 'hd' },
+  });
+  await flush();
+  h.reset(false);
+  resolveDisplayMedia(inflightMedia);
+  await flush();
+  expect(nativeCaptureStream).toHaveBeenCalledOnce();
+  expect(vi.mocked(nativeCaptureStream).mock.calls[0]?.[4]).toBe(60);
+  expect(inflightMedia.video.stop).toHaveBeenCalledOnce();
+  expect(inflightMedia.sound.stop).not.toHaveBeenCalled();
+  expect(h.reply).toHaveBeenCalledWith('offer-inflight-reset', 'answer');
+
+  let resolveFailingSwitchMedia!: (value: ReturnType<typeof media>) => void;
+  const failingMedia = media(true);
+  h.capture.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveFailingSwitchMedia = resolve;
+      }),
+  );
+  vi.mocked(nativeCaptureStream).mockClear();
+  vi.mocked(nativeCaptureStream).mockRejectedValueOnce(new Error('DESKTOP_VIDEO_UNAVAILABLE'));
+  h.command({
+    id: 'offer-inflight-reset-fail',
+    op: 'offer',
+    lease: 'lease',
+    sdp: 'offer',
+    attemptId: 'attempt-reset-fail',
+    sourceId: 'screen:1',
+    nativeCapture: true,
+    cursorOverlay: false,
+    settings: { audio: true, fps: 60, quality: 'hd' },
+  });
+  await flush();
+  h.reset(false);
+  resolveFailingSwitchMedia(failingMedia);
+  await flush();
+  expect(nativeCaptureStream).toHaveBeenCalledOnce();
+  expect(failingMedia.video.stop).toHaveBeenCalledOnce();
+  expect(failingMedia.sound.stop).toHaveBeenCalledOnce();
+  expect(h.reply).toHaveBeenCalledWith('offer-inflight-reset-fail', {
+    error: 'DESKTOP_VIDEO_UNAVAILABLE',
+  });
 });

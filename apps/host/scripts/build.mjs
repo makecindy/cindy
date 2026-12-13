@@ -1,3 +1,4 @@
+import { acquireLocalWorkBudget, isWorkBudgetCI } from '../../../scripts/shared/local-work-budget.mjs';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
@@ -157,7 +158,15 @@ function createNodePlugins(dependencies) { return [
 ]; }
 const nodePlugins = createNodePlugins(packages);
 
+let budget;
 try {
+  budget = await acquireLocalWorkBudget({
+    label: 'host-build', requested: 4,
+    onWait: () => console.error('[host-build] 正在等待本机其他测试或编译释放并发额度…'),
+  });
+  if (!process.env.GOMAXPROCS && !isWorkBudgetCI()) {
+    process.env.GOMAXPROCS = String(budget.workers);
+  }
   const web = values['web-dir'] ? path.resolve(values['web-dir']) : path.join(desktop, '.vite/renderer/main_window');
   await fs.access(path.join(web, 'index.html'));
   assertWebRegion(web, devEndpoints ? 'dev' : region);
@@ -236,6 +245,8 @@ try {
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
+    await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
+      outfile: path.join(bin, 'profile-singleton.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }
@@ -319,4 +330,6 @@ try {
 } catch (error) {
   await fs.rm(staging, { recursive: true, force: true });
   throw error;
+} finally {
+  await budget?.release();
 }

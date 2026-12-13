@@ -37,7 +37,10 @@ import {
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
-import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteDevices,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAllProjectInfo } from '../../hooks/useProjectInfo';
@@ -469,7 +472,8 @@ export function ProjectsSection({
 
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
       resolveCollapsedProjectAttentionTone({
@@ -478,11 +482,19 @@ export function ProjectsSection({
         notifications,
         attentionKinds,
         urgentSessionIds: urgentSet,
+        remoteUnreadScheduleRows,
         remotePhaseOf: (sessionId, deviceId) =>
           getRemoteSessionActivity(sessionId, deviceId)?.phase,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 getRemoteSessionActivity 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
+    [
+      runningSessionIds,
+      notifications,
+      attentionKinds,
+      urgentSet,
+      remoteUnreadScheduleRows,
+      remoteActivityRevision,
+    ],
   );
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
   const naturalPriorityContext = useMemo(() => {
@@ -491,7 +503,12 @@ export function ProjectsSection({
       if (kind === 'awaiting' || kind === 'error') waiting.add(sessionId);
     }
     return sidebarPriorityContext(
-      { runningSessionIds, attentionSessionIds: notifications, waitingSessionIds: waiting },
+      {
+        runningSessionIds,
+        attentionSessionIds: notifications,
+        waitingSessionIds: waiting,
+        remoteUnreadScheduleRows,
+      },
       [
         ...projects.flatMap((project) => project.sessions),
         ...dialogues,
@@ -505,6 +522,7 @@ export function ProjectsSection({
     notifications,
     urgentSet,
     attentionKinds,
+    remoteUnreadScheduleRows,
     projects,
     dialogues,
     unclassified,
@@ -533,21 +551,10 @@ export function ProjectsSection({
     viewedPriorityHold.recentlyViewedAtMs = priorityHold.recentlyViewedAtMs;
   }, [hasPairedPriority, priorityHold]);
 
-  const lampAgg = useMemo(() => {
-    const cache = new WeakMap<readonly Session[], SessionLampAggregate>();
-    return (list: readonly Session[]): SessionLampAggregate => {
-      const previous = cache.get(list);
-      const lamp = aggregateSessionLamps(list, {
-        runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
-      });
-      if (previous?.running === lamp.running && previous.dotTone === lamp.dotTone) return previous;
-      cache.set(list, lamp);
-      return lamp;
-    };
-  },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
-  );
+  const lampAgg = (list: readonly Session[]): SessionLampAggregate =>
+    aggregateSessionLamps(list, {
+      runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
+    });
   const sortingPriorityContext = filter.sortBy === 'priority' ? priorityContext : undefined;
   const startingSessionIds = useStartingSessionIds();
   const startingTurnBaselines = useRef(new Map<string, number>());
@@ -1028,7 +1035,11 @@ export function ProjectsSection({
       }
       parentSectionCollapsed={false}
       lamp={lampAgg(project.sessions)}
-      foldExemptSessionIds={lampFoldExemptIds}
+      foldExemptSessionIds={
+        lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
+          ? lampFoldExemptIds
+          : undefined
+      }
       activeSessionId={
         project.sessions.some((session) => session.id === activeSessionId)
           ? activeSessionId

@@ -1891,11 +1891,15 @@ describe('BotGroupChatView', () => {
   });
 
   it('keeps initial bottom follow when content expands before the first scroll event arrives', async () => {
-    let resizeCallback: (() => void) | null = null;
+    const resizeObservers: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
     const originalRO = globalThis.ResizeObserver;
     vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { resizeCallback = callback; }
-      observe() {}
+      private readonly record: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { callback, target: null };
+        resizeObservers.push(this.record);
+      }
+      observe(target: Element) { this.record.target = target; }
       unobserve() {}
       disconnect() {}
     });
@@ -1918,11 +1922,14 @@ describe('BotGroupChatView', () => {
           set: (value: number) => { top = Math.min(value, scrollHeight - 600); },
         },
       });
-      act(() => resizeCallback?.());
+      const notifyResizeObservers = () => resizeObservers.forEach(({ callback, target }) => callback([
+        { target: target ?? scroller, contentRect: { width: target?.getBoundingClientRect().width ?? 0 } } as ResizeObserverEntry,
+      ], {} as ResizeObserver));
+      act(notifyResizeObservers);
       expect(scroller.scrollTop).toBe(600);
       scrollHeight = 1800;
       fireEvent.scroll(scroller);
-      act(() => resizeCallback?.());
+      act(notifyResizeObservers);
       expect(scroller.scrollTop).toBe(1200);
     } finally {
       vi.stubGlobal('ResizeObserver', originalRO);
@@ -4630,7 +4637,7 @@ it.each(['main', 'thread'])('reads the matching task completion in %s and preser
     act(() => window.dispatchEvent(new Event('focus')));
     act(() => addSessionAttention('early', 'done', sources.get('early')));
     expect(clearBridge).toHaveBeenCalledWith('early', 'passive');
-    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined, 'error', 'done', 'done', 'done']);
+    expect(ids.map(id => getSessionAttentionKind(id))).toEqual([undefined, 'done', 'done', 'awaiting', undefined, 'error', 'done', 'done', 'done']);
     expect(mocks.navigate).not.toHaveBeenCalled();
   } finally {
     cleanup();

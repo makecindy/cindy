@@ -1,3 +1,4 @@
+import { authenticatedClientSingleton } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   cleanupLegacyDevShortcutOnce,
@@ -29,7 +30,8 @@ import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
 import type { AppSettingsWriteGuard } from './app-settings/service.js';
 import { z as settingsSchema } from 'zod';
-import { flushPluginUsageLifecycle } from './plugin-usage/current.js';
+import { configurePluginRosterBriefModel, flushPluginUsageLifecycle } from './plugin-usage/current.js';
+import { requestUtilityText } from './utility-model/oneShotCandidates.js';
 import { flushProviderShareUsageStore } from './device-link/providerShareUsageStore.js';
 import { scheduleNativeHistoryBackupCleanup } from './remote-agent/controller/nativeHistoryBackup.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from './maker-ipc/piUsageReceipts.js';
@@ -37,7 +39,7 @@ import { onUsagePricingChanged } from './usage/pricingChanges.js';
 import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js';
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
-import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
+import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
@@ -121,7 +123,6 @@ import {
   nativeTheme,
   net,
   powerMonitor,
-  protocol,
   safeStorage,
   screen,
   session,
@@ -255,8 +256,6 @@ if (
   app.commandLine.appendSwitch('password-store', 'basic');
   safeStorage.setUsePlainTextEncryption(true);
 }
-
-app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
@@ -414,11 +413,10 @@ import {
 import { sweepLegacyDialogueWorkingDirs } from './localDb/dialogueWorkdirSelfHeal';
 import { BRAND_IDENTITY, legacyDialogueUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import * as videoCacheStore from './videoCacheStore';
-import { imageSchemePrivilege, registerImageProtocolHandler } from './imageProtocol';
-import { videoSchemePrivilege, registerVideoProtocolHandler } from './videoProtocol';
-import { modelSchemePrivilege, registerModelProtocolHandler } from './modelProtocol';
+import { registerImageProtocolHandler } from './imageProtocol';
+import { registerVideoProtocolHandler } from './videoProtocol';
+import { registerModelProtocolHandler } from './modelProtocol';
 import {
-  cindyMediaSchemePrivilege,
   registerCindyMediaProtocolHandler,
 } from './cindy-media/cindyMediaProtocol';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop';
@@ -476,23 +474,23 @@ import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
-import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
+import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
   collectDatabaseSizeWarningStatus,
   type DatabaseSizeWarningStatus,
 } from './database-size-warning-status';
 import {
+  draftProtectionRevision,
   getAllRegisteredDraftUrls,
   reportDraftUrls as registerWindowDraftUrls,
 } from './cindy-media/draftUrlRegistry';
 import { getDesktopProtectedComposerMediaUrlsSync } from './maker-ipc/composerDraftSync';
 import { loadAllQueueSnapshotPayloads } from './localDb/agentInputQueueSnapshots';
 import {
-  remoteMediaSchemePrivilege,
   registerRemoteMediaProtocolHandler,
 } from './device-link/remoteMediaProtocol';
-import { localFileSchemePrivilege, registerLocalFileProtocolHandler } from './localFileProtocol';
-import { audioFileSchemePrivilege, registerAudioFileProtocolHandler } from './audioFileProtocol';
+import { registerLocalFileProtocolHandler } from './localFileProtocol';
+import { registerAudioFileProtocolHandler } from './audioFileProtocol';
 import {
   buildSystemPathBlocklist,
   getSensitiveMediaBlocklist,
@@ -509,7 +507,7 @@ import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
-import { cindyGhostSchemePrivilege } from './cindy-brain/runtime/electronSandboxAdapter';
+import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -1092,6 +1090,7 @@ import {
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
   registerModelVisibilitySyncIpc,
+  registerComposerDraftSyncIpc,
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
@@ -1130,6 +1129,7 @@ import {
   refreshProviderModelsManually,
   requestProviderModelAutoRefresh,
   resetProviderModelAutoRefreshCooldowns,
+  stopProviderModelBackgroundCatalogChecks,
 } from './maker-host/provider-model-auto-refresh.js';
 import {
   discoverAccountProviderModels,
@@ -1637,6 +1637,15 @@ if (hostClientMode) {
 }
 
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
+
+configurePluginRosterBriefModel(async (prompt, signal) => {
+  const maker = getMakerIfReady();
+  if (!maker) return undefined;
+  const result = await requestUtilityText(maker, prompt, {
+    source: 'plugin-roster-brief', maxTokens: 80, timeoutMs: 15_000, disableReasoning: true, signal,
+  });
+  return result.ok ? result.text : undefined;
+});
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
@@ -3831,22 +3840,6 @@ authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId 
   return needsRetry ? 'failed' : deferred ? 'deferred' : 'completed';
 });
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'cindy-desktop-capture',
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
-  },
-  imageSchemePrivilege,
-  videoSchemePrivilege,
-  localFileSchemePrivilege,
-  audioFileSchemePrivilege,
-  modelSchemePrivilege,
-  remoteMediaSchemePrivilege,
-  cindyGhostSchemePrivilege,
-  cindyMediaSchemePrivilege,
-  mcpAppSchemePrivilege,
-]);
-
 import started from 'electron-squirrel-startup';
 
 import { APPLICATION_MENU_LABELS, type ApplicationMenuLocale } from './applicationMenuLabels.js';
@@ -4859,6 +4852,7 @@ app.on('before-quit', (event) => {
   disposeLinuxQuotaPanel();
   linuxTray.dispose();
   disposeUpdatePresentationRecovery();
+  stopProviderModelBackgroundCatalogChecks();
   authCredentialRecovery.dispose();
 });
 
@@ -5109,7 +5103,7 @@ const shouldRequestLockForInstance =
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
   });
 const realUserDataDirForLock = app.getPath('userData');
-const lockScopeDirForLock =
+const lockScopeDirForLock = authenticatedClientSingleton(realUserDataDirForLock, process.env) ?? (
   getCindyVersionLockScope() === 'profile'
     ? realUserDataDirForLock
     : getCindyVersionLockScope() === 'dev'
@@ -5117,7 +5111,7 @@ const lockScopeDirForLock =
       : resolveSingleInstanceLockUserDataDir({
           isPackaged: app.isPackaged,
           userDataDir: realUserDataDirForLock,
-        });
+        }));
 const startupUrlForLock =
   !started && shouldRequestLockForInstance && process.platform === 'win32'
     ? findDeepLinkInArgv(process.argv)
@@ -5907,9 +5901,17 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionAttentionCleared: (sessionId, intent) => {
-      getAgentIslandService()?.handleSessionAttentionCleared(sessionId, intent);
-    },
+    onSessionManualUnreadMarked: (sessionId) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onListManualUnread: () =>
+      getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
+    onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
+      getAgentIslandService()?.handleSessionAttentionCleared(
+        sessionId,
+        intent,
+        expectedCompletionToken,
+        options,
+      ),
   });
 
   initNotificationService({
@@ -8848,6 +8850,10 @@ const registerIpcHandlers = () => {
 
   {
     const appIconCache = new Map<string, string | null>();
+    const cacheAppIcon = (key: string, icon: string | null) => {
+      appIconCache.set(key, icon);
+      if (appIconCache.size > 256) appIconCache.delete(appIconCache.keys().next().value!);
+    };
     const getAppIcon = async (exePath: string): Promise<string | null> => {
       const key = exePath.toLowerCase();
       const cached = appIconCache.get(key);
@@ -8858,10 +8864,10 @@ const registerIpcHandlers = () => {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
         ]);
         const dataUrl = icon && !icon.isEmpty() ? icon.toDataURL() : null;
-        appIconCache.set(key, dataUrl);
+        cacheAppIcon(key, dataUrl);
         return dataUrl;
       } catch {
-        appIconCache.set(key, null);
+        cacheAppIcon(key, null);
         return null;
       }
     };
@@ -8950,12 +8956,7 @@ const registerIpcHandlers = () => {
       const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | noFollow);
       return {
         stat: () => handle.stat({ bigint: true }),
-        copyTo: async (targetPath) => {
-          await pipeline(
-            handle.createReadStream({ autoClose: false, start: 0 }),
-            fs.createWriteStream(targetPath, { flags: 'wx' }),
-          );
-        },
+        copyTo: (target) => target.writeFile(handle.createReadStream({ autoClose: false, start: 0 })),
         close: () => handle.close(),
       };
     },
@@ -9632,7 +9633,7 @@ const registerIpcHandlers = () => {
     };
 
     ipcMain.on('cindy-media:report-draft-urls', (event, urls: string[]) => {
-      registerWindowDraftUrls(event.sender, urls);
+      registerWindowDraftUrls(event.sender, urls, event.senderFrame);
     });
 
     const storageHandlers = createStorageIpcHandlers({
@@ -9642,6 +9643,7 @@ const registerIpcHandlers = () => {
       getRegisteredDraftUrls: () => [
         ...new Set([...getAllRegisteredDraftUrls(), ...getDesktopProtectedComposerMediaUrlsSync()]),
       ],
+      draftRevision: draftProtectionRevision,
       openLegacyImagesDir: () => openFixedDirectory(imageCacheStore.getCacheRoot()),
       clearLegacyImagesDir: () => clearFixedDirectory(imageCacheStore.getCacheRoot()),
       getLegacyImagesDirStats: () => getFixedDirectoryStats(imageCacheStore.getCacheRoot()),
@@ -10276,11 +10278,7 @@ function cleanupLegacyDevShortcut(): Promise<void> {
   }).then(() => undefined);
 }
 
-app.on('ready', async () => {
-  if (!startupGate.shouldRunAppReady()) {
-    return;
-  }
-
+async function initializeReadyDesktop(): Promise<void> {
   const smoke = parseSmokeArgs();
   if (smoke.enabled) {
     await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
@@ -10568,7 +10566,7 @@ app.on('ready', async () => {
       void deliverPendingAgentAppUpdateResult();
       if (dbClientTakeover.mode === 'unchanged') {
         if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-          localDbCloseDb({ preserveSchemaMigrationLease: true });
+          localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
           dbClientLog.info('[DbClient] duplicate owner ensure released reopened main db', {
             userId,
           });
@@ -10600,7 +10598,7 @@ app.on('ready', async () => {
       }
       logStartupPhase('pi-subagent-cleanup-recovery');
       if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-        localDbCloseDb({ preserveSchemaMigrationLease: true });
+        localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
         dbClientLog.info('[DbClient] main-side _db released after worker takeover');
       }
       const accountSwitchLog = createLogger('custom-mcp-account-switch');
@@ -10864,6 +10862,7 @@ app.on('ready', async () => {
   registerGitReviewDeviceOp();
   registerModelVisibilityOwnerClaimIpc();
   registerModelVisibilitySyncIpc();
+  if (!hostClientMode) registerComposerDraftSyncIpc();
   registerSidebarSettingsIpc();
   registerTaskManagementIpc();
   registerProjectOrderIpc();
@@ -11164,15 +11163,30 @@ app.on('ready', async () => {
   const eventLoopDelayHistogram = monitorEventLoopDelay({ resolution: 20 });
   eventLoopDelayHistogram.enable();
   const eventLoopDelay = createEventLoopDelayCounters(eventLoopDelayHistogram);
+  const stopDelaySuspend = onPowerMonitorEvent('suspend', () => eventLoopDelayHistogram.disable());
+  const stopDelayResume = onPowerMonitorEvent('resume', () => {
+    eventLoopDelayHistogram.reset();
+    eventLoopDelayHistogram.enable();
+  });
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
+    getProcessMemoryInfo: () => process.getProcessMemoryInfo(),
     memoryUsage: () => process.memoryUsage(),
-    counters: () => ({ mcpBridgeSessions: countLiveBridgeMcpSessions(), ...eventLoopDelay.counters() }),
+    counters: () => ({
+      mcpBridgeSessions: countLiveBridgeMcpSessions(),
+      ...remoteMediaMemoryCounters(),
+      ...eventLoopDelay.counters(),
+    }),
     log: createLogger('memory-usage'),
     intervalMs: app.isPackaged ? 10 * 60_000 : 30_000,
   });
-  onQuit('memory-usage-log', () => { stopMemoryLog(); eventLoopDelay.stop(); }, 'sync');
-  if (!app.isPackaged && readMainHeapSamplingFlag(getLogDir())) {
+  onQuit('memory-usage-log', () => {
+    stopMemoryLog();
+    stopDelaySuspend();
+    stopDelayResume();
+    eventLoopDelay.stop();
+  }, 'sync');
+  if (readMainHeapSamplingFlag(getLogDir())) {
     const stopHeapSampling = startMainHeapSampling({
       dir: path.join(getLogDir(), 'heap-sampling'),
       intervalMs: 30 * 60_000,
@@ -11180,7 +11194,7 @@ app.on('ready', async () => {
     });
     onQuit('main-heap-sampling', stopHeapSampling, 'sync');
   }
-});
+}
 
 onQuit(
   'plugin-market-periodic-sync',
@@ -11536,15 +11550,7 @@ function gitSafetyWire() {
   };
 }
 
-export async function bootstrapElectron(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (app.isReady()) {
-      resolve();
-    } else {
-      app.once('ready', () => resolve());
-    }
-  });
-}
+export const bootstrapElectron = createDesktopReadyInitializer(app, startupGate.shouldRunAppReady, initializeReadyDesktop);
 
 if (
   typeof require === 'function' &&

@@ -74,6 +74,7 @@ import {
 } from './modelsSyncRefresh.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { hasAuthSessionIdentityChanged } from './authSessionIdentity.js';
+import { desktopAnthropicImageCodec } from '../maker-host/anthropic-image-codec.js';
 import {
   listExecutableMediaModels,
   resetExecutableMediaModelCache,
@@ -339,6 +340,8 @@ async function runModelsSync(
     const availability = await listExecutableMediaModels([], {
       includeDisabled: true,
       forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: models,
     });
     if (myGen !== authGeneration) return;
     setXdGatewayModels(models);
@@ -588,6 +591,7 @@ export function initModelAccess(): void {
       authGeneration++;
       accountTier = null;
       applyGatewayModels([], { suppressEmbeddingFallback: true });
+      desktopAnthropicImageCodec.clear();
     }
     lastAuthUserId = isAuthenticated ? (userId ?? lastAuthUserId) : null;
     lastAuthRealm = isAuthenticated ? (realm ?? lastAuthRealm) : null;

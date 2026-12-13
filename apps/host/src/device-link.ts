@@ -47,7 +47,8 @@ import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
-import { createHostSshAccessTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
+import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
+import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -108,6 +109,7 @@ import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
 import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -259,6 +261,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectInteractionRequestForRemote: 'read',
   remoteWorkingDirRejectionToIpcError: 'read',
   sshAccessTarget: 'refused-at-entry',
+  sshTunnel: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
   remoteTerminal: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
@@ -282,9 +285,14 @@ export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
+  hasKnownInput?(id: string, clientId: string): Promise<boolean>;
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   worktree: HostWorktreeLifecycle;
+  getWorktreeProvisioning?: () => Pick<
+    import('../../desktop/src/main/worktree/handoffProvisioning.js').HandoffProvisioningService,
+    'beginProvisioning' | 'getSnapshot' | 'enforceLockIfBlocked' | 'reconcileForCurrentOwner' | 'retryProvisioning'
+  > | null;
   version: string;
   getWsUrl(): string;
   getToken(): Promise<string | null>;
@@ -296,7 +304,7 @@ export interface HostDeviceLinkPorts {
   };
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
-  invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invoke(path: string, body?: any, context?: { caller?: string; assertCurrent?: () => void }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   inboxCompletion?: HostInboxCompletionPorts;
@@ -304,6 +312,7 @@ export interface HostDeviceLinkPorts {
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
   hasPendingQueuedWork?(sessionId: string): boolean;
+  hasQueuedItems?(sessionId: string): boolean;
   readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
@@ -443,11 +452,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
   const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
     && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
-  const call = async (path: string, body?: any) => {
+  const call = async (path: string, body?: any, extraContext?: { assertCurrent?: () => void }) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
-    if (context) appCallers.add(source!.controllerDeviceId);
+    const baseContext = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
+    if (baseContext) appCallers.add(source!.controllerDeviceId);
+    const context = extraContext ? { ...baseContext, ...extraContext } : baseContext;
     const result = await deps.invoke(path, body, context);
     assertCurrent();
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
@@ -1462,18 +1472,39 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           scope.assertWriteAllowed();
         },
         getExistingSession: async (sessionId) => {
-          const row = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(() => null);
-          return row && typeof row === 'object' && !Array.isArray(row)
-            ? (row as Record<string, unknown> & { id: string })
+          const snapshot = await getSessionRowSnapshotStrict(sessionId);
+          if (!snapshot) return null;
+          if (snapshot.status === 'deleted') {
+            return { id: sessionId, status: 'deleted' };
+          }
+          const detail = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(async (error) => {
+            assertCurrent();
+            const recheck = await getSessionRowSnapshotStrict(sessionId);
+            if (!recheck) return null;
+            if (recheck.status === 'deleted') return { id: sessionId, status: 'deleted' };
+            throw error;
+          });
+          return detail && typeof detail === 'object' && !Array.isArray(detail)
+            ? (detail as Record<string, unknown> & { id: string })
             : null;
         },
         dispatchLocal: (channel, args) => registry.dispatch(channel, args),
-        getWorktreeBranchPref: async (baseRepo) => {
-          const pref = await registry.dispatch('worktree:branch-pref:get', [baseRepo]).catch(() => null);
-          return pref && typeof pref === 'object' && !Array.isArray(pref)
-            ? (pref as Record<string, unknown>)
-            : null;
+        getWorktreeBranchPref: async (baseRepo) =>
+          (await getNewMakerWorktreeBranchPreference(baseRepo)) as Record<string, unknown> | null,
+        getWorktreeProvisioning: () => deps.getWorktreeProvisioning?.() ?? null,
+        hasAcceptedInput: async (sessionId, clientId) => {
+          if (!deps.hasKnownInput) {
+            throwIpcError(
+              'INTERNAL',
+              'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input queue state unavailable',
+            );
+          }
+          return deps.hasKnownInput(sessionId, clientId);
         },
+        hasLiveSessionInput: (sessionId) =>
+          deps.sessionInTurn(sessionId) ||
+          deps.hasPendingQueuedWork?.(sessionId) === true ||
+          deps.hasQueuedItems?.(sessionId) === true,
       }),
     );
   });
@@ -1536,7 +1567,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
         },
         isBusyForArchive: deps.isBusyForProjectArchive,
-        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(taskId, 'explicit'),
+        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(
+          taskId,
+          'explicit',
+          undefined,
+          { allowUnversionedManualUnread: true },
+        ),
         publish: event => deps.publish?.(event),
         schedules: deps.schedules,
       });
@@ -1726,6 +1762,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
   let sshAccess: SshAccessTarget | null = null;
+  let sshTunnel: SshTunnelTarget | null = null;
   const onlinePeers = new Map<string, string | null>();
   const presenceDisabledPeers = new Set<string>();
   const remotePlugins = deps.remotePlugins;
@@ -1830,6 +1867,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     projectInteractionDismissedForRemote,
     RECOVERY_CHECKPOINT_MARKER, remoteWorkingDirRejectionToIpcError,
     sshAccessTarget: () => (current() ? sshAccess : null),
+    sshTunnel: () => (current() && !deps.profileHold?.() ? sshTunnel : null),
   });
   assertDispatchPortsClassified(dispatchPorts);
   const dispatch = createInboundDispatch(dispatchPorts);
@@ -2045,7 +2083,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       read: async () => (await call('/api/model-groups/settings-read')) ?? null,
       async save(update, options) {
         options.assertCurrent();
-        const saved = await call('/api/model-groups/settings-save', { update, revision: options.expectedRevision });
+        const saved = await call(
+          '/api/model-groups/settings-save',
+          { update, revision: options.expectedRevision },
+          { assertCurrent: options.assertCurrent },
+        );
         options.assertCurrent();
         return saved;
       },
@@ -2124,6 +2166,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return null;
     }
   };
+  const readSessionForManualUnread = async (sessionId: string) => {
+    if (!current()) return null;
+    try {
+      const row = await call('/api/sessions/get', { sessionId }) as Record<string, unknown> | null;
+      if (row && typeof row === 'object') {
+        return {
+          status: typeof row.status === 'string' ? row.status : null,
+          archivedAt: typeof row.archivedAt === 'number' ? row.archivedAt : null,
+          source: typeof row.source === 'string' ? row.source : null,
+        };
+      }
+      if (deps.readSessionActivityMeta) {
+        const meta = await deps.readSessionActivityMeta(sessionId);
+        return meta ? { status: 'active', archivedAt: null, source: null } : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
   const activityTracker = createHostSessionActivityTracker({
     emit: payload => emitScoped(SESSION_ACTIVITY_CHANNEL, payload),
     onForegroundActivityChanged: () => {
@@ -2133,6 +2195,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.publishHostTaskActivity(() => activityTracker.getForegroundTaskActivity(true));
     },
     sessionExists: async sessionId => Boolean(await readSessionMetaForActivity(sessionId)),
+    readSessionForManualUnread,
+    manualUnreadStorageScope: () => {
+      const ownerId = isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+      return ownerId && deps.profileDir ? { userDataDir: deps.profileDir, ownerId } : null;
+    },
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
@@ -2148,6 +2215,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
         activityAttention: activity?.attention ?? false,
+        ...(activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
@@ -2173,14 +2241,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throwIpcError('INVALID_PARAMS', 'Invalid expanded work groups');
     }
     const keys = refs.map((ref) =>
-      requireString((ref as { key?: unknown } | null)?.key, 'key').replace(/^preview-work-/, 'work-'),
+      requireString((ref as { key?: unknown } | null)?.key, 'key').replace(/^(?:running-)?preview-work-/, 'work-'),
     );
     getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
   });
-  registry.register('notification:clear-session-attention', async ([sessionId, intent]) => {
+  registry.register('notification:clear-session-attention', async ([sessionId, intent, expectedCompletionToken]) => {
     assertCurrent();
     if (typeof sessionId !== 'string' || !sessionId) return;
-    await activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive');
+    const token =
+      typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
+        ? expectedCompletionToken
+        : undefined;
+    await activityTracker.acknowledgeRead(
+      sessionId,
+      intent === 'explicit' ? 'explicit' : 'passive',
+      token,
+      { fromRemote: true },
+    );
+  });
+  registry.register('notification:mark-session-unread', async ([sessionId]) => {
+    assertCurrent();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return { marked: false };
+    return activityTracker.markManualUnread(sessionId);
   });
   registry.register(TASK_ACTIVITY_SNAPSHOT, () => {
     assertCurrent();
@@ -2599,6 +2681,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
     canWrite: () => current() && !deps.profileHold?.(),
   }) : null;
+  sshTunnel = sshAccess && deps.sshAccessMachine ? createHostSshTunnelTarget(sshAccess, deps.sshAccessMachine) : null;
   async function revoke(deviceId: string) {
     assertCurrent();
     refuseHostSettingWrite();
@@ -2813,8 +2896,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!snapshot) return null;
       return activityTracker.isInboxTurnSilenced(sessionId) ? { ...snapshot, inflightSilenced: true } : snapshot;
     },
-    acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
-      current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
+    acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit', expectedCompletionToken?: string) => (
+      current()
+        ? activityTracker.acknowledgeRead(
+            sessionId,
+            intent === 'explicit' ? 'explicit' : 'passive',
+            expectedCompletionToken,
+            { allowUnversionedManualUnread: true },
+          )
+        : Promise.resolve()
+    ),
+    markSessionUnread: (sessionId: string) => (
+      current() ? activityTracker.markManualUnread(sessionId) : Promise.resolve({ marked: false })
+    ),
+    listManualUnreadSessionIds: () => (
+      current() ? activityTracker.listManualUnreadSessionIds() : []
     ),
     releaseSilentTurnHold: (sessionId: string) => {
       if (current()) activityTracker.releaseSilentTurnHold(sessionId);
@@ -2994,7 +3090,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async stop() {
       if (closed) return;
-      closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      closed = true; cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
