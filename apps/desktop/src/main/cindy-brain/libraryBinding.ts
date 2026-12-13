@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { pinDirectory, publishPinnedSibling } from '../utils/pinnedDirectory.js';
+import { pinDirectory, publishPinnedSibling, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { readBoundedFileNoFollowSyncWithStat } from '../utils/readBoundedFile.js';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -178,7 +178,8 @@ export async function publishLibraryFile(
       if (ours(pinned)) fs.unlinkSync(pinned);
     } else {
       if (expected !== undefined) assertLibraryFileVersion(target, expected);
-      if (synchronous) fs.renameSync(pinned, target);
+      if (pin && process.platform === 'win32') await replacePinnedSibling(pinned, target, created.ino, true);
+      else if (synchronous) fs.renameSync(pinned, target);
       else await fs.promises.rename(temporary, file);
     }
     await syncDirectory(parent.path);
