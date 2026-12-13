@@ -6,6 +6,7 @@ import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
 
+import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
@@ -23,7 +24,7 @@ const log = createLogger('orca-team-store');
 
 interface OrcaTeamStoreOutput {
   broadcastSessionPatch(sessionId: string, patch: Record<string, unknown>): void;
-  compactSessionToolResults(input: { client: DbClient; sessionId: string }): Promise<void>;
+  compactSessionToolResults(input: { client: DbClient; sessionId: string; assertCurrent?: () => void }): Promise<void>;
 }
 
 let output: OrcaTeamStoreOutput | undefined;
@@ -145,30 +146,31 @@ export async function reserveWorkerCreation(input: {
   label: string;
   hardLimit: number;
   leaseMs: number;
-}): Promise<OrcaWorkerCreationReservationResult> {
+}, assertCurrent?: () => void): Promise<OrcaWorkerCreationReservationResult> {
   const now = Date.now();
   return getDbClient().tx('orca.reserveWorkerCreation', {
     ...input,
     label: input.label.toLowerCase(),
     now,
     expiresAt: now + input.leaseMs,
-  });
+  }, [], assertCurrent);
 }
 
 export async function renewWorkerCreationReservation(
   reservationId: string,
   leaseMs: number,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
   const now = Date.now();
   return getDbClient().tx('orca.renewWorkerCreationReservation', {
     reservationId,
     now,
     expiresAt: now + leaseMs,
-  });
+  }, [], assertCurrent);
 }
 
-export async function releaseWorkerCreationReservation(reservationId: string): Promise<void> {
-  await getDbClient().tx('orca.releaseWorkerCreationReservation', { reservationId });
+export async function releaseWorkerCreationReservation(reservationId: string, assertCurrent?: () => void): Promise<void> {
+  await getDbClient().tx('orca.releaseWorkerCreationReservation', { reservationId }, [], assertCurrent);
 }
 
 export async function createOrGetTeamForLead(input: {
@@ -213,10 +215,21 @@ export async function getTeamByLeadSession(
   return row ? teamToRecord(row) : null;
 }
 
+function pinTeamWrite(check?: () => void, owner = getCurrentDbClientSnapshot()) {
+  if (!check) return undefined;
+  return () => {
+    check();
+    if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+  };
+}
+
 export async function getActiveTeamByLead(
   leadSessionId: string,
+  check?: () => void,
 ): Promise<OrcaTeamRecord | null> {
-  const db = getDbClient().drizzle;
+  const assertCurrent = pinTeamWrite(check);
+  const client = getDbClient();
+  const db = client.drizzle;
   const rows = await db
     .select()
     .from(orcaTeams)
@@ -225,15 +238,16 @@ export async function getActiveTeamByLead(
     )
     .orderBy(desc(orcaTeams.updatedAt), desc(orcaTeams.createdAt));
 
+  assertCurrent?.();
   const latest = rows[0];
   if (!latest) return null;
 
   if (rows.length > 1) {
-    await getDbClient().tx('orca.cancelStaleTeams', {
+    await client.tx('orca.cancelStaleTeams', {
       leadSessionId,
       keepTeamId: latest.id,
       now: Date.now(),
-    });
+    }, [], assertCurrent);
     log.warn('cancelled stale duplicate active orca teams', {
       leadSessionId,
       keptTeamId: latest.id,
@@ -322,17 +336,21 @@ export async function createActiveTeam(input: {
   id?: string;
   leadSessionId: string;
   workerPermissionMode?: OrcaWorkerPermissionMode | null;
-}): Promise<OrcaTeamRecord> {
-  const db = getDbClient().drizzle;
+}, check?: () => void): Promise<OrcaTeamRecord> {
+  const assertCurrent = pinTeamWrite(check);
+  const client = getDbClient();
+  const db = client.drizzle;
   const now = Date.now();
   const id = input.id ?? createId();
   await withSessionRouteLock(input.leadSessionId, async () => {
     if (getDbClient().drizzle !== db) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    assertCurrent?.();
     const [closed] = await db.select({ id: sessions.id }).from(sessions).where(and(
       eq(sessions.id, input.leadSessionId), eq(sessions.source, 'side-chat'), ne(sessions.status, 'active'),
     )).limit(1);
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Follow-up is no longer active');
-    await db.insert(orcaTeams).values({
+    assertCurrent?.();
+    await drizzleForWrite(client, assertCurrent).insert(orcaTeams).values({
       id,
       leadSessionId: input.leadSessionId,
       status: 'active',
@@ -340,8 +358,9 @@ export async function createActiveTeam(input: {
       completedAt: null,
       createdAt: now,
       updatedAt: now,
-    });
+    }).run();
   });
+  assertCurrent?.();
   const created = await getTeamById(id);
   if (!created) throwIpcError('INTERNAL', `Orca team ${id} not found after create`);
   return created;
@@ -350,44 +369,60 @@ export async function createActiveTeam(input: {
 export async function setTeamWorkerPermissionMode(
   teamId: string,
   mode: OrcaWorkerPermissionMode | null,
+  assertCurrent?: () => void,
 ): Promise<void> {
-  await getDbClient().drizzle
+  assertCurrent?.();
+  await drizzleForWrite(getDbClient(), assertCurrent)
     .update(orcaTeams)
     .set({ workerPermissionMode: mode })
-    .where(eq(orcaTeams.id, teamId));
+    .where(eq(orcaTeams.id, teamId)).run();
 }
 
 export async function markTeamEnded(
   teamId: string,
   status: 'completed' | 'cancelled' | 'failed',
+  assertCurrent?: () => void,
 ): Promise<void> {
+  assertCurrent?.();
   const owner = getCurrentDbClientSnapshot();
-  const db = getDbClient().drizzle;
+  const db = drizzleForWrite(getDbClient(), assertCurrent);
   const now = Date.now();
   const [ended] = await db
     .update(orcaTeams)
     .set({ status, completedAt: now, updatedAt: now })
     .where(eq(orcaTeams.id, teamId))
-    .returning({ leadSessionId: orcaTeams.leadSessionId });
+    .returning({ leadSessionId: orcaTeams.leadSessionId }).all();
   if (ended && getCurrentDbClientSnapshot() === owner) orcaTeamRosterNotes.forgetTeam(ended.leadSessionId, teamId);
 }
 
-export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () => Promise<void>): Promise<string[]> {
-  const client = getDbClient();
+export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () => Promise<void>, check?: () => void): Promise<string[]> {
+  const owner = getCurrentDbClientSnapshot();
+  const assertCurrent = pinTeamWrite(check, owner);
+  const client = owner?.client ?? getDbClient();
   const candidateIds = await listActiveWorkerSessionIdsForTeam(teamId);
   const updatedIds = await withSessionRouteLocks(candidateIds, async () => {
     await beforeMutation?.();
+    assertCurrent?.();
     const ids = await client.tx('orca.archiveWorkersByTeam', {
       teamId,
       sessionIds: candidateIds,
       now: Date.now(),
-    });
-    for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }, [], assertCurrent);
+    if (getCurrentDbClientSnapshot() === owner) {
+      for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }
     return ids;
   });
-  for (const id of updatedIds) {
-    output?.broadcastSessionPatch(id, { status: 'archived' });
-    void output?.compactSessionToolResults({ client, sessionId: id });
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      output?.broadcastSessionPatch(id, { status: 'archived' });
+    }
+  }
+  assertCurrent?.();
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: id, assertCurrent } : { client, sessionId: id });
+    }
   }
   return updatedIds;
 }
@@ -395,34 +430,48 @@ export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () =
 export async function markWorkersStatusByTeam(
   teamId: string,
   status: OrcaWorkerStatus,
+  assertCurrent?: () => void,
 ): Promise<void> {
-  const db = getDbClient().drizzle;
+  assertCurrent?.();
+  const db = drizzleForWrite(getDbClient(), assertCurrent);
   const now = Date.now();
   await db
     .update(orcaWorkers)
     .set({ status, updatedAt: now })
-    .where(eq(orcaWorkers.teamId, teamId));
+    .where(eq(orcaWorkers.teamId, teamId)).run();
 }
 
 export async function reconcileInactiveTeamWorkersForLead(
   leadSessionId: string,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => Promise<void>, check?: () => void,
 ): Promise<string[]> {
-  const client = getDbClient();
+  const owner = getCurrentDbClientSnapshot();
+  const assertCurrent = pinTeamWrite(check, owner);
+  const client = owner?.client ?? getDbClient();
   const candidateIds = await listActiveWorkerSessionIdsForInactiveTeams(leadSessionId);
   const updatedIds = await withSessionRouteLocks(candidateIds, async () => {
     await beforeMutation?.();
+    assertCurrent?.();
     const ids = await client.tx('orca.reconcileInactiveTeamWorkersForLead', {
       leadSessionId,
       sessionIds: candidateIds,
       now: Date.now(),
-    });
-    for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }, [], assertCurrent);
+    if (getCurrentDbClientSnapshot() === owner) {
+      for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }
     return ids;
   });
-  for (const id of updatedIds) {
-    output?.broadcastSessionPatch(id, { status: 'archived' });
-    void output?.compactSessionToolResults({ client, sessionId: id });
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      output?.broadcastSessionPatch(id, { status: 'archived' });
+    }
+  }
+  assertCurrent?.();
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: id, assertCurrent } : { client, sessionId: id });
+    }
   }
   return updatedIds;
 }
@@ -727,7 +776,7 @@ export async function removeWorker(workerId: string, assertCurrent?: () => void)
   assertCurrent?.();
   if (removedSessionId) {
     output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
-    void output?.compactSessionToolResults({ client, sessionId: removedSessionId });
+    void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: removedSessionId, assertCurrent } : { client, sessionId: removedSessionId });
   }
 }
 
@@ -794,11 +843,11 @@ export async function setSessionOrcaRole(
     }
   };
   assertCurrent();
-  const db = owner!.client.drizzle;
+  const db = drizzleForWrite(owner!.client, options.assertCurrent && assertCurrent);
   const changed = await db.update(sessions).set({ orcaRole: role }).where(and(
     eq(sessions.id, sessionId),
     role === 'lead' ? sql`NOT (${sessions.source} = 'side-chat' AND ${sessions.status} <> 'active')` : undefined,
-  )).returning({ id: sessions.id });
+  )).returning({ id: sessions.id }).all();
   assertCurrent();
   if (changed.length) output?.broadcastSessionPatch(sessionId, { orcaRole: role });
   else if (role === 'lead') throwIpcError('PRECONDITION_FAILED', 'Lead is no longer active');

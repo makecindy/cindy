@@ -228,6 +228,19 @@ function launchRequest(patch: Partial<import('../versionStartup').VersionLaunchR
   return value;
 }
 describe('one original version type for Dev and installed Cindy', () => {
+  it('keeps one launch-event buffer when early callers and startup both install it', async () => {
+    const { app } = await import('electron');
+    startup.bufferCindyVersionOpenEvents();
+    startup.bufferCindyVersionOpenEvents();
+    startup.prepareCindyVersionStartup();
+    for (const event of ['open-url', 'open-file']) {
+      const added = vi.mocked(app.on).mock.calls.filter(([name]) => name === event);
+      const removed = vi.mocked(app.removeListener).mock.calls.filter(([name]) => name === event);
+      expect(added).toHaveLength(3);
+      expect(removed).toHaveLength(3);
+      expect(new Set(added.map(([, listener]) => listener)).size).toBe(1);
+    }
+  });
   it('does nothing beyond normal startup when no personal version exists', async () => {
     startup.prepareCindyVersionStartup();
     expect(await startup.dispatchCindyVersionStartup()).toBe(false);

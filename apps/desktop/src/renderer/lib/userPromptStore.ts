@@ -1,6 +1,9 @@
+import { USER_PROMPT_MAX_LENGTH } from './userPrompt.constants';
+
 const STORAGE_KEY_PREFIX = 'userPrompt.value';
 const LEGACY_STORAGE_KEY = STORAGE_KEY_PREFIX;
 let activeOwnerId: string | null = null;
+let ownerGeneration = 0;
 
 function storageKey(): string {
   return `${STORAGE_KEY_PREFIX}.${activeOwnerId ?? 'signed-out'}`;
@@ -21,6 +24,7 @@ function migrateLegacyPrompt(ownerId: string): void {
 export function setUserPromptOwner(ownerId: string | null): void {
   if (activeOwnerId === ownerId) return;
   activeOwnerId = ownerId;
+  ownerGeneration += 1;
   if (ownerId) migrateLegacyPrompt(ownerId);
   const value = getUserPrompt();
   subscribers.forEach((cb) => cb(value));
@@ -29,21 +33,31 @@ export function setUserPromptOwner(ownerId: string | null): void {
 type Subscriber = (value: string) => void;
 const subscribers = new Set<Subscriber>();
 
+export function readUserPrompt(): string {
+  return localStorage.getItem(storageKey()) ?? '';
+}
+
 export function getUserPrompt(): string {
   try {
-    const raw = localStorage.getItem(storageKey());
-    return typeof raw === 'string' ? raw : '';
+    return readUserPrompt();
   } catch {
     return '';
   }
 }
 
-export function setUserPrompt(next: string): void {
-  try {
-    localStorage.setItem(storageKey(), next);
-  } catch {
-  }
-  subscribers.forEach((cb) => cb(next));
+export async function setUserPrompt(next: string, expected: string, isCurrent: () => boolean): Promise<'saved' | 'conflict'> {
+  if (next.length > USER_PROMPT_MAX_LENGTH) throw new Error('USER_PROMPT_TOO_LONG');
+  const key = storageKey();
+  const generation = ownerGeneration;
+  if (!navigator.locks) throw new Error('USER_PROMPT_LOCK_UNAVAILABLE');
+  return navigator.locks.request(key, () => {
+    if (generation !== ownerGeneration || !isCurrent()) throw new Error('USER_PROMPT_REQUEST_EXPIRED');
+    if ((localStorage.getItem(key) ?? '') !== expected) return 'conflict' as const;
+    localStorage.setItem(key, next);
+    if (localStorage.getItem(key) !== next) throw new Error('USER_PROMPT_NOT_SAVED');
+    subscribers.forEach((cb) => cb(next));
+    return 'saved' as const;
+  });
 }
 
 export function subscribeUserPrompt(cb: Subscriber): () => void {
