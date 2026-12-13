@@ -25,7 +25,6 @@ function barrier() {
 
 async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm7-recovery-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const occupancy = await acquireHostAdmission(root, {
     async verifyRetirement(profile) { assert.equal(profile, root); },
     async fenceDatabases(profile) { assert.equal(profile, root); },
@@ -33,6 +32,7 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
   t.after(() => occupancy.release());
   const db = new Database(path.join(root, 'owner.sqlite'));
   t.after(() => db.close());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, permission_mode TEXT, status TEXT, plan_mode_enabled INTEGER,
     updated_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, source TEXT,
     remote_host_id TEXT, orca_role TEXT, agent_kind TEXT);

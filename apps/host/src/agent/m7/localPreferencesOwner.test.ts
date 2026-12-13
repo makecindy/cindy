@@ -17,11 +17,11 @@ const dev = 'local-agent:developer-connection';
 
 async function fixture(t: TestContext) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm7-settings-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const occupancy = await acquireHostAdmission(root, {
     async verifyRetirement(p) { assert.equal(p, root); }, async fenceDatabases(p) { assert.equal(p, root); },
   }, true);
   t.after(() => occupancy.release());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'lsp-mode-settings.json');
   const consent = path.join(root, 'legal-terms-consent.json');
   const initial = '{"enabled":false}';
