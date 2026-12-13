@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/1ebfe4429316a8e254a614f77e2b56c13ebacad53c99db2f4fd572bf249d1d9d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/8546e95de3796944ecc2bbef63126a6272fcb8dc01ef06357a3921649074a67d",
   "creationInfo": {
-    "created": "2026-12-11T22:37:00Z",
+    "created": "2026-12-12T06:34:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -203,8 +203,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-9d266d022875106a",
-      "versionInfo": "1.9.1",
+      "SPDXID": "SPDXRef-Package-4425815f48d86074",
+      "versionInfo": "1.10.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -19577,6 +19577,23 @@
       ]
     },
     {
+      "name": "sherpa-onnx-win-arm64",
+      "SPDXID": "SPDXRef-Package-b0915c35d386ac44",
+      "versionInfo": "1.13.8",
+      "downloadLocation": "https://github.com/csukuangfj/sherpa-onnx",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/sherpa-onnx-win-arm64@1.13.8"
+        }
+      ]
+    },
+    {
       "name": "sherpa-onnx-win-x64",
       "SPDXID": "SPDXRef-Package-5d6e174c6d9e0a2f",
       "versionInfo": "1.13.8",
@@ -21563,7 +21580,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-9d266d022875106a"
+      "relatedSpdxElement": "SPDXRef-Package-4425815f48d86074"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27274,6 +27291,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-5a79f55f36b8ec3a"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b0915c35d386ac44"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

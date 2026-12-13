@@ -299,7 +299,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     sendLinkAccept: (dst, requestId, payload) => {
       if (links.ownsLinkOpen(dst, requestId)) {
         const capabilities = payload.capabilities?.filter((capability) => capability !== 'view-package-v1');
-        return links.sendLinkAccept(dst, requestId, capabilities ? { ...payload, capabilities } : payload);
+        const accepted = links.sendLinkAccept(dst, requestId, capabilities ? { ...payload, capabilities } : payload);
+        if (!targetOutboundPeers.has(dst)) target.retireSupersededInboundPeer?.(dst);
+        return accepted;
       }
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);

@@ -4,7 +4,11 @@ import { ResidentStateStore } from './resident-state-store.js';
 import { DrizzleResidentLeaseStore } from './resident-lease-store.js';
 import { ResidentSupervisor } from './resident-supervisor.js';
 import { ResidentScriptExecutor } from './resident-script-runner.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import {
+  commitDesktopBoundScheduleModelGroupDecision,
+  modelGroupSessionStart,
+  resolveDesktopBoundScheduleModelGroup,
+} from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
 import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
@@ -34,6 +38,7 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
+  readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
   prepareScheduledModelPreferencesUnderLock,
   resolveScheduledBillingFallback,
@@ -144,6 +149,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       replyRequest: scheduledReplyRequest,
       projectForNewTask,
       modelGroupStart: modelGroupSessionStart,
+      resolveBoundModelGroup: (request) =>
+        resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
+          readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
+      commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,

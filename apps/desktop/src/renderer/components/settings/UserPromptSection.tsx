@@ -15,7 +15,7 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import appI18n from 'i18next';
 
 export function UserPromptSection() {
-  const { value, setValue } = useUserPrompt();
+  const { value, setValue, ownerKey } = useUserPrompt();
   return (
     <UserPromptEditor
       value={value}
@@ -23,7 +23,7 @@ export function UserPromptSection() {
       unavailable={false}
       customized={value !== ''}
       revision="local"
-      ownerKey={`local:${value}`}
+      ownerKey={JSON.stringify([ownerKey, value])}
       setValue={setValue}
     />
   );
