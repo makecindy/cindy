@@ -777,6 +777,124 @@ it('getTeam batches daily_session_usage and message costs for lifetime totals af
   expect(result.workers[0].usage.reason).toBeNull();
 });
 
+it('getTeam ties single-turn banded worker fallback to session route and custom budget state', async () => {
+  const at = Date.parse('2026-12-12T13:20:00Z');
+  const turnMeta = JSON.stringify({
+    nativeForkAnchor: { agentKind: 'codex' },
+    turnUsageDetails: {
+      providerId: 'openai',
+      billingSource: 'unknown',
+      model: 'gpt-6.3-astra',
+      inputTokens: 35_332,
+      outputTokens: 6_016,
+      cacheReadTokens: 396_160,
+      cacheCreateTokens: 0,
+      totalTokens: 437_508,
+      firstUserRound: true,
+    },
+  });
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: at - 1000 }] };
+  const leadQuery = {
+    from: () => leadQuery,
+    where: () => leadQuery,
+    limit: async () => [{
+      totalTokenUsage: 0,
+      totalCostCurrency: null,
+      totalCostAmount: 0,
+      totalCostIsApproximate: false,
+      contextWindow: 258_400,
+      contextWindowRuntime: 258_400,
+      contextTokens: 38_926,
+      clearedAt: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+      agentKind: 'codex',
+      parentSessionId: null,
+      forkedAtMessageId: null,
+      pendingModelChoice: null,
+    }],
+  };
+  const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy: async () => [] };
+  const usageMsgQuery = {
+    from: () => usageMsgQuery,
+    where: async () => [
+      { sessionId: 'worker-ok', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-switched', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-budget', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-budget-error', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+    ],
+  };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery);
+  const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
+  const baseRow = {
+    createdAt: at - 2000,
+    activeTurnStartedAt: at - 1000,
+    lastTurnEndedAt: at,
+    totalTokenUsage: 437_508,
+    totalCostCurrency: null,
+    totalCostAmount: 0,
+    totalCostIsApproximate: false,
+    clearedAt: null,
+    permissionMode: 'bypassPermissions' as const,
+    providerId: 'openai',
+    fastMode: false,
+    contextWindow: 258_400,
+    contextWindowRuntime: 258_400,
+    contextTokens: 38_926,
+    model: 'gpt-6.3-astra',
+    agentKind: 'codex',
+    parentSessionId: null,
+    forkedAtMessageId: null,
+    pendingModelChoice: null,
+  };
+  const result = await getPluginTaskTeam('plugin', 'lead-task', {
+    readWorkerCompletion: async (_ep, sessionId) => ({
+      row: sessionId === 'worker-switched'
+        ? { ...baseRow, model: 'claude-sonnet-4-6', contextWindow: 200_000, contextWindowRuntime: 200_000 }
+        : baseRow,
+      completedAt: at,
+      status: 'done',
+    }),
+    hasCustomContextWindowBudget: (sessionId) => {
+      if (sessionId === 'worker-budget-error') throw new Error('unreadable');
+      return sessionId === 'worker-budget';
+    },
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({
+      ok: true,
+      workers: [
+        { worker_id: 'w1', session_id: 'worker-ok', status: 'done', label: 'ok' },
+        { worker_id: 'w2', session_id: 'worker-switched', status: 'done', label: 'switched' },
+        { worker_id: 'w3', session_id: 'worker-budget', status: 'done', label: 'budget' },
+        { worker_id: 'w4', session_id: 'worker-budget-error', status: 'done', label: 'budget-error' },
+      ],
+    }),
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 8, occupiedSlots, remainingSlots: 8 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(result.workers[0].usage).toMatchObject({ costUSD: 0.68176, approximate: true, costBasis: 'reference', reason: null });
+  expect(result.workers[1].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+  expect(result.workers[2].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+  expect(result.workers[3].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+});
+
 function createPluginTaskOpenFixture() {
   return {
     getCurrentDbClientSnapshot: vi.fn<() => CurrentDbClientSnapshot | null>().mockReturnValue(null),
