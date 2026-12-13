@@ -427,6 +427,7 @@ export function BotGroupComposer({
     const attachmentSignature = botGroupAttachmentSignature(files);
     const previous = getBotGroupThreadReplyAttempt(draftKey);
     const retry = previous && previous.text === trimmed
+      && previous.quoteMessageId === quoteView?.messageId
       && previous.attachmentSignature === attachmentSignature
       && sameBotGroupMentions(mention.resolve(text, previous.roster), previous.mentions) ? previous : null;
     const [ambiguousName] = mention.ambiguous(text, retry?.roster);
@@ -434,7 +435,7 @@ export function BotGroupComposer({
     groupMask?.participate();
     const attempt: BotGroupThreadReplyAttempt =
       retry ?? {
-            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files,
+            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files, quoteMessageId: quoteView?.messageId,
             mentions: mention.resolve(text), roster: members, tracked: mention.tracked, sending: true,
           };
     setBotGroupThreadReplyAttempt(draftKey, { ...attempt, sending: true, errorKey: undefined });
@@ -464,8 +465,9 @@ export function BotGroupComposer({
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
-        attachments: prepared.map(botGroupAttachmentPreview), quote: null });
+        attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
+        ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
@@ -483,6 +485,7 @@ export function BotGroupComposer({
         saveDraft(draftKey, { ...saved, text: botGroupDraftText(saved.text) === draft ? null : saved.text,
           attachments: saved.attachments.filter(keepFile) });
       }
+      if (quoteView) onQuoteAccepted?.(quoteView);
       setBotGroupThreadReplyAttempt(draftKey, null);
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();

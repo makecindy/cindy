@@ -924,11 +924,13 @@ it.each([
     content: [{ type: 'text', text: 'Topic' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
   const replyId = '00000000-0000-4000-8000-000000000005';
   const quoted = { ...root, id: replyId, seq: '2', authorId: personal, threadRootId: self };
+  const humanId = '00000000-0000-4000-8000-000000000006';
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     const members = [member, { ...member, id: personal, ownerActorId: self }];
     if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: chatMode, response_mode: responseMode }, members, messages: [root], cursor: '2' };
     if (path.endsWith('/messages/' + replyId)) return quoted;
+    if (path.endsWith('/messages/' + humanId)) return { ...quoted, id: humanId, authorId: self, author: { name: 'Me', kind: 'human' } };
     if (path.endsWith('/members')) return members;
     if (path.includes('/messages?')) return [];
     if (path.endsWith('/messages/' + self)) return root;
@@ -940,17 +942,19 @@ it.each([
   });
   await submit('plain-reply', []);
   await submit('directed-reply', [personal]);
-  if (chatMode === 'topic') {
-    await submit('quoted-reply', [], replyId);
-    await submit('quoted-reply-and-mentioned', [author], replyId);
-    await submit('quoted-root-and-mentioned', [personal], self);
-  }
+  await submit('quoted-reply', [], replyId);
+  await submit('quoted-reply-and-mentioned', [author], replyId);
+  await submit('quoted-root-and-mentioned', [personal], self);
+  await submit('quoted-human', [], humanId);
   const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
   expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
     ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
     ['directed-reply', self, [personal]],
-    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
-      ['quoted-root-and-mentioned', self, [personal]]] : []),
+    ['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
+    ['quoted-root-and-mentioned', self, [personal]], ['quoted-human', self, []],
+  ]);
+  expect(posts.map(([, { body }]) => body.replyToId)).toEqual([
+    undefined, undefined, replyId, replyId, self, humanId,
   ]);
 });
 

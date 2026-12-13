@@ -9,7 +9,7 @@ import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
-import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, isBotGroupQuoteSource, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, readBotGroupListMessagePage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import type { ChatRowPreviewDescriptor, HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
@@ -187,6 +187,7 @@ export interface ChatSendInput {
   attachments?: readonly RemoteSerializedAttachment[];
 }
 export interface ChatSendBody {
+  replyToId?: string;
   independentReplies?: boolean;
   operationId: string; title?: string; content: ChatMessage['content']; namedMentions?: string[]; mentions: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone'; threadRootId?: string;
 }
@@ -2243,9 +2244,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           durable?.members ? Promise.resolve(durable.members)
             : request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`, 'GET', undefined, undefined, durable?.signal),
         ]);
-        if (original.deleted || (original.threadRootId && original.threadRootId !== input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
+        if (original.id !== input.quote.messageId || original.deleted || !isBotGroupQuoteSource(original, input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         const shareCard = readBotGroupThreadShareCard(original);
         let source = original;
+        if (shareCard && input.threadRootId) throw new Error('QUOTE_UNAVAILABLE');
         if (shareCard) {
           source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`, 'GET', undefined, undefined, durable?.signal);
           if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
@@ -2270,6 +2272,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           ...(supportsPersonalMentionHistory && input.mentions.all && input.mentions.botIds.length ? { namedMentions: input.mentions.botIds.map(chatId) } : {}),
           ...(independentReplies && input.conversationKind !== 'direct' ? { independentReplies: true } : {}),
           ...(supportsMentionAudiences && input.conversationKind !== 'direct' && botGroupMentionAudience(input.mentions) ? { mentionAudience: botGroupMentionAudience(input.mentions) } : {}),
+          ...(input.threadRootId && input.quote ? { replyToId: chatId(input.quote.messageId) } : {}),
           content, mentions: [...mentions], ...(input.threadRootId ? { threadRootId: chatId(input.threadRootId) } : {}) };
         await durable?.save(body);
         durable?.beforePost?.();

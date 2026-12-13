@@ -3841,6 +3841,24 @@ describe('mobile group threads', () => {
     expect(payload.text).toBe('Continue here'); expect(payload.quote).toBeUndefined(); expect(payload.division).toBeUndefined();
   });
 
+  it.each(['standard', 'topic'] as const)('quotes a consecutive message in a %s thread without opening another topic', async chatMode => {
+    h.chat.server = true;
+    const answer = { threadRootId: rootId, authorKind: 'bot' as const, authorName: '咪咪', authorBotId: 'mimi' };
+    await render(threadGroup({ chatMode, messages: [rootMessage(), message('reply1', 2, { ...answer, content: 'First reply' }),
+      message('reply2', 3, { ...answer, content: 'Second reply' })] }), 'ready', rootId, '');
+    await openTopicMenu('reply2');
+    await click('botGroup.thread.context.reply2.action.quote');
+    expect(h.row.value).toBe('@咪咪 ');
+    await act(async () => h.row.onChangeText('@小满 Continue'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@小满 Continue', mentions: { all: false, botIds: ['xiaoman'] },
+      quote: expect.objectContaining({ messageId: 'reply2', excerpt: 'Second reply' }),
+    }));
+    expect(h.push).not.toHaveBeenCalled();
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
   it('marks only displayed replies at the visible thread tail, never its root', async () => {
     h.chat.server = true;
     h.chat.markRead = vi.fn(async () => {});

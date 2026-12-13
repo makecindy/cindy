@@ -1975,6 +1975,10 @@ function visualMockSharedTaskSnapshots() {
 }
 
 export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
+  if (process.env.EXPO_PUBLIC_CINDY_THREAD_QUOTE_DEMO === '1' && path.startsWith('/v1/')) {
+    const { groupThreadVisualFixture } = await import('./groupThreadVisualFixture');
+    return groupThreadVisualFixture(path, options?.body) as T;
+  }
   await loadVisualRealDataSnapshot();
   if (path === '/api/device-link/shared-tasks' && (!options?.method || options.method === 'GET')) {
     return { sharedTasks: visualMockSharedTaskSnapshots() } as T;

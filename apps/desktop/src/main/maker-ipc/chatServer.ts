@@ -2977,16 +2977,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
   });
-  async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string, room: Room | undefined) {
+  async function resolveReply(roomId: string, mentions: BotGroupMention, rootId: string, room: Room | undefined, quoteId?: string) {
+    if (quoteId) {
+      const roster = api<Member[]>(`/conversations/${roomId}/members`);
+      const [members, quote] = await Promise.all([roster, quoteSnapshot(roomId, quoteId, roster, false, rootId)]);
+      return { quote, recipients: resolveMentions(members, withReplyRecipient(members, mentions, quote.recipientActorId)) };
+    }
     const inferRootAuthor = namesNobody(mentions);
-    if (inferRootAuthor && room?.chat_mode === 'topic') return [];
+    if (inferRootAuthor && room?.chat_mode === 'topic') return { recipients: [] };
     const [members, root] = await Promise.all([
       api<Member[]>(`/conversations/${roomId}/members`), inferRootAuthor ? readMessage(roomId, rootId) : undefined,
     ]);
     const target = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
       && root.author.kind === 'bot' ? root.authorId : undefined;
-    if (target && !room && (await recentSnapshot(roomId, true)).room.chat_mode === 'topic') return [];
-    return resolveMentions(members, withReplyRecipient(members, mentions, target));
+    if (target && !room && (await recentSnapshot(roomId, true)).room.chat_mode === 'topic') return { recipients: [] };
+    return { recipients: resolveMentions(members, withReplyRecipient(members, mentions, target)) };
   }
   const result = async <T>(fn: () => Promise<T>) => {
     try { return { ok: true as const, ...await fn() }; }
@@ -3033,7 +3038,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     self: () => selfId, groupRoom, resolveGroup, recentSnapshot,
     replySnapshot: room => verifiedGroups.has(room) ? reusableSnapshot(room) : groupSnapshot(room),
     cachedSnapshot: room => snapshots.get(room)?.value, history, readMessage, publishMessages, api, writeReadState,
-    publicMemberName, attachmentName, changed, mentionIds, namedBroadcastMentions,
+    publicMemberName, attachmentName, changed, resolveReply, namedBroadcastMentions,
     caps: () => ({ supportsMemberMentionAll, supportsMentionAudiences, independentReplies }),
     get prepareAttachments() { return deps.prepareAttachments; },
     upload: (...args) => media.upload(...args),

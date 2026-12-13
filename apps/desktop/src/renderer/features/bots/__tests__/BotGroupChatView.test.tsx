@@ -2194,6 +2194,37 @@ describe('BotGroupChatView', () => {
     }
   });
 
+  it.each(['standard', 'topic'] as const)('quotes a consecutive reply and retries in the same %s thread', async chatMode => {
+    const rootId = '40000000-0000-4000-8000-000000000201';
+    const replyId = '40000000-0000-4000-8000-000000000203';
+    const answer = { authorKind: 'bot' as const, authorBotId: 'xiaoman', authorName: '小满', threadRootId: rootId };
+    mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false, root: msg({ id: rootId, content: 'Question' }),
+      replies: [msg({ ...answer, id: 'first', sequence: 2, content: 'First reply' }),
+        msg({ ...answer, id: replyId, sequence: 3, content: 'Second reply' })] });
+    mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' });
+    renderView();
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByText('Second reply');
+    const row = panel.querySelector<HTMLElement>(`[data-bot-group-message-id="${replyId}"]`)!;
+    fireEvent.click(within(row).getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+    const input = within(panel).getByRole('textbox') as HTMLTextAreaElement;
+    expect(input.value).toBe('@小满 ');
+    expect(within(panel).getByTestId('bot-group-quote-preview').textContent).toContain('Second reply');
+    fireEvent.change(input, { target: { value: '@咪咪 Continue' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input.value).toBe('@咪咪 Continue'));
+    expect(mocks.reply.mock.calls[0][0]).toMatchObject({ rootId, quote: { messageId: replyId }, mentions: { botIds: ['mimi'] } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
+    expect(mocks.reply.mock.calls[1][0]).toEqual(mocks.reply.mock.calls[0][0]);
+    await waitFor(() => expect(within(panel).queryByTestId('bot-group-quote-preview')).toBeNull());
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    expect(mocks.shareToMain).not.toHaveBeenCalled();
+  });
+
   it('uses the configured send shortcut in the topic opened from the group page', async () => {
     localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({

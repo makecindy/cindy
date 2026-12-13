@@ -117,6 +117,17 @@ describe('parseBotGroupQuoteView', () => {
 });
 
 describe('resolveBotGroupQuote', () => {
+  it('limits live replies to their own thread and includes its root and deleted originals', () => {
+    const reply = message({ threadRootId: OTHER, content: 'edited reply' });
+    expect(isBotGroupMessageQuotable(reply, OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message({ id: OTHER }), OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message(), OTHER)).toBe(false);
+    expect(isBotGroupMessageQuotable(reply, 'different')).toBe(false);
+    expect(resolveBotGroupQuote(quote(), [reply], OTHER)).toMatchObject({ state: 'live', excerpt: 'edited reply' });
+    expect(resolveBotGroupQuote(quote(), [{ ...reply, deleted: true }], OTHER).state).toBe('deleted');
+    expect(resolveBotGroupQuote(quote(), [reply], 'different').state).toBe('snapshot');
+  });
+
   it('prefers the loaded original over the snapshot', () => {
     expect(resolveBotGroupQuote(quote({ excerpt: 'old' }), [message({ content: 'edited', authorName: 'Cindy' })]))
       .toEqual({ state: 'live', authorName: 'Cindy', excerpt: 'edited', attachmentCount: 0, attachmentName: null });
