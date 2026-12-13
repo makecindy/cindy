@@ -682,8 +682,9 @@ describe('task runtime plugin control', () => {
         control: () => f.control, readSettings: () => undefined,
         hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
       });
+      const onRequestIdentity = vi.fn();
       const send = async (sessionId: string, companionEligible: () => boolean = () => true) => {
-        const identity = { sessionId, agentKind, providerId: 'p', companionEligible } as const;
+        const identity = { sessionId, agentKind, providerId: 'p', companionEligible, onRequestIdentity } as const;
         if (websocket) return policy.transformWebSocketModelRequest(wireBody, request, identity);
         const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
         expect(decision?.headerDelete).toBeUndefined();
@@ -706,6 +707,8 @@ describe('task runtime plugin control', () => {
       expect(f.screen.mock.calls[0]?.[1]).toMatchObject({
         sessionId: 'main', phase: 'payload', request, requestId: expect.any(String), requestStartedAt: expect.any(Number),
       });
+      expect(onRequestIdentity).toHaveBeenCalledTimes(1);
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject(onRequestIdentity.mock.calls[0]![0]);
 
       f.screen.mockImplementationOnce(async () => {
         granted = false;

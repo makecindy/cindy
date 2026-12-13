@@ -90,7 +90,9 @@ async function reconcileSessionStates(sessionIds) {
 按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
 
 - `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
-- 本机 Pi 主请求的 `usage.requests[]` 可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，用请求开始时间判断所属时段。回合总量已经包含分段，不能重复相加。
+- 本机 Pi、Codex 和 Claude Code 主请求的 `usage.requests[]` 可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，用请求开始时间判断所属时段。回合总量已经包含分段，不能重复相加。
+- Claude Code 通过本机代理收到的消息 ID 与 SDK 用量分段核对。Codex 在同一主线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
+- 这些引擎内部标识不交给插件。Claude Code 直连、Codex 缺少回合标识或未观察到响应时，插件仍可使用宿主总量。
 - 旧宿主、子任务、压缩、边界不明的用量及没有可靠关联的引擎可能缺少这两个字段。不要按数组下标、时间邻近或相同 Token 数猜配。未配对用量可单独汇总，不参与逐请求比较。
 - `usage.segmentsComplete === false` 表示宿主已知分段有缺口。字段缺省时也不能假定所有请求都有分段。使用实际收到且可关联的记录，并检查行内的 `complete` 和 `requestBoundaryUnknown`。
 

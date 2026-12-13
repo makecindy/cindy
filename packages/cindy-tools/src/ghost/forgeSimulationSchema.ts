@@ -33,14 +33,17 @@ const event = {
   runtime: z.enum(['running', 'asleep']).optional(),
 };
 const turn = { agent: label, model: label.optional() };
+const requestIdentity = { requestId: label.optional(), requestStartedAt: count.optional() };
 const eventScenario = z.discriminatedUnion('name', [
   z.strictObject({ ...event, name: z.literal('did-turn-start'), data: z.strictObject(turn) }),
   z.strictObject({ ...event, name: z.literal('did-turn-end'), data: z.strictObject({
-    ...turn, durationMs: count, endReason: z.enum(['completed', 'interrupted', 'error']),
+    ...turn, turnStartedAt: count.optional(), durationMs: count, endReason: z.enum(['completed', 'interrupted', 'error']),
     usage: z.strictObject({
+      segmentsComplete: z.boolean().optional(),
       inputTokens: count.optional(), outputTokens: count.optional(),
       cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
       requests: z.array(z.strictObject({
+        ...requestIdentity,
         inputTokens: count.optional(), outputTokens: count.optional(),
         cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
         cacheCreate1hTokens: count.optional(), reasoningTokens: count.optional(),
@@ -84,7 +87,7 @@ const controlScenario = z.discriminatedUnion('name', [
   }) }),
   z.strictObject({ ...control, name: z.literal('will-model-request'), data: z.discriminatedUnion('phase', [
     z.strictObject({ phase: z.literal('select'), route }),
-    z.strictObject({ phase: z.literal('payload'), route, request: jsonObject }),
+    z.strictObject({ phase: z.literal('payload'), route, ...requestIdentity, request: jsonObject }),
   ]) }),
   z.strictObject({ ...control, name: z.literal('will-compose-context'), data: z.strictObject({ text }) }),
   z.strictObject({ ...control, name: z.literal('will-search-memory'), data: z.strictObject({

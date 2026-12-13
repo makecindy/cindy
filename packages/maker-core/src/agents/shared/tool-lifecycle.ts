@@ -80,6 +80,10 @@ export const TOOL_LIFECYCLE_PAYLOAD_LIMIT = 1_048_576;
 export const TOOL_LIFECYCLE_FRAME_LIMIT = 8_388_608;
 export const MODEL_REQUEST_PAYLOAD_LIMIT = 4_194_304;
 export const MODEL_REQUEST_USAGE = Symbol('cindy.model-request-usage');
+export const MODEL_REQUEST_SOURCE = Symbol('cindy.model-request-source');
+export type ModelRequestSource =
+  | { agent: 'codex'; threadId: string; turnId: string }
+  | { agent: 'claude-code'; messageId: string };
 
 export function createModelRequestIdentity() {
   return { requestId: randomUUID(), requestStartedAt: Date.now() };

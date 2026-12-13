@@ -32,6 +32,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import { MODEL_REQUEST_SOURCE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -2495,10 +2496,15 @@ function handleResult(
               : stripInternalWebCitations(msg.result),
         }
       : msg;
+  const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
+    ...settled,
+    usageSegments: settled.usageSegments.map(segment => {
+      const messageId = segment.id && isMainUsageSegmentId(segment.id) && ctx.turn.messageIdBySegment?.get(segment.id);
+      return messageId ? { ...segment, [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : segment;
+    }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

@@ -142,6 +142,7 @@ import {
 import type { ReviewableAction } from '../shared/auto-review.js';
 import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
+import { MODEL_REQUEST_SOURCE } from '../shared/tool-lifecycle.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
@@ -12102,6 +12103,7 @@ assertRouteCurrent();
                 ? 'priority'
                 : 'standard');
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
+            [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),

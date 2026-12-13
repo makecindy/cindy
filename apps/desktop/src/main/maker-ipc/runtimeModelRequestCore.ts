@@ -51,6 +51,7 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
   requestIdentity?: ModelRequestIdentity;
+  onRequestIdentity?: (identity: ModelRequestIdentity) => void;
   route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
@@ -254,6 +255,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       } };
     });
     const { requestId, requestStartedAt } = input.requestIdentity ?? createModelRequestIdentity();
+    input.onRequestIdentity?.({ requestId, requestStartedAt });
     const initialData: GhostModelPayloadPointData = {
       sessionId: input.sessionId,
       requestId,
@@ -354,6 +356,7 @@ interface RuntimeModelRequestCompanionScope {
 }
 
 export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
+  onRequestIdentity?: ModelRequestPayloadRunInput['onRequestIdentity'];
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
@@ -418,6 +421,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
     const outcome = await runner.runPayload({
       sessionId: identity.sessionId,
+      onRequestIdentity: identity.onRequestIdentity,
       route: {
         agentKind: identity.agentKind,
         providerId: identity.providerId ?? '',

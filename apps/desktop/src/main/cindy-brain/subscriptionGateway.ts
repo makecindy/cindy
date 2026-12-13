@@ -8,6 +8,7 @@ import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostCompo
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
 import { MODEL_REQUEST_USAGE, type ModelRequestIdentity, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import { ModelRequestUsageTurn } from '../maker-host/model-request-usage.js';
 
 import {
   GHOST_ASSISTANT_HOOK_TIMEOUT_MS,
@@ -1380,7 +1381,7 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   };
 }
 
-function normalizeUsageRequests(u: Record<string, unknown>) {
+function normalizeUsageRequests(u: Record<string, unknown>, turn?: ModelRequestUsageTurn) {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
     const candidate = u[key];
@@ -1414,12 +1415,14 @@ function normalizeUsageRequests(u: Record<string, unknown>) {
     if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
     const rec = row as Record<string, unknown>;
     if (!hasInputSignal(rec)) continue;
-    cleaned.push(projectUsageSegmentRow(rec));
+    const projected = projectUsageSegmentRow(rec);
+    turn?.project(rec, projected);
+    cleaned.push(projected);
   }
   return { requests: cleaned.length ? cleaned : undefined, dropped: cleaned.length !== rows.length };
 }
 
-export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
+export function normalizeTurnUsage(raw: unknown, turn?: ModelRequestUsageTurn): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const data = raw as Record<string, unknown>;
   const usageObj =
@@ -1443,7 +1446,7 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
-  const segments = normalizeUsageRequests(u);
+  const segments = normalizeUsageRequests(u, turn);
   const requests = segments?.requests;
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -1453,7 +1456,7 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     ...(requests !== undefined ? { requests } : {}),
   };
   if (!Object.keys(usage).length) return undefined;
-  return u.segmentsComplete === false || segments?.dropped
+  return u.segmentsComplete === false || u.usageSegmentsComplete === false || segments?.dropped
     ? { ...usage, segmentsComplete: false }
     : usage;
 }
@@ -1510,6 +1513,7 @@ export class GhostTurnTranslator {
   private pendingEndReason: GhostEventTurnEndData['endReason'] | null = null;
   private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
+  private modelRequests?: ModelRequestUsageTurn;
 
   constructor(
     private readonly opts: {
@@ -1532,7 +1536,7 @@ export class GhostTurnTranslator {
 
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(ev.data);
+        const usage = normalizeTurnUsage(ev.data, this.modelRequests);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1551,6 +1555,9 @@ export class GhostTurnTranslator {
           this.state = 'running';
           this.startedAt = now();
           this.startedAgent = base.agent;
+          if (base.agent === 'claude-code' || base.agent === 'codex') {
+            this.modelRequests = new ModelRequestUsageTurn(sessionId);
+          }
           this.continuationUsage = undefined;
           sink.turnStart(base);
         }
@@ -1572,7 +1579,7 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data);
+      const usage = normalizeTurnUsage(data, this.modelRequests);
       if (ev.type === 'error') {
         this.startDeferredEnd(base, 'error', usage);
         return;
@@ -1641,6 +1648,8 @@ export class GhostTurnTranslator {
     const endAt = this.state === 'closing' ? this.endedAt : this.opts.now();
     this.state = 'idle';
     this.startedAgent = null;
+    this.modelRequests?.close();
+    this.modelRequests = undefined;
     this.continuationUsage = undefined;
     this.pendingUsage = undefined;
     this.pendingEndReason = null;

@@ -2168,6 +2168,12 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ]);
   });
 
+  it('keeps Claude Code incomplete coverage without dropping its valid SDK rows', () => {
+    expect(normalizeTurnUsage({
+      usage: { input_tokens: 80 }, usageSegments: [{ inputTokens: 30 }], usageSegmentsComplete: false,
+    })).toEqual({ inputTokens: 80, requests: [{ inputTokens: 30 }], segmentsComplete: false });
+  });
+
   it('preserves incomplete coverage when a continuation lacks rows or marks them incomplete', () => {
     for (const earlier of [{ inputTokens: 7 }, { segments: [{ inputTokens: 7 }], segmentsComplete: false }]) {
       const { tr, ends } = makeTranslator({ t: 100 });

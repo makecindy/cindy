@@ -1,4 +1,5 @@
 import { AppServerResponseError } from './app-server/client.js';
+import { MODEL_REQUEST_SOURCE } from '../shared/tool-lifecycle.js';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7804,6 +7805,9 @@ describe('CodexAgent fast mode service tier', () => {
       model: 'xai/grok-4.7', providerId: null, credentialMode: 'provider-oauth',
     });
     expect(resolveUsagePriceVariant).toHaveBeenCalledWith({ threadId: 'start-thread-id', inputTokens: 30, outputTokens: 5, cacheReadTokens: 10 });
+    const { segments } = (events.find(e => e.type === 'done')?.data as { usage: { segments: { [MODEL_REQUEST_SOURCE]?: unknown }[] } }).usage;
+    expect(segments[0]?.[MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'start-thread-id', turnId: 'turn-1' });
+    expect(JSON.stringify(segments)).not.toContain('start-thread-id');
     expect((events.find(e => e.type === 'done')?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ inputTokens: 20, outputTokens: 5, cacheReadTokens: 10, priceVariant,
         model: reportedModel ?? 'xai/grok-4.7', modelConfirmed: Boolean(reportedModel) })]);
