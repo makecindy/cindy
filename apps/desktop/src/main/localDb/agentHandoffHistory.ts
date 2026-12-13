@@ -28,7 +28,6 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 }
 
 export interface AgentHandoffHistoryRow {
-  replaySupplement?: true;
   rowid?: number;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
@@ -170,7 +169,6 @@ async function readHistoryPage(
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
-  const replaySupplementRowids = new Set<number>();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
@@ -189,8 +187,28 @@ async function readHistoryPage(
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
     if (earlierDecisions.length > 0) {
-      for (const row of earlierDecisions) replaySupplementRowids.add(row.rowid);
       orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
+    }
+  }
+  if (role === 'replay') {
+    const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
+    const missingRefusedUserIds = new Set<string>();
+    for (const row of orderedRows) {
+      if (row.role !== 'agent_switch') continue;
+      try {
+        const content: unknown = JSON.parse(row.content);
+        if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
+        const value = (content as Record<string, unknown>).refusedTurnClientId;
+        const clientId = typeof value === 'string' ? value.trim() : '';
+        if (clientId && !userIds.has(clientId)) missingRefusedUserIds.add(clientId);
+      } catch {
+      }
+    }
+    if (missingRefusedUserIds.size > 0) {
+      const refusedUsers = await db.select(selectColumns).from(messages)
+        .where(and(scope, eq(messages.role, 'user'), inArray(messages.clientId, [...missingRefusedUserIds])));
+      orderedRows = [...orderedRows, ...refusedUsers]
+        .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     }
   }
   const page = orderedRows
@@ -235,7 +253,6 @@ async function readHistoryPage(
         }
       }
       return {
-        ...(replaySupplementRowids.has(r.rowid) ? { replaySupplement: true as const } : {}),
         rowid: r.rowid,
         clientId: r.clientId,
         role: r.role,

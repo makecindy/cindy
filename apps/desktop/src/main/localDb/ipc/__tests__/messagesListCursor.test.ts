@@ -470,6 +470,7 @@ describe('local-db:messages:list cursor', () => {
       put('normal-plan', 'plan_review', { status: 'approved', plan: 'Keep the approved normal plan.' }, 2);
       put('question-reply:answered:old:copy', 'user', 'Earlier answered receipt.', 2);
       put('a', 'user', 'Original request.', 3);
+      put('refused-plan', 'plan_review', { status: 'approved', plan: 'Refused plan output.' }, 3);
       put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
       put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
       put('b', 'user', 'Retry original request.', 6);
@@ -481,19 +482,25 @@ describe('local-db:messages:list cursor', () => {
       put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
       const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
       const page = await read();
-      expect(page.complete).toBe(limit === null || limit >= 12);
+      expect(page.complete).toBe(limit === null || limit >= 13);
       const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
       if (page.complete) expect(text).toContain('Completed diagnosis.');
       expect(text).toContain('Keep the approved normal plan.');
-      if (limit !== 7) expect(text).toContain('Original request.');
       expect(text).toContain('Retry original request.');
       expect(text).toContain('Continue the request.');
       expect(text).toContain('Successful C response.');
-      expect(text).not.toMatch(/Suppressed [AB] partial output|Private reasoning|foreign-switch/);
+      expect(text).not.toMatch(/Suppressed [AB] partial output|Refused plan output|Private reasoning|foreign-switch/);
+      expect(text).toContain('Original request.');
       expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
         .toEqual(['switch-a', 'switch-b']);
       expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
         .toEqual(['normal-user', 'question-reply:answered:old:copy', 'a', 'b', 'c']);
+      const after = await readAgentHandoffHistoryPage('s1', {
+        limit, role: 'replay', after: { createdAt: 3, rowid: Number.MAX_SAFE_INTEGER },
+      });
+      expect(after.messages.some(row => row.clientId === 'a')).toBe(false);
+      expect(buildHandoffText(after.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }))
+        .not.toMatch(/Suppressed [AB] partial output|Refused plan output/);
       sqlite.prepare("UPDATE messages SET rewind_at = 20 WHERE id = 'switch-b'").run();
       expect((await read()).messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
         .toEqual(['switch-a']);

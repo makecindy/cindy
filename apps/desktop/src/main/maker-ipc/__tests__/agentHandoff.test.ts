@@ -2019,22 +2019,19 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
   });
 
   it.each(['full', 'delta', 'user-replay'] as const)('strips an orphan refused prefix before a switch without removing the next request (%s)', mode => {
-    const supplement = { ...msg('plan_review', { status: 'approved', plan: 'Retain the earlier approved plan.' }, 0), replaySupplement: true as const };
-    const receiptSupplement = { ...msg('user', 'Earlier receipt.', 1), clientId: 'question-reply:answered:old:copy', replaySupplement: true as const };
     const partial = msg('assistant', 'Suppressed truncated output.', 2);
     const switchRow = msg('agent_switch', JSON.stringify({ refusedTurnClientId: 'omitted-user' }), 3);
     const retry = { ...msg('user', 'Continue the original request.', 4), clientId: 'retry' };
     const answer = msg('assistant', 'Completed response.', 5);
-    const history = [supplement, receiptSupplement, partial, switchRow, retry, answer];
+    const history = [partial, switchRow, retry, answer];
     const opts = { fromLabel: 'A', toLabel: 'B', workStateMessages: history };
     const text = mode === 'user-replay'
       ? buildUserReplayHandoff(history, opts, 'retry')?.text
-      : buildHandoffText(mode === 'delta' ? [supplement, partial, answer] : history,
+      : buildHandoffText(mode === 'delta' ? [partial, answer] : history,
         { ...opts, mode: mode === 'delta' ? 'delta' : 'full', deltaWatermarkCreatedAt: -1 });
     expect(text).not.toContain('Suppressed truncated output.');
-    expect(text).toContain('Retain the earlier approved plan.');
     expect(text).toContain('Completed response.');
-    expect(stripRefusedTurnFragments(history)).toEqual([supplement, receiptSupplement, switchRow, retry, answer]);
+    expect(stripRefusedTurnFragments(history)).toEqual([switchRow, retry, answer]);
   });
 
   it('retains ordinary prefixes and turns when a switch has no matching refused user', () => {
