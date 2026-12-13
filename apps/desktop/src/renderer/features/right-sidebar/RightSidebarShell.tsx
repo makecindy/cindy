@@ -1,4 +1,4 @@
-import { isTabPinned } from './tabPins';
+import { isTabPinned, tabStripOrder } from './tabPins';
 import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
   memo,
@@ -628,19 +628,20 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     (direction: RightTabDirection): boolean => {
       if (!sessionId && !soloMode) return false;
       if (!shellVisible || tabs.length < 2) return true;
-      const activeIndex = tabs.findIndex((tab) => tab.id === activeTabId);
+      const orderedTabs = tabStripOrder(sessionId, sessionTabs, pinnedTabs);
+      const activeIndex = orderedTabs.findIndex((tab) => tab.id === activeTabId);
       const nextIndex =
         activeIndex < 0
           ? direction === 'next'
             ? 0
             : tabs.length - 1
           : (activeIndex + (direction === 'next' ? 1 : -1) + tabs.length) % tabs.length;
-      const nextTabId = tabs[nextIndex]?.id;
+      const nextTabId = orderedTabs[nextIndex]?.id;
       if (!nextTabId || nextTabId === activeTabId) return false;
       handleActivate(nextTabId);
       return true;
     },
-    [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
+    [activeTabId, handleActivate, pinnedTabs, sessionId, sessionTabs, shellVisible, soloMode, tabs.length],
   );
 
   useAppShortcut('right-tab-prev', () => handleCycleTab('prev'), {

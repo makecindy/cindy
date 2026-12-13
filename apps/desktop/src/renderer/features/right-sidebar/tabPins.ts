@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import type { TabState } from './types';
 
 const fallback = new Map<string, string>();
 const changed = 'right-sidebar-pins-changed';
@@ -28,6 +29,21 @@ function storageKey(sessionId: string | null) {
 
 export function isTabPinned(sessionId: string, id: string) {
   return parse(read(storageKey(sessionId))).has(id);
+}
+
+export function partitionTabs(tabs: readonly TabState[], ids: ReadonlySet<string>) {
+  const fixedTabs: TabState[] = [];
+  const regularTabs: TabState[] = [];
+  for (const tab of tabs) {
+    const group = ids.has(tab.id) ? fixedTabs : regularTabs;
+    group.push(tab);
+  }
+  return { fixedTabs, regularTabs };
+}
+
+export function tabStripOrder(sessionId: string | null, tabs: readonly TabState[], globalTabs: readonly TabState[]) {
+  const { fixedTabs, regularTabs } = partitionTabs(tabs, parse(read(storageKey(sessionId))));
+  return [...fixedTabs, ...globalTabs, ...regularTabs];
 }
 
 function subscribe(update: () => void) {

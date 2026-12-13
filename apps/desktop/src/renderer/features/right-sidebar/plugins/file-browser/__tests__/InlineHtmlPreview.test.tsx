@@ -63,6 +63,13 @@ it('reloads the edited local page and closes only its focused file tab', async (
   expect(closeTab).not.toHaveBeenCalled();
   guest.tabIndex = 0;
   guest.focus();
+  localStorage.setItem('right-sidebar-pins-v1:session', '["files"]');
+  try {
+    act(() => command({ command: 'close-tab' }));
+    expect(closeTab).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem('right-sidebar-pins-v1:session');
+  }
   act(() => command({ command: 'close-tab' }));
   expect(closeTab).toHaveBeenCalledExactlyOnceWith('session', 'files');
 });

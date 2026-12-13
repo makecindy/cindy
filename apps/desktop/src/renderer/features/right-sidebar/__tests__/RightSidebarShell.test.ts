@@ -1439,6 +1439,31 @@ describe('RightSidebarShell empty state', () => {
     );
   });
 
+  it('cycles in both directions through the displayed order after pinning a middle tab', async () => {
+    const sessionId = 'pin-cycle';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+      ],
+      activeTabId: 'browser',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const browser = await screen.findByText('rightSidebar.tabs.kinds.browser');
+    fireEvent.contextMenu(browser.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    dispatchShortcut('BracketRight', { metaKey: true, shiftKey: true });
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('files'));
+    for (const id of ['browser', 'terminal']) {
+      act(() => rsbBrowserCommandListeners.forEach((listener) => listener({ command: 'right-tab-prev' })));
+      await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe(id));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
+  });
+
   it('cycles tabs from a focused webview guest command', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [

@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
+  closeShortcut: undefined as (() => boolean) | undefined,
   selection: undefined as ((id: string | null) => void) | undefined,
   visibility: undefined as ((value: { visible: boolean }) => void) | undefined,
   onShellUnmount: undefined as (() => void) | undefined,
@@ -30,7 +31,11 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { initGlobalListeners() {} } }));
-vi.mock('@/hooks/useAppShortcut', () => ({ useAppShortcut() {} }));
+vi.mock('@/hooks/useAppShortcut', () => ({
+  useAppShortcut(id: string, callback: () => boolean) {
+    if (id === 'close-tab-or-window') h.closeShortcut = callback;
+  },
+}));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner() {} }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ setDisplayLocale() {} }) }));
 vi.mock('@/components/ui/toast', () => ({ ToastContainer: () => null }));
@@ -40,6 +45,7 @@ vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSi
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { importTabSnapshot } from '@/features/right-sidebar/store';
+import * as sidebarStore from '@/features/right-sidebar/store';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
@@ -105,6 +111,54 @@ it('answers a task-window yield with the detached renderer’s own tab snapshot'
     reveal: true,
     snapshot,
   });
+});
+
+it('protects a pinned tab in its own window until it is unpinned', async () => {
+  const sessionId = 'popout-session';
+  const tabId = 'popout-tab';
+  const key = 'right-sidebar-pins-v1:' + sessionId;
+  const close = vi.spyOn(sidebarStore, 'closeTab').mockResolvedValue(undefined);
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      getAssignment: async () => ({
+        windowId: 'w-pinned',
+        sessionId,
+        tabs: [{ sessionId, tabId }],
+        context: { workdir: null, remoteHostId: null, deviceLinkDeviceId: null },
+        handoff: {
+          sessionId,
+          tabs: [{ id: tabId, kind: 'web-browser', state: null }],
+          activeTabId: tabId,
+          persistable: false,
+        },
+      }),
+      onAssigned: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      onVisibilityChanged: subscribe,
+      onLocaleChanged: subscribe,
+    },
+  } as unknown as Window['electronAPI'];
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    expect(screen.getByText('Plugin page')).toBeTruthy();
+    act(() => h.selection?.(tabId));
+    localStorage.setItem(key, JSON.stringify([tabId]));
+    expect(h.closeShortcut?.()).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    localStorage.removeItem(key);
+    await act(async () => { expect(h.closeShortcut?.()).toBe(true); });
+    expect(close).toHaveBeenCalledExactlyOnceWith(sessionId, tabId);
+  } finally {
+    localStorage.removeItem(key);
+    close.mockRestore();
+  }
 });
 
 it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async () => {

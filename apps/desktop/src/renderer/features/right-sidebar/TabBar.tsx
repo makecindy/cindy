@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useTabPins } from './tabPins';
+import { partitionTabs, useTabPins } from './tabPins';
 import { ChevronLeft, ChevronRight, Activity, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -397,8 +397,7 @@ export function TabStrip({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
   const pins = useTabPins(sessionId);
-  const fixedTabs = useMemo(() => tabs.filter((tab) => pins.ids.has(tab.id)), [tabs, pins.ids]);
-  const regularTabs = useMemo(() => tabs.filter((tab) => !pins.ids.has(tab.id)), [tabs, pins.ids]);
+  const { fixedTabs, regularTabs } = useMemo(() => partitionTabs(tabs, pins.ids), [tabs, pins.ids]);
   const fixedRef = useRef<HTMLDivElement | null>(null);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const addButtonWrapperRef = useRef<HTMLDivElement | null>(null);
