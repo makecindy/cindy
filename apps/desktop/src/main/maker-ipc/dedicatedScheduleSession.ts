@@ -50,6 +50,7 @@ export interface DedicatedScheduleSessionPorts {
 const MAX_GIT_CONFIG_BYTES = 256 * 1024;
 const MAX_GIT_ASCENT = 32;
 const MAX_CANDIDATE_REPO_CHECKS = 40;
+const MAX_CANDIDATE_PROJECT_ROWS = 500;
 
 function extractGitHubSlugFromRemoteUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
@@ -282,14 +283,11 @@ export function createDedicatedScheduleSessionProvisioner(
         for (const wt of ports.worktree.listAll()) addCandidate(wt.baseRepo);
         try {
           const rows = await db
-            .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
+            .selectDistinct({ projectDir: sessions.projectDir })
             .from(sessions)
-            .limit(100);
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
           await checkCurrent();
-          for (const row of rows) {
-            addCandidate(row.projectDir);
-            addCandidate(row.workingDir);
-          }
+          for (const row of rows) addCandidate(row.projectDir);
         } catch {
         }
         let matched: { dir: string; project: Extract<typeof project, { ok: true }> } | undefined;

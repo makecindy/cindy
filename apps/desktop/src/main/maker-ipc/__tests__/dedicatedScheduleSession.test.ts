@@ -627,6 +627,45 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(createdBaseRepos).toEqual([visiblePlugins]);
   });
 
+  it('finds a matching checkout even when many sessions share the source project', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    const pluginsRepo = path.join(tmpDir, 'plugins-late');
+    await seedSourceSession('src-many', { projectDir: clientRepo, workingDir: clientRepo });
+    for (let i = 0; i < 150; i += 1) {
+      await seedSourceSession(`older-${i}`, { projectDir: clientRepo, workingDir: clientRepo });
+    }
+    await seedSourceSession('late-plugins', { projectDir: pluginsRepo, workingDir: pluginsRepo });
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      resolveSessionProject: async ({ projectDir }) => ({
+        ok: true as const,
+        projectDir: projectDir ?? clientRepo,
+      }),
+      resolveGitHubRepos: async (dir) => {
+        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === pluginsRepo) return new Set(['makecindy/cindy-official-plugins']);
+        return new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-many',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos).toEqual([pluginsRepo]);
+  });
+
   it('falls back to a dialogue workspace with skipped-repo-mismatch when no local checkout matches expectedRepo', async () => {
     const clientRepo = path.join(tmpDir, 'cindy');
     await seedSourceSession('src-client-only', {
