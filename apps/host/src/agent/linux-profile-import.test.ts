@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -231,3 +232,127 @@ for (const interrupted of ['Host', 'Desktop']) {
     if (interrupted === 'Desktop') assert.ok((await fs.stat(join(source, dbName + '-wal'))).size > 0);
   });
 }
+
+test('an adopted source is refused on first import, resume, and finish while a target adoption marker is allowed', { skip: process.platform !== 'linux' }, async t => {
+  const noopGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  for (const withBusinessFile of [false, true]) {
+    const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-source-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'legacy');
+    const target = join(root, 'target');
+    await fs.mkdir(source);
+    await fs.mkdir(target);
+    if (withBusinessFile) await fs.writeFile(join(source, 'settings.json'), '{"ok":true}');
+    const adopted = await acquireHostAdmission(source, noopGate, true);
+    adopted.release();
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(await fs.readdir(target), []);
+  }
+
+  const resumeRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-resume-'));
+  t.after(() => fs.rm(resumeRoot, { recursive: true, force: true }));
+  const resumeSource = join(resumeRoot, 'legacy');
+  const resumeTarget = join(resumeRoot, 'target');
+  await fs.mkdir(resumeTarget);
+  for (const group of ['a', 'b']) {
+    await fs.mkdir(join(resumeSource, group), { recursive: true });
+    await fs.writeFile(join(resumeSource, group, 'settings'), 'original');
+  }
+  await assert.rejects(importLinuxProfileOnce(resumeSource, resumeTarget, () => {
+    if (existsSync(join(resumeTarget, 'a'))) throw Error('interrupted');
+  }), /interrupted/);
+  const resumeAdopted = await acquireHostAdmission(resumeSource, noopGate, true);
+  resumeAdopted.release();
+  await assert.rejects(importLinuxProfileOnce(resumeSource, resumeTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(existsSync(join(resumeTarget, 'b')), false);
+
+  const finishRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-adopted-finish-'));
+  t.after(() => fs.rm(finishRoot, { recursive: true, force: true }));
+  const finishSource = join(finishRoot, 'legacy');
+  const finishTarget = join(finishRoot, 'target');
+  await fs.mkdir(finishSource);
+  await fs.mkdir(finishTarget);
+  await fs.writeFile(join(finishSource, 'settings.json'), '{"ok":true}');
+  const canonicalTarget = await fs.realpath(finishTarget);
+  await fs.writeFile(join(finishTarget, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalTarget }));
+  await fs.writeFile(join(finishTarget, `.${WRITER_ADMISSION_MARKER_FILE}.12345-0123456789abcdef.tmp`), '{"partial":');
+  const imported = await importLinuxProfileOnce(finishSource, finishTarget, () => {});
+  assert.equal(await fs.readFile(join(finishTarget, 'settings.json'), 'utf8'), '{"ok":true}');
+  const lateAdopted = await acquireHostAdmission(finishSource, noopGate, true);
+  lateAdopted.release();
+  assert.throws(() => imported.finish(), { code: 'HANDOVER_UNVERIFIED' });
+
+  const cleanRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-target-marker-'));
+  t.after(() => fs.rm(cleanRoot, { recursive: true, force: true }));
+  const cleanSource = join(cleanRoot, 'legacy');
+  const cleanTarget = join(cleanRoot, 'target');
+  await fs.mkdir(cleanSource);
+  await fs.mkdir(cleanTarget);
+  await fs.writeFile(join(cleanSource, 'settings.json'), '{"fresh":true}');
+  const canonicalCleanTarget = await fs.realpath(cleanTarget);
+  await fs.writeFile(join(cleanTarget, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalCleanTarget }));
+  const okImport = await importLinuxProfileOnce(cleanSource, cleanTarget, () => {});
+  okImport.finish();
+  assert.equal(await fs.readFile(join(cleanTarget, 'settings.json'), 'utf8'), '{"fresh":true}');
+  assert.deepEqual(JSON.parse(await fs.readFile(join(cleanTarget, WRITER_ADMISSION_MARKER_FILE), 'utf8')), {
+    version: 1,
+    profile: canonicalCleanTarget,
+  });
+
+  const mvRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-pre-mv-'));
+  t.after(() => fs.rm(mvRoot, { recursive: true, force: true }));
+  const mvSource = join(mvRoot, 'legacy');
+  const mvTarget = join(mvRoot, 'target');
+  await fs.mkdir(mvSource);
+  await fs.mkdir(mvTarget);
+  await fs.writeFile(join(mvSource, 'settings.json'), '{"ok":true}');
+  const canonicalMvSource = await fs.realpath(mvSource);
+  let afterRecordChecks = 0;
+  let mvAdopted = false;
+  await assert.rejects(importLinuxProfileOnce(mvSource, mvTarget, () => {
+    if (!existsSync(join(mvTarget, '.host-profile-import'))) return;
+    afterRecordChecks += 1;
+    if (afterRecordChecks === 5 && !mvAdopted) {
+      mvAdopted = true;
+      writeFileSync(join(mvSource, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({ version: 1, profile: canonicalMvSource }));
+    }
+  }), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(mvAdopted, true);
+  assert.equal(existsSync(join(mvTarget, 'settings.json')), false);
+
+  const manifestRoot = await fs.mkdtemp(join(tmpdir(), 'writer-admission-pre-manifest-'));
+  t.after(() => fs.rm(manifestRoot, { recursive: true, force: true }));
+  const manifestSource = join(manifestRoot, 'legacy');
+  const manifestTarget = join(manifestRoot, 'target');
+  await fs.mkdir(manifestSource);
+  await fs.mkdir(manifestTarget);
+  const sourceAccount = join(manifestSource, 'cindy-owner.db');
+  const accountDb = new DatabaseSync(sourceAccount);
+  accountDb.exec('CREATE TABLE data(value)');
+  accountDb.close();
+  const canonicalManifestSource = await fs.realpath(manifestSource);
+  let inPublishManifest = false;
+  let manifestAdopted = false;
+  const publishedImport = await importLinuxProfileOnce(manifestSource, manifestTarget, () => {
+    if (!inPublishManifest || manifestAdopted) return;
+    const receipt = JSON.parse(readFileSync(join(manifestTarget, '.host-profile-import'), 'utf8'));
+    if (receipt.pendingFence) {
+      manifestAdopted = true;
+      writeFileSync(join(manifestSource, WRITER_ADMISSION_MARKER_FILE), JSON.stringify({
+        version: 1,
+        profile: canonicalManifestSource,
+      }));
+    }
+  });
+  inPublishManifest = true;
+  assert.throws(() => publishedImport.publishManifest(join(manifestTarget, 'cindy-owner.db'), {
+    version: 2,
+    legacyBaselineVersion: 0,
+    migrations: [],
+  }), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(manifestAdopted, true);
+  assert.equal(existsSync(join(manifestTarget, 'cindy-owner.db.migration-runtime.json')), false);
+});

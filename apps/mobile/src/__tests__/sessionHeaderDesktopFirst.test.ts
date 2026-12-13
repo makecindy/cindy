@@ -198,7 +198,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(switchAt).toBeGreaterThan(discardAt);
     expect(source).toContain('discardAllPendingUploadsForScopeChange();\n    discardSessionComposerAttachmentStateRef.current();');
 
-    expect(source).toContain('<ResizableComposerInputRow resize={composerResize}\n                    key={sessionId}');
+    expect(source).toMatch(/<ResizableComposerInputRow\s+resize=\{composerResize\}\s+key=\{sessionId\}/);
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');
     const draftScopeEnd = source.indexOf('const quotes = useSessionQuotes(sessionId);', draftScopeStart);
     const draftScope = source.slice(draftScopeStart, draftScopeEnd);

@@ -1,11 +1,14 @@
-import fs from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { createMediaPublicationLock } from './mediaPublicationLock.js';
+import { openMaintenanceDirectory } from '../utils/maintenanceDirectory.js';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import path from 'node:path';
 
 import type * as blobStore from './blobStore';
 import type { createBlobStore } from './blobStore';
 import * as ledger from './ledger';
 import type { LedgerDb } from './ledger';
-import { getDbClient } from '../localDb/client/current';
+import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { createLogger } from '../logger';
 
 export interface IngestedChatImage {
@@ -30,32 +33,35 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     '.webp': 'image/webp',
   };
 
+  function captureWrite(db: LedgerDb | undefined, check?: () => void) {
+    const snapshot = getCurrentDbClientSnapshot();
+    const database = db ?? getDbClient().drizzle;
+    return { database, assertCurrent: () => {
+      check?.();
+      if ((!db || db === snapshot?.client.drizzle) && snapshot !== getCurrentDbClientSnapshot()) throw new Error('Media database changed');
+    } };
+  }
+
   async function ingestChatImageBuffer(
     params: { buffer: Uint8Array; mimeType: string; assertStillValid?: () => void },
     db?: LedgerDb,
   ): Promise<IngestedChatImage> {
-    if (!db) getDbClient();
-    const written = await blobStore.writeBlob({
-      buffer: params.buffer,
-      mimeType: params.mimeType,
-      assertStillValid: params.assertStillValid,
+    const { database, assertCurrent } = captureWrite(db, params.assertStillValid);
+    assertCurrent();
+    const profile = realpathSync.native(path.resolve(blobStore.getBlobsRoot(), '../..'));
+    return createMediaPublicationLock(() => profile).withRootLock(async () => {
+      assertCurrent();
+      const written = await blobStore.writeBlob({ buffer: params.buffer, mimeType: params.mimeType, assertStillValid: assertCurrent });
+      assertCurrent();
+      const { hash, ext, mimeType, bytes } = written;
+      await ledger.recordBlob({ hash, ext, mimeType, bytes, isCache: false }, database);
+      assertCurrent();
+      return { url: written.url, filename: hash + ext };
     });
-    params.assertStillValid?.();
-    await ledger.recordBlob(
-      {
-        hash: written.hash,
-        ext: written.ext,
-        mimeType: written.mimeType,
-        bytes: written.bytes,
-        isCache: false,
-      },
-      db,
-    );
-    return { url: written.url, filename: `${written.hash}${written.ext}` };
   }
 
   async function ingestChatImageFromPath(
-    params: { sourcePath: string; originalName?: string },
+    params: { sourcePath: string; originalName?: string; readAuthorized?: () => Promise<Buffer>; assertStillValid?: () => void },
     db?: LedgerDb,
   ): Promise<IngestedChatImage> {
     const nameForExt = params.originalName || params.sourcePath;
@@ -64,8 +70,22 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     if (!mimeType) {
       throw new Error(`chat-attachments: unsupported image extension: ${ext || '(none)'}`);
     }
-    const buffer = await fs.readFile(params.sourcePath);
-    return ingestChatImageBuffer({ buffer, mimeType }, db);
+    const { database, assertCurrent } = captureWrite(db, params.assertStillValid);
+    assertCurrent();
+    let buffer: Buffer;
+    if (params.readAuthorized) buffer = await params.readAuthorized();
+    else {
+      const source = path.resolve(params.sourcePath);
+      const parent = openMaintenanceDirectory(path.dirname(source));
+      try {
+        const bytes = await readBoundedFileNoFollow(path.join(parent.path, path.basename(source)), 100 * 1024 * 1024,
+          { nonBlocking: true, verifyContentStability: true });
+        if (!bytes) throw new Error('Invalid image source');
+        buffer = bytes;
+      } finally { parent.close(); }
+    }
+    assertCurrent();
+    return ingestChatImageBuffer({ buffer, mimeType, assertStillValid: assertCurrent }, database);
   }
 
   const CINDY_BLOB_URL_RE = /\bcindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+/g;

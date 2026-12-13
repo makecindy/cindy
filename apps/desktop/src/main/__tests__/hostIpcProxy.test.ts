@@ -113,6 +113,19 @@ it('refuses a delayed local queue move before forwarding into a different accoun
   } finally { for (const db of accounts) db.close(); }
 });
 
+it('forwards a queue merge only for its original account generation', async () => {
+  const { host, proxy } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:merge')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const args = ['task', ['a', 'b'], undefined];
+  await expect(client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 2 }])).rejects.toThrow(/OWNER_CHANGED/);
+  expect(host.ipc).toHaveLength(0);
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: {} } }));
+  await client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 1 }]);
+  expect(host.ipc.map(call => call.body.args)).toEqual([['task', ['a', 'b']]]);
+});
+
 const NULLABLE_ENTRY: HostIpcEntry = {
   channel: 'maker:test:nullable-undefined:v1',
   contractVersion: 1,
