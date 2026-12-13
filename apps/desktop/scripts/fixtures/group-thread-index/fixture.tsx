@@ -24,13 +24,19 @@ function ThreadIndex() {
       lastReply: { authorName: 'Nova', text: 'All checks passed. Ready for review.', createdAt: now - 420000 } },
     { ...row, rootId: 'file', rootText: '', rootKind: 'file', refs: [], lastMention: null,
       unread: { count: 3, mentioned: false }, lastReply: { authorName: 'Lin', text: 'release.pdf', createdAt: now - 600000 } },
-    { ...row, rootId: 'first', rootText: '整理本周反馈', rootAuthorName: 'Jo', following: false,
-      replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null, lastMention: null, refs: [] },
+    ...(read ? [{ ...row, rootId: 'first', rootText: '整理本周反馈', rootAuthorName: 'Jo', following: false,
+      replyCount: 1, unread: { count: 0, mentioned: false }, lastMention: null, refs: [],
+      lastReply: { authorName: 'Nova', text: '汇总完成，已按平台分组', createdAt: now } }] : []),
   ];
   return (
     <main className="flex h-screen" data-ui-page-subject>
       <ChatThreadListPanel
         embedded groupId="preview" threads={threads} members={[]} filter={filter} onFilterChange={setFilter}
+        messages={[{
+          id: 'first', isSelf: true, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
+          sequence: 1, createdAt: now - 3600000, content: '整理本周反馈', replyCount: read ? 1 : 0,
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [],
+        }]}
         round={{ status: 'running', canContinue: false, speakers: [
           { botId: 'assistant', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: read ? null : 'first' },
         ] }}

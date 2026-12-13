@@ -21,6 +21,8 @@ export default {
     await row.getByText(/Kai · @Mia/).click();
     await row.getByText(/Jo · 更新说明/).waitFor();
     assert.equal(await page.locator('[data-thread-index-row] [role="status"]').count(), 0);
+    assert.equal(await page.locator('[data-thread-index-row="first"]').count(), 1);
+    await page.getByText(/Nova · 汇总完成/).waitFor();
     await page.mouse.move(1, 1);
     await ui.capture('read');
   },

@@ -42,6 +42,7 @@ import {
   isBotGroupThreadActionable,
   botGroupThreadPreview,
   runningBotGroupThreadIds,
+  includeRunningThreadRoots,
   isBotGroupThreadMine,
   pickBotGroupThreadDisplayRefs,
 } from '../botGroupPresentation.js';
@@ -913,6 +914,24 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     expect(botGroupThreadPreview({ ...row, unread: { count: 0, mentioned: false } }, 'mine')).toStrictEqual(latest);
     expect(botGroupThreadPreview({ ...row, lastMention: null }, 'mine')).toStrictEqual(latest);
     expect(botGroupThreadPreview({ ...row, lastReply: null }, 'all')).toBeNull();
+  });
+
+  it('only fills a visible active root missing from the index before its first reply', () => {
+    const root: BotGroupMessageView = {
+      id: 'first', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true, authorBotId: null,
+      authorName: 'Jo', title: 'Report', content: 'Build a report', noticeCode: null, planId: null,
+      files: [], attachments: [], mentions: { all: false, botIds: [] }, createdAt: 100,
+    };
+    const ids = new Set(['first', 'deleted', 'other', 'old', 'hidden']);
+    const rows = includeRunningThreadRoots([], ids, [
+      root, { ...root, id: 'deleted', deleted: true }, { ...root, id: 'other', isSelf: false },
+      { ...root, id: 'old', replyCount: 1 }, { ...root, id: 'inactive' },
+    ]);
+    expect(rows.map(item => item.rootId)).toEqual(['first', 'other']);
+    expect(filterBotGroupThreads(rows, 'mine', 'report').recent).toMatchObject([{ rootId: 'first', rootText: 'Report' }]);
+    const indexed = [thread({ rootId: 'first' })];
+    expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
+    expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
   });
 
   it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {

@@ -8,6 +8,7 @@ import { isPrHost } from './sessionPrRefs.js';
 import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
+  botGroupMessageHeadline,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -1046,6 +1047,34 @@ export function runningBotGroupThreadIds(round: BotGroupRoundView | undefined): 
     }
   }
   return ids;
+}
+
+export function includeRunningThreadRoots(
+  threads: readonly BotGroupThreadSummary[],
+  runningIds: ReadonlySet<string>,
+  messages: readonly BotGroupMessageView[] | undefined,
+): readonly BotGroupThreadSummary[] {
+  if (!runningIds.size || !messages?.length) return threads;
+  const missing = new Set(runningIds);
+  for (const thread of threads) missing.delete(thread.rootId);
+  if (!missing.size) return threads;
+  const pending: BotGroupThreadSummary[] = [];
+  for (const root of messages) {
+    if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
+      || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
+    const title = botGroupMessageHeadline(root).trim();
+    const file = root.attachments?.[0];
+    pending.push({
+      rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,
+      rootText: title || file?.name || '',
+      rootKind: !title && file ? (file.category === 'image' ? 'image' : 'file') : undefined,
+      rootCreatedAt: root.createdAt, participated: root.isSelf === true,
+      replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null,
+    });
+    missing.delete(root.id);
+    if (!missing.size) break;
+  }
+  return pending.length ? [...threads, ...pending] : threads;
 }
 
 export function hasActionableGroupThreads(

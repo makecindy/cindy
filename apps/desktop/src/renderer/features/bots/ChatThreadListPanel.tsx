@@ -6,6 +6,7 @@ import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
   botGroupThreadPreview,
+  includeRunningThreadRoots,
   runningBotGroupThreadIds,
   filterBotGroupThreads,
   formatBotGroupThreadRootTitle,
@@ -34,6 +35,7 @@ import {
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMemberView,
   type BotGroupThreadCodeRef,
+  type BotGroupMessageView,
   type BotGroupRoundView,
   type BotGroupThreadSummary,
 } from '../../../shared/botGroupChat';
@@ -222,15 +224,14 @@ function ThreadIndexRow({
           {actionable ? (
             <span
               data-thread-index-unread={thread.unread.count}
-              title={t(key('newReplies'), { count: thread.unread.count })}
-              className="flex shrink-0 items-center gap-1 text-11 font-medium tabular-nums text-[var(--text-primary)]"
+              title={[t(key('newReplies'), { count: thread.unread.count }), activityIso && formatAbsolute(activityIso)].filter(Boolean).join(' · ')}
+              className="flex min-w-[50px] shrink-0 items-center justify-end gap-1 text-11 font-medium tabular-nums text-[var(--text-primary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
               {thread.unread.mentioned ? <span>{t(key('mentionedYou'))}</span> : null}
               <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
               {thread.unread.count}
             </span>
-          ) : null}
-          {activityIso ? (
+          ) : activityIso ? (
             <span
               title={formatAbsolute(activityIso)}
               className="min-w-[50px] shrink-0 whitespace-nowrap text-right text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
@@ -246,7 +247,6 @@ function ThreadIndexRow({
           type="button"
           tabIndex={-1}
           onClick={openThread}
-          title={snippet}
           className={cn('min-w-0 flex-1 text-left text-12 leading-[1.5] text-[var(--text-secondary)]', FOCUS)}
         >
           <span className="block truncate" title={snippet}>{snippet}</span>
@@ -311,6 +311,7 @@ function serverThreadPageCacheKey(groupId: string, historyRevision: string | und
 export function ChatThreadListPanel({
   groupId,
   threads,
+  messages,
   round,
   members,
   filter,
@@ -331,6 +332,7 @@ export function ChatThreadListPanel({
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
+  messages?: readonly BotGroupMessageView[];
   round?: BotGroupRoundView;
   members: readonly BotGroupMemberView[];
   filter: BotGroupThreadFilter;
@@ -769,7 +771,7 @@ export function ChatThreadListPanel({
 
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
-    if (serverState.items.length > 0) {
+    if (serverState.items.length > 0 || serverState.status === 'ready') {
       return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
@@ -778,12 +780,13 @@ export function ChatThreadListPanel({
     return [];
   }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const runningIds = useMemo(() => runningBotGroupThreadIds(panelShown ? round : undefined), [panelShown, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(effectiveThreads, filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
+    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages), filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
@@ -924,8 +927,6 @@ export function ChatThreadListPanel({
       }
     }
   };
-
-  const runningIds = useMemo(() => runningBotGroupThreadIds(round), [round]);
 
   const emptyKey = query.trim()
     ? 'indexEmptySearch'

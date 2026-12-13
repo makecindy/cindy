@@ -4998,11 +4998,16 @@ it('refreshes a running topic before its first reply without leaking main group 
     rootId: 'first', rootText: 'First reply', rootAuthorName: 'Jo', rootAuthorBotId: null,
     replyCount: 0, participated: true, unread: { count: 0, mentioned: false }, lastReply: null,
   };
+  const reply = { ...topic, replyCount: 1, lastReply: { authorName: 'Jo', text: 'release.pdf', createdAt: 100 } };
+  const listThreads = vi.fn().mockResolvedValueOnce({ threads: [], hasMore: false, nextBefore: null })
+    .mockResolvedValue({ threads: [reply], hasMore: false, nextBefore: null });
+  h.chat.listThreads = listThreads;
   const speaker = { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'running' } as const;
   const show = (finished: boolean) => render(group({
-    serverBacked: true,
+    serverBacked: true, supportsGroupThreadIndex: true,
+    messages: [message('first', 1, { isSelf: true, authorKind: 'user', authorName: 'Jo', content: 'First reply', replyCount: finished ? 1 : 0 })],
     threads: [
-      finished ? { ...topic, replyCount: 1, lastReply: { authorName: 'Jo', text: 'release.pdf', createdAt: 100 } } : topic,
+      ...(finished ? [reply] : []),
       { ...topic, rootId: 'other', rootText: 'Other topic' },
     ],
     round: { status: 'running', canContinue: false, speakers: [
@@ -5015,8 +5020,15 @@ it('refreshes a running topic before its first reply without leaking main group 
   expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeTruthy();
   expect(byId('botGroup.threadIndex.row.other')?.querySelector('i[data-testid="spinner"]')).toBeNull();
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.task.live.running');
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
   await show(true);
   expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeNull();
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(listThreads).toHaveBeenCalledTimes(2);
+  expect(all('botGroup.threadIndex.row.first')).toHaveLength(1);
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
 });
 

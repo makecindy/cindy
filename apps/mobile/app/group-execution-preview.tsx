@@ -48,8 +48,14 @@ function ThreadIndexPreview() {
         lastReply: { authorName: 'Nova', text: 'All checks passed. Ready for review.', createdAt: now - 420000 } },
       { ...quiet, rootId: 'file', rootText: '', rootKind: 'file', following: true, unread: { count: 3, mentioned: false },
         lastReply: { authorName: 'Lin', text: 'release.pdf', createdAt: now - 600000 } },
-      { ...quiet, rootId: 'first', rootText: '整理本周反馈', rootAuthorName: 'Jo', replyCount: 0, lastReply: null },
+      ...(read ? [{ ...quiet, rootId: 'first', rootText: '整理本周反馈', rootAuthorName: 'Jo', replyCount: 1,
+        lastReply: { authorName: 'Nova', text: '汇总完成，已按平台分组', createdAt: now } }] : []),
     ]}
+    messages={[{
+      id: 'first', isSelf: true, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
+      sequence: 1, createdAt: now - 3600000, content: '整理本周反馈', replyCount: read ? 1 : 0,
+      mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [],
+    }]}
     round={{ status: 'running', canContinue: false, speakers: [
       { botId: 'assistant', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: read ? null : 'first' },
     ] }}

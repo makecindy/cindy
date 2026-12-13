@@ -1646,6 +1646,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
         round={chat.state.kind === 'ready' ? chat.state.group.round : undefined}
+        messages={group?.messages}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}
         syncing={chat.threadsSyncing}

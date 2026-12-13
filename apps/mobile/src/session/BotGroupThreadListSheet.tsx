@@ -9,6 +9,7 @@ import {
   botGroupThreadTailMutationCursor,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
+  type BotGroupMessageView,
   type BotGroupRoundView,
   type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
@@ -17,6 +18,7 @@ import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
   botGroupThreadPreview,
+  includeRunningThreadRoots,
   runningBotGroupThreadIds,
   filterBotGroupThreads,
   formatBotGroupThreadRootTitle,
@@ -68,7 +70,7 @@ function ThreadRow({
     ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
     : running ? runningLabel : t(key('replyCount'), { count: thread.replyCount });
   const activityAt = botGroupThreadActivityAt(thread);
-  const timeText = formatCompactTime(activityAt, t);
+  const timeText = actionable ? '' : formatCompactTime(activityAt, t);
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const rootTitle = thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
     kinds: {
@@ -166,6 +168,7 @@ export function BotGroupThreadListSheet({
   threadReadSignature,
   threadMutationSignature,
   threads,
+  messages,
   round,
   filter,
   onFilterChange,
@@ -182,6 +185,7 @@ export function BotGroupThreadListSheet({
   threadReadSignature?: string;
   threadMutationSignature?: string;
   threads: readonly BotGroupThreadSummary[];
+  messages?: readonly BotGroupMessageView[];
   round?: BotGroupRoundView;
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
@@ -600,7 +604,7 @@ export function BotGroupThreadListSheet({
 
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
-    if (serverState.items.length > 0) {
+    if (serverState.items.length > 0 || serverState.status === 'ready') {
       return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, undefined, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
@@ -609,12 +613,13 @@ export function BotGroupThreadListSheet({
     return [];
   }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const runningIds = useMemo(() => runningBotGroupThreadIds(visible ? round : undefined), [visible, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(effectiveThreads, filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
+    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages), filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
@@ -624,8 +629,6 @@ export function BotGroupThreadListSheet({
     : filter === 'mine'
       ? 'indexEmptyMine'
       : 'indexEmptyAll';
-
-  const runningIds = useMemo(() => runningBotGroupThreadIds(round), [round]);
 
   return (
     <CompanionSheet
