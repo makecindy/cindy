@@ -65,6 +65,7 @@ vi.mock('@/session/MobileChoicePickerList', () => ({ MobileChoicePickerList: () 
 vi.mock('../../app/settings/about', () => ({ default: () => null }));
 vi.mock('../../app/settings/appearance', () => ({ default: () => null }));
 vi.mock('../../app/settings/connection', () => ({ default: () => null }));
+vi.mock('../../app/settings/mcp', () => ({ default: () => null }));
 vi.mock('../../app/settings/notifications', () => ({ default: () => null }));
 vi.mock('../../app/settings/voice', () => ({ default: () => null }));
 

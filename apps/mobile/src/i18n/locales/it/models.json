@@ -50,7 +50,8 @@
       "high": "Alto",
       "xhigh": "Molto alto",
       "max": "Massimo",
-      "ultra": "Ultra"
+      "ultra": "Ultra",
+      "persistent": "Persistente"
     }
   },
   "contextWindowSwitch": {
@@ -208,7 +209,9 @@
       "secondaryFallback": "Le fonti primarie non sono disponibili o hanno risorse limitate, utilizzo della fonte di riserva",
       "tierFallback": "Le fonti primarie e di riserva non sono disponibili, utilizzo della fonte alternativa",
       "creditsFallback": "Quota dell’abbonamento esaurita. Continuo con i crediti",
-      "creditsFallbackSource": "Quota dell’abbonamento esaurita. Continuo con i crediti di {{source}}"
+      "creditsFallbackSource": "Quota dell’abbonamento esaurita. Continuo con i crediti di {{source}}",
+      "belowReserve": "Raggiunta la riserva minima di quota",
+      "belowReservePercent": "Raggiunta la riserva minima di quota del {{percent}}%"
     },
     "picker": {
       "switched": "“{{name}}” ha cambiato il modello di questa attività in {{model}}",

@@ -422,7 +422,11 @@ export function createHelpFeedbackDrafts(ports: { file(): string; now?(): Date }
     return [];
   }
 
-  async function create(raw: unknown, assertWritable: () => void = () => {}): Promise<HelpFeedbackDraft> {
+  async function create(
+    raw: unknown,
+    assertWritable: () => void = () => {},
+    assertDeliverable: () => void = assertWritable,
+  ): Promise<HelpFeedbackDraft> {
     const input = validateHelpFeedbackInput(raw);
     assertWritable();
     const run = writeLock.then(async () => {
@@ -439,7 +443,7 @@ export function createHelpFeedbackDrafts(ports: { file(): string; now?(): Date }
       } finally {
         await fs.rm(staged, { force: true });
       }
-      assertWritable();
+      assertDeliverable();
       log.info('feedback draft saved', {
         id: draft.id,
         locale: draft.locale,

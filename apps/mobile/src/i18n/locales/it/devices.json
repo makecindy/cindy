@@ -1153,7 +1153,10 @@
       "discord": "Discord"
     },
     "voice": "Chiamata vocale",
-    "wallpaper": "Sfondo"
+    "wallpaper": "Sfondo",
+    "keepLocalProject": "Mantieni la cartella del progetto locale e le automazioni",
+    "deleteDescriptionPurge": "Rimuove {{name}}, scollega le chat di gruppo e i canali di messaggistica esterni ed elimina la cartella locale, le automazioni, la cronologia delle chat e i worktree. L’operazione è irreversibile.",
+    "deleteDescriptionKeepProject": "Rimuove {{name}} e scollega le chat di gruppo e i canali di messaggistica esterni. La cartella locale, i file e le automazioni vengono conservati come progetto normale."
   },
   "companionImport": {
     "title": "Importa un amico",
@@ -1292,7 +1295,12 @@
     "switchConflict": "{{name}} ha già cambiato computer principale, quindi non è stato spostato",
     "homeOutdated": "Il computer principale “{{device}}” usa una versione precedente di Cindy. Aggiornala oppure cambia il computer principale da lì",
     "homeUnreachable": "Impossibile raggiungere “{{device}}”. Deve essere online con l’opzione “Consenti ai dispositivi dello stesso account di controllare questo computer” attivata",
-    "sendUnreachable": "Il tuo messaggio non è arrivato al computer principale “{{device}}”; potrebbe essere offline. Puoi continuare su un altro computer."
+    "sendUnreachable": "Il tuo messaggio non è arrivato al computer principale “{{device}}”; potrebbe essere offline. Puoi continuare su un altro computer.",
+    "deleteAction": "Elimina amico",
+    "deleteTitle": "Eliminare «{{name}}»?",
+    "deleteConfirm": "Elimina amico",
+    "deleteDescriptionPurge": "Rimuove subito {{name}} e scollega le chat di gruppo e i canali di messaggistica esterni. Quando il computer di origine torna online, elimina senza avvisi la cartella locale, le automazioni, la cronologia delle chat e i worktree.",
+    "deleteDescriptionKeepProject": "Rimuove subito {{name}} e scollega le chat di gruppo e i canali di messaggistica esterni. Quando il computer di origine torna online, conserva senza avvisi la cartella locale, i file e le automazioni come progetto normale."
   },
   "sessionImport": {
     "entry": "Importa da altri strumenti",

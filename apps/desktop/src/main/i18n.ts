@@ -1,5 +1,6 @@
 
 import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,12 +39,15 @@ function resolveCurrentDir(): string {
 function loadLocaleBundleFromDisk(locale: SupportedLocale): LocaleBundle {
   const dir = resolveCurrentDir();
   const candidates = [
+    path.join(dir, 'i18n-locales', `${locale}.json.gz`),
     path.join(dir, 'i18n-locales', `${locale}.json`),
     path.resolve(dir, '../renderer/i18n/locales', locale, 'common.json'),
   ];
   for (const candidate of candidates) {
     try {
-      const raw = fs.readFileSync(candidate, 'utf8');
+      const raw = candidate.endsWith('.gz')
+        ? gunzipSync(fs.readFileSync(candidate)).toString('utf8')
+        : fs.readFileSync(candidate, 'utf8');
       const parsed = JSON.parse(raw) as LocaleBundle;
       if (parsed && typeof parsed === 'object') {
         return withCloudStringsForLocale(locale, parsed);

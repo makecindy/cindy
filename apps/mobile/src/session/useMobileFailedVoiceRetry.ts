@@ -49,5 +49,5 @@ export function useMobileFailedVoiceRetry(scopeKey?: string) {
 
   useEffect(() => clear, [clear]);
 
-  return { canRetry, retain, peek, clear };
+  return { canRetry, retain, peek, clear, hasRetainedAudio: () => retainedRef.current !== null };
 }

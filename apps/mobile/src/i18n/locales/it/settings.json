@@ -671,7 +671,44 @@
     "unmuteNotifications": "Consenti le notifiche",
     "muteNotificationsHint": "Le attività di questo progetto sono silenziose per impostazione predefinita: quando vengono completate correttamente, non inviano notifiche, non mostrano il pallino dei non letti e non compaiono in In sospeso. Gli errori e le richieste che richiedono il tuo intervento continuano a generare avvisi come di consueto.",
     "muteFailed": "Impossibile aggiornare l’impostazione delle notifiche del progetto. Riprova.",
-    "mutedBadge": "Silenziato"
+    "mutedBadge": "Silenziato",
+    "startingClone": "Avvio della clonazione…",
+    "shallowClone": "Clonazione superficiale",
+    "shallowCloneHint": "Scarica solo l’ultimo commit (--depth 1). È più veloce per i repository di grandi dimensioni.",
+    "importCompletedToast": "Il progetto {{name}} è pronto",
+    "importStatus": {
+      "failed": "Non riuscito"
+    },
+    "importActions": {
+      "cancel": "Annulla clonazione",
+      "cancelFailed": "Impossibile annullare la clonazione",
+      "retry": "Riprova a clonare",
+      "dismiss": "Chiudi"
+    },
+    "importProgress": {
+      "connecting": "Connessione in corso…",
+      "cancelling": "Annullamento in corso…",
+      "phase": {
+        "enumerating": "Enumerazione in corso",
+        "counting": "Conteggio in corso",
+        "compressing": "Compressione in corso",
+        "receiving": "Ricezione in corso",
+        "resolving": "Risoluzione in corso",
+        "checkout": "Checkout in corso",
+        "filtering": "Download dei file in corso"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "La clonazione non ha registrato progressi per 5 minuti.",
+      "timeout": "Il tempo per la clonazione è scaduto.",
+      "authFailed": "Autenticazione Git non riuscita. Controlla le credenziali o le chiavi SSH.",
+      "notFound": "Repository non trovato o accesso negato.",
+      "networkError": "Errore di rete durante la clonazione del repository.",
+      "diskFull": "Spazio su disco insufficiente per clonare il repository.",
+      "directoryNotEmpty": "La cartella di destinazione esiste già e non è vuota.",
+      "tooManyImports": "Sono in corso troppe clonazioni. Attendi che una termini o annullala.",
+      "unknown": "Impossibile clonare il repository. Controlla l’URL e l’accesso a Git."
+    }
   },
   "navigation": {
     "unavailable": "Impossibile aprire le Impostazioni sul computer di destinazione. Verifica che sia online e consenta il controllo remoto; aggiorna Cindy se è una versione precedente."
@@ -734,5 +771,88 @@
     "sectionTitle": "Community",
     "officialGroupLabel": "Community di Cindy",
     "officialGroupHint": "Unisciti alla chat di gruppo ufficiale per condividere feedback e consigli con il team e gli altri utenti."
+  },
+  "mcp": {
+    "title": "Server MCP",
+    "description": "Gestisci i server MCP personalizzati HTTP o SSE configurati sui computer online con Cindy Desktop.",
+    "refresh": "Aggiorna",
+    "retry": "Riprova",
+    "loading": "Caricamento dei server MCP…",
+    "deviceOffline": "Questo computer è offline.",
+    "emptyDevices": "Nessun computer disponibile.",
+    "emptyServers": "Nessun server MCP personalizzato configurato.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "Intestazioni: {{count}}"
+    },
+    "actions": {
+      "addServer": "Aggiungi un server MCP personalizzato",
+      "add": "Aggiungi",
+      "save": "Salva",
+      "edit": "Modifica server",
+      "setToken": "Imposta token Bearer",
+      "replaceToken": "Sostituisci token Bearer",
+      "removeToken": "Rimuovi token Bearer",
+      "addHeader": "Aggiungi o aggiorna un’intestazione",
+      "removeHeader": "Rimuovi intestazione",
+      "removeNamedHeader": "Rimuovi intestazione: {{header}}",
+      "delete": "Elimina server"
+    },
+    "editor": {
+      "addTitle": "Aggiungi server MCP",
+      "editTitle": "Modifica server MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Intestazione personalizzata"
+    },
+    "fields": {
+      "url": "URL del server",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nome visualizzato",
+      "namePlaceholder": "Il mio server MCP",
+      "transport": "Trasporto",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Incolla il token Bearer",
+      "headerName": "Nome dell’intestazione",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Valore dell’intestazione",
+      "headerValuePlaceholder": "Inserisci il valore"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Cambiare l’URL del server?",
+      "endpointChangeBody": "La modifica dell’URL riconnetterà questo server MCP al nuovo indirizzo.",
+      "removeTokenTitle": "Rimuovere il token Bearer?",
+      "removeTokenBody": "Rimuovere il token Bearer salvato da «{{name}}»?",
+      "removeHeaderTitle": "Rimuovere l’intestazione?",
+      "removeHeaderBody": "Rimuovere l’intestazione «{{header}}» da «{{name}}»?",
+      "deleteTitle": "Eliminare il server MCP?",
+      "deleteBody": "Eliminare «{{name}}» da questo computer?"
+    },
+    "feedback": {
+      "added": "Server MCP aggiunto.",
+      "saved": "Server MCP aggiornato.",
+      "tokenSaved": "Token Bearer aggiornato.",
+      "tokenRemoved": "Token Bearer rimosso.",
+      "headerSaved": "Intestazione salvata.",
+      "headerRemoved": "Intestazione rimossa.",
+      "deleted": "Server MCP eliminato."
+    },
+    "errors": {
+      "loadDevicesFailed": "Impossibile caricare i computer.",
+      "hostUnsupported": "La gestione dei server MCP personalizzati non è disponibile sui dispositivi Host senza interfaccia grafica.",
+      "updateRequired": "Aggiorna Cindy su questo computer per gestire i server MCP da remoto.",
+      "revoked": "Il controllo remoto è disattivato o l’autorizzazione è stata revocata su questo computer.",
+      "unavailable": "Impossibile caricare i server MCP da questo computer.",
+      "changed": "Le impostazioni MCP su questo computer sono cambiate. L’elenco è stato aggiornato: verifica e riprova.",
+      "expired": "Questa vista è scaduta. L’elenco è stato aggiornato: riprova.",
+      "clearCredentialsFirst": "Rimuovi il token Bearer e le intestazioni personalizzate prima di cambiare l’URL del server.",
+      "invalidInput": "Configurazione del server non valida. Controlla i campi e riprova.",
+      "invalidUrl": "Inserisci un URL http:// o https:// valido, senza credenziali né frammento #.",
+      "nameRequired": "Inserisci il nome del server.",
+      "tokenRequired": "Inserisci un token Bearer.",
+      "invalidHeaderName": "Inserisci un nome di intestazione HTTP valido.",
+      "headerValueRequired": "Inserisci un valore per l’intestazione.",
+      "unknownOutcome": "Connessione interrotta prima della conferma. L’elenco è stato aggiornato per mostrare lo stato attuale.",
+      "actionFailed": "Impossibile aggiornare il server MCP. Riprova."
+    }
   }
 }

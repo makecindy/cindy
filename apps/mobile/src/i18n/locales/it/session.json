@@ -13,7 +13,8 @@
     "showAll": "Mostra tutte le domande",
     "onlyMine": "Mostra solo le mie domande",
     "count_many": "{{count}} domande",
-    "attachments_many": "{{count}} allegati"
+    "attachments_many": "{{count}} allegati",
+    "answeredQuestion": "Domanda con risposta"
   },
   "githubPrs": {
     "status": {
@@ -216,7 +217,8 @@
     "pluginsChooseDevice": "Scegli un dispositivo",
     "pluginsLoading": "Caricamento dei plugin…",
     "pluginsEmpty": "Nessun plugin installato",
-    "pluginsReload": "Ricarica i plugin"
+    "pluginsReload": "Ricarica i plugin",
+    "stopRun": "Interrompi"
   },
   "presentation": {
     "collaboration": {
@@ -613,7 +615,12 @@
     "holdToTalkPlaceholder": "A cosa lavoriamo oggi? Puoi anche tenere premuto per parlare",
     "projectListIncomplete": "L’elenco dei progetti potrebbe essere incompleto",
     "projectListRetry": "Riprova",
-    "projectListRetryLabel": "Ricarica l’elenco dei progetti"
+    "projectListRetryLabel": "Ricarica l’elenco dei progetti",
+    "isolateOnDemand": "Su richiesta",
+    "isolateNow": "Subito",
+    "onDemandHint": "Inizia con accesso in sola lettura. Crea uno spazio di lavoro per modifiche, compilazioni o test.",
+    "immediateHint": "Prepara uno spazio di lavoro separato prima di avviare la sessione.",
+    "slowProjectHint": "La preparazione di questo progetto richiede tempo. Ti consigliamo di creare lo spazio di lavoro su richiesta."
   },
   "menu": {
     "moveToProject": "Sposta attività",

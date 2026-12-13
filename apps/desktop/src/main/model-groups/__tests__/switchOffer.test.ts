@@ -52,6 +52,7 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
+import * as atomicFiles from '../../utils/atomicWriteFile.js';
 import * as modelGroupStore from '../store.js';
 import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
@@ -121,7 +122,147 @@ function deps(overrides: {
   };
 }
 
+describe('automatic recovery and preflight routing', () => {
+  const current = CANDIDATES[0];
+  const request = { current, visited: new Set<string>(), accountUnavailable: true, recordUnavailable: vi.fn() };
+  const matchingPeers = () => {
+    const peers = [current, CANDIDATES[3], { ...current, providerId: 'acct-c' }];
+    const base = deps({
+      config: { routes: [{ ...route('expiring'), candidates: peers }] },
+      facts: [
+        FACTS[0],
+        { ...fact('B', null), effort: 'high', fastMode: true },
+        { ...fact('C', null), effort: 'xhigh', fastMode: 'ultrafast' },
+      ],
+    });
+    return { ...base, readBinding: () => ({ ...base.readBinding()!, taskEffort: true as const, taskEffortLevel: 'xhigh' }) };
+  };
+
+  it.each(['effort', 'speed'] as const)('scores pinned %s on preflight and runtime recovery', async axis => {
+    const peers = matchingPeers();
+    const source = { ...current, effort: 'high', fastMode: axis === 'speed' ? 'ultrafast' as const : false };
+    const d = axis === 'effort' ? peers : {
+      ...peers, readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+    };
+    expect(await evaluateModelGroupBeforeSend(d, 's1', source)).toMatchObject({
+      action: 'switch', target: { providerId: 'acct-c' },
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', { ...request, current: source })).toMatchObject({ providerId: 'acct-c' });
+  });
+
+  it('keeps the preview and manual retry on the same speed, respecting an explicit reset', async () => {
+    const peers = matchingPeers();
+    const d = {
+      ...peers,
+      readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+      readSession: async () => ({ ...ROW, fastMode: 'ultrafast' as const }),
+    };
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'acct-c' });
+    const manual = (fastMode: false | 'ultrafast') => computeModelGroupSwitchOffer(d, 's1', {
+      ...request, manual: true, current: { ...current, fastMode },
+    });
+    expect(await manual('ultrafast')).toMatchObject({ providerId: 'acct-c' });
+    expect(await manual(false)).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  it('does not inherit pinned effort from an unrelated binding on a recovery override', async () => {
+    const peers = matchingPeers();
+    const d = { ...peers, readBinding: () => ({ ...peers.readBinding(), pickedKey: 'stale' }) };
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, overrideSelection: { type: 'route', id: 'r1' } });
+    expect(offer).toMatchObject({ providerId: 'acct-b' });
+    expect(d.candidateFacts).toHaveBeenCalledWith(expect.anything(), {}, undefined);
+  });
+
+  const checkBoth = async (d: ReturnType<typeof deps>, expected: string, hasImages = false, contextTokens = 0) => {
+    const decision = await evaluateModelGroupBeforeSend(d, 's1', { ...current, contextTokens }, { hasImages });
+    expect(decision).toMatchObject({ action: 'switch', target: { providerId: expected } });
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, hasImages });
+    expect(offer).toMatchObject({ providerId: expected });
+  };
+
+  it.each([
+    ['primary', 'secondary', 'anthropic'],
+    ['secondary', 'fallback', 'anthropic'],
+    ['primary', 'primary', 'acct-b'],
+  ] as const)('compares cross-engine %s with same-engine %s before favoring continuity', async (cross, same, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: cross };
+    group.candidates[3] = { ...CANDIDATES[3], tier: same };
+    await checkBoth(deps({ config: { routes: [group] } }), expected);
+  });
+
+  it('checks both merged source tiers and member tiers before preferring a local engine', async () => {
+    const group = route('expiring');
+    const via = { key: 'merged', strategy: 'expiring' as const, name: 'Merged' };
+    group.candidates[2] = { ...CANDIDATES[2], via, tier: 'primary' };
+    group.candidates[3] = { ...CANDIDATES[3], via, tier: 'fallback' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    group.candidates[3] = { ...CANDIDATES[3], via: { ...via, tier: 'fallback' }, tier: 'primary' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+  });
+
+  it.each(['order', 'expiring'] as const)('keeps the available vision model across engines under %s', async strategy => {
+    const group = route(strategy);
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'fallback' };
+    const facts = FACTS.map((f, i) => ({ ...f, acceptsImage: i === 2 }));
+    const d = deps({ config: { routes: [group] }, facts });
+    await checkBoth(d, 'anthropic', true);
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, hasImages: true, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[2])],
+    })).toMatchObject({ providerId: 'anthropic' });
+  });
+
+  it('requires a fitting context window before comparing automatic tiers', async () => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    const facts = FACTS.map((f, i) => ({ ...f, contextWindow: i === 2 ? 200_000 : 64_000 }));
+    const d = deps({ config: { routes: [group] }, row: { contextTokens: 100_000 }, facts });
+    await checkBoth(d, 'anthropic', false, 100_000);
+  });
+
+  it.each([
+    ['primary', 'anthropic'],
+    ['secondary', 'acct-b'],
+  ] as const)('considers cooling only within a tier when the alternative is %s', async (tier, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier };
+    const d = deps({ config: { routes: [group] } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[3])],
+    })).toMatchObject({ providerId: expected });
+  });
+});
+
 describe('computeModelGroupSwitchOffer', () => {
+  it('skips all models on an incompatible plugin engine for the group turn, without marking the account down', async () => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:p:h', model: 'one', agentDeviceId: 'mini' };
+    const other = { ...current, model: 'two' };
+    const remote = { ...current, agentDeviceId: 'other' };
+    const recordUnavailable = vi.fn();
+    const lookup = (
+      candidates: ModelGroupCandidate[],
+      strategy: ModelGroupRoute['strategy'] = 'order',
+      coolingRoutes?: string[],
+    ) => computeModelGroupSwitchOffer(deps({
+      config: { routes: [{ ...route(strategy), candidates }] },
+      row: { ...current, source: 'telegram' }, pickedKey: modelGroupCandidateKey(current),
+      facts: candidates.map(() => fact('available', null)),
+    }), 's1', {
+      current, visited: new Set(), recordUnavailable, accountUnavailable: false, turnPolicyUnsupported: true, coolingRoutes,
+    });
+    const builtIn = CANDIDATES[0];
+    const peers = [current, other, remote, builtIn];
+    expect(await lookup(peers)).toMatchObject({ agentKind: 'codex' });
+    expect(await lookup(peers, 'expiring')).toMatchObject({ agentKind: 'codex' });
+    expect(await lookup(peers, 'expiring', [modelGroupCandidateKey(builtIn)])).toMatchObject({ agentDeviceId: 'other' });
+    const lowerTier = [current, other, remote, { ...builtIn, tier: 'fallback' as const }];
+    expect(await lookup(lowerTier, 'expiring')).toMatchObject({ agentDeviceId: 'other' });
+    expect(await lookup([current, other, remote])).toMatchObject({ agentDeviceId: 'other' });
+    expect(await lookup([current, other])).toBeNull();
+    expect(recordUnavailable).not.toHaveBeenCalled();
+  });
+
   it('honors a disabled group during recovery and keeps the manual switch offer', async () => {
     const d = deps({ config: { routes: [{ ...route('order'), autoSwitch: false }] } });
     expect(await computeModelGroupSwitchOffer(d, 's1', {
@@ -623,6 +764,46 @@ describe('model group session bindings', () => {
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
+    const sessionId = 'route-write';
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
+    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high' };
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const markPendingModelGroupPick = vi.fn();
+    const pinLocalSource = vi.fn();
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount: () => undefined,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => ({ status: 'active', ...route }),
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice, markPendingModelGroupPick, pinLocalSource,
+    });
+    expect(bindModelGroupSession(sessionId, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
+    const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => {
+      throw new Error('Disk full');
+    });
+    try {
+      await expect(handlers.bindSession(request)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+    }
+    expect(readModelGroupSessionBinding(sessionId)?.selection.id).toBe('old');
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
+    expect(markPendingModelGroupPick).not.toHaveBeenCalled();
+    expect(pinLocalSource).not.toHaveBeenCalled();
+
+    await handlers.bindSession(request);
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      selection: request.selection, taskEffort: true, taskEffortLevel: 'high',
+    });
+    expect(cancelDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
+    expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
   it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {

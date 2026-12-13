@@ -32,6 +32,7 @@ import {
   collapseBotGroupMemberJoined,
   botGroupListMessage,
   readBotGroupListMessagePage,
+  type BotGroupListCandidate,
   botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
@@ -166,7 +167,7 @@ describe('group list activity', () => {
     });
     const spoken = { seq: '10', deleted: false, threadRootId: null, author: { kind: 'human' }, content: [{ type: 'text', text: '早安' }] };
     const calls: string[] = [];
-    const found = await readBotGroupListMessagePage(async query => {
+    const found = await readBotGroupListMessagePage<BotGroupListCandidate>(async query => {
       calls.push(query.toString());
       if (!query.get('before')) return Array.from({ length: 20 }, (_, i) => joinedAt(100 - i));
       return [spoken];

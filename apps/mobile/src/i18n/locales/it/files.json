@@ -136,7 +136,9 @@
     "browserCopyAddress": "Copia indirizzo",
     "browserCopiedAddress": "Indirizzo copiato",
     "browserInvalidAddress": "Inserisci un indirizzo http o https valido.",
-    "browserWebsiteFailed": "Impossibile aprire questa pagina web. Prova a ricaricarla."
+    "browserWebsiteFailed": "Impossibile aprire questa pagina web. Prova a ricaricarla.",
+    "unsupportedVideoFormat": "Questo formato video non si può riprodurre direttamente su iOS. Aggiorna Cindy sul computer connesso oppure esporta il file originale.",
+    "playbackFailed": "Impossibile riprodurre questo contenuto. Riprova o esporta il file originale."
   },
   "export": {
     "exportFailed": "Esportazione non riuscita",

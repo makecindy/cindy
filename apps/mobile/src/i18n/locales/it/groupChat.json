@@ -388,7 +388,9 @@
     "topicPostPermission": "Chi può avviare nuovi argomenti",
     "topicPostPermissionAll": "Tutti",
     "topicPostPermissionManagers": "Solo il titolare del gruppo e gli amministratori",
-    "replyModeTopicAllNote": "In modalità argomenti, le risposte automatiche si applicano solo ai nuovi argomenti nella cronologia principale. All’interno di un argomento serve ancora una menzione con @ o una citazione."
+    "replyModeTopicAllNote": "In modalità argomenti, le risposte automatiche si applicano solo ai nuovi argomenti nella cronologia principale. All’interno di un argomento serve ancora una menzione con @ o una citazione.",
+    "botReplyInThread": "Risposte dei bot nelle discussioni",
+    "botReplyInThreadHint": "Cindy e gli amici del gruppo rispondono in una discussione sotto il messaggio originale. Le discussioni esistenti restano invariate."
   },
   "errors": {
     "memberLimit": "Una chat di gruppo richiede 2–6 amici",
@@ -567,7 +569,8 @@
       "empty": "Nessuna menzione non letta",
       "thread": "Discussione",
       "main": "Chat di gruppo",
-      "answered": "Ha risposto per te"
+      "answered": "Ha risposto per te",
+      "mentionedYou": "Ti ha menzionato"
     },
     "title": "Modalità di risposta AI",
     "settings": "Impostazioni delle risposte AI",

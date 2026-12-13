@@ -226,14 +226,14 @@
     "agentNetUpgrade": {
       "enableTitle": "Aktifkan Agent-Net di komputer ini",
       "enableDescription": "\"{{name}}\" masih memakai Device Link lama. Aktifkan Agent-Net untuk koneksi terenkripsi yang lebih cepat.",
-      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Kontrol Jarak Jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Koneksi jarak jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
       "updateTitle": "Perbarui Cindy untuk Agent-Net",
       "updateDescription": "\"{{name}}\" memakai versi lama dengan Device Link. Perbarui Cindy di komputer tersebut untuk mengaktifkan Agent-Net.",
       "openSettings": "Buka pengaturan Agent-Net di komputer",
       "openSettingsShort": "Buka",
       "opening": "Membuka…",
-      "openedOnComputer": "Pengaturan Kontrol Jarak Jauh dibuka di \"{{name}}\".",
-      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Kontrol Jarak Jauh di komputer.",
+      "openedOnComputer": "Pengaturan Koneksi jarak jauh dibuka di \"{{name}}\".",
+      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Koneksi jarak jauh di komputer.",
       "dismiss": "Tutup"
     }
   },
@@ -1145,7 +1145,10 @@
       "discord": "Discord"
     },
     "voice": "Panggilan Suara",
-    "wallpaper": "Latar belakang"
+    "wallpaper": "Latar belakang",
+    "keepLocalProject": "Simpan folder proyek lokal dan otomasi",
+    "deleteDescriptionPurge": "Menghapus {{name}}, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Tindakan ini tidak dapat dibatalkan.",
+    "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa."
   },
   "companionImport": {
     "title": "Impor Rekan",
@@ -1282,7 +1285,12 @@
     "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
     "homeOutdated": "Cindy di komputer utama “{{device}}” versinya lebih lama. Perbarui dulu, atau ganti komputer utama di sana",
     "homeUnreachable": "“{{device}}” tidak bisa dihubungi sekarang. Komputer itu harus online dan mengaktifkan “Izinkan perangkat dengan akun sama mengendalikan komputer ini”",
-    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain."
+    "sendUnreachable": "Pesan belum sampai ke komputer utama “{{device}}”; mungkin sudah offline. Bisa lanjut di komputer lain.",
+    "deleteAction": "Hapus Rekan",
+    "deleteTitle": "Hapus “{{name}}”?",
+    "deleteConfirm": "Hapus Rekan",
+    "deleteDescriptionPurge": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
+    "deleteDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa."
   },
   "sessionImport": {
     "entry": "Impor dari alat lain",

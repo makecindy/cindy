@@ -1091,6 +1091,22 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     },
   );
 
+  it('only logs allowlisted Git subcommands after configuration flags', async () => {
+    setPlatform('win32');
+    for (const [name, expected] of [['status', 'status'], ['private-argument', 'other']]) {
+      const state = installExecFileMock();
+      const read = gitExec(['-c', 'key=private-value', name, 'private-path'], '/repo', {
+        disableAutoMaintenance: true, lowPriority: true,
+      });
+      state.gitCb!(Object.assign(new Error('failed'), { code: 'EACCES' }), '', '');
+      await expect(read).rejects.toMatchObject({ exitCode: null });
+      expect(mocks.logger.warn).toHaveBeenLastCalledWith(
+        'execFile call failed', expect.objectContaining({ gitCommand: expected, lowPriority: true }),
+      );
+    }
+    expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private-');
+  });
+
   it('keeps non-ENOENT spawn errors and timeouts at warn even when ENOENT is downgraded', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
@@ -1105,7 +1121,7 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await expect(pendingEacces).rejects.toMatchObject({ exitCode: null, cause: { code: 'EACCES' } });
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'execFile call failed',
-      expect.objectContaining({ source: 'worktree.git', code: 'EACCES', syscall: 'spawn' }),
+      expect.objectContaining({ source: 'worktree.git', gitCommand: 'rev-parse', code: 'EACCES', syscall: 'spawn' }),
     );
     expect(mocks.logger.info).not.toHaveBeenCalled();
 
@@ -1123,7 +1139,7 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await settledTimeout;
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'execFile call failed',
-      expect.objectContaining({ source: 'worktree.git' }),
+      expect.objectContaining({ source: 'worktree.git', gitCommand: '--version', timedOut: true }),
     );
   });
 

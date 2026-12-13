@@ -10,8 +10,15 @@ export default {
   notCovered: 'Actual collaboration start, live devices and Buddy discovery, filesystem access and Worker creation',
   cases: {
     default: { about: 'Start from a role-only template, edit independent drafts, and submit their ordered values' },
+    'member-permissions': { about: 'Effective permission icons, default tooltip, and room for long names and status beside removal' },
     'multiple-computers': { about: 'Pin and remove an empty computer without adding or submitting a member' },
-    'local-only': { about: 'Local members share one computer card with no remote suggestions' },
+    'local-only': { about: 'Local members share the flat grid with no device wrapper' },
+    'single-details': { about: 'Keep the header fixed and show one footer hint after editing a template', viewport: { width: 1440, height: 900 } },
+    'single-empty': { about: 'Attach the automatic picker to the only cell in an empty grid', viewport: { width: 1440, height: 900 } },
+    'single-three': { about: 'Show three local members and a read-only execution-device field', viewport: { width: 1440, height: 900 } },
+    'single-seven': { about: 'Wrap seven members into multiple rows', viewport: { width: 1440, height: 900 } },
+    'single-append': { about: 'Place existing members before new members in one grid', viewport: { width: 1440, height: 900 } },
+    'single-narrow': { about: 'Keep the member grid responsive in a narrow window', viewport: { width: 1100, height: 900 } },
     many: { about: 'Device cards wrap to three per row and the recommended limit warns' },
     limit: { about: 'Reaching the hard limit disables adding another member' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
@@ -22,6 +29,8 @@ export default {
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
     'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
+    'tall-canvas': { about: 'The second row of devices fits in a tall window and can be reached by scrolling in a short window', viewport: { width: 1360, height: 1080 } },
+    'favorites-actions': { about: 'Show all three save states, offer Save as new and confirm removal' },
     'favorites-local': { about: 'Save and rename a local team, then reapply it after its folder changes projects' },
     'many-companions': { about: 'The last long-named Buddy is reachable in a short window', viewport: { width: 360, height: 600 } },
     keyboard: { about: 'Open by keyboard, keep the dialog during IME composition and restore focus on Escape', viewport: { width: 360, height: 600 } },
@@ -31,7 +40,7 @@ export default {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
-    const label = await ui.t('orca.createWorker.enableCollabTitle');
+    const label = await ui.t(ui.case === 'single-append' ? 'orca.teamView.appendTitle' : 'orca.createWorker.enableCollabTitle');
     const opener = page.getByTestId('open-team-planner');
     if (ui.case === 'keyboard') {
       await page.keyboard.press('Tab');
@@ -43,6 +52,7 @@ export default {
     const group = dialog.getByRole('region', { name: await ui.t('orca.teamView.members'), exact: true });
     const localLabel = ui.case.startsWith('v5-') ? 'MacBook Pro' : await ui.t('orca.createWorker.thisComputer');
     const local = group.getByRole('region', { name: localLabel, exact: true });
+    const localGrid = group.getByTestId('worker-team-local-grid');
     const canvas = dialog.getByTestId('worker-team-canvas');
     const task = settings.locator('textarea');
     const project = settings.getByRole('button', { name: await ui.t('orca.workerProject.label'), exact: true });
@@ -52,7 +62,7 @@ export default {
     const role = (name) => ui.t('orca.createWorker.templates.' + name + '.name');
     const selectMember = async (name) => group.getByRole('button', { name: await role(name), exact: true }).click();
     const addLabel = await ui.t('orca.teamView.addMember');
-    const add = local.getByRole('button', { name: addLabel, exact: true });
+    const add = local.or(localGrid).getByRole('button', { name: addLabel, exact: true });
     const modelTrigger = settings.locator('#team-member-model');
     const pickModel = async (name) => {
       await modelTrigger.click();
@@ -60,10 +70,107 @@ export default {
       await models.getByText(name, { exact: true }).click();
       await models.waitFor({ state: 'hidden' });
     };
+    const modelWithEffort = async (name, effort) => name + ' · ' + await ui.t('effortLevels.' + effort);
+    const pickHighEffort = async () => {
+      await settings.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true }).click();
+      await page.getByRole('option', { name: await ui.t('effortLevels.high'), exact: true }).click();
+    };
     const readSubmitted = async () => {
       await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
       return page.evaluate(() => window.orcaTeamView.submitted());
     };
+    if (ui.case.startsWith('single-')) {
+      await localGrid.waitFor();
+      assert.equal(await group.locator('.worker-team-device').count(), 0);
+      await canvas.getByText(await ui.t('orca.teamView.onlyThisComputer'), { exact: true }).waitFor();
+      const localName = await ui.t('orca.createWorker.thisComputer');
+      if (ui.case === 'single-details') {
+        const header = dialog.locator('header');
+        const footer = dialog.locator('footer');
+        const template = dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true });
+        const modified = await ui.t('orca.teamView.modifiedTemplate');
+        const hint = await ui.t('orca.newTaskTeam.createTogether');
+        const countLabel = async (count) => (await ui.t('orca.teamView.memberCount', { count }))
+          + ' · ' + await ui.t('orca.teamView.computerCount', { count: 1 });
+        const top = (await canvas.boundingBox()).y;
+        assert.equal(await header.locator('p').textContent(), await ui.t('orca.teamView.emptyTeam'));
+        await ui.capture('empty-header');
+        await template.click();
+        await header.getByText(await countLabel(2), { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        await footer.getByText(hint, { exact: true }).waitFor();
+        assert.equal(await template.getByText(modified, { exact: true }).count(), 0);
+        await selectMember('developer');
+        await task.fill('检查发版前的变更。');
+        await template.getByText(modified, { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        assert.equal(await header.locator('p').count(), 1);
+        await ui.capture('edited-template');
+        await add.click();
+        await page.getByRole('radio', { name: await role('tester'), exact: true }).click();
+        await header.getByText(await countLabel(3), { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        const memberCount = await ui.t('orca.teamView.memberCount', { count: 3 });
+        const leadAssignsWork = await ui.t('orca.teamView.leadAssignsWork');
+        await group.getByText(`· ${memberCount} · ${leadAssignsWork}`, { exact: true }).waitFor();
+        await footer.getByRole('status').getByText(await ui.t('orca.rolePill.softLimitHint', { count: 2 }), { exact: true }).waitFor();
+        assert.equal(await footer.getByText(hint, { exact: true }).count(), 0);
+        await ui.capture('single-footer-warning');
+        return;
+      }
+      if (ui.case === 'single-empty') {
+        const picker = page.getByRole('dialog', { name: addLabel, exact: true });
+        await picker.waitFor();
+        assert.equal(await localGrid.locator(':scope > *').count(), 1);
+        const [trigger, popup] = await Promise.all([add.boundingBox(), picker.boundingBox()]);
+        assert.ok(Math.abs(trigger.x - popup.x) < 1 && Math.abs(popup.y - trigger.y - trigger.height - 10) < 1);
+        await ui.capture('empty-team');
+        return;
+      }
+      if (ui.case === 'single-seven') {
+        const [cards, addBox] = await Promise.all([
+          localGrid.locator('button[aria-pressed]').evaluateAll((nodes) => nodes.map(node => node.getBoundingClientRect().toJSON())),
+          add.boundingBox(),
+        ]);
+        assert.equal(cards.length, 7);
+        assert.equal(new Set(cards.map(card => card.y)).size, 2);
+        assert.ok(Math.abs(cards.at(-1).height - addBox.height) < 1 && cards.at(-1).y === addBox.y);
+        await ui.capture('seven-members');
+        return;
+      }
+      await selectMember('developer');
+      await task.waitFor();
+      const deviceField = settings.getByTestId('worker-execution-device');
+      await deviceField.getByText(localName, { exact: true }).waitFor();
+      assert.equal(await deviceField.getByRole('combobox').count(), 0);
+      assert.equal(await deviceField.getByText(await ui.t('orca.createWorker.executionDeviceHint')).count(), 0);
+      if (ui.case === 'single-append') {
+        assert.equal(await localGrid.locator(':scope > [data-existing-team-member]').count(), 2);
+        assert.equal(await localGrid.locator(':scope > :nth-child(-n+2)[data-existing-team-member]').count(), 2);
+        assert.equal(await localGrid.locator('button[aria-pressed]').count(), 2);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).count(), 0);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).count(), 0);
+        await ui.capture('append-members');
+        return;
+      }
+      if (ui.case === 'single-narrow') {
+        const rows = await localGrid.locator('button[aria-pressed]').evaluateAll((nodes) => nodes.map(node => node.getBoundingClientRect().top));
+        assert.equal(new Set(rows).size, 2);
+        await ui.capture('narrow-window');
+        return;
+      }
+      await ui.capture('three-members');
+      await task.fill('Retain this task across the device change.');
+      await page.evaluate(() => window.orcaTeamView.setRemoteAvailable(true));
+      await group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer'), exact: true }).waitFor();
+      assert.equal(await localGrid.count(), 0);
+      assert.equal(await local.getByRole('button', { name: await role('developer'), pressed: true }).count(), 1);
+      assert.equal(await task.inputValue(), 'Retain this task across the device change.');
+      await executionDevice.waitFor();
+      await task.fill('');
+      await ui.capture('remote-comparison');
+      return;
+    }
     const emptyPrompt = settings.getByText(await ui.t('orca.teamView.selectMember'), { exact: true });
     await emptyPrompt.waitFor();
     assert.equal(await task.count(), 0);
@@ -81,7 +188,7 @@ export default {
       assert.equal(await task.count(), 1);
       assert.equal(await task.inputValue(), '');
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Fast · ' + await ui.t('effortLevels.low'), { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Fast', 'low'), { exact: true }).waitFor();
       await selectMember('developer');
       assert.equal(await task.inputValue(), 'Review the package changes.');
       await canvas.click({ position: { x: 2, y: 2 } });
@@ -105,6 +212,177 @@ export default {
       return;
     }
 
+    if (ui.case === 'member-permissions') {
+      const permission = async (mode, following = false) => {
+        const label = await ui.t('newChat.permissionSelector.modes.codex.' + mode + '.label');
+        return ui.t('orca.teamView.memberPermissionLabel', {
+          mode: following ? await ui.t('orca.createWorker.permissionFollowingDefault', { mode: label }) : label,
+        });
+      };
+      const full = await permission('bypassPermissions');
+      const auto = await permission('auto');
+      const follow = await permission('bypassPermissions', true);
+      const developer = group.getByRole('button', { name: await role('developer'), exact: true });
+      const tester = group.getByRole('button', { name: await role('tester'), exact: true });
+      const longName = '审查与发布验收协作专员';
+      const reviewer = group.getByRole('button', { name: longName, exact: true });
+      const fullIcon = developer.getByRole('img', { name: full, exact: true });
+      const autoIcon = tester.getByRole('img', { name: auto, exact: true });
+      const followIcon = reviewer.getByRole('img', { name: follow, exact: true });
+      assert.equal(await fullIcon.evaluate(node => node.classList.contains('lucide-lock-open')), true);
+      assert.equal(await autoIcon.evaluate(node => node.classList.contains('lucide-sparkles')), true);
+      assert.equal(await followIcon.evaluate(node => node.classList.contains('lucide-lock-open')), true);
+      for (const [icon, label] of [[fullIcon, full], [autoIcon, auto], [followIcon, follow]]) {
+        await icon.hover();
+        await page.getByRole('tooltip', { name: label, exact: true }).waitFor();
+      }
+      const remove = group.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: longName }), exact: true });
+      assert.equal(await remove.count(), 0);
+      for (const [card, icon] of [[developer, fullIcon], [tester, autoIcon]]) {
+        const [cardBox, iconBox] = await Promise.all([card.boundingBox(), icon.boundingBox()]);
+        const style = await card.evaluate((node) => {
+          const computed = getComputedStyle(node);
+          return parseFloat(computed.paddingRight) + parseFloat(computed.borderRightWidth);
+        });
+        assert.ok(Math.abs(cardBox.x + cardBox.width - iconBox.x - iconBox.width - style) < 1);
+      }
+      const beforeSelection = await followIcon.boundingBox();
+      await page.mouse.move(0, 0);
+      await page.getByRole('tooltip', { name: follow, exact: true }).waitFor({ state: 'hidden' });
+      await ui.capture('permissions');
+      await reviewer.click();
+      await task.waitFor();
+      const status = reviewer.getByText(await ui.t('orca.teamProgress.status.created'), { exact: true });
+      const name = reviewer.getByText(longName, { exact: true });
+      const [nameBox, iconBox, statusBox, removeBox] = await Promise.all(
+        [name, followIcon, status, remove].map(item => item.boundingBox()),
+      );
+      assert.ok(nameBox.width >= 40 && nameBox.x + nameBox.width <= iconBox.x);
+      assert.ok(iconBox.x + iconBox.width <= statusBox.x);
+      assert.ok(statusBox.x + statusBox.width <= removeBox.x);
+      assert.ok(iconBox.height === 13 && iconBox.width === 13);
+      assert.ok(Math.abs(beforeSelection.x - iconBox.x - 16) < 1);
+      assert.ok(Math.abs(beforeSelection.y - iconBox.y) < 1);
+      assert.equal(await name.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      assert.equal(await remove.evaluate(node => getComputedStyle(node).opacity !== '0'), true);
+      await ui.capture('selected-permission');
+      return;
+    }
+
+    if (ui.case === 'tall-canvas') {
+      const height = await page.evaluate(() => window.innerHeight);
+      const panel = await dialog.boundingBox();
+      assert.ok(Math.abs(panel.height - Math.min(1000, height - 32)) <= 1);
+      const secondRow = [
+        group.getByRole('region', { name: 'MacBook Air', exact: true }),
+        group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer'), exact: true }),
+      ];
+      const bounds = await canvas.boundingBox();
+      const localBox = await local.boundingBox();
+      for (const card of secondRow) {
+        const box = await card.boundingBox();
+        assert.ok(box.y >= localBox.y + localBox.height);
+        if (height >= 1032) {
+          assert.ok(box.y + box.height <= bounds.y + bounds.height, 'second-row device fits without scrolling');
+        } else if (height <= 852) {
+          assert.ok(box.y + box.height > bounds.y + bounds.height, 'short window clips the device row until scrolled');
+        }
+      }
+      if (height < 1032) {
+        await canvas.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+        const bottomCard = await secondRow[1].boundingBox();
+        assert.ok(bottomCard.y + bottomCard.height <= bounds.y + bounds.height);
+      }
+      await ui.capture('second-device-row');
+      return;
+    }
+
+    if (ui.case === 'favorites-actions') {
+      const favorites = (key, args) => ui.t('orca.teamView.favorites.' + key, args);
+      const footer = dialog.locator('footer');
+      const sidebar = dialog.getByRole('navigation', { name: await favorites('navigation') });
+      const save = footer.getByRole('button', { name: await favorites('save'), exact: true });
+      await save.waitFor();
+      await ui.capture('save');
+      await save.click();
+      const originalName = await role('reviewer');
+      const saved = footer.getByRole('button', { name: await favorites('removeNamed', { name: originalName }), exact: true });
+      assert.equal(await saved.textContent(), await favorites('saved'));
+      await ui.capture('saved');
+
+      const favoritesTrigger = dialog.getByRole('button', { name: await favorites('title'), exact: true });
+      const narrow = await favoritesTrigger.isVisible();
+      if (narrow) await favoritesTrigger.click();
+      const list = narrow ? page.locator('[data-radix-popper-content-wrapper]').getByRole('dialog') : sidebar;
+      const remove = list.getByRole('button', { name: await favorites('removeNamed', { name: originalName }), exact: true });
+      const original = list.getByRole('button', { name: originalName, exact: true });
+      await original.hover();
+      await remove.click();
+      const confirmation = page.getByRole('alertdialog', { name: await favorites('removeConfirmTitle') });
+      await confirmation.getByText(await favorites('removeConfirmBody', { name: originalName }), { exact: true }).waitFor();
+      await ui.capture('confirm-removal');
+      await confirmation.getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel'), exact: true }).click();
+      if (narrow) {
+        if (!(await original.isVisible())) await favoritesTrigger.click();
+        await original.hover();
+        await remove.click();
+        await confirmation.getByRole('button', { name: await favorites('removeConfirm'), exact: true }).click();
+        await save.waitFor();
+        return;
+      }
+      await original.click();
+      await add.click();
+      await page.getByRole('radio', { name: await role('developer'), exact: true }).click();
+      const updateLabel = await favorites('updateNamed', { name: originalName });
+      const update = footer.getByRole('button', { name: await favorites('update'), exact: true });
+      assert.equal(await update.getAttribute('title'), updateLabel);
+      const options = footer.getByRole('button', { name: await favorites('saveOptions'), exact: true });
+      const split = await options.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const frame = getComputedStyle(node.parentElement);
+        return {
+          height: frame.height,
+          corner: frame.borderStartStartRadius,
+          border: frame.borderInlineStartWidth,
+          divider: style.borderInlineStartWidth,
+          aligned: node.offsetTop === node.previousElementSibling.offsetTop && node.offsetHeight === node.previousElementSibling.offsetHeight,
+        };
+      });
+      assert.equal(split.height, '28px');
+      assert.ok(parseFloat(split.corner) >= 14);
+      assert.equal(split.border, '1px');
+      assert.equal(split.divider, '1px');
+      assert.equal(split.aligned, true);
+      await ui.capture('update');
+
+      await options.click();
+      const menu = page.getByRole('menu');
+      const updateItem = menu.getByRole('menuitem', { name: await favorites('updateMenu', { name: originalName }), exact: true });
+      assert.equal(await updateItem.isEnabled(), true);
+      assert.equal(await updateItem.getAttribute('title'), originalName);
+      const saveAs = menu.getByRole('menuitem', { name: await favorites('saveAsNew'), exact: true });
+      await ui.capture('save-options');
+      await saveAs.click();
+      await footer.getByText(await favorites('saved'), { exact: true }).waitFor();
+      await original.click();
+      assert.equal(await (await start(1)).isEnabled(), true);
+      const longName = '跨地区发版审查与自动化测试'.repeat(8);
+      await original.hover();
+      await list.getByRole('button', { name: await favorites('renameNamed', { name: originalName }), exact: true }).click();
+      const nameInput = page.getByRole('textbox', { name: await favorites('name') });
+      await nameInput.fill(longName);
+      await nameInput.press('Enter');
+      await nameInput.waitFor({ state: 'hidden' });
+      await add.click();
+      await page.getByRole('radio', { name: await role('tester'), exact: true }).click();
+      await options.click();
+      const longItem = menu.getByRole('menuitem', { name: await favorites('updateMenu', { name: longName }), exact: true });
+      assert.equal(await longItem.getAttribute('title'), longName);
+      assert.equal(await longItem.locator('span.truncate').evaluate((node) =>
+        node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      return;
+    }
+
     if (ui.case === 'favorites-local') {
       const nav = dialog.getByRole('navigation', { name: await ui.t('orca.teamView.favorites.navigation') });
       await nav.getByText(await ui.t('orca.teamView.favorites.empty'), { exact: true }).waitFor();
@@ -114,7 +392,6 @@ export default {
       await project.click();
       await page.getByRole('button', { name: await ui.t('newChat.folderPicker.browseProjectFolder'), exact: true }).click();
       await project.getByText('design-system', { exact: true }).waitFor();
-      await dialog.getByText(await ui.t('orca.teamView.favorites.customized'), { exact: true }).waitFor();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).waitFor();
       await ui.capture('customized-team');
 
@@ -206,9 +483,9 @@ export default {
         group.getByRole('button', { name: await role('reviewer'), exact: true }),
       ];
       const bounds = await Promise.all(members.map((member) => member.boundingBox()));
-      assert.equal(new Set(bounds.map(({ y }) => y)).size, 3);
-      assert.equal(new Set(bounds.map(({ x }) => x)).size, 1);
-      assert.equal(await local.count(), 1);
+      assert.equal(new Set(bounds.map(({ y }) => y)).size, 1);
+      assert.equal(new Set(bounds.map(({ x }) => x)).size, 3);
+      assert.equal(await local.count(), 0);
       await canvas.getByText(await ui.t('orca.teamView.onlyThisComputer'), { exact: true }).waitFor();
       assert.equal(await group.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).count(), 0);
       assert.equal(await group.getByText(await ui.t('orca.teamView.anotherComputer'), { exact: true }).count(), 0);
@@ -327,6 +604,7 @@ export default {
     if (ui.case === 'role-reselect') {
       await selectMember('reviewer');
       await pickModel('Fixture Model');
+      await pickHighEffort();
       await task.fill('Keep the manually edited draft.');
       const roleLabel = await ui.t('orca.createWorker.roleLabel');
       await settings.getByRole('button', {
@@ -335,10 +613,11 @@ export default {
       await page.getByRole('dialog', { name: roleLabel, exact: true })
         .getByRole('radio', { name: await role('reviewer'), exact: true }).click();
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Model', { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Model', 'high'), { exact: true }).waitFor();
       await (await start(1)).click();
       const [member] = await readSubmitted();
       assert.equal(member.values.model, 'fixture-model');
+      assert.equal(member.values.effort, 'high');
       assert.equal(member.values.initialTask, 'Keep the manually edited draft.');
       return;
     }
@@ -346,20 +625,24 @@ export default {
     if (ui.case === 'buddy-model') {
       const buddy = '日程助手';
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Fast', { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Fast', 'low'), { exact: true }).waitFor();
       await add.click();
       const picker = page.getByRole('dialog', { name: addLabel, exact: true });
       await picker.getByRole('radio', { name: buddy, exact: true }).click();
-      await group.getByRole('button', { name: buddy, exact: true }).getByText('Fixture Buddy', { exact: true }).waitFor();
+      const buddyCard = group.getByRole('button', { name: buddy, exact: true });
+      await buddyCard.getByText(await modelWithEffort('Fixture Buddy', 'low'), { exact: true }).waitFor();
       assert.match(await modelTrigger.getAttribute('aria-label'), /Fixture Buddy/);
       await ui.capture('buddy-own-model');
       await (await start(2)).click();
       const defaults = await page.evaluate(() => window.orcaTeamView.requests());
       assert.deepEqual(defaults.map(({ botId, model }) => [botId, model]), [[undefined, 'fixture-fast'], ['planner', 'fixture-buddy']]);
       await pickModel('Fixture Model');
+      await pickHighEffort();
+      await buddyCard.getByText(await modelWithEffort('Fixture Model', 'high'), { exact: true }).waitFor();
       await (await start(2)).click();
       const override = await page.evaluate(() => window.orcaTeamView.requests().find(({ botId }) => botId === 'planner'));
       assert.equal(override.model, 'fixture-model');
+      assert.equal(override.effort, 'high');
       assert.equal(override.providerId, 'fixture-codex');
       await ui.capture('buddy-model-override');
       return;

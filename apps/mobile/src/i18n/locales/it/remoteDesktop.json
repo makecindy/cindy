@@ -221,5 +221,10 @@
   "routeRelay": "Tramite relay",
   "connectionRouteHint": "La modalità automatica si adatta alla rete. Passa al relay se una connessione diretta tra regioni va a scatti.",
   "connectionRouteRelayUnavailable": "Su questa rete non è configurato alcun relay. Verrà usata la connessione diretta.",
-  "lockScreenServiceRequired": "Il computer Windows è bloccato e il controllo della schermata di blocco non è attivo. Dopo un aggiornamento o un riavvio di Cindy, devi autorizzarlo di nuovo. Sblocca il computer, autorizza di nuovo il controllo della schermata di blocco in Impostazioni → Connessione remota → Desktop remoto e riconnettiti."
+  "lockScreenServiceRequired": "Il computer Windows è bloccato e il controllo della schermata di blocco non è attivo. Dopo un aggiornamento o un riavvio di Cindy, devi autorizzarlo di nuovo. Sblocca il computer, autorizza di nuovo il controllo della schermata di blocco in Impostazioni → Connessione remota → Desktop remoto e riconnettiti.",
+  "clipboardSyncTooLarge": "Il contenuto supera il limite di dimensione per la sincronizzazione degli appunti e non è stato sincronizzato.",
+  "followWindow": "Segui la finestra attiva",
+  "moveWindowHere": "Sposta qui la finestra attiva",
+  "windowOnDisplay": "Finestra su {{display}} · Cambia schermo",
+  "moveWindowFailed": "Impossibile spostare questa finestra. Prova a cambiare schermo."
 }

@@ -15,7 +15,6 @@
     "removeFailed": "Rimuovi l'allegato non caricato {{name}}",
     "cancelUpload": "Annulla il caricamento di {{name}}",
     "uploadFailed": "{{name}} · Caricamento non riuscito",
-    "uploadInProgressHint": "Caricamento in corso. Se esci da questa conversazione, passi a un'altra app o blocchi lo schermo, il caricamento si interromperà.",
     "collapsedBadge": "{{count}} allegati, tocca per espandere",
     "imageNotAnnotatable": "Questa immagine non può essere annotata o inoltrata.",
     "downloadOriginalFailed": "Impossibile scaricare l'immagine originale. Riprova più tardi (HTTP {{status}}).",
