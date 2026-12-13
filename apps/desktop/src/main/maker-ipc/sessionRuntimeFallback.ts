@@ -86,7 +86,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   ): Promise<{
     candidate: FallbackRouteProfile | null;
     bindCommittedRoute?(profile: FallbackRouteProfile): void;
-    localAccount?: { changes: boolean; commit(): Promise<void> };
+    localAccount?: Parameters<PerformSessionAgentSwitch>[1]['localSubscriptionAccount'];
     labels?: { from: string; to: string };
   } | null>;
   readSessionAgentDeviceId(sessionId: string): Promise<string | null | undefined>;
@@ -420,7 +420,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 ...(effectiveRefusedTurnClientId ? { refusedTurnClientId: effectiveRefusedTurnClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
-                    changes: localAccount.changes,
+                    ...localAccount,
                     commit: async () => {
                       assertCurrent();
                       await localAccount.commit();
