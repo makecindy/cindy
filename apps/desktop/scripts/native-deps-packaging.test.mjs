@@ -155,6 +155,7 @@ describe('native dependency packaging', () => {
     const f = fixture();
     const modules = path.join(f.buildPath, 'node_modules');
     const removed = [
+      ['@mixmark-io', 'domino', 'test', 'html5lib-tests.json'],
       ['better-sqlite3', 'deps', 'sqlite3', 'sqlite3.c'],
       ['better-sqlite3', 'src', 'better_sqlite3.cpp'],
       ['better-sqlite3', 'build', 'Release', 'obj', 'gen', 'sqlite3.c'],
@@ -163,6 +164,7 @@ describe('native dependency packaging', () => {
       ['exceljs', 'dist', 'exceljs.js.map'],
     ];
     const kept = [
+      ['@mixmark-io', 'domino', 'lib', 'index.js'],
       ['better-sqlite3', 'build', 'Release', 'better_sqlite3.node'],
       ['better-sqlite3', 'lib', 'database.js'],
       ['better-sqlite3', 'LICENSE'],

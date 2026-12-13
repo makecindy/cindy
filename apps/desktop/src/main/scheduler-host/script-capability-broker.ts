@@ -48,7 +48,7 @@ export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   };
 }
 
-type DispatchEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+type DispatchEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 interface BrokerError extends Error {
   code: string;

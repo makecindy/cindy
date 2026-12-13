@@ -7,6 +7,8 @@ import {
   createSharedTaskJournal,
   finalizePreparedSharedTasks,
   prepareSharedTasksForSession,
+  prepareSharedTaskClosure,
+  reconcileSharedTaskClosure,
   rollbackPreparedSharedTasks,
 } from '../sharedTasks.js';
 import type { SharedTaskSnapshot } from '@cindy/device-link';
@@ -38,12 +40,35 @@ describe('sharedTask authority journal', () => {
     };
     const prepared = await prepareSharedTasksForSession(writer, 'session');
     expect(prepared.rowIds).toHaveLength(1);
+    expect(await journal.recordAuthority(snapshot(2))).toBe(false);
     expect(await journal.latest()).toMatchObject([{ terminal: false }]);
     await rollbackPreparedSharedTasks(writer, prepared);
     expect(await journal.latest()).toMatchObject([{ terminal: false }]);
     const committed = await prepareSharedTasksForSession(writer, 'session');
     await finalizePreparedSharedTasks(writer, committed);
     expect(await journal.latest()).toMatchObject([{ terminal: true }]);
+  });
+
+  it('prioritizes a committed close over newer authority from an older writer', async () => {
+    await journal.recordAuthority(snapshot());
+    await journal.close(snapshot());
+    db.prepare(`INSERT INTO shared_task_events(shared_task_id,session_id,revision,kind,terminal,snapshot,recorded_at)
+      VALUES ('sharedTask','session',2,'authority',0,?,1)`).run(JSON.stringify(snapshot(2)));
+    expect(await journal.latest()).toMatchObject([{ terminal: true, snapshot: null }]);
+  });
+
+  it('keeps a newer share active when only an older share of the session was closed', async () => {
+    await journal.recordAuthority({ ...snapshot(), sharedTaskId: 'old-share', status: 'closed' });
+    await journal.recordAuthority(snapshot());
+    db.exec("ALTER TABLE sessions ADD COLUMN status TEXT DEFAULT 'active'");
+    const check = () => {};
+    const prepared = prepareSharedTaskClosure(db, 'session', check);
+    expect(prepared.rowIds).toHaveLength(1);
+    expect(reconcileSharedTaskClosure(db, prepared, check)).toBe('active');
+    expect(await journal.latest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sharedTaskId: 'sharedTask', terminal: false }),
+      expect.objectContaining({ sharedTaskId: 'old-share', terminal: true }),
+    ]));
   });
 
   it('hands off all generations of only the terminal task through the shared profile journal', async () => {

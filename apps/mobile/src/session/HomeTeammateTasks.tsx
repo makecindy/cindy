@@ -271,10 +271,10 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 
   const summaryLabel =
     workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.list.sessionCount', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
+      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
       : workingCount > 0
         ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.list.sessionCount', { count: entries.length });
+        : t('devices.sessionImport.groupTasks', { count: entries.length });
 
   const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
   const visibleEntries = entries.slice(0, limit);

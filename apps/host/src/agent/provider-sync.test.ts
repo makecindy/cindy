@@ -368,7 +368,7 @@ test('records nothing while the profile is held for the desktop, and catches up 
 });
 
 test('starts recording when the account signs in after the Host has started', async t => {
-  const p = profile(t);
+  const p = profile(t, true, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   p.state.signedIn = false;
   const { use } = p.recording();

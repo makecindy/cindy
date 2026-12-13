@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createMediaTransfer, AttachmentIntegrityError } from '../../desktop/src/main/device-link/mediaTransfer.js';
+import { createMediaTransfer, AttachmentIntegrityError, DirectMediaRouteState } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createDeviceLinkApi } from '../../desktop/src/main/device-link/deviceLinkApi.js';
 import { createServerApiClient } from '../../desktop/src/main/serverApiClient.js';
 
@@ -75,6 +75,7 @@ test('Node media transfer publishes only integrity-checked attachment bytes', as
     deviceLinkApiFetch: async () => ({ getUrl: 'https://media.invalid/fixture' }),
     officialDeviceLinkApiFetch: async () => { throw new Error('unexpected shared-task route'); },
     requireAppCapability: () => {},
+    mediaRouteForUpload: () => new DirectMediaRouteState(() => Date.now()),
   });
   const expected = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   await transfer.downloadToFile('fixture-key', target, expected);
