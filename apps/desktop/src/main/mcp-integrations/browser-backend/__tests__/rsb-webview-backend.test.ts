@@ -222,6 +222,52 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
     } finally { await backend.dispose(); }
   });
 
+  it('reclaims active recipe sessions and debugger listeners when closing a tab', async () => {
+    const wc = fakeWc();
+    const listeners = new Set<unknown>();
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: {
+        isAttached: () => true,
+        sendCommand: vi.fn(async () => ({ root: { nodeId: 1 } })),
+        on: (_event: string, listener: unknown) => { listeners.add(listener); },
+        removeListener: (_event: string, listener: unknown) => { listeners.delete(listener); },
+      },
+    });
+    const hostWc = { id: 99, isDestroyed: () => false } as unknown as WebContents;
+    dispatchTabOpSpy.mockResolvedValue({ reqId: 'close-1', ok: true, tabId: 't-close' });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't-close', webContentsId: 1 }], new Map([['t-close', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => hostWc, logger: logger() },
+      logger: logger(),
+    });
+    try {
+      const begin = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(begin.ok).toBe(true);
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const beforeCloseListeners = listeners.size;
+      expect(beforeCloseListeners).toBeGreaterThan(0);
+
+      const closed = await backend.call({ action: 'close', targetId: 't-close' });
+      expect(closed.ok).toBe(true);
+      expect(listeners.size).toBeLessThan(beforeCloseListeners);
+
+      const afterClose = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'DOM.getDocument', sessionId },
+      });
+      expect(afterClose.ok).toBe(false);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
   it('carries the agent cdp action through to the owning guest and releases the session', async () => {
     const wc = fakeWc();
     const sent: Array<[string, Record<string, unknown> | undefined]> = [];

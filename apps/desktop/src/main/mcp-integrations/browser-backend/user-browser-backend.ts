@@ -546,17 +546,49 @@ export class UserBrowserBackend implements BrowserBackend {
     return clients;
   }
 
+  private endRecipeSessionsForTargets(targetIds: ReadonlySet<string>): void {
+    if (targetIds.size === 0) return;
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && typeof parsed[2] === 'string' && targetIds.has(parsed[2]);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  private forgetTargets(ids: Iterable<string>): void {
+    const forgotten = ids instanceof Set ? ids : new Set(ids);
+    if (forgotten.size === 0) return;
+    for (const targetId of forgotten) {
+      this.targets.delete(targetId);
+    }
+    this.endRecipeSessionsForTargets(forgotten);
+  }
+
   private forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
+    const forgottenTargets = new Set<string>();
     for (const client of clients) {
       if (!client.boot) continue;
       const known = this.clientBoots.get(client.id);
       this.clientBoots.set(client.id, client.boot);
       if (known === undefined || known === client.boot) continue;
-      for (const [targetId, record] of this.targets)
-        if (record.clientId === client.id) this.targets.delete(targetId);
-      for (const tabs of this.sessionTabs.values())
-        for (const [targetId, tab] of tabs) if (tab.clientId === client.id) tabs.delete(targetId);
+      for (const [targetId, record] of this.targets) {
+        if (record.clientId === client.id) {
+          forgottenTargets.add(targetId);
+        }
+      }
+      for (const tabs of this.sessionTabs.values()) {
+        for (const [targetId, tab] of tabs) {
+          if (tab.clientId === client.id) {
+            tabs.delete(targetId);
+            forgottenTargets.add(targetId);
+          }
+        }
+      }
     }
+    this.forgetTargets(forgottenTargets);
   }
 
   private parity(control: UserBrowserPageControl, clientId: string): boolean {
@@ -587,7 +619,7 @@ export class UserBrowserBackend implements BrowserBackend {
       if (typeof job.url === 'string') record.url = job.url;
       if (typeof job.title === 'string') record.title = job.title;
     } else if (job.error === 'TAB_CLOSED') {
-      this.targets.delete(record.targetId);
+      this.forgetTargets([record.targetId]);
     }
     return job;
   }
@@ -800,7 +832,7 @@ export class UserBrowserBackend implements BrowserBackend {
         listed.tabs as Array<{ id?: unknown; url?: unknown; title?: unknown; redacted?: boolean }>
       ).find((t) => t.id === record.tabId);
       if (!current) {
-        this.targets.delete(record.targetId);
+        this.forgetTargets([record.targetId]);
         return {
           ok: false,
           result: actionFailed(
@@ -1019,9 +1051,13 @@ export class UserBrowserBackend implements BrowserBackend {
         });
       }
     }
+    const disappearedTargets: string[] = [];
     for (const [targetId, record] of this.targets) {
-      if (complete.has(record.clientId) && !seen.has(targetId)) this.targets.delete(targetId);
+      if (complete.has(record.clientId) && !seen.has(targetId)) {
+        disappearedTargets.push(targetId);
+      }
     }
+    this.forgetTargets(disappearedTargets);
     return actionOk(req.action, {
       backend: this.kind,
       tabs,
@@ -1412,7 +1448,7 @@ export class UserBrowserBackend implements BrowserBackend {
       case 'close': {
         if (!parity) return outdated(req.action, '关闭标签页');
         const job = await this.pageJob(control, record, 'close', {}, taskId);
-        if (job.ok) this.targets.delete(record.targetId);
+        if (job.ok) this.forgetTargets([record.targetId]);
         return done(job);
       }
       case 'saveResource':
@@ -1530,7 +1566,7 @@ export class UserBrowserBackend implements BrowserBackend {
     const base = { backend: this.kind, targetId: record.targetId };
     switch (req.action) {
       case 'close':
-        this.targets.delete(record.targetId);
+        this.forgetTargets([record.targetId]);
         return actionOk(req.action, base);
       case 'focus':
         return actionOk(req.action, {
