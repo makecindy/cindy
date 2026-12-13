@@ -3,22 +3,45 @@ import { useTranslation } from 'react-i18next';
 import { ANTIGRAVITY_HARNESS_NAME, isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import type { ModelGroupSource, ModelGroupsConfig } from '../../../shared/modelGroups';
+import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import type { SourceOption } from './ModelGroupsAutoRoutes';
 
 function numbering() {
   const numbers = new Map<string, number>();
-  return (key: string) => {
-    if (!numbers.has(key)) numbers.set(key, numbers.size + 1);
-    return numbers.get(key)!;
+  const linked = new Set<string>();
+  let next = 1;
+  return (key: string, equivalent = key) => {
+    const canReuse = equivalent === key || !linked.has(key);
+    const index = numbers.get(equivalent) ?? (canReuse ? numbers.get(key) : undefined) ?? next++;
+    if (key !== equivalent) linked.add(key);
+    numbers.set(key, index);
+    numbers.set(equivalent, index);
+    return index;
   };
 }
 
-export function useRoutingAliases(hidden: boolean, options: readonly SourceOption[], config: ModelGroupsConfig) {
+export function useRoutingAliases(
+  hidden: boolean,
+  options: readonly SourceOption[],
+  config: ModelGroupsConfig,
+  pools: ReadonlyMap<string, SubscriptionPoolView>,
+  remotePools: ReadonlyMap<string, SubscriptionPoolView>,
+) {
   const { t } = useTranslation();
   const [numbers] = useState(() => ({ account: numbering(), route: numbering(), source: numbering() }));
   return useMemo(() => {
     if (!hidden) return null;
-    const account = (key: string) => t('providerGroup.member.accountFallback', { index: numbers.account(key) });
+    const loginKeys = new Map<string, string>();
+    for (const [poolKey, pool] of [...pools, ...remotePools]) {
+      for (const account of pool.accounts) {
+        if (account.accountKey) loginKeys.set(`${poolKey}\0${account.id}`, account.accountKey);
+      }
+    }
+    const account = (key: string) => {
+      const login = loginKeys.get(key);
+      const index = numbers.account(`account:${key}`, login ? `login:${login}` : undefined);
+      return t('providerGroup.member.accountFallback', { index });
+    };
     const source = ({ providerId, agentDeviceId, accountId }: ModelGroupSource) => {
       const option = options.find(item => item.providerId === providerId && item.agentDeviceId === agentDeviceId);
       const engine = option?.pluginEngine;
@@ -36,7 +59,7 @@ export function useRoutingAliases(hidden: boolean, options: readonly SourceOptio
     };
     const model = (name: string) => name.replace(/[^\s·<>@]+@[^\s·<>@]+/gu, '•••');
     return { account, source, route, model };
-  }, [hidden, options, config, t, numbers]);
+  }, [hidden, options, config, pools, remotePools, t, numbers]);
 }
 
 export const RoutingPrivacy = createContext<ReturnType<typeof useRoutingAliases>>(null);

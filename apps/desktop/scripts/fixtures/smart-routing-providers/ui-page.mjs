@@ -42,6 +42,7 @@ export default {
       ].join(' '));
       assert.doesNotMatch(visible, /@example|demo-operator|\/Users\/alex/);
     };
+    await routingPane.getByText(/note-operator@example\.com/).first().waitFor();
     await recent.click();
     await page.getByText('demo-operator', { exact: false }).first().waitFor();
     await privacy.click();
@@ -50,6 +51,8 @@ export default {
     const alias = await accounts.first().locator('span.truncate').first().innerText();
     assert.notEqual(alias, await accounts.nth(1).locator('span.truncate').first().innerText());
     assert.ok((await page.getByTestId('model-groups-recent').innerText()).includes(alias));
+    const mergedSource = page.locator('[data-model-group-node^="source:"]', { hasText: 'GPT-6-Sol · OpenAI' });
+    await mergedSource.waitFor();
     await accounts.first().hover();
     await assertPrivate();
     assert.equal(await page.locator('[data-smart-routing-quota-tooltip]').count(), 0);
@@ -73,6 +76,7 @@ export default {
     await preview.getByRole('button').click();
     await privacy.click();
     await standalone('Anthropic').waitFor();
+    assert.match(await routingPane.innerText(), /note-operator@example\.com/);
     await recent.click();
 
     await standalone('Anthropic').click();

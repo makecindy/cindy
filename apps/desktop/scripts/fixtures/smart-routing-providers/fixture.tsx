@@ -71,17 +71,20 @@ const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
         { providerId: ENGINE_ID, sameModelsOnly: true as const }],
       ...(Object.keys(set).length > 0 ? { modelShown: set } : {}),
       stoppedModels: STOPPED }],
-    routes: ROUTE_MODELS.map((item) => ({
+    routes: [...stored.routes.filter((route) => !route.parent), ...ROUTE_MODELS.map((item) => ({
       id: `src:${item.id}`, name: item.name, strategy: 'expiring' as const,
       parent: { id: 'auto:openai', name: 'OpenAI · work@example.com', model: item.id },
       candidates: [...OPENAI_ACCOUNTS.map((accountId) => ({ ...gpt('openai', item.id), accountId })), ...(item.id === 'gpt-6-luna' ? [] : [gpt('byok-1', item.id)]),
         ...(LENT.includes(item.id) ? [{ agentKind: 'acp' as const, providerId: ENGINE_ID, model: item.id }] : [])],
       ...(set[item.id] === false ? { hidden: true as const } : {}),
       ...(set[item.id] === true ? { shown: true as const } : {}),
-    })),
+    }))],
   };
 };
-let config: ModelGroupsConfig = effective({ routes: [] });
+let config: ModelGroupsConfig = effective({ routes: [{
+  id: 'demo-route', name: 'Demo project', note: 'Contact note-operator@example.com', strategy: 'order',
+  candidates: [{ ...gpt('byok-1', 'gpt-6-sol'), merged: { id: 'auto:openai', model: 'gpt-6-sol' } }],
+}] });
 const USED: Record<string, number> = { openai: 24, 'byok-1': 40, [ENGINE_ID]: 30 };
 
 const calls: { commands: SubscriptionAccountCommand[] } = { commands: [] };

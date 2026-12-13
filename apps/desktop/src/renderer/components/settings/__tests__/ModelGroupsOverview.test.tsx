@@ -13,7 +13,8 @@ import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 const i18nValue = {
-  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  t: (key: string, values?: { count?: number; index?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}`
+    : values?.index ? `${key}:${values.index}` : key,
   i18n: { language: 'en' },
 };
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -58,9 +59,16 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({ config, loaded: true }),
 }));
 
-import { ModelGroupsOverview } from '../ModelGroupsOverview';
+import { ModelGroupsOverview as Overview, useModelGroupsOverviewData } from '../ModelGroupsOverview';
+import { RoutingPrivacy, useRoutingAliases } from '../routingPrivacy';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 import { SettingsEscapeHarness } from './SettingsEscapeHarness';
+
+function ModelGroupsOverview({ hidden = false, ...props }: Omit<React.ComponentProps<typeof Overview>, 'data'> & { hidden?: boolean }) {
+  const data = useModelGroupsOverviewData(props.config);
+  const privacy = useRoutingAliases(hidden, [], props.config, data.graph.pools, data.graph.remotePools);
+  return <RoutingPrivacy.Provider value={privacy}><Overview {...props} data={data} /></RoutingPrivacy.Provider>;
+}
 
 const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
@@ -237,7 +245,10 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
       ? { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: there[deviceId] }
       : Promise.reject(new Error('not an own computer'))));
     Object.assign(window, { electronAPI: {
-      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue(['studio', 'mini'].map((device, index) => ({
+        at: Date.now() + index, groupType: 'route', groupId: 'r1', groupName: 'Dev', outcome: 'routed', ...claude(device),
+        accountId: device === 'mini' ? 'default' : 'main', sourceName: 'same@example.com',
+      }))) },
       deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -278,6 +289,15 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
+    view.rerender(<ModelGroupsOverview hidden config={routed} onOpenRoute={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.recentTitle' }));
+    const hiddenAccount = Array.from(view.container.querySelectorAll('[data-model-group-node^="account:"]'))
+      .find((cell) => cell.getAttribute('data-model-group-node') === sharedAccount.getAttribute('data-model-group-node'));
+    const accountLabel = hiddenAccount?.querySelector('span.truncate')?.textContent;
+    expect(accountLabel).toMatch(/^providerGroup.member.accountFallback:/);
+    const decisions = within(screen.getByTestId('model-groups-recent'));
+    expect(decisions.getAllByText((label) => label.includes(accountLabel!))).toHaveLength(2);
+    expect(view.container.textContent).not.toMatch(/same@example\.com|ops@example\.com/);
   });
 
   it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {

@@ -314,12 +314,12 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
       ? standalone.find(item => node.id === nodeId('route', ['standalone', item.agentDeviceId, item.providerId].filter(Boolean).join('\0')))
       : undefined;
     const route = node.kind === 'route' && !node.provider;
-    const name = node.kind === 'account' ? privacy.account(node.id.slice('account:'.length))
+    const name = node.kind === 'account' ? privacy.account(node.accountAliasKey ?? node.id.slice('account:'.length))
       : separate ? privacy.source(separate)
       : route ? privacy.route(node.id.slice('route:'.length))
       : candidate ? [
-        !node.provider && privacy.model(namesOf(candidate).modelName),
-        candidate.merged ? privacy.route(candidate.merged.id) : privacy.source(candidate),
+        !node.provider && privacy.model(node.referenceModelName ?? namesOf(candidate).modelName),
+        node.merged ? privacy.route(node.merged.id) : privacy.source(candidate),
       ].filter(Boolean).join(' · ')
       : privacy.account(node.id);
     return {
@@ -624,25 +624,44 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
   );
 }
 
-export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRoute, onOpenSourceRoute }: {
+export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive?: LiveSourceQuota) {
+  const pageApi = useProvidersPageApi();
+  const remoteTarget = useModelGroupsTarget();
+  const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
+  const graph = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
+
+  useEffect(() => {
+    if (remoteTarget) return undefined;
+    let cancelled = false;
+    pageApi.modelGroups.decisions()
+      .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
+      .catch((error: unknown) => {
+        log.warn('recent model group choices unavailable', error);
+        if (!cancelled) setDecisions([]);
+      });
+    return () => { cancelled = true; };
+  }, [remoteTarget]);
+
+  return { graph, decisions };
+}
+
+export function ModelGroupsOverview({ config, data, availability, onOpenRoute, onOpenSourceRoute }: {
   config: ModelGroupsConfig;
-  sharedLive?: LiveSourceQuota;
+  data: ReturnType<typeof useModelGroupsOverviewData>;
   availability?: RelationGraphInput['availability'];
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
-  const pageApi = useProvidersPageApi();
-  const remoteTarget = useModelGroupsTarget();
   const privacy = useRoutingPrivacy();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
-  const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
-  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
+  const { decisions, graph } = data;
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
-  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
+  } = graph;
   const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups, pools), [config.routes, providerGroups, pools]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
     if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
@@ -657,18 +676,6 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
     const engine = engines.find((item) => item.providerId === id);
     return engine ? <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} className="text-[var(--text-primary)]" /> : null;
   }, [providers, engines]);
-
-  useEffect(() => {
-    if (remoteTarget) return undefined;
-    let cancelled = false;
-    pageApi.modelGroups.decisions()
-      .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
-      .catch((error: unknown) => {
-        log.warn('recent model group choices unavailable', error);
-        if (!cancelled) setDecisions([]);
-      });
-    return () => { cancelled = true; };
-  }, [remoteTarget]);
 
   if (userRoutes.length === 0 && providerRoutes.length === 0 && !standaloneShown) return null;
   return (

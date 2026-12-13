@@ -72,7 +72,7 @@ import {
 } from './ModelGroupsAutoRoutes';
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
-import { ModelGroupsOverview } from './ModelGroupsOverview';
+import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
 import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
@@ -235,9 +235,10 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
     [sourceRoutes],
   );
   const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
-  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
+  const overview = useModelGroupsOverviewData(config, live);
+  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config, overview.graph.pools, overview.graph.remotePools);
   const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
     const byReference = new Map<string, ModelGroupCandidate[]>();
     for (const member of expandMergedSources(route, config).candidates) {
@@ -407,7 +408,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
         : t('modelGroups.picker.customEffort');
     })(),
     route.reservePercent ? t('modelGroups.settings.reservePercent.summary', { percent: route.reservePercent }) : '',
-    route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
+    !privacy && route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -1024,7 +1025,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} sharedLive={live} availability={availability}
+      <ModelGroupsOverview config={config} data={overview} availability={availability}
         onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
         onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
       <SettingsSection

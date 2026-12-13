@@ -95,6 +95,9 @@ export interface MapNode {
   open?: () => void;
   openLabel?: string;
   candidate?: CandidateRef;
+  merged?: NonNullable<CandidateRef['merged']>;
+  referenceModelName?: string;
+  accountAliasKey?: string;
   left?: number | null;
   quotaParts?: ReadonlyMap<string, number>;
   poolMembers?: readonly QuotaPoolMemberInput[];
@@ -803,6 +806,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const label = (member.kind === 'local' ? providerName(member.providerId) : null) ?? member.providerName ?? member.label ?? member.providerId;
           return {
             name: label,
+            ...(only ? { accountAliasKey: `${member.providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
@@ -840,6 +844,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const only = first.kind === 'local' && pools.get(providerId)?.accounts.length === 1 ? pools.get(providerId)!.accounts[0] : undefined;
           const node = leaf(from, `${providerId}\u0000computer\u0000${device}`, () => ({
             name: where,
+            ...(only ? { accountAliasKey: `${providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
@@ -881,9 +886,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const child = owner.children.find((item) => (item.parent?.model ?? item.id) === candidate.merged.model);
         const { merged, ...member } = candidate;
         const activeSourceCount = (child ? child.candidates : owner.route.sources).filter((item) => !item.off).length;
+        const modelName = child?.name ?? namesOf(member).modelName;
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
-          name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
+          referenceModelName: modelName,
+          name: `${modelName} · ${owner.route.name}`,
           detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
