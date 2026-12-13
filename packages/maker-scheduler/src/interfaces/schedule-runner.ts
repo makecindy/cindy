@@ -55,6 +55,7 @@ export interface FireResult {
   skipped?: boolean;
   nextCheckAt?: number;
   preRunCheckSucceeded?: boolean;
+  permissionBlocked?: { count: number; tools: string[] };
 }
 
 export interface ScheduleRunner {

@@ -49,7 +49,7 @@ import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } fr
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
-import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
 import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import {
@@ -113,6 +113,7 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import { useSidebarSessionId } from './sidebarSessionSelection';
 import {
   HomeActiveSelectionContext,
   isSessionRowActive,
@@ -154,7 +155,7 @@ import { HomeGlassMenuPanel, HomeMenuScrim } from '@/session/HomeGlassMenuPanel'
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from './sessionPaneLayout';
-import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
+import { floatingTopRow, sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
@@ -274,7 +275,13 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { ProjectImportBanner } from '@/session/ProjectImportBanner';
 import {
+  refreshMobileProjectImports,
+  subscribeMobileProjectImportCompletion,
+} from '@/session/projectImportStore';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
@@ -623,28 +630,16 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
-  const activeSelection = useMemo<HomeActiveSelection>(
-    () => ({
-      highlightSidebarSelection: props.highlightSidebarSelection,
-      sessionId: props.currentSessionId || undefined,
-      deviceId: props.currentDeviceId || undefined,
-      botId: props.currentBotId || undefined,
-      groupId: props.currentGroupId || undefined,
-    }),
-    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
-  );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
-      <HomeActiveSelectionContext.Provider value={activeSelection}>
         <HomeRosterProvider key={accountGeneration}>
           <HomeScreenContent {...props} />
         </HomeRosterProvider>
-      </HomeActiveSelectionContext.Provider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -653,7 +648,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const residentList = useResidentHomeList(embedded);
   const teammatesSectionContext = useHomeTeammatesSectionContext();
   const [teammatesRefreshKey, setTeammatesRefreshKey] = useState(0);
-  const activeHomeSelection = useHomeActiveSelection();
   const rememberTask = rememberRecentTask;
   const viewSession = getHomeViewSession();
   const [restoredView] = useState(() => viewSession.has('preferencesHydrated'));
@@ -1322,13 +1316,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       applyPatchedSession: (targetDeviceId, sessionId, patch) => {
         remoteSessionStore.applySessionPatch(targetDeviceId, sessionId, patch);
       },
-      markAutomationTaskRead: async (targetDeviceId, session) => {
+      markAutomationTaskRead: async (targetDeviceId, session, expectedCompletionToken) => {
         const maker = createMobileMakerTransport({ deviceId: targetDeviceId, invoke });
         const archived = session.status === 'archived';
         if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
           await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
-        await maker.clearSessionAttention(session.id, 'explicit').catch((err: unknown) => {
+        await (expectedCompletionToken
+          ? maker.clearSessionAttention(session.id, 'explicit', expectedCompletionToken)
+          : maker.clearSessionAttention(session.id, 'explicit')
+        ).catch((err: unknown) => {
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
         });
       },
@@ -2422,6 +2419,35 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [deviceRows, homeSyncDeviceIdSet],
   );
   homeSyncRowsRef.current = homeSyncRows;
+  const homeDeviceNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const device of visibleDevices) {
+      map.set(device.deviceId, deviceDisplayName(device.deviceId, device.name));
+    }
+    return map;
+  }, [visibleDevices]);
+  const asyncImportDeviceIdsKey = useMemo(() => {
+    if (status !== 'online') return '';
+    return homeSyncDeviceIds
+      .filter((id) => (projectAliases.get(id)?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT)
+      .sort()
+      .join(',');
+  }, [homeSyncDeviceIds, projectAliases, status]);
+  useEffect(() => {
+    if (!asyncImportDeviceIdsKey) return;
+    for (const id of asyncImportDeviceIdsKey.split(',')) {
+      if (id) void refreshMobileProjectImports(id, invoke);
+    }
+  }, [asyncImportDeviceIdsKey, connectionEpoch, invoke]);
+  useEffect(() => subscribeMobileProjectImportCompletion((event) => {
+    const owner = getMobileAuthOwner();
+    void refreshRemoteProjectAliases(
+      event.deviceId,
+      () => invoke(event.deviceId, PROJECT_ALIASES_GET_CHANNEL, [], { background: true }),
+      () => isMobileAuthOwnerCurrent(owner),
+      true,
+    );
+  }), [invoke]);
 
   useEffect(() => {
     const expectedAccountGeneration = accountGeneration;
@@ -2614,6 +2640,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pluginSources: pluginFilter,
   });
   const searchQuery = indexedSearch.query;
+  const sidebarSessionId = useSidebarSessionId(currentSessionId ?? '', currentDeviceId ?? '',
+    highlightSidebarSelection === true, shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
+  const activeSelection = useMemo<HomeActiveSelection>(() => ({
+    highlightSidebarSelection,
+    sessionId: sidebarSessionId || undefined,
+    deviceId: currentDeviceId || undefined,
+    botId: currentBotId || undefined,
+    groupId: currentGroupId || undefined,
+  }), [sidebarSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection]);
   const normalizedSearchQuery = searchQuery.trim();
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
@@ -2998,8 +3033,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         teammatesSectionContext.shared?.roster.items ?? [],
         cloudTeammates.actors,
         cloudTeammates.deviceNames,
+        cloudTeammates.retiredBotIds,
       ),
-    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames],
+    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammates.retiredBotIds],
   );
   const teammateOptions = useMemo(() => taskTeammateOptions(
     visibleTeammateRows,
@@ -4400,14 +4436,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [guardedPush, home.deviceFilters, selectedDeviceId, selectedDeviceLabel]);
 
-  const nativeHomeHeader = !embedded && usesNativeStackHeader();
+  const nativeHomeHeader = !embedded && usesNativeStackHeader() && !homeGeometry.windowControls;
+  const homeRow = homeGeometry.windowControls
+    ? floatingTopRow({ ...homeGeometry, width: screenWidth }, navigationChrome.target) : null;
+  const homeHeaderPadding = embedded ? Math.max(spacing.lg, (homeRow?.top ?? 0) - insets.top)
+    : homeRow?.top ?? edgePadding.paddingTop;
   const keepMenuTopLeft = nativeHomeHeader && homeGeometry.barEdge !== 'none';
   const nativeHeaderHeight = useOptionalHeaderHeight();
   const homeStatusRowReserve = sharedStatusRowTrailingReserve(homeGeometry, nativeHeaderHeight);
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const baseChromeHeight = nativeHomeHeader
     ? nativeHeaderHeight + (headerHeight ?? 0)
-    : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
+    : (headerHeight ?? homeHeaderPadding
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const chromeHeight = baseChromeHeight + (embedded ? 0 : floatingVoiceTopInset);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
@@ -4441,6 +4481,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const listHeaderComponent = useMemo(
     () => (
       <HomeListHeader
+        importDeviceId={selectedDeviceId}
+        importDeviceNames={homeDeviceNameMap}
         viewMode={teammatesViewMode}
         onChangeViewMode={handleChangeTeammatesViewMode}
         showCollapsedAvatars={showCollapsedTeammateAvatars}
@@ -4478,6 +4520,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       />
     ),
     [
+      selectedDeviceId,
+      homeDeviceNameMap,
       teammatesViewMode,
       handleChangeTeammatesViewMode,
       showCollapsedTeammateAvatars,
@@ -4839,6 +4883,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   </>);
   return (
+    <HomeActiveSelectionContext.Provider value={activeSelection}>
     <View
       ref={homeRootRef}
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
@@ -4846,6 +4891,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     >
       {!embedded && <WallpaperBackdrop choice={listWallpaper} />}
       {paneReadingSurface && <View pointerEvents="none" style={[StyleSheet.absoluteFill, paneReadingSurface]} />}
+      {!embedded && active && homeGeometry.windowControls ? <Stack.Screen options={{ headerShown: false }} /> : null}
       {nativeHomeHeader && active ? (
         <HomeNativeStackHeader
           keepMenuTopLeft={keepMenuTopLeft}
@@ -4873,9 +4919,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }, nativeHomeHeader && { top: nativeHeaderHeight }, headerFrosted && !nativeHomeHeader && styles.homeChromeFrosted]}
       >
         <HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>
-        <View style={{ paddingTop: nativeHomeHeader ? 0 : embedded ? spacing.lg : edgePadding.paddingTop }}>
+        <View style={{ paddingTop: nativeHomeHeader ? 0 : homeHeaderPadding }}>
         {nativeHomeHeader ? null : (
-        <View onLayout={(e) => setHomeHeaderWidth(e.nativeEvent.layout.width)} style={styles.homeHeader}>
+        <View onLayout={(e) => setHomeHeaderWidth(e.nativeEvent.layout.width)} style={[styles.homeHeader,
+          homeRow && { paddingLeft: Math.max(spacing.lg, homeRow.left - edgePadding.paddingLeft) }]}>
         <View style={styles.headerLeadingActions}>
         <HomeHeaderGlassButton
           accessibilityLabel={t('devices.list.a11y.openMenu')}
@@ -4996,7 +5043,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       {residentList.enabled ? (
         <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
-          <HomeActiveSelectionContext.Provider value={activeHomeSelection}>
+          <HomeActiveSelectionContext.Provider value={activeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
@@ -5327,6 +5374,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         visible={renameSessionTarget !== null}
       />}</MountOnFirstOpen>
     </View>
+    </HomeActiveSelectionContext.Provider>
   );
 }
 
@@ -7191,9 +7239,20 @@ const HomeSharedTasksSection = memo(function HomeSharedTasksSection({
   );
 });
 
-type HomeListHeaderProps = Parameters<typeof HomeTeammatesSection>[0] & HomeSharedTasksSectionProps;
+const HOME_IMPORT_BANNER_STYLE = {
+  marginHorizontal: spacing.md,
+  marginBottom: spacing.sm,
+} as const;
+
+type HomeListHeaderProps = Parameters<typeof HomeTeammatesSection>[0] &
+  HomeSharedTasksSectionProps & {
+    importDeviceId?: string | null;
+    importDeviceNames?: ReadonlyMap<string, string>;
+  };
 
 export const HomeListHeader = memo(function HomeListHeader({
+  importDeviceId,
+  importDeviceNames,
   viewMode,
   onChangeViewMode,
   showCollapsedAvatars,
@@ -7231,6 +7290,11 @@ export const HomeListHeader = memo(function HomeListHeader({
 }: HomeListHeaderProps) {
   return (
     <>
+      <ProjectImportBanner
+        deviceId={importDeviceId}
+        deviceNames={importDeviceNames}
+        style={HOME_IMPORT_BANNER_STYLE}
+      />
       <MemoHomeTeammatesSection
         viewMode={viewMode}
         onChangeViewMode={onChangeViewMode}

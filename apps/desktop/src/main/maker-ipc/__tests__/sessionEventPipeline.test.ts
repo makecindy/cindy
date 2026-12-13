@@ -6,7 +6,7 @@ import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
-import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
@@ -1052,6 +1052,30 @@ describe('production Session event pipeline', () => {
     } finally {
       await h.dispose();
     }
+  });
+
+  it('keeps progress but suppresses a split group sentinel before persistence, broadcast and attention', async () => {
+    const h = harness();
+    const close = beginScheduledGroupOutput('check', 'group-run');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 'check', scheduleName: 'Check', runId: 'group-run' };
+    try {
+      h.emit(event('text', { text: 'CI passed', phase: 'commentary', isFinal: true }, { turnOrigin }));
+      for (const text of [' NO', '_RE', 'PLY']) h.emit(event('text', { text }, { turnOrigin }));
+      h.emit(event('text', { text: 'NO_REPLY', isFinal: true, isFullText: true }, { turnOrigin }));
+      const done = event('done', { result: 'NO_REPLY', raw: { status: 'completed' } }, { turnOrigin });
+      h.emit(done);
+      expect(effects.fn('onAssistantTextEvent')).toHaveBeenCalledOnce();
+      const delivered = h.deps.broadcastToAllWindows.mock.calls.flatMap(([channel, payload]) =>
+        channel === 'maker:event' ? [(payload as { event: AgentEvent }).event] : []);
+      expect(delivered.filter(item => item.type === 'text').map(item => item.data)).toEqual([
+        expect.objectContaining({ text: 'CI passed' }),
+      ]);
+      expect(delivered.find(item => item.type === 'done')).toMatchObject({
+        data: { result: '', finalText: '' }, agentMeta: { silentCompletion: true },
+      });
+      expect(done.data).toMatchObject({ result: 'NO_REPLY' });
+    } finally { close(); await h.dispose(); }
   });
 
   it('suppresses scheduled content before persistence and delivery while preserving unrelated replies', async () => {
@@ -3046,6 +3070,72 @@ describe('usage through the production event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(effects.fn('recordSessionTurnTokens')).toHaveBeenLastCalledWith('task', 230);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('records usage across continuation-tagged idle status and done before final writable settlement', async () => {
+    const h = harness();
+    pricing(false);
+    const readSegment = {
+      id: 'codex:ro:1',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 10,
+      cacheCreateTokens: 0,
+    };
+    const writeSegment = {
+      id: 'codex:rw:2',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 40,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    };
+    effects.fn('codexUsageToTokens')
+      .mockReturnValueOnce({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 })
+      .mockReturnValueOnce({ inputTokens: 40, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0 });
+    try {
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('status', { isRunning: false }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 100, completionTokens: 20, reasoningTokens: 0, cachedTokens: 10, cacheCreationTokens: 0,
+          segments: [readSegment],
+        },
+      }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 40, completionTokens: 5, reasoningTokens: 0, cachedTokens: 0, cacheCreationTokens: 0,
+          segments: [writeSegment],
+        },
+      }, { source: 'codex' }));
+      await microtasks();
+      expect(h.activity.isSessionInTurn('task')).toBe(false);
+      expect(effects.fn('recordCodexTurnUsage')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 130],
+        ['task', 45],
+      ]);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10 }),
+      );
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 40, outputTokensDelta: 5 }),
+      );
     } finally {
       await h.dispose();
     }

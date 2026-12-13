@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
+    "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
+    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+  },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
     "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",
@@ -1106,11 +1113,6 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
-    "title": "Otomatisasi berikut memerlukan Node.js",
-    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",
@@ -1282,19 +1284,6 @@
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Tidak dapat membuka terminal",
-    "ended": "Koneksi SSH ditutup",
-    "disconnected": "Terputus (kode keluar {{code}})",
-    "reconnect": "Sambungkan ulang",
-    "retry": "Coba lagi",
-    "errors": {
-      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
-      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
-      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
     "windowsready": "Aktif untuk proses Cindy saat ini. Setelah Cindy dimulai ulang, otorisasi admin diperlukan lagi.",
@@ -1362,6 +1351,10 @@
     "zoomOut": "Perkecil",
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
+    "followWindow": "Ikuti jendela aktif",
+    "moveWindowHere": "Pindahkan jendela aktif ke sini",
+    "windowOnDisplay": "Jendela di {{display}} · Beralih",
+    "moveWindowFailed": "Jendela ini tidak dapat dipindahkan. Coba beralih layar.",
     "gestureHint": "Cubit untuk memperbesar/memperkecil. Dua jari untuk menggulir; di mode Geser tampilan, dua jari untuk menggeser layar. Tahan lalu gerakkan untuk menyeret.",
     "textPlaceholder": "Ketik di komputer",
     "sendText": "Kirim teks",
@@ -1381,6 +1374,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "networkRoundTrip": "Waktu bolak-balik {{value}} ms",
     "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
@@ -2533,6 +2527,19 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "limitedAppearance": {
+        "label": "Efek antarmuka",
+        "mascot": "Kucing liburan",
+        "options": {
+          "off": "Tidak ada",
+          "christmas": "Natal bersalju"
+        },
+        "menu": {
+          "hideMascot": "Sembunyikan kucing",
+          "closeAll": "Matikan semua",
+          "openSettings": "Buka pengaturan tampilan"
+        }
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -4841,6 +4848,7 @@
           "menu": "Ubah estimasi harga API",
           "title": "Estimasi harga API {{model}}",
           "description": "Hanya untuk memperkirakan pemakaian pada API atau jalur langgananmu sendiri; tidak mengubah tagihan sebenarnya dari penyedia.",
+          "subscriptionEstimateHint": "Langganan · diperkirakan dari harga API resmi",
           "currency": "Mata uang",
           "input": "Input",
           "output": "Output",
@@ -11038,10 +11046,12 @@
         "rating": "Penilaian",
         "stars_other": "{{count}} bintang",
         "textOptional": "Teks ulasan (opsional)",
+        "howWasIt": "Bagaimana pengalamanmu?",
+        "experiencePrompt": "Kamu memakainya untuk apa? Apa yang membantu atau menyulitkan? (opsional)",
         "submit": "Kirim ulasan",
         "update": "Perbarui ulasan",
         "cancel": "Batal",
-        "action": "Beri ulasan",
+        "action": "Tulis ulasan",
         "distribution": "Distribusi penilaian",
         "open": "Ulas Plugin",
         "collapse": "Sembunyikan ulasan",
@@ -12768,6 +12778,14 @@
       "styleTweaksSubmitting": "Mengirim komentar…",
       "styleReset": "Reset",
       "styleTextLabel": "Teks",
+      "bookmarks": {
+        "title": "Markah saya",
+        "add": "Tambahkan markah",
+        "edit": "Edit markah",
+        "remove": "Hapus markah",
+        "empty": "Buka halaman dan klik ☆ di bilah alamat untuk menambahkan markah.",
+        "failed": "Tidak dapat mengakses markah. Coba lagi."
+      },
       "moreTools": "Lainnya",
       "openInSystemBrowser": "Buka di browser sistem",
       "copyLink": "Salin tautan",
@@ -13845,14 +13863,20 @@
       "resume": "Lanjutkan Rekan",
       "delete": "Hapus permanen",
       "deleteTitle": "Hapus Rekan secara permanen",
-      "deleteDescription": "Setelah {{name}} dihapus, profil, memori, direktori kerja, koneksi saluran, dan otomasi Rekan akan dihapus permanen dan tidak dapat dibatalkan. Riwayat tugas dan worktree terpisah tetap disimpan.",
+      "deleteDescription": "Menghapus {{name}}, memutus obrolan grup dan saluran IM eksternal, serta membersihkan folder lokal, otomasi, riwayat obrolan, dan worktree. Tindakan ini tidak dapat dibatalkan.",
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
-      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan."
+      "restarted": "Sudah dimulai ulang. Kirim pesan untuk melanjutkan.",
+      "deleteNamedTitle": "Hapus “{{name}}”?",
+      "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa.",
+      "deleteOfflineDescription": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
+      "deleteOfflineDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa.",
+      "keepLocalProject": "Simpan folder proyek lokal dan Otomasi",
+      "deleted": "Rekan dihapus"
     },
     "backToChat": "Kembali ke obrolan",
     "memory": {
@@ -13990,6 +14014,7 @@
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {
+          "mentionedYou": "Menyebut Anda",
           "title": "Sebutan untukmu",
           "me": "Kamu",
           "markAll": "Tandai semua sudah dibaca",
@@ -14831,6 +14856,8 @@
               "resume": "Lanjutkan"
             }
           },
+          "botReplyInThread": "Balasan bot di utas",
+          "botReplyInThreadHint": "Cindy grup dan rekan membalas di utas pesan asli. Utas yang ada tidak berubah.",
           "topicModeSection": "Mode topik",
           "topicMode": "Mode topik",
           "topicModeHint": "Setiap kiriman utama memulai satu topik dan balasan tetap berada di dalamnya. Pemilik grup dan admin dapat beralih kapan saja.",
@@ -15793,6 +15820,7 @@
     }
   },
   "common": {
+    "save": "Simpan",
     "dismiss": "Tutup"
   },
   "commonUi": {
@@ -16555,8 +16583,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Mulai baru — obrolan sebelumnya sudah dihapus. Ayo mulai dari awal~",
-          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buka arsip baru (hapus konteks obrolan saat ini)\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
+          "new": "🌱 Tugas baru sudah dibuat. Pesan sebelumnya tetap tersimpan di tugas lama.",
+          "help": "🤖 Yang bisa Cindy bantu:\n\n/new         Buat tugas baru dan simpan riwayat pesan di tugas lama\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan, kembali ke DM kita\n/help        Lihat kemampuan Cindy\n\nAda tugas berjalan dan mau dihentikan? Kirim `!stop`; eksekusi saat ini langsung dihentikan dan pesan yang mengantre ikut dibatalkan, tugasnya tetap tersimpan dan bisa dilanjutkan.\n\nSelebihnya, kirim pesan saja; Cindy mendengarkan~",
           "unknownCommand": "Perintah `{{cmd}}` tidak dikenali 🤔\nYang bisa dipahami: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Ambil alih selesai, kita kembali ke DM. Kirim /ctr lagi kalau mau mengendalikan desktop dari jarak jauh",
           "detachedByRevoke": "⚠️ Kamu mengakhiri ambil alih di desktop. Pesan berikutnya kembali ke DM kita.",
@@ -17605,6 +17633,13 @@
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
       "syntheticTriggerLabel": "Instruksi sistem",
+      "mergePrevious": "Gabungkan dengan pesan sebelumnya",
+      "mergedMentionEdit": "Kirim referensi file atau folder dalam pesan terpisah. Draf yang Anda edit tetap terbuka.",
+      "confirmAttachmentEdit": "Periksa penempatan lampiran",
+      "checkAttachmentGroups": "Simpan lampiran bersama teks yang ditunjukkan?",
+      "attachToWholeEdit": "Kelompok lampiran asli tidak dapat dikenali. Simpan lampiran yang tersisa untuk seluruh pesan yang diedit? Batalkan untuk melanjutkan penyuntingan.",
+      "mergePreviousGroup": "Gabungkan {{count}} pesan berurutan",
+      "mergeUnavailable": "Pesan ini tidak dapat digabungkan lagi.",
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
@@ -18107,6 +18142,11 @@
       "oneOffBadge": "Kali ini saja",
       "oneOffDefaultUnchanged": "Bawaan tidak berubah",
       "setAsDefault": "Jadikan bawaan",
+      "isolateOnDemand": "Saat diperlukan",
+      "isolateNow": "Segera",
+      "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
+      "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
+      "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
       "perProjectScopeHint": "Disimpan per proyek",
       "compareExistingTitle": "worktree ada",
       "compareExistingNote": "Lanjutkan di salinan yang ada beserta perubahan belum commit",
@@ -18561,6 +18601,7 @@
       "label_other": "{{count}} pesan baru"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pertanyaan dijawab",
       "onlyMine": "Tampilkan hanya pertanyaan saya",
       "showAll": "Tampilkan semua pertanyaan",
       "you": "Kamu",
@@ -18598,6 +18639,9 @@
       "turnCost": "Biaya giliran ini",
       "turnCostEstimated": "Nilai token giliran ini (setara harga API)",
       "turnCostEstimatedValue": "Senilai {{cost}}",
+      "videoSettlementPending": "Penyelesaian biaya video tertunda",
+      "videoSettlementCharged": "Biaya video {{cost}}",
+      "videoSettlementComplete": "Biaya video diselesaikan",
       "turnTokens": "{{tokens}} token",
       "userTurnCostDetailsTitle": "Detail giliran ini",
       "relative": {
@@ -18659,6 +18703,8 @@
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
+      "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
@@ -20126,7 +20172,10 @@
       "waitingWorkflowProgress": "Menunggu Workflow · {{done}}/{{total}} Agent",
       "turnStart": "Sedang diproses, {{name}}",
       "issueTip": "{{name}}, coba /issue untuk mengirim masukan atau saran ke kami",
-      "runningTool": "{{tool}} berjalan…"
+      "runningTool": "{{tool}} berjalan…",
+      "waitingBackgroundTool": "Menunggu alat latar belakang: {{tool}}",
+      "waitingBackgroundTools": "Menunggu {{count}} alat latar belakang: {{tool}}",
+      "waitingBackgroundToolGeneric": "Menunggu alat latar belakang…"
     },
     "remoteSession": {
       "reconnecting": "Koneksi ke perangkat jarak jauh terputus, menyambung ulang…",
@@ -20738,6 +20787,7 @@
         "delete": "Hapus",
         "pin": "Sematkan",
         "unpin": "Lepas sematan",
+        "markAsUnread": "Tandai belum dibaca",
         "muteNotifications": "Bisukan notifikasi",
         "unmuteNotifications": "Izinkan notifikasi",
         "archived": "Arsipkan",
@@ -21636,7 +21686,8 @@
     "high": "Tinggi",
     "xhigh": "Sangat tinggi",
     "max": "Maksimum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persisten"
   },
   "scheduler": {
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
@@ -24128,6 +24179,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
+      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24182,57 +24234,73 @@
       "companionModel": "Model bawaan rekan",
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
-      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
+      "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
+      "appendTitle": "Tambahkan anggota tim",
+      "alreadyOnTeam": "Sudah di tim",
+      "existingCount_other": "{{count}} di tim",
+      "appendCount_other": "{{count}} akan ditambahkan",
+      "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
       "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
       "onlyThisComputer": "Hanya komputer ini yang tersedia. Semua anggota berjalan di sini.",
+      "alreadyOnTeam": "Sudah di tim",
+      "appendTitle": "Tambahkan anggota tim",
+      "appendMembers_other": "Tambahkan {{count}} anggota",
       "emptyTeam": "Belum ada anggota",
       "taskDirectory": "Direktori tugas",
       "followLeadProject": "Ikuti Lead",
       "companionModel": "Model rekan",
       "acpEngine": "ACP",
       "companionBadge": "Rekan",
+      "fillInitialTask": "Masukkan tugas awal yang biasa digunakan: {{task}}",
       "waitForLead": "Anggota tanpa instruksi awal menunggu arahan dari Lead.",
       "closeAddMember": "Tutup penambahan anggota",
       "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",
       "favorites": {
-        "title": "Favorit",
-        "navigation": "Favorit dan templat",
-        "new": "Favorit baru",
-        "saveNew": "Simpan sebagai favorit baru",
-        "empty": "Belum ada favorit.",
-        "unavailable": "Komputer ini belum dapat menyimpan favorit tim.",
+        "title": "Tim tersimpan",
+        "navigation": "Tim tersimpan dan templat",
+        "new": "Tim tersimpan baru",
+        "saveNew": "Simpan sebagai tim baru",
+        "empty": "Belum ada tim tersimpan.",
+        "unavailable": "Komputer ini belum dapat menyimpan tim.",
         "customized": "Disesuaikan",
-        "save": "Simpan tim sebagai favorit",
-        "saved": "Tersimpan di favorit",
-        "remove": "Hapus tim dari favorit",
-        "removeNamed": "Hapus {{name}} dari favorit",
+        "save": "Simpan tim",
+        "saved": "Tim sudah disimpan",
+        "remove": "Hapus dari tim tersimpan",
+        "removeNamed": "Hapus {{name}} dari tim tersimpan",
         "rename": "Ubah nama",
         "renameNamed": "Ubah nama {{name}}",
-        "name": "Nama favorit",
-        "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
+        "name": "Nama tim tersimpan",
+        "limit": "Anda dapat menyimpan hingga 50 tim. Hapus satu untuk menyimpan yang baru.",
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
-        "writeFailed": "Perubahan favorit tidak dapat disimpan.",
+        "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",
           "model": "Periksa model dan izin.",
           "project": "Pilih direktori proyek yang tersedia.",
-          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi favorit saat komputer online.",
+          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi tim tersimpan saat komputer online.",
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Susunan kosong",
-        "modified": "Diubah",
-        "saveChanges": "Simpan perubahan",
-        "restore": "Pulihkan versi tersimpan",
-        "removeModifiedWarning": "Favorit ini memiliki perubahan yang belum disimpan. Menghapus favorit ini juga akan membuang perubahannya.",
-        "keepFavorite": "Pertahankan"
+        "modified": "Belum disimpan",
+        "restore": "Pulihkan tim tersimpan",
+        "removeConfirmTitle": "Hapus tim tersimpan?",
+        "removeConfirmBody": "“{{name}}” akan dihapus dari daftar tim tersimpan. Tim dan anggota yang sudah dibuat tidak akan terpengaruh.",
+        "removeConfirm": "Hapus",
+        "update": "Perbarui tim tersimpan",
+        "updateNamed": "Perbarui tim tersimpan “{{name}}”",
+        "updateMenu": "Perbarui “{{name}}”",
+        "saveOptions": "Opsi penyimpanan",
+        "saveAsNew": "Simpan sebagai tim baru"
       },
       "templates": "Templat tim",
+      "modifiedTemplate": "Diubah",
       "developmentReview": "Pengembangan + tinjauan",
       "developmentTest": "Pengembangan + pengujian",
       "delivery": "Pengiriman lengkap",
@@ -24250,6 +24318,7 @@
       "planner": "Pengaturan tim",
       "engineAndModel": "Mesin dan model",
       "permission": "Izin",
+      "memberPermissionLabel": "Izin: {{mode}}",
       "removeSelectedMember": "Hapus anggota ini",
       "selectMember": "Pilih anggota untuk diedit",
       "selectMemberHint": "Ubah tugas, model, izin, proyek, dan komputer di sini. Klik area kosong di kanvas untuk membatalkan pilihan.",
@@ -24258,6 +24327,7 @@
       "invalidMember": "Periksa pengaturan anggota yang ditandai.",
       "permissionConflict": "Izin yang dipilih untuk anggota lain dalam tim ini dapat mengubah izin anggota ini. Pilih izin untuk anggota ini.",
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
+      "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Ubah peran {{name}}",
@@ -24500,6 +24570,7 @@
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
       "capacityLimited": "Layanan model sibuk",
+      "waiting": "Waiting",
       "networkWaiting": "Menunggu jaringan"
     },
     "turns": "{{used}} giliran",
@@ -24527,7 +24598,6 @@
     "capacityRetryAt": "{{time}} mencoba lagi",
     "usageResumeNotice": "Batas penggunaan direset, tujuan dilanjutkan",
     "capacityRetryNotice": "Layanan model sibuk, mencoba ulang tujuan",
-    "networkResumeNotice": "Jaringan pulih — melanjutkan target",
     "complete": {
       "record": "Tujuan tercapai · {{turns}} giliran · {{duration}}"
     },
@@ -24554,7 +24624,9 @@
       "failed": "Gagal menetapkan tujuan",
       "set": "Tujuan ditetapkan, mulai berjalan otomatis",
       "cleared": "Tujuan dihapus"
-    }
+    },
+    "wake": "Wake goal",
+    "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {
     "sessionTitle": "Tinjauan · {{title}}",
@@ -27358,6 +27430,10 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "hideAccounts": "Sembunyikan info akun",
+    "hiddenAccountsHint": "Info akun disembunyikan. Nonaktifkan opsi ini untuk mengedit rute.",
+    "privateRoute": "Rute {{index}}",
+    "privateSource": "Sumber {{index}}",
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
@@ -27437,6 +27513,8 @@
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",
+      "belowReserve": "Mencapai cadangan kuota minimum",
+      "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi dilewati dulu",
       "cheapest": "Harga terdaftar terendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
@@ -27467,6 +27545,14 @@
       "autoSwitch": {
         "title": "Ganti sumber otomatis saat salah satu gagal",
         "hint": "Saat sumber yang sedang dipakai mode ini gagal, beralih ke sumber berikutnya yang bisa dipakai dan mencatatnya di giliran itu. Jika mati, peralihan hanya ditawarkan saat galat."
+      },
+      "reservePercent": {
+        "title": "Cadangan kuota minimum",
+        "hint": "Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "off": "Tanpa cadangan (0%)",
+        "option": "Cadangkan {{percent}}%",
+        "optionRecommended": "Cadangkan {{percent}}% (Disarankan)",
+        "summary": "Cadangan ≥{{percent}}%"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",
@@ -27806,7 +27892,44 @@
     "mutedToast": "Notifikasi untuk proyek ini dibisukan",
     "unmutedToast": "Notifikasi untuk proyek ini diizinkan",
     "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
-    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek."
+    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek.",
+    "startingClone": "Memulai klon…",
+    "shallowClone": "Klon dangkal",
+    "shallowCloneHint": "Hanya unduh commit terbaru (--depth 1). Lebih cepat untuk repositori besar.",
+    "importCompletedToast": "Proyek {{name}} siap digunakan",
+    "importStatus": {
+      "failed": "Gagal"
+    },
+    "importActions": {
+      "cancel": "Batalkan klon",
+      "cancelFailed": "Tidak dapat membatalkan klon",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup"
+    },
+    "importProgress": {
+      "connecting": "Menghubungkan…",
+      "cancelling": "Membatalkan…",
+      "phase": {
+        "enumerating": "Menghitung objek",
+        "counting": "Menghitung",
+        "compressing": "Mengompresi",
+        "receiving": "Menerima",
+        "resolving": "Menyelesaikan delta",
+        "checkout": "Mengeluarkan berkas",
+        "filtering": "Mengunduh berkas"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
+      "timeout": "Waktu klon habis.",
+      "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",
+      "notFound": "Repositori tidak ditemukan atau akses ditolak.",
+      "networkError": "Kesalahan jaringan saat mengklon repositori.",
+      "diskFull": "Ruang disk tidak cukup untuk mengklon repositori ini.",
+      "directoryNotEmpty": "Folder tujuan sudah ada dan tidak kosong.",
+      "tooManyImports": "Terlalu banyak klon berjalan bersamaan. Tunggu hingga selesai atau batalkan salah satu.",
+      "unknown": "Tidak dapat mengklon repositori. Periksa URL dan akses Git."
+    }
   },
   "taskManagement": {
     "scope": "Hanya berlaku untuk tugas akun ini di komputer ini.",
@@ -27902,6 +28025,7 @@
       "footerOpenProject": "Lihat Tugas",
       "footerBack": "Kembali",
       "footerClose": "Tutup",
+      "footerSwitchStatus": "Ganti",
       "sections": {
         "projects": "Proyek",
         "tasks": "Tugas",
@@ -27923,6 +28047,24 @@
       "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
       "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
       "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
+    "title": "Otomatisasi berikut memerlukan Node.js",
+    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
     }
   },
   "cloudComputer": {

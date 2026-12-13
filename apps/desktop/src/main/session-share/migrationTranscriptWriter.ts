@@ -146,45 +146,98 @@ export async function writeMigratedTranscript(
   assertStillValid?: () => void,
 ): Promise<void> {
   assertStillValid?.();
-  const dir = path.dirname(target);
+  const fs = process.getBuiltinModule('fs');
+  const dir = path.resolve(path.dirname(target));
+  const named = (name: string) => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
+  const matches = (name: string, expected: BigIntStats) => {
+    const current = named(name);
+    return expected.ino !== 0n && current?.dev === expected.dev && current.ino === expected.ino;
+  };
+  let ancestor = dir;
+  let original = assertStillValid && named(dir);
+  while (assertStillValid && !original && path.dirname(ancestor) !== ancestor) {
+    ancestor = path.dirname(ancestor);
+    original = named(ancestor);
+  }
+  if (original && !original.isDirectory()) throw Error('Transcript directory changed');
   await fsp.mkdir(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(target)}.${randomBytes(6).toString('hex')}.tmp`);
+  assertStillValid?.();
+  if (original && !matches(ancestor, original)) throw Error('Transcript directory changed');
+  const parent = assertStillValid && named(dir);
+  if (assertStillValid && !parent?.isDirectory()) throw Error('Transcript directory changed');
+  const check = () => {
+    assertStillValid?.();
+    if (parent && !matches(dir, parent)) throw Error('Transcript directory changed');
+  };
+  const pinned = parent && process.platform === 'darwin' ? `/.vol/${parent.dev}/${parent.ino}` : dir;
+  const anchor = parent && process.platform === 'linux' ? fs.openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW) : undefined;
+  const base = anchor === undefined ? pinned : `/proc/self/fd/${anchor}`;
+  const temp = path.join(base, `.${path.basename(target)}.${randomBytes(6).toString('hex')}.tmp`);
+  target = path.join(base, path.basename(target));
+  let staged: BigIntStats | undefined;
   try {
-    const steps = rewrite ? [new TranscriptLines(rewrite)] : [];
-    await pipeline(source, ...steps, createWriteStream(temp, { flags: 'wx', mode: 0o600 }));
-    const staged = assertStillValid ? await fsp.lstat(temp, { bigint: true }) : null;
-    const backup = temp + '.previous';
-    let removeBackup = false;
+    if (parent) {
+      const fixed = fs.statSync(base, { bigint: true });
+      if (fixed.dev !== parent.dev || fixed.ino !== parent.ino) throw Error('Transcript directory changed');
+    }
+    const steps: Transform[] = rewrite ? [new TranscriptLines(rewrite)] : [];
+    check();
+    const fd = fs.openSync(temp, 'wx', 0o600);
     try {
-      if (staged) {
-        assertStillValid?.();
-        removeBackup = await preserveTranscript(target, backup);
+      staged = fs.fstatSync(fd, { bigint: true });
+    } catch (error) {
+      fs.closeSync(fd);
+      throw error;
+    }
+    const output = createWriteStream(temp, { fd });
+    if (parent) steps.push(new Transform({
+      transform(chunk, _encoding, done) {
+        try {
+          check();
+          if (!matches(temp, staged!)) throw Error('Transcript changed');
+        } catch (error) { done(error as Error); return; }
+        done(null, chunk);
+      },
+    }));
+    await pipeline(source, ...steps, output);
+    const backup = temp + '.previous';
+    let preserved: BigIntStats | undefined;
+    try {
+      if (parent) {
+        check();
+        if (await preserveTranscript(target, backup)) preserved = named(backup);
       }
-      assertStillValid?.();
+      const publish = () => {
+        check();
+        if (!matches(temp, staged!)) throw Error('Transcript changed');
+        return fsp.rename(temp, target);
+      };
       try {
-        await fsp.rename(temp, target);
+        await publish();
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== 'EPERM' && code !== 'EEXIST') throw error;
-        assertStillValid?.();
-        await fsp.rename(temp, target);
+        await publish();
       }
       try {
-        assertStillValid?.();
+        check();
       } catch (error) {
-        const hasBackup = removeBackup;
-        removeBackup = false;
-        const installed = await fsp.lstat(target, { bigint: true });
-        if (staged?.ino && installed.dev === staged.dev && installed.ino === staged.ino) {
-          if (hasBackup) await restoreTranscript(backup, target, staged);
-          else await fsp.unlink(target);
+        const previous = preserved;
+        preserved = undefined;
+        if (matches(target, staged)) {
+          if (previous && matches(backup, previous)) await restoreTranscript(backup, target, staged);
+          else if (!previous) await fsp.unlink(target);
         }
         throw error;
       }
     } finally {
-      if (removeBackup) await fsp.unlink(backup);
+      if (preserved && matches(backup, preserved)) fs.unlinkSync(backup);
     }
   } finally {
-    await fsp.rm(temp, { force: true });
+    try {
+      if (staged && matches(temp, staged)) fs.unlinkSync(temp);
+    } finally {
+      if (anchor !== undefined) fs.closeSync(anchor);
+    }
   }
 }

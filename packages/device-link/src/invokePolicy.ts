@@ -12,7 +12,7 @@ import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePe
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
-import { isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
+import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
@@ -27,6 +27,7 @@ import {
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:get-capabilities',
   'maker:list-plugin-engines',
   'maker:model-catalog:read',
@@ -137,6 +138,16 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
+  if (isSshTunnelCloseInvoke(channel, args)) return true;
+  const request = args?.[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL) return (request as { op?: unknown }).op === 'close';
+  if (channel === DL_VOICE_CALL_CHANNEL) return (request as { op?: unknown }).op === 'end';
+  return false;
+}
+
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
@@ -182,6 +193,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 };
 
 export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
+export const MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS = 120_000;
 
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
 export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
@@ -206,9 +218,17 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return PROJECT_CLONE_INVOKE_TIMEOUT_MS;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
   if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
-  const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
+  const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown; videoCompat?: unknown } | undefined;
   if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'stream-rpc' && Number.isSafeInteger(fileRequest.timeoutMs)
     && (fileRequest.timeoutMs as number) > 15_000) return Math.min(fileRequest.timeoutMs as number, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS);
+  if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'open' && fileRequest.videoCompat === 'mp4') {
+    return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
+  }
+  const mediaRequest = args?.[0] as { videoCompat?: unknown; prepareOnly?: unknown } | undefined;
+  if (channel === 'device-link:media:fetch' && mediaRequest && typeof mediaRequest === 'object'
+    && (mediaRequest.videoCompat === 'mp4' || mediaRequest.prepareOnly === false)) {
+    return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
+  }
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
   if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'bot-groups' && groupRequest.actionId === 'send')
     return BOT_GROUP_SEND_TIMEOUT_MS;

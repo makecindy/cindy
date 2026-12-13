@@ -21,7 +21,11 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
-import { clearSessionAttention, clearSystemSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  clearSessionAttention,
+  clearSystemSessionAttention,
+  releaseManualUnreadHold,
+} from '@/lib/sessionAttentionStore';
 import {
   isSidebarNewWindowActivation,
   openTargetInNewWindow,
@@ -243,8 +247,10 @@ function NestedTaskContextMenu({
   };
 
   const handleMarkRead = () => {
-    if (!clearSessionAttention(session.id, { intent: 'passive' }) && session.deviceLinkDeviceId) {
-      clearSystemSessionAttention(session.id);
+    const deviceId = session.deviceLinkDeviceId ?? undefined;
+    releaseManualUnreadHold(session.id, deviceId);
+    if (!clearSessionAttention(session.id, { intent: 'passive', deviceId }) && deviceId) {
+      clearSystemSessionAttention(session.id, 'passive', deviceId);
     }
   };
 

@@ -1,6 +1,7 @@
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
-import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
+import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
 
 export interface NavRailEntry {
@@ -11,6 +12,8 @@ export interface NavRailEntry {
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;
   isAutomation?: boolean;
+  isAnswer?: boolean;
+  responderName?: string;
   preview: string;
   attachmentsOnly?: number;
   answerExcerpt?: string;
@@ -48,7 +51,15 @@ export const NAV_RAIL_MAX_TICKS = 50;
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
 
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
+  const visibleReplies = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'user' || message.delivery === 'steer' || message.isSyntheticTrigger || message.systemCardType) continue;
+    const requestId = queuedAsyncQuestionReplyRequestId(message.clientId);
+    if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, message.clientId);
+  }
+
   const entries: NavRailEntry[] = [];
+  const addedCards = new Set<string>();
   let lastOwnsAnswers = false;
   let lastExcerptSealed = false;
   let pendingAnswers: ChatMessage[] = [];
@@ -86,6 +97,26 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
   };
 
   for (const m of messages) {
+    if (m.role === 'ask_user' && m.askUserStatus === 'answered') {
+      const requestId = m.askUserRequestId;
+      if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
+      const answer = answeredQuestionPreview(classifyAskUserCard({
+        status: m.askUserStatus,
+        questions: m.askUserQuestions,
+        legacyQuestion: m.content,
+        legacyReply: m.askUserReply,
+        answers: m.askUserAnswers,
+        skippedKeys: m.askUserSkippedKeys,
+        withdrawalReason: m.askUserWithdrawalReason,
+        answeredBy: m.askUserAnsweredBy,
+      }), m.askUserImages?.length ?? 0);
+      if (!answer) continue;
+      closeAnswerTurn();
+      entries.push({ id: m.clientId, sender: m, isAnswer: true, ...answer });
+      if (requestId) addedCards.add(requestId);
+      lastOwnsAnswers = true;
+      continue;
+    }
     if (m.role === 'user') {
       if (m.delivery === 'steer') continue;
       if (m.isSyntheticTrigger || m.systemCardType) {
@@ -105,6 +136,8 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       if (isOwn) preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
       const attachmentCount = (m.images?.length ?? 0) + (m.files?.length ?? 0);
       closeAnswerTurn();
+      const requestId = queuedAsyncQuestionReplyRequestId(m.clientId);
+      if (requestId && visibleReplies.get(requestId) !== m.clientId) continue;
       if (preview || attachmentCount > 0) {
         entries.push({
           id: m.clientId,
@@ -113,6 +146,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
           sender: m,
           orcaSource: orca?.orcaSource,
           isOwn,
+          ...(requestId && { isAnswer: true }),
           isAutomation: isRealAutomationOrigin(m.automationOrigin),
         });
         lastOwnsAnswers = true;

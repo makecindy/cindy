@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
+    "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
+    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
+    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+  },
   "antigravityVerification": {
     "title": "验 Google 账户",
     "note": "请扫码，或启 Google 页以验之。Antigravity 确认可用，则续前事。",
@@ -1094,11 +1101,6 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
-    "title": "下列自动化须用 Node.js",
-    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -1270,19 +1272,6 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
-  "deviceTerminal": {
-    "title": "终端",
-    "openFailed": "终端未能开启",
-    "ended": "SSH 连接已终",
-    "disconnected": "连接已断（退出码 {{code}}）",
-    "reconnect": "重连",
-    "retry": "再试",
-    "errors": {
-      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
-      "SSH_NOT_FOUND": "本机未见 ssh 指令",
-      "SPAWN_FAILED": "终端未能启动"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
     "windowsready": "已为此番运行之 Cindy 启用。重启 Cindy 后，须再由管理员授权。",
@@ -1350,6 +1339,10 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
+    "followWindow": "随窗换屏",
+    "moveWindowHere": "移此窗至本屏",
+    "windowOnDisplay": "窗在 {{display}} · 前往",
+    "moveWindowFailed": "此窗不可移，请换屏。",
     "gestureHint": "双指缩放；双指移动可卷动，移画面模式下可平移。长按而后移动可拖曳。",
     "textPlaceholder": "于机上输入文字",
     "sendText": "遣文字",
@@ -1370,6 +1363,7 @@
     "directConnection": "直连此机",
     "videoRelay": "经服务器转影",
     "screenshotRelay": "经服务器转图",
+    "networkRoundTrip": "网络往返 {{value}} ms",
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",
@@ -2498,6 +2492,19 @@
       },
       "title": "仪容",
       "modeLabel": "显示之式",
+      "limitedAppearance": {
+        "label": "界面之效",
+        "mascot": "节庆之猫",
+        "options": {
+          "off": "无",
+          "christmas": "圣诞白雪"
+        },
+        "menu": {
+          "hideMascot": "隐节庆之猫",
+          "closeAll": "悉关之效",
+          "openSettings": "往外观之设"
+        }
+      },
       "appIcon": {
         "label": "Dock 之标",
         "description": "择应用于 Dock 所用之标",
@@ -4794,6 +4801,7 @@
           "menu": "修 API 估价",
           "title": "{{model}} API 估价",
           "description": "仅用以估君自有 API 或订阅通道之耗用，不易供方之实际帐单。",
+          "subscriptionEstimateHint": "订阅 · 依官方 API 价估量",
           "currency": "币种",
           "input": "入",
           "output": "出",
@@ -10977,10 +10985,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "评语（可略）",
+        "howWasIt": "用之如何？",
+        "experiencePrompt": "用以何事？何处顺手，何处有碍？（可略）",
         "submit": "呈评",
         "update": "更评",
         "cancel": "取消",
-        "action": "评",
+        "action": "写评语",
         "distribution": "评分分布",
         "open": "评法器",
         "collapse": "收评",
@@ -12721,6 +12731,14 @@
       "styleTweaksSubmitting": "方呈评语…",
       "styleReset": "复原",
       "styleTextLabel": "字",
+      "bookmarks": {
+        "title": "吾之书签",
+        "add": "添书签",
+        "edit": "改书签",
+        "remove": "删书签",
+        "empty": "启网页，点地址栏中 ☆ 以添书签。",
+        "failed": "书签读写未成，请再试。"
+      },
       "moreTools": "余者",
       "openInSystemBrowser": "以系统浏览器启之",
       "copyLink": "录链接",
@@ -13792,14 +13810,20 @@
       "resume": "恢复同伴",
       "delete": "永删之",
       "deleteTitle": "永久删除同伴",
-      "deleteDescription": "删 {{name}} 后，同伴之数据、记忆、工作目录、通道连接与自运差事皆将移除，不可复原。差事历史与独立 worktree 则存。",
+      "deleteDescription": "删 {{name}} 后，除其同伴之名，断群聊与外道，并尽清本机目录、自运、对话与 worktree。此举不可复原。",
       "working": "方更…",
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",
-      "restarted": "已重启，遣讯即可续之。"
+      "restarted": "已重启，遣讯即可续之。",
+      "deleteNamedTitle": "删「{{name}}」乎？",
+      "deleteDescriptionKeepProject": "删 {{name}} 后，除其同伴之名，断群聊与外道，然仍留本机目录、卷宗与自运，作常务项目续用。",
+      "deleteOfflineDescription": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台尽清本机目录、自运、对话与 worktree。",
+      "deleteOfflineDescriptionKeepProject": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台留其本机目录、卷宗与自运为常务项目。",
+      "keepLocalProject": "保留本机项目目录与自运",
+      "deleted": "同伴已删"
     },
     "backToChat": "归言谈",
     "memory": {
@@ -13937,6 +13961,7 @@
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之讯",
           "me": "我",
           "markAll": "尽标已读",
@@ -14778,6 +14803,8 @@
               "resume": "恢复"
             }
           },
+          "botReplyInThread": "机器人于话题中答",
+          "botReplyInThreadHint": "启之，群中 Cindy 与同伴皆于原言下作答。已有话题如故。",
           "topicModeSection": "话题之制",
           "topicMode": "话题之制",
           "topicModeHint": "主堂每一发皆成一题，诸议尽归其内。群长与管事可随时改易。",
@@ -15732,6 +15759,7 @@
     }
   },
   "common": {
+    "save": "存之",
     "dismiss": "阖"
   },
   "commonUi": {
@@ -16486,8 +16514,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 另开新局，前番言谈已拭，重头说来~",
-          "help": "🤖 吾能为君效劳者如下：\n\n/new         另开新局（清今言谈之上下文）\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       易模型出阵\n/permission  调权柄之式（auto / bypass / ask 等）\n/ctr         远程接掌桌面端之某案（接掌中再发，可径换差事）\n/exctr       罢接掌，归于私聊\n/help        览吾所能\n\n有事方行而欲止之？径发 `!stop`，吾即止今之所行，并撤待列之讯；差事仍存，可续。\n\n平日径发讯即可，吾在此恭听~",
+          "new": "🌱 新差事已立，前言仍存于旧差事中。",
+          "help": "🤖 吾能为君效劳者如下：\n\n/new         立新差事，旧事之言仍存\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       易模型出阵\n/permission  调权柄之式（auto / bypass / ask 等）\n/ctr         远程接掌桌面端之某案（接掌中再发，可径换差事）\n/exctr       罢接掌，归于私聊\n/help        览吾所能\n\n有事方行而欲止之？径发 `!stop`，吾即止今之所行，并撤待列之讯；差事仍存，可续。\n\n平日径发讯即可，吾在此恭听~",
           "unknownCommand": "`{{cmd}}` 之令，吾未识也 🤔\n吾所识者：/new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 接掌已罢，归于私聊。他日欲远程操持桌面端，再发 /ctr 可也",
           "detachedByRevoke": "⚠️ 君已于桌面端收回接掌，此后之讯归于私聊。",
@@ -17537,6 +17565,13 @@
       "editCancelAria": "罢修（Esc）",
       "syntheticContinueLabel": "续未竟之差事（系统指令）",
       "syntheticTriggerLabel": "系统之令",
+      "mergePrevious": "并入前讯",
+      "mergedMentionEdit": "所引文件、目录请另发。所改仍存。",
+      "confirmAttachmentEdit": "核附件所属",
+      "checkAttachmentGroups": "依下列文段配附件而存乎？",
+      "attachToWholeEdit": "余件所属之段已不可辨。欲使余件属新文全篇而存乎？取消可续改。",
+      "mergePreviousGroup": "合并相连 {{count}} 讯",
+      "mergeUnavailable": "此数讯今不可并。",
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
@@ -17633,7 +17668,7 @@
       "permissionSwitched": "权柄模式已易为「{{mode}}」",
       "retryPluginWriteAccess": "重确认法器写入权柄",
       "fullAccessConfirmation": {
-        "title": "开 Full access？",
+        "title": "开完全访问乎？",
         "description": "Full access 将阖工作区沙箱并略过常规审批，Cindy 不必询问即可：",
         "items": {
           "files": {
@@ -18030,6 +18065,11 @@
       "oneOffBadge": "仅此番",
       "oneOffDefaultUnchanged": "默认未改",
       "setAsDefault": "设为默认",
+      "isolateOnDemand": "需时乃建",
+      "isolateNow": "即建",
+      "onDemandHint": "先交谈，及需用项目，乃建独立工作区。",
+      "immediateHint": "先备独立工作区，再启任务。",
+      "slowProjectHint": "此项目备之甚久，宜需时乃建。",
       "perProjectScopeHint": "仅记于本案",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "入旧副本续改，留未提交改动",
@@ -18472,6 +18512,7 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "answeredQuestion": "已答之问",
       "onlyMine": "但观吾问",
       "showAll": "尽显诸问",
       "you": "君",
@@ -18509,6 +18550,9 @@
       "turnCost": "本轮所耗",
       "turnCostEstimated": "本轮 token 之值(依 API 单价折算)",
       "turnCostEstimatedValue": "值 {{cost}}",
+      "videoSettlementPending": "视频结算中",
+      "videoSettlementCharged": "视频实扣 {{cost}}",
+      "videoSettlementComplete": "视频已结算",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "本轮细目",
       "relative": {
@@ -18566,6 +18610,8 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
+      "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
+      "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
@@ -20033,7 +20079,10 @@
       "waitingWorkflowProgress": "方候 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "方理之，{{name}}",
       "issueTip": "{{name}}，若有高见，可以 /issue 进言，吾洗耳恭听",
-      "runningTool": "{{tool}} 方行…"
+      "runningTool": "{{tool}} 方行…",
+      "waitingBackgroundTool": "方候后台之器：{{tool}}",
+      "waitingBackgroundTools": "方候后台 {{count}} 器：{{tool}}",
+      "waitingBackgroundToolGeneric": "方候后台之器毕…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备之连接中断，方重连…",
@@ -20645,6 +20694,7 @@
         "delete": "删之",
         "pin": "置顶",
         "unpin": "解置顶",
+        "markAsUnread": "标为未阅",
         "muteNotifications": "讯免扰",
         "unmuteNotifications": "许讯告",
         "archived": "封存",
@@ -21537,7 +21587,8 @@
     "high": "深",
     "xhigh": "甚深",
     "max": "至深",
-    "ultra": "穷极"
+    "ultra": "穷极",
+    "persistent": "恒久"
   },
   "scheduler": {
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
@@ -24028,6 +24079,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所选模型或协同设定已不可用。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24082,57 +24134,73 @@
       "companionModel": "同伴自备模型",
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
-      "retryFailed": "再试未置之员"
+      "retryFailed": "再试未置之员",
+      "taskComputer": "任务所在之机"
     },
     "teamView": {
+      "appendTitle": "为团队增员",
+      "alreadyOnTeam": "已在团队",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待增 {{count}} 人",
+      "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
       "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
+      "alreadyOnTeam": "已在团队",
+      "appendTitle": "为团队增员",
+      "appendMembers_other": "增 {{count}} 人",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "从 Lead",
       "companionModel": "同伴自有模型",
       "acpEngine": "ACP",
       "companionBadge": "同伴",
+      "fillInitialTask": "填入常用首件差事：{{task}}",
       "waitForLead": "未有初命之员，待 Lead 分事。",
       "closeAddMember": "闭增员窗",
       "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
-        "title": "收藏",
-        "navigation": "收藏与通用范式",
-        "new": "新藏",
-        "saveNew": "另存新藏",
-        "empty": "尚无所藏。",
-        "unavailable": "此任事之机暂不可收藏。",
+        "title": "常用团队",
+        "navigation": "常用团队与通用范式",
+        "new": "新常用团队",
+        "saveNew": "另存为新常用团队",
+        "empty": "尚无常用团队。",
+        "unavailable": "此任事之机暂不可存常用团队。",
         "customized": "已自定",
-        "save": "存为收藏",
-        "saved": "已藏",
-        "remove": "撤藏",
-        "removeNamed": "撤藏「{{name}}」",
+        "save": "存为常用团队",
+        "saved": "已存为常用团队",
+        "remove": "自常用团队移除",
+        "removeNamed": "自常用团队移除「{{name}}」",
         "rename": "易名",
         "renameNamed": "易「{{name}}」之名",
-        "name": "所藏之名",
-        "limit": "至多藏 50 项。先撤一项，乃可新藏。",
+        "name": "常用团队之名",
+        "limit": "常用团队至多存 50 队。先移除一队，乃可另存。",
         "invalid": "有规制须正。",
         "conflict": "此常用团队已于他处更新。",
-        "writeFailed": "未能存所改。",
+        "writeFailed": "未能存团队之改。",
         "fix": {
           "executionDevice": "请察此成员所用之机。",
           "companion": "请察所选同伴。",
           "model": "请察模型与权限。",
           "project": "请选择可用之项目目录。",
-          "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此收藏。",
+          "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此常用团队。",
           "worktree": "请选择可用之 worktree 分支。"
         },
         "blank": "空白编排",
-        "modified": "已改",
-        "saveChanges": "存所改",
-        "restore": "复收藏之旧",
-        "removeModifiedWarning": "此收藏尚有未存之改，除收藏则改亦失。",
-        "keepFavorite": "暂缓"
+        "modified": "有改未存",
+        "restore": "复所存团队之旧",
+        "removeConfirmTitle": "移常用团队乎？",
+        "removeConfirmBody": "「{{name}}」将移出常用团队，已立之团队与成员无碍。",
+        "removeConfirm": "移除",
+        "update": "更新常用团队",
+        "updateNamed": "更新常用团队「{{name}}」",
+        "updateMenu": "更新「{{name}}」",
+        "saveOptions": "存录选项",
+        "saveAsNew": "另存为新常用团队"
       },
       "templates": "通用范式",
+      "modifiedTemplate": "已改",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",
       "delivery": "全务交付",
@@ -24150,6 +24218,7 @@
       "planner": "团队编排",
       "engineAndModel": "引擎与模型",
       "permission": "权限",
+      "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
@@ -24158,6 +24227,7 @@
       "invalidMember": "请察所标之成员设置。",
       "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
+      "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
@@ -24399,6 +24469,7 @@
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
       "capacityLimited": "模型繁忙",
+      "waiting": "等待中",
       "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
@@ -24426,7 +24497,6 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
-    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -24453,7 +24523,9 @@
       "failed": "设目标未成",
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
-    }
+    },
+    "wake": "唤醒目标",
+    "networkResumeNotice": "网络已复，续推目标"
   },
   "review": {
     "sessionTitle": "审 · {{title}}",
@@ -27241,6 +27313,10 @@
     "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
+    "hideAccounts": "隐名籍",
+    "hiddenAccountsHint": "名籍已隐，复显可改径。",
+    "privateRoute": "径 {{index}}",
+    "privateSource": "源 {{index}}",
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",
@@ -27319,6 +27395,8 @@
       "unavailable": "未连线，或此模型今不可择",
       "limited": "限额已尽",
       "limitedUntil": "限额已尽，{{reset}} 复",
+      "belowReserve": "已及最低留额",
+      "belowReservePercent": "已及最低留额 {{percent}}%",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
@@ -27349,6 +27427,14 @@
       "autoSwitch": {
         "title": "遇阻自换源",
         "hint": "此路所用之源有阻，则自换次一可用者，并于该轮下书明。关之，则仅于出错时提议换源。"
+      },
+      "reservePercent": {
+        "title": "最低留额",
+        "hint": "按量计费者不在此限",
+        "off": "不留 (0%)",
+        "option": "留 {{percent}}%",
+        "optionRecommended": "留 {{percent}}%（荐）",
+        "summary": "留 ≥{{percent}}%"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",
@@ -27686,7 +27772,44 @@
     "mutedToast": "已启此业讯免扰",
     "unmutedToast": "已闭此业讯免扰",
     "muteFailed": "改此业免扰未成，请重试。",
-    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。"
+    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。",
+    "startingClone": "正在启动克隆…",
+    "shallowClone": "浅克隆",
+    "shallowCloneHint": "仅拉取最新一次提交（--depth 1），大型仓库克隆更快。",
+    "importCompletedToast": "项目「{{name}}」已就绪",
+    "importStatus": {
+      "failed": "失败"
+    },
+    "importActions": {
+      "cancel": "取消克隆",
+      "cancelFailed": "无法取消克隆",
+      "retry": "重新克隆",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在连接…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "枚举对象",
+        "counting": "统计对象",
+        "compressing": "压缩对象",
+        "receiving": "接收数据",
+        "resolving": "解析增量",
+        "checkout": "检出文件",
+        "filtering": "下载文件"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
+      "timeout": "克隆超时。",
+      "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
+      "notFound": "仓库不存在或无权访问。",
+      "networkError": "克隆仓库时网络中断。",
+      "diskFull": "磁盘空间不足，无法完成克隆。",
+      "directoryNotEmpty": "目标文件夹已存在且不为空。",
+      "tooManyImports": "同时进行的克隆任务过多，请等待完成或取消其中一项。",
+      "unknown": "无法克隆仓库，请检查链接和 Git 访问权限。"
+    }
   },
   "taskManagement": {
     "scope": "仅用於本机当前名籍之差事。",
@@ -27782,6 +27905,7 @@
       "footerOpenProject": "阅差事",
       "footerBack": "返",
       "footerClose": "阖",
+      "footerSwitchStatus": "切",
       "sections": {
         "projects": "诸案",
         "tasks": "差事",
@@ -27803,6 +27927,24 @@
       "noAttentionTasks": "今无待办差事",
       "notificationsMuted": "已静此差事报讯",
       "notificationsUnmuted": "已复此差事报讯"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
     }
   },
   "cloudComputer": {

@@ -924,8 +924,14 @@ describe('auto-cleanup policy & background sweep', () => {
     peakGitConcurrency = 0;
     setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
 
+    const pending: WorktreeMeta = {
+      sessionId: 'pending', path: aOldSafe2, baseRepo: repoA.repo, name: 'old-safe-a2',
+      branch: 'cindy/old-safe-a2', sourceBranch: 'main', createdAt: oldDate.toISOString(), pendingCommit: 'a'.repeat(40),
+    };
+    worktreeStore._setStoreForTests({ get: () => ({ pending }), set() {} });
     const removedCount = await runIdleWorktreeAutoCleanupIfEnabled(baseDeps);
-    expect(removedCount).toBe(6);
+    expect(removedCount).toBe(5);
+    expect(gitExecMock.mock.calls.some(([args]) => args[1] === 'remove' && args.includes(aOldSafe2))).toBe(false);
     expect(estimateDiskBytes).not.toHaveBeenCalled();
     expect(gitExecMock.mock.calls.some(([, cwd]) =>
       cwd === missingDir || cwd === plainFile || cwd === aProtected || cwd === aLocked

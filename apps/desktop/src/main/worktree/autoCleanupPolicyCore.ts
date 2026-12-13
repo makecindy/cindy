@@ -48,6 +48,7 @@ export function getWorktreeAutoCleanupPolicy(store = getPolicyStore()): Worktree
 export function setWorktreeAutoCleanupPolicy(
   patch: WorktreeAutoCleanupPolicyPatch,
   store = getPolicyStore(),
+  assertWritable?: () => void,
 ): WorktreeAutoCleanupPolicy {
   const currentRaw = store.get('overrides', {});
   const next: WorktreeAutoCleanupPolicyPatch = {
@@ -58,6 +59,7 @@ export function setWorktreeAutoCleanupPolicy(
   if (typeof patch.deleteMergedBranches === 'boolean') {
     next.deleteMergedBranches = patch.deleteMergedBranches;
   }
+  assertWritable?.();
   store.set('overrides', next);
   return getWorktreeAutoCleanupPolicy(store);
 }
