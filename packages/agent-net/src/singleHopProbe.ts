@@ -7,7 +7,13 @@ export const CONTROL_BYTES = 19;
 export type ControlPath = 'original' | 'single-hop';
 export type ControlStatus = { path: ControlPath; busy: boolean };
 export type ControlSample = { outboundRttMs: number; returnRttMs: number };
-type Pending = { id: Buffer; start: number; outbound?: number; finish: (reply: ControlSample | boolean | null) => void };
+type Pending = {
+  id: Buffer;
+  roundStartedAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  outbound?: number;
+  finish: (reply: ControlSample | boolean | null) => void;
+};
 type Request = 'probe' | 'status';
 
 export class ControlExchange {
@@ -34,13 +40,17 @@ export class ControlExchange {
     if (!this.source || this.pending.has(request)) return Promise.resolve(null);
     return new Promise(resolve => {
       const id = randomBytes(16);
-      const timer = setTimeout(() => this.pending.get(request)?.finish(null), TIMEOUT_MS);
-      this.pending.set(request, { id, start: performance.now(), finish: result => {
-        clearTimeout(timer);
-        this.pending.delete(request);
-        resolve(result);
-      } });
-      if (!this.write(request === 'status' ? STATUS : PROBE, id)) this.pending.get(request)?.finish(null);
+      const pending: Pending = {
+        id, roundStartedAt: performance.now(),
+        timer: setTimeout(() => pending.finish(null), TIMEOUT_MS),
+        finish: result => {
+          clearTimeout(pending.timer);
+          this.pending.delete(request);
+          resolve(result);
+        },
+      };
+      this.pending.set(request, pending);
+      if (!this.write(request === 'status' ? STATUS : PROBE, id)) pending.finish(null);
     });
   }
 
@@ -75,10 +85,12 @@ export class ControlExchange {
     }
     const status = kind === BUSY || kind === IDLE;
     const p = this.pending.get(status ? 'status' : 'probe');
-    if (!p || !p.id.equals(id) || now - p.start >= TIMEOUT_MS) return;
+    if (!p || !p.id.equals(id) || now - p.roundStartedAt >= TIMEOUT_MS) return;
     if (status) p.finish(kind === BUSY);
     else if (kind === ECHO && p.outbound === undefined) {
-      p.outbound = now - p.start;
+      p.outbound = now - p.roundStartedAt;
+      p.roundStartedAt = now;
+      p.timer.refresh();
       if (!this.write(RETURN, id)) p.finish(null);
     } else if (kind === REPORT && p.outbound !== undefined && packet.readUInt16BE(17) <= TIMEOUT_MS) {
       p.finish({ outboundRttMs: p.outbound, returnRttMs: packet.readUInt16BE(17) });

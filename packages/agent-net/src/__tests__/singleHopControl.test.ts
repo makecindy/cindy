@@ -182,6 +182,28 @@ it.each([
   expect(n.dial).not.toHaveBeenCalled();
 });
 
+it('promotes a fast hop when each original round trip fits but the complete probe takes over a second', async () => {
+  const n = await network();
+  n.net.delay = 300;
+  for (const preferred of ['original', 'original', 'single-hop']) {
+    expect(await n.measure()).toMatchObject({
+      original: { outboundRttMs: 600, returnRttMs: 600 }, preferred,
+    });
+  }
+  expect(await n.read()).toEqual({ path: 'single-hop', busy: true });
+});
+
+it('keeps the per-round-trip deadline for late reports and ordinary status reads', async () => {
+  const n = await network();
+  const pending = n.source.measureSingleHopControl();
+  await vi.advanceTimersByTimeAsync(121);
+  n.net.delay = 950;
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(await pending).toBeNull();
+  n.net.delay = 550;
+  expect(await n.read()).toBeNull();
+});
+
 it('respects an existing user override and a new override on the live route', async () => {
   const n = await network({ manual: true });
   expect(await n.measure()).toBeNull();
