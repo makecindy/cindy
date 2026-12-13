@@ -1,9 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { runGit } from '../../../desktop/src/main/git-review/gitRunner.js';
 import { parseSessionId } from '../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../desktop/src/main/git-review/types.js';
+import {
+  getCurrentDbClientSnapshot,
+  type CurrentDbClientSnapshot,
+} from '../../../desktop/src/main/localDb/client/current.js';
 import { createRemotePrecreatedLedger } from '../../../desktop/src/main/remotePrecreatedWorktreeLedgerCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { ProfileJsonStore } from '../../../desktop/src/main/worktree/profileJsonStoreCore.js';
@@ -13,11 +18,11 @@ import {
 } from '../../../desktop/src/shared/remotePrecreatedWorktreeLedger.js';
 import { admittedOperation, type AdmissionLease, type DomainAdmission } from '../agent/maintenance/admissionCore.js';
 import { holdError, type createHostWriteAdmission } from '../agent/profile-hold.js';
-import type { SessionControlAdmission } from '../agent/session-control-admission.js';
+import { captureSessionControlLease, type SessionControlAdmission } from '../agent/session-control-admission.js';
 import { createGitReviewReadOperation, GIT_REVIEW_RESULT_FIELDS, type GitReviewReadDeps } from '../ipc-bindings/git-review.js';
 import type { HostIpcHandlerContext as HostBindingContext } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
-import { assembleGitReviewWrites } from './git-review-commands-stage5.js';
+import { assembleGitReviewWrites, type GitReviewWriter } from './git-review-commands-stage5.js';
 
 export interface WorktreeAutomationMountSources {
   readonly sessionControl: SessionControlAdmission | undefined;
@@ -37,6 +42,42 @@ const GIT_WRITES = [
   'git-review:commit', 'git-review:stage-all', 'git-review:stage-file', 'git-review:stage-hunk',
   'git-review:unstage-all', 'git-review:unstage-file', 'git-review:unstage-hunk',
 ] as const;
+
+interface SessionBinding {
+  readonly workingDir: string | null;
+  readonly worktreePath: string | null;
+  readonly remoteHostId: string | null;
+}
+
+interface PreparedWrite {
+  readonly owner: string;
+  readonly generation: number;
+  readonly ownerStamp: HostIpcOwnerStamp;
+  readonly db: CurrentDbClientSnapshot;
+  readonly binding: SessionBinding;
+  readonly managedWorktreePath: string | null;
+  readonly scope: ReviewScope;
+  readonly gitDir: string;
+  readonly commonDir: string;
+  readonly lease: GitReviewWriter['lease'];
+}
+
+const OBSERVING_COMMANDS = new Set([
+  'status', 'diff', 'diff-tree', 'rev-parse', 'ls-files', 'ls-tree', 'show', 'cat-file', 'log', 'for-each-ref',
+  'merge-base', 'rev-list', 'ls-remote', 'check-attr', 'check-ref-format',
+]);
+
+function writerChanged(): never {
+  return throwIpcError('PRECONDITION_FAILED', 'Git review writer or repository changed');
+}
+
+function readSessionBinding(db: CurrentDbClientSnapshot | null, sessionId: string): SessionBinding | null {
+  if (!db?.client.withMemberDatabase) return null;
+  const row = db.client.withMemberDatabase(handle => handle.prepare(
+    'SELECT working_dir AS workingDir, worktree_path AS worktreePath, remote_host_id AS remoteHostId FROM sessions WHERE id = ? LIMIT 1',
+  ).get(sessionId) as SessionBinding | undefined);
+  return row ?? null;
+}
 
 function writerLeases(sources: () => WorktreeAutomationMountSources) {
   let issued: { control: object; hold: number; lease: AdmissionLease } | null = null;
@@ -88,40 +129,155 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
       return run(lease);
     },
   };
-  const prepared = new Map<string, { scope: ReviewScope; gitDir: string; commonDir: string; users: number }>();
-  const writes = assembleGitReviewWrites(sessionId => {
-    const target = prepared.get(sessionId);
+  const prepared = new Map<string, PreparedWrite>();
+  const tails = new Map<string, Promise<unknown>>();
+  const writes = assembleGitReviewWrites((sessionId): GitReviewWriter | null => {
+    const entry = prepared.get(sessionId);
     const owner = sources().readOwner();
-    const lease = currentLease();
-    if (!target || !owner?.dataOwnerId || !lease) return null;
-    return {
-      owner: owner.dataOwnerId, generation: owner.ownerGeneration, scope: target.scope, gitDir: target.gitDir,
-      commonDir: target.commonDir, running: sources().isTurnRunning(sessionId), lease,
-    };
+    if (!entry || owner?.dataOwnerId !== entry.owner || owner.ownerGeneration !== entry.generation) return null;
+    if (getCurrentDbClientSnapshot() !== entry.db) return null;
+    const live = readSessionBinding(entry.db, sessionId);
+    if (!live || live.remoteHostId !== null || !isDeepStrictEqual(live, entry.binding)) return null;
+    return { ...entry, running: sources().isTurnRunning(sessionId) };
+  }, async sessionId => {
+    const entry = prepared.get(sessionId);
+    if (!entry || getCurrentDbClientSnapshot() !== entry.db) writerChanged();
+    const live = readSessionBinding(entry.db, sessionId);
+    if (!live || live.remoteHostId !== null || !isDeepStrictEqual(live, entry.binding)) writerChanged();
+    const managed = (await sources().getWorktree().getForSession(sessionId, entry.ownerStamp, entry.db))?.path ?? null;
+    if (managed !== entry.managedWorktreePath) writerChanged();
   });
   const review = createGitReviewReadOperation({ getWorktree: () => sources().getWorktree() }, 'local-only');
-  async function write(channel: string, payload: unknown, ctx: HostBindingContext) {
-    const sessionId = parseSessionId(payload);
+
+  function admit(ctx: HostBindingContext) {
+    const checkControl = captureSessionControlLease(sources().sessionControl);
+    const hold = sources().holdGeneration();
+    const owner = sources().readOwner();
+    if (!owner?.dataOwnerId || owner.dataOwnerId !== ctx.owner.dataOwnerId || owner.ownerGeneration !== ctx.owner.ownerGeneration) {
+      throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
+    }
+    let landed = false;
+    const assertHold = () => {
+      const held = sources().heldReason();
+      if (held) throw holdError(held);
+      if (sources().holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+    };
+    const assertOwnerAndCaller = () => {
+      ctx.signal.throwIfAborted();
+      ctx.assertCallerAuthorized?.();
+      const now = sources().readOwner();
+      if (now?.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration) {
+        throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
+      }
+    };
+    const assertRecipient = () => {
+      assertOwnerAndCaller();
+      checkControl();
+    };
+    const lease: GitReviewWriter['lease'] = {
+      assertCurrent(command) {
+        assertRecipient();
+        const mutating = command !== undefined && !OBSERVING_COMMANDS.has(command);
+        if (mutating || !landed) assertHold();
+        if (mutating) landed = true;
+      },
+    };
+    assertRecipient();
+    assertHold();
+    return { owner, lease, assertHold, assertOwnerAndCaller, assertRecipient };
+  }
+
+  async function resolve(sessionId: string, ctx: HostBindingContext) {
+    const db = getCurrentDbClientSnapshot();
+    const bindingBefore = readSessionBinding(db, sessionId);
+    if (!db || !bindingBefore || bindingBefore.remoteHostId !== null) {
+      if (bindingBefore?.remoteHostId) throwIpcError('PRECONDITION_FAILED', 'SSH workspace review is view-only');
+      writerChanged();
+    }
     const target = await review(ctx, 'git', () => ({ sessionId }), async (input, deps) => {
       const scope = await deps.resolveScope(input.sessionId);
       if (scope.disabledReason || !scope.repoRoot) {
         throwIpcError('PRECONDITION_FAILED', scope.disabledMessage ?? 'git review is unavailable');
       }
-      const [gitDir, commonDir] = (await runGit(['rev-parse', '--absolute-git-dir', '--git-common-dir'], { cwd: scope.repoRoot }))
+      const repo = fs.realpathSync.native(scope.repoRoot);
+      const [gitDir, commonDir] = (await runGit(['rev-parse', '--absolute-git-dir', '--git-common-dir'], { cwd: repo }))
         .stdout.split(/\r?\n/);
-      if (!gitDir || !commonDir) throwIpcError('PRECONDITION_FAILED', 'Git review writer or repository changed');
+      if (!gitDir || !commonDir) writerChanged();
       return {
-        scope, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(scope.repoRoot, commonDir)),
+        scope, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(repo, commonDir)),
       };
     }, 'SSH workspace review is view-only');
-    const entry = { ...target, users: (prepared.get(sessionId)?.users ?? 0) + 1 };
-    prepared.set(sessionId, entry);
-    try {
-      return await writes.write(channel, payload);
-    } finally {
-      const current = prepared.get(sessionId);
-      if (current && --current.users === 0) prepared.delete(sessionId);
+    const managedWorktreePath = (await sources().getWorktree().getForSession(sessionId, ctx.owner, db))?.path ?? null;
+    const bindingAfter = readSessionBinding(db, sessionId);
+    if (
+      getCurrentDbClientSnapshot() !== db ||
+      !bindingAfter ||
+      bindingAfter.remoteHostId !== null ||
+      !isDeepStrictEqual(bindingBefore, bindingAfter) ||
+      (managedWorktreePath ?? bindingAfter.worktreePath ?? null) !== (target.scope.worktreePath ?? null)
+    ) {
+      writerChanged();
     }
+    return { ...target, db, binding: bindingAfter, managedWorktreePath };
+  }
+
+  async function run(
+    channel: string,
+    sessionId: string,
+    payload: unknown,
+    ctx: HostBindingContext,
+    writeAdmission: ReturnType<typeof admit>,
+  ) {
+    writeAdmission.assertRecipient();
+    writeAdmission.assertHold();
+    const target = await resolve(sessionId, ctx);
+    writeAdmission.assertRecipient();
+    writeAdmission.assertHold();
+    if (prepared.has(sessionId)) writerChanged();
+    const assertBinding = () => {
+      if (getCurrentDbClientSnapshot() !== target.db) writerChanged();
+      const live = readSessionBinding(target.db, sessionId);
+      if (!live || live.remoteHostId !== null || !isDeepStrictEqual(live, target.binding)) writerChanged();
+    };
+    const lease: GitReviewWriter['lease'] = {
+      assertCurrent(command) {
+        assertBinding();
+        writeAdmission.lease.assertCurrent(command);
+      },
+    };
+    prepared.set(sessionId, {
+      owner: writeAdmission.owner.dataOwnerId!,
+      generation: writeAdmission.owner.ownerGeneration,
+      ownerStamp: ctx.owner,
+      db: target.db,
+      binding: target.binding,
+      managedWorktreePath: target.managedWorktreePath,
+      scope: target.scope,
+      gitDir: target.gitDir,
+      commonDir: target.commonDir,
+      lease,
+    });
+    try {
+      const result = await writes.write(channel, payload);
+      writeAdmission.assertRecipient();
+      return result;
+    } finally {
+      prepared.delete(sessionId);
+    }
+  }
+
+  async function write(channel: string, payload: unknown, ctx: HostBindingContext) {
+    const sessionId = parseSessionId(payload);
+    const writeAdmission = admit(ctx);
+    ctx.registerReplyCheck?.(() => {
+      try { writeAdmission.assertOwnerAndCaller(); return true; } catch { return false; }
+    });
+    const operation = (tails.get(sessionId) ?? Promise.resolve()).catch(() => undefined)
+      .then(() => run(channel, sessionId, payload, ctx, writeAdmission));
+    const tail = operation.catch(() => undefined);
+    tails.set(sessionId, tail);
+    void tail.then(() => { if (tails.get(sessionId) === tail) tails.delete(sessionId); });
+    return operation;
   }
   return {
     ...Object.fromEntries(GIT_WRITES.map(channel =>

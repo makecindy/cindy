@@ -78,7 +78,16 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     db.close();
   });
 
-  const state = { held: null as string | null, holdGeneration: 0, running: false, onRunningProbe: undefined as (() => void) | undefined };
+  const state = {
+    held: null as string | null,
+    holdGeneration: 0,
+    running: false,
+    managedWorktree: null as string | null,
+    checks: 0,
+    onRunningProbe: undefined as (() => void) | undefined,
+    onRunningCheck: undefined as ((check: number) => void) | undefined,
+  };
+  const getWorktree = () => ({ getForSession: async () => state.managedWorktree ? { path: state.managedWorktree } as never : null });
   const sources: WorktreeAutomationMountSources = {
     sessionControl: control,
     heldReason: () => state.held,
@@ -87,16 +96,19 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     ownerRoot: () => ownerScopedUserDataPath(),
     isTurnRunning: () => {
       const probe = state.onRunningProbe;
-      state.onRunningProbe = undefined;
-      probe?.();
+      if (probe) {
+        state.onRunningProbe = undefined;
+        probe();
+      }
+      state.onRunningCheck?.(++state.checks);
       return state.running;
     },
-    getWorktree: () => ({ getForSession: async () => null }),
+    getWorktree,
   };
   const mount = worktreeAutomationMountFamily.bind(testAssemblyContext({ worktreeAutomationMount: sources }));
   const invoked = new Map<string, number>();
   const bindings = Object.fromEntries(Object.entries({
-    ...gitReviewIpcBindings({ getWorktree: () => ({ getForSession: async () => null }) }), ...mount,
+    ...gitReviewIpcBindings({ getWorktree }), ...mount,
   }).map(([channel, bind]) => [channel, (args: readonly unknown[], ctx: any) => {
     invoked.set(channel, (invoked.get(channel) ?? 0) + 1);
     return bind(args, ctx);
@@ -119,7 +131,10 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(repo, '.git/index')).toString('hex'),
     git(repo, 'rev-parse', 'HEAD'), git(repo, 'rev-list', '--count', 'HEAD'),
   ];
-  return { root, profile, repo, file, occupancy, state, route, send, call, ok, snapshot, invoked };
+  const moveSession = (nextDir: string) => {
+    db.prepare("UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = 'task'").run(nextDir, nextDir);
+  };
+  return { root, profile, repo, file, occupancy, state, route, send, call, ok, snapshot, invoked, moveSession };
 }
 
 const targets = (source: 'staged' | 'unstaged') => ({ sessionId: 'task', targets: [{ path: 'guide.md', oldPath: null, source }] });
@@ -288,4 +303,67 @@ test('forgetting a ledger record removes it once for the owner that registered i
   assert.deepEqual(await f.ok('remote-precreated-worktree-ledger:list'), { records: [], storageReadable: true });
   assert.deepEqual(JSON.parse(fs.readFileSync(ownerScopedUserDataPath(...LEDGER_FILE), 'utf8')).records, []);
   assert.equal((await f.call('remote-precreated-worktree-ledger:register', { ...record, phase: 'unknown' })).error?.code, 'INVALID_PARAMS');
+});
+
+test('rebinding a session directory or managed worktree while queued refuses stage and commit without mutating the old repo', async t => {
+  for (const channel of ['git-review:stage-file', 'git-review:commit'] as const) {
+    for (const kind of ['working-dir', 'worktree'] as const) {
+      const f = await fixture(t);
+      const nextWorktree = path.join(f.root, 'rebound-' + kind);
+      fs.mkdirSync(nextWorktree, { recursive: true });
+      fs.appendFileSync(f.file, `${channel}-${kind}\n`);
+      if (channel === 'git-review:commit') git(f.repo, 'add', 'guide.md');
+      const before = f.snapshot();
+      const gate = Promise.withResolvers<void>();
+      const queue = enqueueGitRepoWrite(f.repo, () => gate.promise);
+      const captured = Promise.withResolvers<void>();
+      f.state.onRunningProbe = captured.resolve;
+      const pending = channel === 'git-review:commit'
+        ? f.call('git-review:commit', { sessionId: 'task', message: 'stale-target commit' })
+        : f.call('git-review:stage-file', targets('unstaged'));
+      await captured.promise;
+      if (kind === 'working-dir') f.moveSession(nextWorktree);
+      else f.state.managedWorktree = nextWorktree;
+      gate.resolve();
+      await queue;
+      const reply = await pending;
+      assert.equal(reply.ok, false, `${channel} ${kind}`);
+      assert.equal(reply.error?.code, 'PRECONDITION_FAILED', `${channel} ${kind}`);
+      assert.deepEqual(f.snapshot(), before, `${channel} ${kind}`);
+    }
+  }
+});
+
+test('rebinding a session directory at the final commit dispatch boundary leaves the old repo unchanged', async t => {
+  const f = await fixture(t);
+  const nextWorktree = path.join(f.root, 'rebound-final');
+  fs.mkdirSync(nextWorktree, { recursive: true });
+  fs.appendFileSync(f.file, 'calibration\n');
+  git(f.repo, 'add', 'guide.md');
+  const headBeforeCalib = git(f.repo, 'rev-parse', 'HEAD');
+  let committedAt = 0;
+  f.state.checks = 0;
+  f.state.onRunningCheck = check => {
+    if (!committedAt && git(f.repo, 'rev-parse', 'HEAD') !== headBeforeCalib) committedAt = check;
+  };
+  await f.ok('git-review:commit', { sessionId: 'task', message: 'calibration' });
+  f.state.onRunningCheck = undefined;
+  assert.ok(committedAt > 1);
+
+  fs.appendFileSync(f.file, 'must-not-commit\n');
+  git(f.repo, 'add', 'guide.md');
+  const before = f.snapshot();
+  let moved = false;
+  f.state.checks = 0;
+  f.state.onRunningCheck = check => {
+    if (check !== committedAt - 1) return;
+    moved = true;
+    f.moveSession(nextWorktree);
+  };
+  const reply = await f.call('git-review:commit', { sessionId: 'task', message: 'should-fail' });
+  f.state.onRunningCheck = undefined;
+  assert.equal(moved, true);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error?.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(f.snapshot(), before);
 });
