@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { User } from '../../../../desktop/src/shared/authUser.js';
 import type { ActiveAppSession } from '../../../../desktop/src/main/appSessionState.js';
 import type { GhostManager } from '../../../../desktop/src/main/cindy-brain/GhostManager.js';
@@ -10,7 +12,7 @@ import { ContributionApiCore, type ContributionApiPorts } from '../../../../desk
 import type { ContributionRequestScope } from '../../../../desktop/src/main/plugin-contributions/contributionPrepareCore.js';
 import { createPreparedContributionStore } from '../../../../desktop/src/main/plugin-contributions/preparedCore.js';
 import { createContributionReviewUpdates } from '../../../../desktop/src/main/plugin-contributions/reviewUpdatesCore.js';
-import { createContributionsRuntime } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
+import { createContributionsRuntime, type ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import { createPutLocalFile, type PutDispatcherResolver } from '../../../../desktop/src/main/plugin-publisher/putObjectCore.js';
 import { createPluginPublisherRuntime } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -52,9 +54,32 @@ export interface HostPluginContribPorts {
   log: HostPluginContribLog;
 }
 
+export interface AuthorReviewScope extends ContributionRuntimeScope {
+  signal: AbortSignal;
+  profileHoldGeneration(): number;
+  isHeldForDesktop(): boolean;
+}
+
+class PausedReviewSync extends Error {
+  constructor(readonly responses: Map<string, unknown>) { super('Review sync paused'); }
+}
+
 export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
+  const reviewing = new AsyncLocalStorage<{
+    write(): void;
+    deliver(): void;
+    paused(): boolean;
+    signal: AbortSignal;
+    responses: Map<string, unknown>;
+    projecting: boolean;
+  }>();
+  const pending = new Set<Promise<unknown>>();
+  let closed = false;
   const serverFetch = createServerApiClient({
-    fetch: ports.fetch,
+    fetch(input, init) {
+      reviewing.getStore()?.write();
+      return ports.fetch(input, init);
+    },
     locale: ports.locale,
     auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
     log: ports.log,
@@ -103,18 +128,97 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   const reviews = createContributionReviewUpdates({
     publicApi: scope => api(undefined, scope),
-    authorFetch: (route, options) => serverFetch(route, options),
+    async authorFetch<T>(route: string, options: ApiFetchOptions): Promise<T> {
+      const request = reviewing.getStore();
+      if (!request) return serverFetch<T>(route, options);
+      request.deliver();
+      if (request.projecting) {
+        if (options.method !== 'GET' || !request.responses.has(route))
+          throwIpcError('PRECONDITION_FAILED', 'Review snapshot unavailable');
+        return request.responses.get(route) as T;
+      }
+      request.write();
+      const result = await serverFetch<T>(route, {
+        ...options, signal: request.signal, redirect: 'error', skipAutoRefresh: true, skipSessionInvalidation: true,
+        beforeHop(base) { options.beforeHop?.(base); request.write(); },
+        beforeDispatch: request.write,
+      });
+      request.deliver();
+      if (route.endsWith('/changes') || route.endsWith('/review-reads')) request.responses.set(route, result);
+      return result;
+    },
     clientVersion: ports.appVersion,
     pluginBaseUrl: ports.pluginEndpoint,
     authBaseUrl: ports.authEndpoint,
     organizationScope,
     ownerKey: prepared.contributionOwnerKey,
-    assertOwner: prepared.assertContributionOwner,
+    assertOwner(owner) {
+      prepared.assertContributionOwner(owner);
+      reviewing.getStore()?.deliver();
+    },
     accountKey: prepared.contributionAccountKey,
-    passive: ports.passive,
+    passive() {
+      const request = reviewing.getStore();
+      if (!request) return ports.passive();
+      request.deliver();
+      if (request.projecting) return true;
+      if (request.paused()) throw new PausedReviewSync(request.responses);
+      request.write();
+      return ports.passive();
+    },
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
     reviewReadFile: contributionPath,
   });
+
+  async function authorReviewUpdates(scope: AuthorReviewScope) {
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
+    const original = organizationLease();
+    const session = { ...ports.session() };
+    const root = ports.ownerDataDir();
+    const endpoint = ports.pluginEndpoint();
+    const generation = scope.profileHoldGeneration();
+    const signal = scope.signal;
+    const identity = () => {
+      signal.throwIfAborted();
+      const now = ports.session();
+      if (closed || scope.signal !== signal || !original || original !== organizationLease() || endpoint !== ports.pluginEndpoint() ||
+          session.mode !== 'cloud' || now.mode !== session.mode || now.generation !== session.generation ||
+          !session.dataOwnerId || now.dataOwnerId !== session.dataOwnerId || ports.ownerDataDir() !== root)
+        throwIpcError('OWNER_CHANGED', 'Original organization review unavailable');
+    };
+    const paused = () => scope.isHeldForDesktop() || generation !== scope.profileHoldGeneration();
+    const write = () => {
+      identity();
+      scope.assertCurrent();
+      if (paused() || ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Organization review writer changed');
+    };
+    const deliver = () => {
+      identity();
+      if (typeof scope.assertDeliveryCurrent === 'function') scope.assertDeliveryCurrent();
+      else write();
+    };
+    write();
+    const request = { write, deliver, paused, signal, responses: new Map<string, unknown>(), projecting: false };
+    const task = reviewing.run(request, async () => {
+      await Promise.resolve();
+      write();
+      try {
+        return await reviews.organizationReviewUpdates();
+      } catch (error) {
+        deliver();
+        if (!(error instanceof PausedReviewSync)) throw error;
+        request.projecting = true;
+        request.responses = error.responses;
+        return reviews.organizationReviewUpdates();
+      }
+    });
+    pending.add(task);
+    try {
+      const result = await task;
+      deliver();
+      return result;
+    } finally { pending.delete(task); }
+  }
 
   const putFile = createPutLocalFile(ports.putDispatcher);
 
@@ -182,12 +286,16 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   });
 
   async function dispose(): Promise<void> {
+    closed = true;
     for (const handler of quitHandlers.splice(0)) handler();
-    await prepared.dispose();
+    const [drained] = await Promise.allSettled([prepared.dispose(), ...pending]);
+    reviewing.disable();
+    if (drained.status === 'rejected') throw drained.reason;
     for (const handler of quitHandlers.splice(0)) handler();
   }
 
-  return { api, prepared, reviews, contributions, publisher, dispose };
+  return { api, prepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates },
+    authorReviewUpdates, contributions, publisher, dispose };
 }
 
 export type HostPluginContribRuntime = ReturnType<typeof createHostPluginContribRuntime>;
