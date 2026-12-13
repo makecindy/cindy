@@ -8759,6 +8759,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const previous = queueEditingRef.current;
     if (previous?.clientId === item.clientId) return;
     if (previous) {
+      voiceDictationMarks.clear(voiceDictationScope());
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
@@ -8778,6 +8779,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           textState,
         };
     queueEditingRef.current = next;
+    voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
     setQueueSelectedClientId(null);
     applyComposerDocument(textState.document, { persist: false });
@@ -8792,7 +8794,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, setQueueEditLock, t]);
+    queueAvailabilityReason, queueBusy, setQueueEditLock, t, voiceDictationMarks, voiceDictationScope]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -8821,6 +8823,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const exitQueueEdit = useCallback((saved: boolean) => {
     const editing = queueEditingRef.current;
     if (!editing) return;
+    voiceDictationMarks.clear(voiceDictationScope());
     const currentDocument = composerDocumentRef.current;
     const restoredDocument = !saved || !composerDocumentHasContent(currentDocument)
       ? editing.stashedDocument
@@ -8865,7 +8868,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDocument(restoredDocument);
     attachmentsRef.current = [...editing.stashedAttachments];
     setAttachments([...editing.stashedAttachments]);
-  }, [applyComposerDocument, discardQueueEditTransientAttachments]);
+  }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
   const finishQueueEditSave = useCallback(() => exitQueueEdit(true), [exitQueueEdit]);
