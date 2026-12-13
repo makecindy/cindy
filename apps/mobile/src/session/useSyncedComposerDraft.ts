@@ -357,6 +357,7 @@ export interface UseSyncedComposerDraftOptions {
   invoke: RemoteInvoke;
   connected: boolean;
   paused?: boolean;
+  preserveLocalDraftOnRebind?: boolean;
   getCurrentText: () => string;
   getCurrentAttachments: () => readonly RemoteSerializedAttachment[];
   onApplyRemoteText: (text: string) => void;
@@ -1535,6 +1536,7 @@ export function useSyncedComposerDraft(
     };
     localComposerScopeListeners.add(onLocalComposerScopeNotice);
 
+    const preserveDraft = optionsRef.current.preserveLocalDraftOnRebind;
     const hydrateLocal = async () => {
       if (!readSyncedComposerDraftSync(deviceId, sessionKey)) {
         await readSyncedComposerDraft(deviceId, sessionKey);
@@ -1549,6 +1551,7 @@ export function useSyncedComposerDraft(
       const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
       if (!cached) return;
       revisionRef.current = Math.max(revisionRef.current, cached.revision);
+      if (preserveDraft) return;
       pendingRemovedIdsRef.current = new Set(cached.pendingRemovedAttachmentIds ?? []);
       const hasNewDraftContent =
         Boolean(cached.dirtyText) ||
@@ -1606,6 +1609,7 @@ export function useSyncedComposerDraft(
     const owner = authOwnerGeneration.getMobileAuthOwner();
     let cancelled = false;
 
+    const preserveDraft = optionsRef.current.preserveLocalDraftOnRebind;
     const syncWithHost = async () => {
       if (!readSyncedComposerDraftSync(deviceId, sessionKey)) {
         await readSyncedComposerDraft(deviceId, sessionKey);
@@ -1714,6 +1718,10 @@ export function useSyncedComposerDraft(
         const parsed = parseComposerDraftGetResult(raw);
         if (!parsed) return;
         const scope = localDraftScopes.get(scopeKey);
+        if (preserveDraft && !scope?.textEdit) {
+          revisionRef.current = Math.max(revisionRef.current, parsed.revision);
+          return;
+        }
         if (parsed.draft) {
           const edit = scope?.textEdit;
           const unconfirmedSource = (edit && (edit !== editAtGet || (scope.submittedEdit && edit !== scope.submittedEdit))) ||

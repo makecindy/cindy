@@ -66,6 +66,7 @@ import type {
 
 type Props = {
   tab: CloudSettingsTab;
+  active?: boolean;
   deviceId: string;
   name: string;
   states: Partial<Record<CloudSettingsDomain, CloudSettingsState>>;
@@ -276,6 +277,7 @@ function Storage({
 export function NativeCloudSections(props: Props) {
   const {
     tab,
+    active = true,
     states,
     save,
     disabled,
@@ -568,7 +570,7 @@ export function NativeCloudSections(props: Props) {
             </CompactionSectionView>,
           )}
         {unreadableHere(['subagentModel'], 'settings-search-target-personalization-subagents')}
-        {ready('subagentModel') &&
+        {active && ready('subagentModel') &&
           section(
             'settings-search-target-personalization-subagents',
             <CloudSubagentSettings

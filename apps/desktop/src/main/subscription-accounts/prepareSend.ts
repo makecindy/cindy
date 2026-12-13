@@ -1,6 +1,6 @@
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { clearAccountBindings, readAccountBinding, readPool } from './store.js';
+import { deleteAccountBindings, readAccountBinding, readPool } from './store.js';
 import { resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from './placement.js';
 import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome } from './runtime.js';
 import { readTaskPoolAccount } from './taskAccount.js';
@@ -73,7 +73,7 @@ export async function prepareSubscriptionAccountForSend(
         if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
       });
     }
-    await clearAccountBindings([`task:${sessionId}`], 'openai');
+    await deleteAccountBindings([`task:${sessionId}`], 'openai');
     await consumeRecord();
     return true;
   }

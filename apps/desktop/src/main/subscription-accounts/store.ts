@@ -285,13 +285,26 @@ export async function writeAccountBindings(
   });
 }
 
-export async function clearAccountBindings(
+export async function deleteAccountBindings(
   keys: string[],
   providerId: SubscriptionProvider,
+  assertCurrent?: () => void,
 ): Promise<void> {
   await store.updateAtomic(({ value }) => {
+    assertCurrent?.();
     const bindings = { ...value.bindings };
-    for (const key of keys) if (key) delete bindings[`${providerId}:${key}`];
-    return { bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      const scoped = `${providerId}:${key}`;
+      if (Object.hasOwn(bindings, scoped)) {
+        delete bindings[scoped];
+        changed = true;
+      }
+      if (Object.hasOwn(bindings, key) && bindings[key]?.providerId === providerId) {
+        delete bindings[key];
+        changed = true;
+      }
+    }
+    return changed ? { bindings } : null;
   });
 }

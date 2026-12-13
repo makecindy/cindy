@@ -6,7 +6,7 @@ import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
-import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
@@ -1052,6 +1052,30 @@ describe('production Session event pipeline', () => {
     } finally {
       await h.dispose();
     }
+  });
+
+  it('keeps progress but suppresses a split group sentinel before persistence, broadcast and attention', async () => {
+    const h = harness();
+    const close = beginScheduledGroupOutput('check', 'group-run');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 'check', scheduleName: 'Check', runId: 'group-run' };
+    try {
+      h.emit(event('text', { text: 'CI passed', phase: 'commentary', isFinal: true }, { turnOrigin }));
+      for (const text of [' NO', '_RE', 'PLY']) h.emit(event('text', { text }, { turnOrigin }));
+      h.emit(event('text', { text: 'NO_REPLY', isFinal: true, isFullText: true }, { turnOrigin }));
+      const done = event('done', { result: 'NO_REPLY', raw: { status: 'completed' } }, { turnOrigin });
+      h.emit(done);
+      expect(effects.fn('onAssistantTextEvent')).toHaveBeenCalledOnce();
+      const delivered = h.deps.broadcastToAllWindows.mock.calls.flatMap(([channel, payload]) =>
+        channel === 'maker:event' ? [(payload as { event: AgentEvent }).event] : []);
+      expect(delivered.filter(item => item.type === 'text').map(item => item.data)).toEqual([
+        expect.objectContaining({ text: 'CI passed' }),
+      ]);
+      expect(delivered.find(item => item.type === 'done')).toMatchObject({
+        data: { result: '', finalText: '' }, agentMeta: { silentCompletion: true },
+      });
+      expect(done.data).toMatchObject({ result: 'NO_REPLY' });
+    } finally { close(); await h.dispose(); }
   });
 
   it('suppresses scheduled content before persistence and delivery while preserving unrelated replies', async () => {

@@ -114,7 +114,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'notification:clear-session-attention',
     webPath: 'notification.clearSessionAttention',
     hostPath: '/api/notifications/clear-session-attention',
-    body: ([sessionId, intent]) => ({ sessionId, intent }),
+    body: ([sessionId, intent, expectedCompletionToken]) => ({
+      sessionId,
+      intent,
+      ...(typeof expectedCompletionToken === 'string' && expectedCompletionToken
+        ? { expectedCompletionToken }
+        : {}),
+    }),
+  },
+  {
+    desktopChannel: 'notification:mark-session-unread',
+    webPath: 'notification.markSessionUnread',
+    hostPath: '/api/notifications/mark-session-unread',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'notification:list-manual-unread',
+    webPath: 'notification.listManualUnread',
+    hostPath: '/api/notifications/list-manual-unread',
+    body: () => null,
   },
   {
     desktopChannel: 'maker:discard-provisional-session',
