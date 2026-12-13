@@ -87,7 +87,7 @@ function flowchartStartLine(lines: string[]): number {
   }
   for (let i = start; i < lines.length; i++) {
     const t = lines[i].trim();
-    if (!t || t.startsWith('%%')) continue;
+    if (!t || t.startsWith('%%') || t.startsWith('//')) continue;
     return /^(flowchart|graph)\b/.test(t) ? i : -1;
   }
   return -1;
@@ -141,9 +141,9 @@ function findShapeDataEnd(source: string, start: number): number {
   return -1;
 }
 
-function repairFlowchart(source: string, chartStart: number): string {
+function repairFlowchart(source: string): string {
+  if (!source.includes('@{') && source.search(UNICODE_ARROW_RE) === -1) return repairLines(source, true);
   const tokens = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*)|"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*|(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))|--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(\/\\]|\{\{|[({\[>])/gmu;
-  tokens.lastIndex = chartStart;
   const edgeLabelClosers = new Map([['--', /^--+[-xo>]$/], ['==', /^==+[=xo>]$/], ['-.', /^\.+-[xo>]?$/]]);
   let result = '';
   let start = 0;
@@ -202,9 +202,8 @@ export function repairMermaidSource(source: string): string {
   const lines = source.split('\n');
   if (lines.some((l) => l.length > MAX_REPAIR_LINE_LENGTH)) return source;
   const startLine = flowchartStartLine(lines);
-  if (startLine === -1 || (!source.includes('@{') && source.search(UNICODE_ARROW_RE) === -1)) {
-    return repairLines(source, startLine !== -1);
-  }
+  if (startLine === -1) return repairLines(source, false);
+  if (startLine === 0) return repairFlowchart(source);
   const chartStart = lines.slice(0, startLine).reduce((offset, line) => offset + line.length + 1, 0);
-  return repairFlowchart(source, chartStart);
+  return repairLines(source.slice(0, chartStart), false) + repairFlowchart(source.slice(chartStart));
 }

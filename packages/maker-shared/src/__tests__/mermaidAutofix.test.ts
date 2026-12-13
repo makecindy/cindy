@@ -38,6 +38,25 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it('前置 // 注释和流程图连线一次修好，保留标签内的箭头', () => {
+    expect(repairMermaidSource('// note\nflowchart LR\nA[先 → 后] → B')).toBe(
+      '%% note\nflowchart LR\nA["先 → 后"] --> B',
+    );
+  });
+
+  it('跳过标题后的空行和混合注释，不改写标题或注释里的箭头', () => {
+    const header = '---\ntitle: 输入 → 输出\n---\n%% note\n\n';
+    expect(repairMermaidSource(header + '  // A → B\ngraph TD\nA → B')).toBe(
+      header + '  %% A → B\ngraph TD\nA --> B',
+    );
+  });
+
+  it('前置 // 注释不让时序图正文套用流程图规则', () => {
+    expect(repairMermaidSource('// note\nsequenceDiagram\nA->>B: 输入 → 输出')).toBe(
+      '%% note\nsequenceDiagram\nA->>B: 输入 → 输出',
+    );
+  });
+
   it('未引号边标签加引号', () => {
     expect(repairMermaidSource('flowchart LR\nC1 -->|注册 + 入队| H1')).toBe(
       'flowchart LR\nC1 -->|"注册 + 入队"| H1',
