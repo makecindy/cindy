@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { CodexAgent, Session, type Logger } from '@cindy/maker-core';
+import { CodexAgent, Session, type Capabilities, type AgentSessionHandle, type Logger, type RewindCommitOptions } from '@cindy/maker-core';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { openForkDatabase } from '../../test-support/fork-receipt-fixture.js';
 import { bindRewindCommitSource } from './rewindCommitSource.js';
@@ -204,4 +204,126 @@ test('workspace restore must check the idle original session at the write and be
   assert.equal(f.state.entered, 0);
   assert.equal(f.rows(), 0);
   assert.equal(f.bytes(), 'original');
+});
+
+test('codex rewind remaps retained native fork anchors when replacing the thread', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'guarded-rewind-codex-remap-')));
+  const cleanup: Array<() => unknown> = [];
+  t.after(async () => {
+    try { for (const close of cleanup.reverse()) await close(); }
+    finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  const occupancy = await acquireHostAdmission(root, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+  cleanup.push(() => occupancy.release());
+  const lease = occupancy.admission!;
+  const db = openForkDatabase(root);
+  cleanup.push(() => db.close());
+  db.raw.prepare("UPDATE sessions SET agent_kind = 'codex', sdk_session_id = 'source-native' WHERE id = 'source'").run();
+  db.raw.prepare("DELETE FROM messages WHERE session_id = 'source'").run();
+  const insert = db.raw.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insert.run('q0', 'q0', 'source', 'user', '"first"', 1, null);
+  insert.run('a0', 'a0', 'source', 'assistant', '"one"', 2, JSON.stringify({
+    turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', id: 'turn-0', sdkSessionId: 'source-native' },
+  }));
+  insert.run('q1', 'q1', 'source', 'user', '"second"', 3, null);
+  insert.run('a1', 'a1', 'source', 'assistant', '"two"', 4, JSON.stringify({
+    turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', id: 'turn-1', sdkSessionId: 'source-native' },
+  }));
+  insert.run('q2', 'q2', 'source', 'user', '"third"', 5, null);
+  insert.run('a2', 'a2', 'source', 'assistant', '"three"', 6, JSON.stringify({
+    turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn', id: 'turn-2', sdkSessionId: 'source-native' },
+  }));
+  let currentSdk = 'source-native';
+  const calls: Array<RewindCommitOptions | undefined> = [];
+  const handle = {
+    get id() { return currentSdk; },
+    finalDispatchGuard: true,
+    setInteractionResolver() {},
+    async commitRewindFiles(_user: string, _prior: string, opts?: RewindCommitOptions, beforeDispatch?: () => void) {
+      calls.push(opts);
+      beforeDispatch?.();
+      if (calls.length === 1) currentSdk = 'forked-native';
+      return { sdkSessionId: currentSdk };
+    },
+    async close() {},
+  } as unknown as AgentSessionHandle;
+  const capabilities = { rewind: { supported: true } } as Capabilities;
+  const session = new Session({ id: 'source', agentKind: 'codex', workDir: root, handle, capabilities, logger, turnStallMs: 0 });
+  cleanup.push(() => session.close());
+  const maker = { getSession: (id: string) => id === session.id ? session : undefined };
+  const owner = { dataOwnerId: db.owner, ownerGeneration: 1 };
+  const commit = bindRewindCommitSource({
+    admission: () => lease, getMaker: () => maker, readOwner: () => owner, isDocumentCurrent: () => true,
+    holdGeneration: () => 1, assertWritable() {}, async drain() {}, async publish(_, _ids, check) { check(); },
+  });
+  const ctx = () => ({ owner, caller: 'local' as const, callerDocument: 'doc', signal: new AbortController().signal });
+  assert.deepEqual(await commit(['source', 'q2', { allowFileRestore: false }], ctx()), ['q2', 'a2']);
+  assert.equal(db.raw.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'source'").pluck().get(), 'forked-native');
+  const remappedA0 = JSON.parse(db.raw.prepare("SELECT agent_meta FROM messages WHERE id = 'a0'").pluck().get() as string);
+  const remappedA1 = JSON.parse(db.raw.prepare("SELECT agent_meta FROM messages WHERE id = 'a1'").pluck().get() as string);
+  assert.equal(remappedA0.nativeForkAnchor.sdkSessionId, 'forked-native');
+  assert.equal(remappedA1.nativeForkAnchor.sdkSessionId, 'forked-native');
+  assert.equal(calls[0]?.lastTurnId, 'turn-1');
+  assert.deepEqual(await commit(['source', 'q1', { allowFileRestore: false }], ctx()), ['q1', 'a1']);
+  assert.equal(calls[1]?.lastTurnId, 'turn-0');
+});
+
+test('claude-code rewind retries a committed receipt and redelivers without re-planning', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'guarded-rewind-cc-retry-')));
+  const cleanup: Array<() => unknown> = [];
+  t.after(async () => {
+    try { for (const close of cleanup.reverse()) await close(); }
+    finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  const occupancy = await acquireHostAdmission(root, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+  cleanup.push(() => occupancy.release());
+  const lease = occupancy.admission!;
+  const db = openForkDatabase(root);
+  cleanup.push(() => db.close());
+  db.raw.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'cc-native' WHERE id = 'source'").run();
+  db.raw.prepare("DELETE FROM messages WHERE session_id = 'source'").run();
+  const insert = db.raw.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insert.run('q0', 'q0', 'source', 'user', '"first"', 1, JSON.stringify({ uuid: 'user-0', sdkSessionId: 'cc-native' }));
+  insert.run('a0', 'a0', 'source', 'assistant', '"one"', 2, JSON.stringify({ uuid: 'asst-0', sdkSessionId: 'cc-native' }));
+  insert.run('q1', 'q1', 'source', 'user', '"second"', 3, JSON.stringify({ uuid: 'user-1', transcriptParentUuid: 'asst-0', sdkSessionId: 'cc-native' }));
+  insert.run('a1', 'a1', 'source', 'assistant', '"two"', 4, JSON.stringify({ uuid: 'asst-1', sdkSessionId: 'cc-native' }));
+  const nativeCalls: Array<[string, string]> = [];
+  const handle = {
+    id: 'cc-native',
+    finalDispatchGuard: true,
+    setInteractionResolver() {},
+    async commitRewindFiles(user: string, prior: string, _opts?: RewindCommitOptions, beforeDispatch?: () => void) {
+      beforeDispatch?.();
+      nativeCalls.push([user, prior]);
+      return { sdkSessionId: 'cc-native' };
+    },
+    async close() {},
+  } as unknown as AgentSessionHandle;
+  const capabilities = { rewind: { supported: true } } as Capabilities;
+  const session = new Session({ id: 'source', agentKind: 'claude-code', workDir: root, handle, capabilities, logger, turnStallMs: 0 });
+  cleanup.push(() => session.close());
+  const maker = { getSession: (id: string) => id === session.id ? session : undefined };
+  const owner = { dataOwnerId: db.owner, ownerGeneration: 1 };
+  let failPublish = true;
+  let published = 0;
+  const commit = bindRewindCommitSource({
+    admission: () => lease, getMaker: () => maker, readOwner: () => owner, isDocumentCurrent: () => true,
+    holdGeneration: () => 1, assertWritable() {}, async drain() {},
+    async publish(_, ids, check) {
+      check();
+      if (failPublish) { failPublish = false; throw new Error('delivery failed'); }
+      assert.deepEqual(ids, ['q1', 'a1']);
+      published++;
+    },
+  });
+  const ctx = () => ({ owner, caller: 'local' as const, callerDocument: 'doc', signal: new AbortController().signal });
+  await assert.rejects(commit(['source', 'q1', { allowFileRestore: true }], ctx()), /delivery failed/);
+  assert.deepEqual(nativeCalls, [['user-1', 'asst-0']]);
+  assert.equal(published, 0);
+  assert.deepEqual(await commit(['source', 'q1', { allowFileRestore: true }], ctx()), ['q1', 'a1']);
+  assert.equal(nativeCalls.length, 1);
+  assert.equal(published, 1);
+  assert.deepEqual(await commit(['source', 'q1', { allowFileRestore: true }], ctx()), ['q1', 'a1']);
+  assert.equal(nativeCalls.length, 1);
+  assert.equal(published, 1);
 });

@@ -33,7 +33,8 @@ export interface RewindEffects<S> {
   native?: {
     finalDispatchGuard: true;
     rejectUnconfirmed?(): never;
-    send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs, 'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap'>>>;
+    send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs,
+      'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap' | 'targetMessageUuid' | 'preserveMessageUuid'>>>;
   };
   commit(args: RewindCommitArgs, beforeCommit: () => void): Promise<string[]>;
   publish(ids: string[], beforeDelivery: () => void): Promise<void>;

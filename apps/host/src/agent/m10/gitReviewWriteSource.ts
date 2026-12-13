@@ -119,6 +119,8 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
       if (sources().holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
     };
     const assertRecipient = () => {
+      ctx.signal.throwIfAborted();
+      ctx.assertCallerAuthorized?.();
       const now = sources().readOwner();
       if (now?.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration)
         throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
@@ -132,6 +134,7 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
         if (mutating) landed = true;
       },
     };
+    assertRecipient();
     assertHold();
     return { owner, lease, assertHold, assertRecipient };
   }

@@ -88,10 +88,16 @@ async function fixture(context: TestContext) {
     getWorktree: () => ({ getForSession: async () => null }),
   }));
   const replies: Array<() => boolean> = [];
-  const call = (channel: GitReviewSourceWrite, payload: object) => source.handlers[channel]([payload], {
-    caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
-    registerReplyCheck: check => { replies.push(check); },
-  });
+  let callerAuthorized = true;
+  let controller = new AbortController();
+  const call = (channel: GitReviewSourceWrite, payload: object) => {
+    controller = new AbortController();
+    return source.handlers[channel]([payload], {
+      caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: controller.signal,
+      assertCallerAuthorized() { if (!callerAuthorized) throw Object.assign(new Error('[PERMISSION_DENIED] Caller revoked'), { code: 'PERMISSION_DENIED' }); },
+      registerReplyCheck: check => { replies.push(check); },
+    });
+  };
   const blockQueue = () => {
     const release = Promise.withResolvers<void>();
     const queued = Promise.withResolvers<void>();
@@ -121,6 +127,8 @@ async function fixture(context: TestContext) {
   return {
     root, profile, repo, bare, other, call, replies, blockQueue, afterLanding, observeChecks, bareRef, openDb, client, lease,
     setRunning(value: boolean) { running = value; },
+    revokeCaller() { callerAuthorized = false; },
+    abortCall() { controller.abort(); },
     advanceHold() { hold = 'Desktop is using this profile'; holdGeneration++; hold = null; },
     setHold(value: string | null) { if (value) holdGeneration++; hold = value; },
     switchAccount() {
@@ -316,4 +324,56 @@ test('SSH workspaces and running sessions stay read-only', async t => {
   f.setRunning(true);
   await assert.rejects(f.call('git-review:discard-file', untracked('scratch.txt')), /SESSION_RUNNING/);
   assert.equal(fs.readFileSync(scratch, 'utf8'), 'keep\n');
+});
+
+test('a revoked caller or aborted request while queued causes zero writes and fails reply checks', async t => {
+  for (const channel of ['git-review:discard-file', 'git-review:push'] as const) {
+    for (const kind of ['caller', 'abort'] as const) {
+      const f = await fixture(t);
+      const scratch = path.join(f.repo, 'scratch.txt');
+      let payload: object = untracked('scratch.txt');
+      const originBefore = f.bareRef();
+      if (channel === 'git-review:push') {
+        fs.appendFileSync(path.join(f.repo, 'guide.md'), kind + '\n');
+        git(f.repo, 'commit', '-qam', kind);
+        payload = { sessionId: 'task' };
+      } else fs.writeFileSync(scratch, 'keep\n');
+      const queue = f.blockQueue();
+      const write = f.call(channel, payload);
+      await queue.queued();
+      if (kind === 'caller') f.revokeCaller();
+      else f.abortCall();
+      await queue.release();
+      await assert.rejects(write, kind === 'caller' ? /PERMISSION_DENIED/ : /AbortError|aborted/i);
+      if (channel === 'git-review:push') assert.equal(f.bareRef(), originBefore, kind);
+      else assert.equal(fs.readFileSync(scratch, 'utf8'), 'keep\n', kind);
+      assert.equal(f.replies.at(-1)!(), false, channel + ' ' + kind);
+    }
+  }
+});
+
+test('after a discard or push lands caller revocation or abort refuses delivery', async t => {
+  for (const channel of ['git-review:discard-file', 'git-review:push'] as const) {
+    for (const kind of ['caller', 'abort'] as const) {
+      const f = await fixture(t);
+      const scratch = path.join(f.repo, 'scratch.txt');
+      let payload: object = untracked('scratch.txt');
+      let landed = () => !fs.existsSync(scratch);
+      if (channel === 'git-review:push') {
+        fs.appendFileSync(path.join(f.repo, 'guide.md'), kind + '-after\n');
+        git(f.repo, 'commit', '-qam', kind + '-after');
+        const head = git(f.repo, 'rev-parse', 'HEAD');
+        payload = { sessionId: 'task' };
+        landed = () => f.bareRef() === head;
+      } else fs.writeFileSync(scratch, 'landing\n');
+      const finish = f.afterLanding(landed, () => {
+        if (kind === 'caller') f.revokeCaller();
+        else f.abortCall();
+      });
+      await assert.rejects(f.call(channel, payload), kind === 'caller' ? /PERMISSION_DENIED/ : /AbortError|aborted/i);
+      assert.equal(finish(), true, channel + ' ' + kind);
+      assert.equal(landed(), true, channel + ' ' + kind);
+      assert.equal(f.replies.at(-1)!(), false, channel + ' ' + kind);
+    }
+  }
 });

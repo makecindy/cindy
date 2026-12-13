@@ -103,10 +103,16 @@ async function fixture(context: TestContext) {
     hasBackgroundActivity: id => background.has(id),
   }));
   const replies: Array<() => boolean> = [];
-  const apply = (action: 'undo' | 'reapply', sessionId = 'task') => authority.handlers[TURN_CHANGE_SET_APPLY]([sessionId, summary.id, action], {
-    caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
-    registerReplyCheck: check => { replies.push(check); },
-  }) as Promise<{ action: string; changed: boolean; summary: { workspaceState: string } }>;
+  let callerAuthorized = true;
+  let controller = new AbortController();
+  const apply = (action: 'undo' | 'reapply', sessionId = 'task') => {
+    controller = new AbortController();
+    return authority.handlers[TURN_CHANGE_SET_APPLY]([sessionId, summary.id, action], {
+      caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: controller.signal,
+      assertCallerAuthorized() { if (!callerAuthorized) throw Object.assign(new Error('[PERMISSION_DENIED] Caller revoked'), { code: 'PERMISSION_DENIED' }); },
+      registerReplyCheck: check => { replies.push(check); },
+    }) as Promise<{ action: string; changed: boolean; summary: { workspaceState: string } }>;
+  };
   const note = () => fs.readFileSync(path.join(work, 'note.txt'), 'utf8');
   const state = async () => (await listTurnChangeSets('task'))[0]?.workspaceState;
   const database = () => [
@@ -118,6 +124,8 @@ async function fixture(context: TestContext) {
     observe(hook: ((check: number) => void) | undefined) { checks = 0; observe = hook; },
     retireMaker(next: typeof maker) { maker = next; },
     revoke() { occupancy.release(); },
+    revokeCaller() { callerAuthorized = false; },
+    abortCall() { controller.abort(); },
     replaceAdmission(next: typeof admission) { admission = next; },
     advanceHold() { hold = 'Desktop is using this profile'; holdGeneration++; hold = null; },
     setHold(value: string | null) { if (value) holdGeneration++; hold = value; },
@@ -242,4 +250,38 @@ test('remote and unknown sessions are refused before touching the workspace', as
   await assert.rejects(f.apply('undo', 'ssh'), /UNSUPPORTED_CAPABILITY/);
   await assert.rejects(f.apply('undo', 'missing'), /NOT_FOUND/);
   assert.equal(f.note(), 'new\n');
+});
+
+test('revoking caller authorization or aborting before the rewrite leaves files and state untouched', async t => {
+  const writtenAt = await calibrate(t);
+  for (const kind of ['caller', 'abort'] as const) {
+    const f = await fixture(t);
+    f.observe(check => {
+      if (check !== writtenAt - 4) return;
+      if (kind === 'caller') f.revokeCaller();
+      else f.abortCall();
+    });
+    await assert.rejects(f.apply('undo'), kind === 'caller' ? /PERMISSION_DENIED/ : /AbortError|aborted/i, kind);
+    f.observe(undefined);
+    assert.equal(f.note(), 'new\n', kind);
+    assert.equal(await f.state(), 'applied', kind);
+    assert.equal(f.replies.at(-1)!(), false, kind);
+  }
+});
+
+test('after the rewrite lands caller revocation or abort refuses the receipt', async t => {
+  for (const kind of ['caller', 'abort'] as const) {
+    const f = await fixture(t);
+    let fired = false;
+    f.observe(() => {
+      if (fired || f.note() !== 'old\n') return;
+      fired = true;
+      if (kind === 'caller') f.revokeCaller();
+      else f.abortCall();
+    });
+    await assert.rejects(f.apply('undo'), kind === 'caller' ? /PERMISSION_DENIED/ : /AbortError|aborted/i);
+    assert.equal(fired, true, kind);
+    assert.equal(f.note(), 'old\n', kind);
+    assert.equal(f.replies.at(-1)!(), false, kind);
+  }
 });

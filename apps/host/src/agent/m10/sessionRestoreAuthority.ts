@@ -55,6 +55,7 @@ function refusal(error: unknown): never {
     if (error.kind === 'git-missing') throwIpcError('TURN_CHANGE_GIT_UNAVAILABLE', error.message);
     if (error.kind === 'unsupported') throwIpcError('UNSUPPORTED_CAPABILITY', error.message);
     if (error.kind === 'conflict') throwIpcError('STALE_DIFF', error.message);
+    if (isIpcError(error.cause)) throw error.cause;
     throwIpcError('INTERNAL', error.message);
   }
   if (isIpcError(error)) throw error;
@@ -87,6 +88,13 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
     if (!admission || !maker) throwIpcError('PRECONDITION_FAILED', 'Host restore writer is not ready');
     const hold = sources().holdGeneration();
     const assertRecipient = () => {
+      ctx.signal.throwIfAborted();
+      try {
+        ctx.assertCallerAuthorized?.();
+      } catch (error) {
+        if (isIpcError(error)) throw error;
+        throwIpcError('PERMISSION_DENIED', 'Caller authorization changed');
+      }
       const now = sources().readOwner();
       if (now?.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration)
         throwIpcError('OWNER_CHANGED', 'Restore request belongs to an inactive account');
@@ -127,6 +135,7 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
       assertRecipient();
       return result;
     } catch (error) {
+      if (ctx.signal.aborted) ctx.signal.throwIfAborted();
       refusal(error);
     }
   }

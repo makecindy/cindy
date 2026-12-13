@@ -135,15 +135,13 @@ export function bindRewindCommitSource(ports: RewindSources) {
           !isDeepStrictEqual(readAnchor(db, original, clientId), anchor)) return changed();
       return nativePlan(db, original, anchor, files);
     });
-    const transcript = original.agentKind === 'claude-code' ? plan() : undefined;
     const history = bindSessionHistoryRestore(lease.profile, lease, assertRecipient);
     ctx.registerReplyCheck?.(() => {
       try { assertRecipient(); return true; } catch { return false; }
     });
-    let prepared = transcript;
+    let prepared: NativePlan | undefined;
     const result = await history.rewind({
       args: { sessionId: id, targetClientId: clientId, targetMessageId: anchor.id, targetCreatedAt: anchor.createdAt,
-        targetMessageUuid: transcript?.user, preserveMessageUuid: transcript?.prior,
         expectedClearedAt: anchor.clear, requireLatestUser: options?.requireLatestUser === true, now: Date.now() },
       allowFileRestore: restore,
       authority: { original, current: () => maker.getSession(id), assertRecipient, assertWriter,
@@ -176,7 +174,14 @@ export function bindRewindCommitSource(ports: RewindSources) {
               sent = true;
             });
             if (!sent) return unsupported();
-            return { sdkSessionId: receipt?.sdkSessionId };
+            return {
+              sdkSessionId: receipt?.sdkSessionId,
+              ...(native.user ? { targetMessageUuid: native.user } : {}),
+              ...(native.prior ? { preserveMessageUuid: native.prior } : {}),
+              ...(original.agentKind === 'codex' && receipt?.sdkSessionId && receipt.sdkSessionId !== sdk
+                ? { nativeForkAnchorSessionMap: [[sdk, receipt.sdkSessionId]] as Array<[string, string]> }
+                : {}),
+            };
           },
         },
         publish: (ids, check) => ports.publish(original, ids, check),
