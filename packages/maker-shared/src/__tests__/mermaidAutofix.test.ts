@@ -44,6 +44,11 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it.each(['foo(x:y)', '// keep'])('修复前置注释时保留跨行引号标签中的 %s', (line) => {
+    const chart = 'flowchart LR\nA["first\n' + line + '"] --> B';
+    expect(repairMermaidSource('// note\n' + chart)).toBe('%% note\n' + chart);
+  });
+
   it('跳过标题后的空行和混合注释，不改写标题或注释里的箭头', () => {
     const header = '---\ntitle: 输入 → 输出\n---\n%% note\n\n';
     expect(repairMermaidSource(header + '  // A → B\ngraph TD\nA → B')).toBe(
