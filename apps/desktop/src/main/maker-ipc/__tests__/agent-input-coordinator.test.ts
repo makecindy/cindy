@@ -3246,6 +3246,7 @@ function createHarness(opts?: {
   >(async () => []);
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     now: opts?.now,
     onNetworkRecoverableError: opts?.onNetworkRecoverableError,
     workerInputs: opts?.workerInputs,
@@ -19568,6 +19569,35 @@ describe('Orca report durable recovery', () => {
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.getProjection('lead').pendingQueue).toEqual([]);
+  });
+
+  it('removes a cancelled follow-up and drains later input after persistence', async () => {
+    const write = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: () => write.promise });
+    const item = makeItem('follow-up', 'Follow-up event', {
+      durableDelivery: true,
+      origin: { kind: 'orca', senderLabel: 'System', followUpEvent: true },
+    });
+    let noticeIsCurrent = true;
+    const pending = h.coordinator.enqueueDurably('lead', item, () => true, undefined,
+      { inputIsCurrent: () => noticeIsCurrent });
+    const rejected = expect(pending).rejects.toThrow('Durable input was cancelled');
+    await flush();
+    expect(h.coordinator.getProjection('lead')).toMatchObject({
+      queueInteractionLocks: ['durable-input:follow-up'],
+      pendingQueue: [{ clientId: 'follow-up' }],
+    });
+
+    noticeIsCurrent = false;
+    h.coordinator.enqueue('lead', makeItem('later', 'Later message'));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    write.resolve();
+    await rejected;
+    await flush();
+
+    expect(h.coordinator.getProjection('lead')).toMatchObject({ queueInteractionLocks: [], pendingQueue: [] });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe('later');
   });
 
   it('keeps ordinary Lead assignments accepted when best-effort snapshot persistence fails', async () => {

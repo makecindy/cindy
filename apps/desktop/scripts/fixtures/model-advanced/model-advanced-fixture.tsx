@@ -54,14 +54,21 @@ const pluginOnlyModels: CatalogModel[] = [
   { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
 ];
 
-function byokProvider(): ProviderView {
+function byokProvider(showListFacts: boolean): ProviderView {
+  const boundModels = [byokModel, ...pluginOnlyModels].map(model => ({ ...model,
+    ...(showListFacts && model.id === pluginOnlyModels[0]?.id ? {
+      cost: { input: 5.6, output: 28 }, costDiscount: 0.6,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const,
+    } : {}),
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+  }));
   return {
     id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true, auth: { method: 'apiKey' },
     agents: ['claude-code'],
     models: { 'claude-code': [byokModel] },
     routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
     byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
-    byokPluginModels: [byokModel, ...pluginOnlyModels].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    byokPluginModels: boundModels,
     byokPluginInstallState: 'installed',
   };
 }
@@ -99,6 +106,7 @@ void mountPage({
       maker: {
     listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
     onPluginEnginesChanged: subscription('pluginEnginesChanged'),
+    setModelDisable: async () => ({ ok: true }),
     getModelPriceOverride: async (target: ModelPriceOverrideTarget) => {
       const previousPriceLoaded = hasLoadedPrice;
       hasLoadedPrice = true;
@@ -158,7 +166,7 @@ void mountPage({
   },
   render: ctx => {
     if (ctx.case.startsWith('byok-')) {
-      const provider = byokProvider();
+      const provider = byokProvider(ctx.case === 'byok-plugin-only-list');
       return <MemoryRouter><ConfirmDialogProvider>
         <UnifiedModelList provider={provider} />
       </ConfirmDialogProvider></MemoryRouter>;

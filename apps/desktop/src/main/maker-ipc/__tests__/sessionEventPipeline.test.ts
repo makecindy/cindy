@@ -5,6 +5,7 @@ import { providerShareGuestPeer } from '@cindy/device-link';
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
+import { getPluginHarnessRegistry } from '../../cindy-brain/pluginHarnesses.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
@@ -3604,6 +3605,7 @@ describe('usage through the production event pipeline', () => {
     let release!: (value: unknown) => void;
     effects.fn('getGatewayModelPricing').mockReturnValue(new Promise(resolve => { release = resolve; }));
     effects.fn('getGatewayModelPricingForModel').mockClear();
+    effects.fn('getReferenceModelPricing').mockClear();
     effects.fn('broadcastSessionTokens').mockClear();
     effects.fn('rebroadcastTodaySpend').mockClear();
     try {
@@ -3616,12 +3618,64 @@ describe('usage through the production event pipeline', () => {
       expect(replayWrites).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       expect(effects.fn('getGatewayModelPricing')).toHaveBeenCalledTimes(1);
       expect(effects.fn('getGatewayModelPricingForModel')).not.toHaveBeenCalled();
+      expect(effects.fn('getReferenceModelPricing')).not.toHaveBeenCalled();
       expect(effects.fn('broadcastSessionTokens')).not.toHaveBeenCalled();
       expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       if (mode === 'recover') expect(replayWrites).toHaveBeenLastCalledWith('usage.recordPiUsage', [expect.objectContaining({
         amount: expect.any(Number), actualCost: true, day: '2020-01-01', receiptId: 'pi:recover',
       })]);
     } finally { clearCurrentDbClient(db); await flushSessionPiTurnUsage(); }
+  });
+
+  it('reuses one reference pricing snapshot per recovery pass and yields during large unpriceable backlogs', async () => {
+    vi.useRealTimers();
+    const h = harness();
+    pricing(false);
+    effects.fn('getReferenceModelPricing').mockReturnValue({});
+    effects.fn('getCodexProviderSubscriptionValuePrice').mockReturnValue(undefined);
+    effects.fn('getSubscriptionDirectValuePrice').mockReturnValue(undefined);
+    effects.fn('getModelPriceQuote').mockReturnValue(undefined);
+    const writes = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    h.emit(event('account_usage', { usage: { settlementId: 'sub-backlog', receipts: [
+      { ...segment, model: 'chatgpt/unpriced-codex-model', id: 'pi:sub-unpriced', recordedAt: Date.now() },
+    ] } }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    const savedPayload = writes.mock.calls[0][1][0].pricingPayload!;
+    await h.dispose();
+
+    const allRows = Array.from({ length: 120 }, (_, index) => ({
+      rowId: index + 1,
+      sessionId: 'task',
+      settlementId: `sub-backlog-${index}`,
+      receiptId: 'pi:sub-unpriced',
+      payload: savedPayload,
+    }));
+    const replayWrites = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    const query = vi.fn(async (_sql: string, params: number[]) =>
+      allRows.filter(row => row.rowId > params[0]).slice(0, 100));
+    const db = { tx: replayWrites, query, queryOne: async () => null } as unknown as DbClient;
+    effects.fn('getGatewayModelPricing').mockResolvedValue({});
+    effects.fn('getReferenceModelPricing').mockClear();
+    setCurrentDbClient(db, 'pi-backlog-owner');
+    let settled = false;
+    let yieldedDuringRecovery = false;
+    try {
+      const recovery = retryPendingPiUsageReceipts().then(() => { settled = true; });
+      const probe = new Promise<void>(resolve => {
+        setImmediate(() => {
+          if (!settled) yieldedDuringRecovery = true;
+          resolve();
+        });
+      });
+      await Promise.all([recovery, probe]);
+      expect(effects.fn('getReferenceModelPricing')).toHaveBeenCalledTimes(1);
+      expect(yieldedDuringRecovery).toBe(true);
+      expect(replayWrites).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient(db);
+      await flushSessionPiTurnUsage();
+    }
   });
 
   it.each(['priced', 'missing-write-price', 'legacy-summary'] as const)(
@@ -5253,6 +5307,43 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it('attributes ACP deltas without listing turn inputs or plugin engines before completion', async () => {
+    const h = harness(undefined, 'acp');
+    const input = h.deps.agentInputCoordinatorHolder;
+    input.getActiveInputClientId.mockReturnValue('human-steer');
+    input.getActiveInputClientIds.mockReturnValue(['plugin-target:original', 'human-steer']);
+    const providerId = 'acp-plugin:demo:engine';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    const list = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([{
+      key: 'demo:engine', ghostId: 'demo', harnessId: 'engine', name: 'Demo',
+      protocol: 'acp', availability: { state: 'available' }, models: [],
+    }]);
+    const turn = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 3 };
+    try {
+      h.emit({ ...turn, type: 'thinking', data: { stage: 'delta', blockId: 'thought', text: 'A' } });
+      h.emit({ ...turn, type: 'text', data: { text: 'B', isFinal: false } });
+      expect(input.getActiveInputClientIds).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({ type: 'text', agentMeta: expect.objectContaining({ replyToClientId: 'human-steer' }) }),
+      }));
+      h.emit({ ...turn, type: 'done', data: {
+        type: 'acp/prompt_end', status: 'completed', result: 'B', usageModel: 'demo',
+        usage: { inputTokens: 12, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      } });
+      expect(input.getActiveInputClientIds).toHaveBeenCalledExactlyOnceWith('task', 3);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        providerId, engineName: 'Demo', inputTokensDelta: 12, outputTokensDelta: 2,
+      }));
+      expect(h.deps.onPluginTaskTerminal).toHaveBeenCalledExactlyOnceWith('task', {
+        instanceId: h.session.instanceId, generation: 3,
+      }, 'completed', undefined, ['plugin-target:original']);
+    } finally {
+      list.mockRestore();
+      await h.dispose();
+    }
+  });
+
   it.each([false, true])('attributes plugin terminal to the original accepted input (retry=%s)', async retry => {
     const h = harness();
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(retry ? 'retry-receipt' : 'plugin-target:original');
@@ -5554,6 +5645,7 @@ it('publishes a direct report terminal while the provider send is unresolved', a
   const claim = vi.fn(() => true);
   const recover = vi.fn();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
     emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
     getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
@@ -5982,6 +6074,7 @@ describe('auto-resume turn-ended marker hold', () => {
         markTurnEndedAfterPersistDrain: endAfterDrain,
       });
       const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
         emitProjection: ({ sessionId }) => holds.reconcileHeldTurnEndForAutoResume(sessionId),
         isTurnRunning: () => false, hasPendingInteraction: () => false,

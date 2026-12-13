@@ -907,6 +907,7 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     switchAgentLocation: async () => { throw new Error('Pool recovery must not change computers'); },
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (...args) => (await tx.sendToAgentAccepted(...args)).outcome, steerToAgent: async () => {}, abortSession: async () => {},
     touchUserSend: async () => {}, createUserMessage: vi.fn(), isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => row.sdkSessionId ?? undefined, getTurnGeneration: () => live?.getTurnGeneration() ?? null,
@@ -1418,6 +1419,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
     readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (...args) => (await tx.sendToAgentAccepted(...args)).outcome,
     steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {}, createUserMessage: vi.fn(),
     isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
@@ -1687,7 +1689,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
         },
       });
       const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
-      const coordinator = new AgentInputCoordinator({ sendToAgent: send, steerToAgent: async () => {},
+      const coordinator = new AgentInputCoordinator({ sendToAgent: send, steerToAgent: async () => {}, closeSessionForRebuild: async () => {},
         abortSession: async () => {}, touchUserSend: async () => {},
         createUserMessage: async () => { throw new Error('The send transaction owns user persistence'); },
         isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
@@ -7271,6 +7273,29 @@ describe('native account assignment on the executing computer', () => {
       expect(quota?.special.primary?.usedPercent).toBe(5);
     } finally { chosen?.release(); }
   });
+  it.each([false, true])('skips initially paused Codex quota reads (all paused: %s)', async allPaused => {
+    h.pools.openai = { strategy: 'order', accounts: [
+      { ...account('first'), paused: allPaused },
+      { ...account('second'), paused: true },
+    ] };
+    const bucket = {
+      limitId: 'codex',
+      limitName: 'codex',
+      updatedAt: Date.now(),
+      primary: { usedPercent: 20, windowMinutes: 300, resetsAt: Math.round(Date.now() / 1000) + 7200 },
+      secondary: null,
+    };
+    h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: null } });
+
+    const quota = await readSubscriptionPoolUsage('openai');
+
+    const expectedReads = allPaused ? [] : [['openai', 'openai/first']];
+    expect(h.read.mock.calls).toEqual(expectedReads);
+    expect(h.usage.mock.calls).toEqual(expectedReads);
+    expect(quota).toEqual(allPaused ? null : {
+      codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: bucket, nativeAccountPool: true },
+    });
+  });
   it.each(['aggregate', 'shared'] as const)('rechecks paused accounts after pending %s quota reads', async kind => {
     let finish!: (value: object) => void;
     const pending = new Promise<object>(resolve => { finish = resolve; });
@@ -9149,6 +9174,7 @@ describe('shared subscription recovery through controller and account allocation
           return boundary === 'host-quit-offline' ? withSendToSessionLock(args[0], dispatch) : dispatch();
         });
         coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
           touchUserSend: async () => {}, createUserMessage: vi.fn(),
           isTurnRunning: () => holdEditedInput || (live?.isTurnRunning() ?? false), hasPendingInteraction: () => false,
@@ -10029,6 +10055,7 @@ describe('unreachable account service', () => {
       createDbMessage: persisted,
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
       steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
       createUserMessage: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,
