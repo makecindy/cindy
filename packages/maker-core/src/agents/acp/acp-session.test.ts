@@ -1991,6 +1991,102 @@ describe('AcpSession per-turn permission gate', () => {
     return { agent, ...opened, asked };
   }
 
+  async function cancelToolAndFinishNextTurn(agent: FakeAgent, session: AcpSession, events: AgentEvent[]) {
+    await session.send({ type: 'user', content: 'A' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+    await session.abort();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+    await session.send({ type: 'user', content: 'B' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+  }
+
+  it('completes a reused background permission tool with the last completed turn ID without mixing in child or old results', async () => {
+    const { agent, session, events, ended } = await openGated({ permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      const permission = { options: PERMISSION_OPTIONS, ...requestMeta(agent, 1) };
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+      await expect(agent.requestPermission({
+        ...permission, sessionId: 'child', toolCall: { toolCallId: 'reused', title: 'Child tool', kind: 'read' },
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'child result' }, 'child');
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+
+      await expect(agent.requestPermission({
+        ...permission, toolCall: { toolCallId: 'reused', title: 'Background tool B', kind: 'read' },
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'background B result' });
+      await session.close();
+      await ended;
+
+      const background = events.slice(start);
+      expect(background.filter(event => event.type === 'agent_task_update')
+        .flatMap(event => asRecord(event.data).subagentTranscript ?? [])).toContainEqual(expect.objectContaining({
+        childId: 'child', toolCallId: 'reused', toolPhase: 'end', content: 'child result',
+      }));
+      expect(background.filter(event => asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { type: 'tool_use', turnScope: 'background', data: { toolName: 'Background tool B' } },
+        { type: 'tool_result_full', turnScope: 'background', data: { fullText: 'background B result', isError: false } },
+      ]);
+      expect(background).toContainEqual({
+        type: 'tool_result', turnScope: 'background', data: { summary: 'done', toolUseIds: ['reused'] },
+      });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it.each(['missing', 'expired'] as const)('rejects a background permission request with a %s turn ID', async (scope) => {
+    const { agent, session, events, ended, asked } = await openGated({ permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      const meta = scope === 'expired' ? requestMeta(agent, 0) : {};
+      await expect(agent.requestPermission({
+        ...meta, toolCall: { toolCallId: 'reused', title: 'Invalid background tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      await session.close();
+      await ended;
+
+      expect(asked).toHaveLength(0);
+      const results = events.slice(start).filter(event => event.type === 'tool_result_full').map(event => event.data);
+      expect(results).toMatchObject([{ toolUseId: 'reused', isError: true }]);
+      expect(results).not.toContainEqual(expect.objectContaining({ fullText: 'late A' }));
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('keeps the cancelled ID suppressed after an ungated background permission request', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      await expect(agent.requestPermission({
+        _meta: { permissionGate: { turnId: 'unverified' } },
+        toolCall: { toolCallId: 'reused', title: 'Ungated background tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      await session.close();
+      await ended;
+
+      const results = events.slice(start).filter(event => event.type === 'tool_result_full').map(event => event.data);
+      expect(results).toEqual([{ toolUseId: 'reused', fullText: 'Interrupted before the tool finished.', isError: true }]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('refuses a policy turn on an agent without the gate, before anything reaches the agent', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);

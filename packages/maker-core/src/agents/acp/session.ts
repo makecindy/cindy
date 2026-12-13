@@ -3123,8 +3123,10 @@ export class AcpSession {
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && fields && (this.turn || permission?.permissionTurnId)) {
+      this.registerToolCall(fields.toolCallId);
+    }
     if (!child && this.turn) {
-      if (fields) this.registerToolCall(fields.toolCallId);
       const awaitingChanged = !wasTrackedBeforePermission
         ? this.clearAwaitingOpenTools(this.turn)
         : false;
