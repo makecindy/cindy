@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -747,7 +748,7 @@ test('Host alignment composes an automatic parent across model children and writ
   assert.equal(reads, 2);
   assert.equal(plan.total, 8);
   assert.deepEqual(plan.sources.map(source => source.actual).sort((a, b) => b - a), [8, 0, 0]);
-  assert.ok(plan.moves.length >= 4);
+  assert.equal(plan.moves.length, 5);
   for (const move of plan.moves) {
     const child = children.find(item => move.sessionId.startsWith(item.id));
     assert.ok(child?.candidates.some(item => modelGroupCandidateKey(item) === move.targetKey));
@@ -755,6 +756,25 @@ test('Host alignment composes an automatic parent across model children and writ
   assert.equal((await runtime.apply(parent.id, plan.planId)).pending, plan.moves.length);
   assert.deepEqual((await runtime.pending(parent.id)).map(item => item.targetKey).sort(), plan.moves.map(item => item.targetKey).sort());
   assert.equal((await runtime.plan(parent.id)).aligned, true);
+});
+
+test('Host alignment accepts either whole-task distribution of three tasks across equal shares', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Equal shares', strategy: 'rotate', candidates: [alignmentA, alignmentB] }] });
+  const [taskId] = await insertAlignmentTasks('on-a', 2, alignmentA);
+  await insertAlignmentTasks('on-b', 1, alignmentB);
+  const runtime = alignmentRuntime();
+  const before = await runtime.plan(ROUTE_ID);
+  assert.deepEqual(before.sources.map(source => source.actual), [2, 1]);
+  assert.equal(before.aligned, true);
+  assert.deepEqual(before.moves, []);
+  await getDbClient().drizzle.update(sessions).set({ providerId: alignmentB.providerId }).where(eq(sessions.id, taskId)).run();
+  assert.equal(bindModelGroupSession(taskId, alignmentRoute, modelGroupCandidateKey(alignmentB)), true);
+  const after = await runtime.plan(ROUTE_ID);
+  assert.deepEqual(after.sources.map(source => source.actual), [1, 2]);
+  assert.equal(after.aligned, true);
+  assert.deepEqual(after.moves, []);
 });
 
 test('Host alignment uses a task account override even when the stored pick was a generic route', { timeout: TEST_TIMEOUT_MS }, async t => {
