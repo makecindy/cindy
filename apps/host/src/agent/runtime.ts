@@ -643,6 +643,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     personalizationChanged: options.personalizationChanged,
     ensureProviderCatalog: options.ensureProviderCatalog,

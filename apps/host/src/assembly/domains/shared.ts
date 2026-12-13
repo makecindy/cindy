@@ -10,6 +10,7 @@ import { mediaPlanAssembly } from '../media-plan.js';
 import { ownerLocationResetAssembly } from '../owner-location-resets.js';
 import { personalizationAssembly } from '../personalization.js';
 import { profileFamily } from '../profile.js';
+import { projectImportsAssembly } from '../project-imports.js';
 import { savedSettingsFamily } from '../saved-settings.js';
 
 export const families = [
@@ -25,5 +26,6 @@ export const families = [
   ownerLocationResetAssembly,
   personalizationAssembly,
   profileFamily,
+  projectImportsAssembly,
   savedSettingsFamily,
 ] as const;

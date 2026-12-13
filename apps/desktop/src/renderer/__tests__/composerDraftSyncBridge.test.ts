@@ -240,6 +240,802 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
+  it('does not resurrect a pre-clear attachment event arriving during a local sent clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-shot';
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 1, updatedAt: 1000,
+      draft: {
+        sessionKey, text: '', revision: 1, updatedAt: 1000,
+        attachments: [{
+          id: 'att-shot', name: 'screenshot.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`, addedAt: 1000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    finishClear({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await clearing;
+    localPushCb?.({
+      sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    expect(appliedCalls.filter(({ localKey }) => localKey === sessionKey)).toEqual([]);
+
+    let finishSecondClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishSecondClear = resolve; }));
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 5, updatedAt: 5000,
+      draft: { sessionKey, text: 'next draft', attachments: [], revision: 5, updatedAt: 5000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toBeUndefined();
+    finishSecondClear({ applied: true, draft: null, revision: 4, clearedAt: 4000 });
+    await secondClear;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('next draft');
+  });
+
+  it('shows the host draft returned when a local sent clear is rejected as stale', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(NEW_MAKER_DRAFT_KEY, 'sent');
+    const currentDraft = {
+      sessionKey, text: 'newer draft', attachments: [], revision: 3, updatedAt: 3000,
+    };
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000, draft: currentDraft,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+    finishClear({ applied: false, draft: currentDraft, revision: 3 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(NEW_MAKER_DRAFT_KEY) ?? null)).toBe('newer draft');
+  });
+
+  it('replays a post-clear draft stashed during a local clear whose response times out after the clear event', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-timeout';
+    let rejectClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: 'after clear', attachments: [], revision: 3, updatedAt: 3000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toBeUndefined();
+    rejectClear(new Error('timeout'));
+    await clearing;
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear');
+    });
+  });
+
+  it('replays a post-clear attachment event without overwriting text typed after sending', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-typed';
+    activeText.set(sessionKey, plainTextToComposerDocument('typed after send'));
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 5, updatedAt: 5000,
+      draft: {
+        sessionKey, text: '', revision: 5, updatedAt: 5000,
+        attachments: [{
+          id: 'att-next', name: 'next.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'d'.repeat(64)}.png`, addedAt: 5000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    finishClear({ applied: true, draft: null, revision: 4, clearedAt: 4000 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('typed after send');
+    expect(activeAttachments.get(sessionKey)?.map((file) => file.id)).toEqual(['att-next']);
+  });
+
+  it('keeps a newer stashed draft when the rejected clear response carries an older draft', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-older-rejected';
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 4, updatedAt: 4000,
+      draft: { sessionKey, text: 'version four', attachments: [], revision: 4, updatedAt: 4000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    finishClear({
+      applied: false, revision: 3,
+      draft: { sessionKey, text: 'version three', attachments: [], revision: 3, updatedAt: 3000 },
+    });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('version four');
+  });
+
+  it('replays both a post-clear text update and a later attachment update stashed during a local clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-text-then-attachment';
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: 'hello', attachments: [], revision: 3, updatedAt: 3000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 4, updatedAt: 4000,
+      draft: {
+        sessionKey, text: '', revision: 4, updatedAt: 4000,
+        attachments: [{
+          id: 'att-after-text', name: 'after.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'e'.repeat(64)}.png`, addedAt: 4000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    finishClear({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('hello');
+    expect(activeAttachments.get(sessionKey)?.map((file) => file.id)).toEqual(['att-after-text']);
+  });
+
+  it.each([true, false])('replays text stashed before an attachment acknowledgment (push=%s)', async withPush => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-attachment-ack';
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const clear = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(clear.promise);
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    const textDraft = { sessionKey, text: 'next draft', attachments: [], revision: 3, updatedAt: 3000 };
+    localPushCb?.({
+      sessionKey, op: 'setText', draft: textDraft, revision: 3, updatedAt: 3000,
+    }, ownerStamp);
+
+    const mediaUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const attachment = {
+      id: 'next-image', name: 'next.png', ext: '.png', size: 10,
+      category: 'image' as const, mimeType: 'image/png', mediaUrl, addedAt: 4000,
+    };
+    const attachmentDraft = { ...textDraft, attachments: [attachment], revision: 4, updatedAt: 4000 };
+    localMutate.mockResolvedValueOnce({ applied: true, revision: 4, draft: attachmentDraft, attachment });
+    await bridge.syncAttachmentDiff(sessionKey, [{ ...attachment, path: mediaUrl, url: mediaUrl }]);
+    await Promise.resolve();
+    if (withPush) {
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', draft: attachmentDraft, revision: 4, updatedAt: 4000,
+      }, ownerStamp);
+    }
+
+    clear.resolve({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('next draft');
+    expect(activeAttachments.get(sessionKey)?.map(({ id }) => id)).toEqual([attachment.id]);
+    await bridge.pushText(sessionKey, plainTextToComposerDocument('new edit'));
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'setText', baseRevision: 4 }), ownerStamp,
+    );
+  });
+
+  it('replays a post-clear draft when the clear response times out after a retained host clear notification', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    const sessionKey = 'sess-host-retained';
+    localList.mockResolvedValueOnce({
+      revision: 1, clearedBySessionKey: {},
+      drafts: [{ sessionKey, text: 'hello', revision: 1, attachments: [], updatedAt: 1000 }],
+    });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    let rejectClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    activeText.set(sessionKey, plainTextToComposerDocument('hello edited'));
+    localPushCb?.({
+      sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: 'after clear', attachments: [], revision: 3, updatedAt: 3000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectClear(new Error('timeout'));
+    await clearing;
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear');
+    });
+  });
+
+  it('settles a recovery whose list was superseded by a newer external refresh', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    notify({ status: 'connected', connection: 1 });
+    const sessionKey = 'sess-stale-catch';
+    const shape = {
+      revision: 3, clearedBySessionKey: {},
+      drafts: [{ sessionKey, text: 'recovered draft', attachments: [], revision: 3, updatedAt: 3000 }],
+    };
+    let rejectClear!: (error: Error) => void;
+    let rejectRecoveryList!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise((_, reject) => { rejectRecoveryList = reject; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: 'recovered draft', attachments: [], revision: 3, updatedAt: 3000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectClear(new Error('timeout'));
+    await clearing;
+    localList.mockResolvedValueOnce(shape);
+    notify({ status: 'disconnected', connection: 1 });
+    notify({ status: 'connected', connection: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
+    localList.mockResolvedValueOnce(shape);
+    rejectRecoveryList(new Error('superseded list failed'));
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('recovered draft');
+    });
+  });
+
+  it('does not replay a candidate on recovery list failure for an overlapping batch with an unconfirmed clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-fail-overlap';
+    let finishFirstClear!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishFirstClear = resolve; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    localList.mockRejectedValueOnce(new Error('list failed'));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    finishFirstClear({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await firstClear;
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-candidate', name: 'candidate.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+  });
+
+  it('does not replay a pre-clear attachment using a clear revision confirmed by an earlier clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-historical-clear';
+    localMutate.mockImplementationOnce(async () => ({ applied: true, draft: null, revision: 2, clearedAt: 2000 }));
+    await bridge.pushClear(sessionKey, 'sent');
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    localList.mockResolvedValueOnce({ revision: 4, drafts: [], clearedBySessionKey: { [sessionKey]: 4000 } });
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-stale', name: 'stale.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'f'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+  });
+
+  it('keeps an earlier rejected clear draft via refresh when a concurrent clear finishes last by timeout', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-overlap-rejected';
+    let finishFirstClear!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishFirstClear = resolve; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    finishFirstClear({
+      applied: false, revision: 3,
+      draft: { sessionKey, text: 'kept draft', attachments: [], revision: 3, updatedAt: 3000 },
+    });
+    await firstClear;
+    expect(activeText.get(sessionKey)).toBeUndefined();
+    localList.mockResolvedValueOnce({
+      revision: 3, clearedBySessionKey: {},
+      drafts: [{ sessionKey, text: 'kept draft', attachments: [], revision: 3, updatedAt: 3000 }],
+    });
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('kept draft');
+    });
+  });
+
+  it('does not resurrect a rejected clear draft when a concurrent clear actually cleared on timeout', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-overlap-cleared';
+    let finishFirstClear!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishFirstClear = resolve; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    finishFirstClear({
+      applied: false, revision: 3,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-shot', name: 'screenshot.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    });
+    await firstClear;
+    localList.mockResolvedValueOnce({
+      revision: 4, drafts: [], clearedBySessionKey: { [sessionKey]: 4000 },
+    });
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+  });
+
+  it('keeps an imported draft listed alongside an older clear tombstone during a pending clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    notify({ status: 'connected', connection: 1 });
+    const sessionKey = 'sess-imported';
+    const listedShape = {
+      revision: 8,
+      clearedBySessionKey: { [sessionKey]: 2000 },
+      drafts: [
+        { sessionKey, text: 'imported draft', attachments: [], revision: 4, updatedAt: 4000 },
+        { sessionKey: 'sess-other', text: 'b draft', attachments: [], revision: 8, updatedAt: 8000 },
+      ],
+    };
+    let rejectClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 4, updatedAt: 4000,
+      draft: { sessionKey, text: 'imported draft', attachments: [], revision: 4, updatedAt: 4000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localList.mockResolvedValueOnce(listedShape);
+    notify({ status: 'disconnected', connection: 1 });
+    notify({ status: 'connected', connection: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    localList.mockResolvedValueOnce(listedShape);
+    rejectClear(new Error('timeout'));
+    await clearing;
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('imported draft');
+    });
+  });
+
+  it('blocks a late pre-clear attachment after a timeout refresh confirms the clear tombstone', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-late-attachment';
+    const attachment = (id: string, mediaByte: string) => ({
+      id, name: `${id}.png`, mimeType: 'image/png', size: 10, ext: '.png',
+      category: 'image' as const, mediaUrl: `cindy-media://blobs/${mediaByte.repeat(64)}.png`, addedAt: 1000,
+    });
+    let rejectClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    localList.mockResolvedValueOnce({ revision: 4, drafts: [], clearedBySessionKey: { [sessionKey]: 4000 } });
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 1, updatedAt: 1000,
+      draft: { sessionKey, text: '', revision: 1, updatedAt: 1000, attachments: [attachment('att-sent', 'a')] },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectClear(new Error('timeout'));
+    await clearing;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: '', revision: 3, updatedAt: 3000, attachments: [attachment('att-late', 'b')] },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+  });
+
+  it('keeps the latest stashed text record when the local clear stash exceeds its cap', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-cap';
+    let finishClear!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishClear = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 10, updatedAt: 10000,
+      draft: { sessionKey, text: 'keep me', attachments: [], revision: 10, updatedAt: 10000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    for (let revision = 11; revision <= 43; revision += 1) {
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', revision, updatedAt: revision * 1000,
+        draft: {
+          sessionKey, text: '', revision, updatedAt: revision * 1000,
+          attachments: [{
+            id: `att-${revision}`, name: `att-${revision}.png`, mimeType: 'image/png', size: 10, ext: '.png',
+            category: 'image' as const, mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`, addedAt: revision * 1000,
+          }],
+        },
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    }
+    finishClear({ applied: true, draft: null, revision: 9, clearedAt: 9000 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('keep me');
+    expect(activeAttachments.get(sessionKey)?.map((file) => file.id)).toEqual(['att-43']);
+  });
+
+  it('keeps a confirmed draft from a newer clear when an older recovery list fails during it', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-recovery-swap2';
+    let rejectFirstClear!: (error: Error) => void;
+    let finishSecondClear!: (value: unknown) => void;
+    let rejectRecoveryList!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise((_, reject) => { rejectRecoveryList = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-old', name: 'old.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectFirstClear(new Error('timeout'));
+    await firstClear;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishSecondClear = resolve; }));
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 5, updatedAt: 5000,
+      draft: { sessionKey, text: 'new draft', attachments: [], revision: 5, updatedAt: 5000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectRecoveryList(new Error('list failed'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+    finishSecondClear({ applied: true, draft: null, revision: 4, clearedAt: 4000 });
+    await secondClear;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('new draft');
+    expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+  });
+
+  it('stops an old recovery loop after an account reset instead of issuing another list read', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const firstSession = 'sess-old-owner';
+    let rejectFirstClear!: (error: Error) => void;
+    let finishOldList!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    let finishNewList!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise(resolve => { finishOldList = resolve; }));
+    const firstClear = bridge.pushClear(firstSession, 'sent');
+    localPushCb?.({
+      sessionKey: firstSession, op: 'addAttachment', revision: 1, updatedAt: 1000,
+      draft: {
+        sessionKey: firstSession, text: '', revision: 1, updatedAt: 1000,
+        attachments: [{
+          id: 'att-old-owner', name: 'old.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 1000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectFirstClear(new Error('timeout'));
+    await firstClear;
+    bridge.resetOwnerState();
+    ownerId = 'user-2';
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const secondSession = 'sess-new-owner';
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise(resolve => { finishNewList = resolve; }));
+    const secondClear = bridge.pushClear(secondSession, 'sent');
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(4));
+    finishOldList({ revision: 9, drafts: [], clearedBySessionKey: {} });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(localList).toHaveBeenCalledTimes(4);
+    finishNewList({
+      revision: 9, clearedBySessionKey: {},
+      drafts: [{ sessionKey: secondSession, text: 'b draft', attachments: [], revision: 9, updatedAt: 9000 }],
+    });
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(secondSession) ?? null)).toBe('b draft');
+    });
+    expect(localList).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not replay a screenshot confirmed only by the previous clear notification after takeover', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-carryover';
+    let rejectFirstClear!: (error: Error) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    let rejectFirstList!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstList = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    rejectFirstClear(new Error('timeout'));
+    await firstClear;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-shot', name: 'screenshot.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localList.mockRejectedValueOnce(new Error('list failed'));
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    rejectFirstList(new Error('first list failed'));
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+  });
+
+  it('keeps stashing during the recovery refresh after a timed-out clear so a late pre-clear attachment cannot land', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-recovery-late';
+    const attachment = (id: string, mediaByte: string) => ({
+      id, name: `${id}.png`, mimeType: 'image/png', size: 10, ext: '.png',
+      category: 'image' as const, mediaUrl: `cindy-media://blobs/${mediaByte.repeat(64)}.png`, addedAt: 1000,
+    });
+    let rejectClear!: (error: Error) => void;
+    let finishList!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve; }));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 1, updatedAt: 1000,
+      draft: { sessionKey, text: '', revision: 1, updatedAt: 1000, attachments: [attachment('att-sent', 'a')] },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectClear(new Error('timeout'));
+    await clearing;
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 2, updatedAt: 2000,
+      draft: { sessionKey, text: '', revision: 2, updatedAt: 2000, attachments: [attachment('att-late', 'b')] },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    finishList({ revision: 3, drafts: [], clearedBySessionKey: { [sessionKey]: 3000 } });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+  });
+
+  it('does not replay an earlier rejected draft when a later overlapping clear actually cleared and timed out', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-overlap-late-reject';
+    let finishFirstClear!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishFirstClear = resolve; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    localList.mockResolvedValueOnce({
+      revision: 4, drafts: [], clearedBySessionKey: { [sessionKey]: 4000 },
+    });
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    finishFirstClear({
+      applied: false, revision: 3,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-shot', name: 'screenshot.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    });
+    await firstClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+  });
+
+  it('does not replay a stashed attachment when an overlapping clear actually cleared after an earlier applied clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-overlap-applied-then-cleared';
+    let finishFirstClear!: (value: unknown) => void;
+    let rejectSecondClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishFirstClear = resolve; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectSecondClear = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    finishFirstClear({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await firstClear;
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-candidate', name: 'candidate.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localList.mockResolvedValueOnce({
+      revision: 4, drafts: [], clearedBySessionKey: { [sessionKey]: 4000 },
+    });
+    rejectSecondClear(new Error('timeout'));
+    await secondClear;
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeAttachments.get(sessionKey)).toBeUndefined();
+  });
+
+  it('keeps a confirmed draft from a newer clear when an older recovery refresh fails afterwards', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-recovery-swap';
+    let rejectFirstClear!: (error: Error) => void;
+    let finishSecondClear!: (value: unknown) => void;
+    let rejectRecoveryList!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstClear = reject; }));
+    localList.mockImplementationOnce(() => new Promise((_, reject) => { rejectRecoveryList = reject; }));
+    const firstClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'addAttachment', revision: 3, updatedAt: 3000,
+      draft: {
+        sessionKey, text: '', revision: 3, updatedAt: 3000,
+        attachments: [{
+          id: 'att-old', name: 'old.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+        }],
+      },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectFirstClear(new Error('timeout'));
+    await firstClear;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishSecondClear = resolve; }));
+    const secondClear = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 5, updatedAt: 5000,
+      draft: { sessionKey, text: 'new draft', attachments: [], revision: 5, updatedAt: 5000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    finishSecondClear({ applied: true, draft: null, revision: 4, clearedAt: 4000 });
+    await secondClear;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('new draft');
+    rejectRecoveryList(new Error('list failed'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('new draft');
+    expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+  });
+
+  it('settles two sessions recovering through one shared list run', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionA = 'sess-rec-a';
+    const sessionB = 'sess-rec-b';
+    let rejectClearA!: (error: Error) => void;
+    let rejectClearB!: (error: Error) => void;
+    let finishList!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClearA = reject; }));
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClearB = reject; }));
+    localList.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve; }));
+    const shape = {
+      revision: 6, clearedBySessionKey: {},
+      drafts: [
+        { sessionKey: sessionA, text: 'a draft', attachments: [], revision: 5, updatedAt: 5000 },
+        { sessionKey: sessionB, text: 'b draft', attachments: [], revision: 6, updatedAt: 6000 },
+      ],
+    };
+    const clearA = bridge.pushClear(sessionA, 'sent');
+    const clearB = bridge.pushClear(sessionB, 'sent');
+    rejectClearA(new Error('timeout'));
+    await clearA;
+    rejectClearB(new Error('timeout'));
+    await clearB;
+    localList.mockResolvedValueOnce(shape);
+    finishList(shape);
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionA) ?? null)).toBe('a draft');
+      expect(composerDocumentToPlainText(activeText.get(sessionB) ?? null)).toBe('b draft');
+    });
+  });
+
+  it('replays a stashed draft after a failed recovery list when the clear notification already confirmed the clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-notify-failed-list';
+    let rejectClear!: (error: Error) => void;
+    localMutate.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    localList.mockRejectedValueOnce(new Error('list failed'));
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    localPushCb?.({
+      sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    localPushCb?.({
+      sessionKey, op: 'setText', revision: 3, updatedAt: 3000,
+      draft: { sessionKey, text: 'after clear', attachments: [], revision: 3, updatedAt: 3000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    rejectClear(new Error('timeout'));
+    await clearing;
+    await vi.waitFor(() => {
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear');
+    });
+  });
+
   it('keeps a new edit after an already seen Host clear when reconnect reports a newer global revision', async () => {
     setDataOwnerGeneration(ownerId, 1);
     const bridge = createBridge();
