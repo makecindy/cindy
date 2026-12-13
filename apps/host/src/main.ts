@@ -2737,6 +2737,8 @@ const hostScheduler = createHostScheduler({
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   }),
   modelGroupStart: hostModelGroups.sessionStart,
+  resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
+  commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -4305,11 +4307,20 @@ const serverDeps = {
     await ackSessionTurnEndedDurable(sid);
     return { ok: true };
   },
-  clearSessionAttention: async (sessionId: unknown, intent?: unknown) => {
+  clearSessionAttention: async (sessionId: unknown, intent?: unknown, expectedCompletionToken?: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) return { ok: true };
-    await deviceLink?.acknowledgeSessionRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive');
+    const token =
+      typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
+        ? expectedCompletionToken
+        : undefined;
+    await deviceLink?.acknowledgeSessionRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive', token);
     return { ok: true };
   },
+  markSessionUnread: async (sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return { marked: false };
+    return (await deviceLink?.markSessionUnread(sessionId)) ?? { marked: false };
+  },
+  listManualUnread: async () => deviceLink?.listManualUnreadSessionIds() ?? [],
   dismissError: async (sessionId: unknown, clientId: unknown) => {
     return dismissHostErrorMessage(
       sessionId,

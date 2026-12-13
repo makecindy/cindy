@@ -10998,10 +10998,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "評語（可略）",
+        "howWasIt": "用之如何？",
+        "experiencePrompt": "用以何事？何處順手，何處有礙？（可略）",
         "submit": "呈評",
         "update": "更評",
         "cancel": "取消",
-        "action": "評",
+        "action": "寫評語",
         "distribution": "評分分布",
         "open": "評法器",
         "collapse": "收評",
@@ -13958,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具權柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之訊",
           "me": "我",
           "markAll": "盡標已讀",
@@ -17662,7 +17665,7 @@
       "permissionSwitched": "權柄模式已易為「{{mode}}」",
       "retryPluginWriteAccess": "重確認法器寫入權柄",
       "fullAccessConfirmation": {
-        "title": "開 Full access？",
+        "title": "開完全存取乎？",
         "description": "Full access 將闔工作區沙箱並略過常規審批，Cindy 不必詢問即可：",
         "items": {
           "files": {
@@ -18595,6 +18598,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
+      "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
       "chooseAnotherModel": "另擇模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
@@ -20677,6 +20681,7 @@
         "delete": "刪之",
         "pin": "置頂",
         "unpin": "解置頂",
+        "markAsUnread": "標為未閱",
         "muteNotifications": "訊免擾",
         "unmuteNotifications": "許訊告",
         "archived": "封存",
@@ -24115,7 +24120,8 @@
       "companionModel": "同伴自備模型",
       "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
       "viewProgress": "觀進度",
-      "retryFailed": "再試未置之員"
+      "retryFailed": "再試未置之員",
+      "taskComputer": "任務所在之機"
     },
     "teamView": {
       "localComputerDescription": "本機 · 此機",
