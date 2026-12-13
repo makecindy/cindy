@@ -1,4 +1,5 @@
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { parseProviderAccountUsage, parseProviderAccountUsageQuery, type ProviderAccountQuotaResult } from '../../../desktop/src/shared/providerAccountQuota.js';
 import type { PluginEngineSessionAccountQuery, SubscriptionProvider, SubscriptionSessionAccountQuery } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import {
   isPluginEngineProviderIdShape,
@@ -16,6 +17,7 @@ export interface MakerSubscriptionAccountsDeps {
   readSession(provider: SubscriptionProvider, query: SubscriptionSessionAccountQuery): Promise<unknown>;
   readPluginEngineSession(providerId: string, query: PluginEngineSessionAccountQuery): unknown;
   readUsage(providerId?: string): Promise<unknown>;
+  readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
   readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean; localView?: boolean }): Promise<unknown>;
   readPluginEnginePool(providerId: string, taskId?: string): unknown;
 }
@@ -29,6 +31,17 @@ export function makerSubscriptionAccountsIpcBindings(
   deps: MakerSubscriptionAccountsDeps,
 ): Record<string, HostIpcBinding> {
   return {
+    'maker:provider-account-usage': async ([raw]) => {
+      const query = parseProviderAccountUsageQuery(raw);
+      if (!query) throwIpcError('INVALID_PARAMS', 'Invalid provider quota query');
+      try {
+        const result = parseProviderAccountUsage(await deps.readProviderAccountUsage(query.providerId), query.providerId);
+        if (!result) throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read subscription accounts');
+        return result;
+      } catch (error) {
+        readFailure(error);
+      }
+    },
     'maker:subscription-accounts': async ([raw]) => {
       const value = raw && typeof raw === 'object' && !Array.isArray(raw)
         ? raw as Record<string, unknown> : null;
@@ -91,6 +104,23 @@ export function makerSubscriptionAccountsIpcBindings(
 }
 
 export const MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS: HostIpcResultFields = {
+  'maker:provider-account-usage': {
+    result: { status: 'required', accounts: 'required' },
+    'result.accounts[]': {
+      providerId: 'required', accountId: 'optional', status: 'required', updatedAtMs: 'required',
+      windows: 'required', balances: 'required', quotaBalances: 'optional', unlimitedResetsAtMs: 'optional',
+      credits: 'required', creditsUnlimited: 'required', prepaidUsd: 'required',
+    },
+    'result.accounts[].windows[]': {
+      kind: 'required', label: 'required', models: 'optional', usedPercent: 'required',
+      windowMinutes: 'required', resetsAtMs: 'required', expiresAtMs: 'optional', allowance: 'optional',
+    },
+    'result.accounts[].windows[].allowance': { remaining: 'required', total: 'required', unit: 'required' },
+    'result.accounts[].balances[]': { currency: 'required', amount: 'required' },
+    'result.accounts[].quotaBalances[]': {
+      unit: 'required', remaining: 'required', total: 'required', resetsAtMs: 'required', expiresAtMs: 'optional',
+    },
+  },
   'maker:subscription-accounts': {
     'result|0': {
       providerId: 'required', state: 'required', replacementProviderId: 'optional',

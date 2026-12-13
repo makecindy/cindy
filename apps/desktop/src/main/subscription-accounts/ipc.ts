@@ -7,8 +7,8 @@ import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../dev
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  PROVIDER_ACCOUNT_USAGE_CHANNEL,
   isPluginEngineProviderIdShape,
-  isAccountProviderIdShape,
   pluginLoginErrorKeys,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
@@ -39,6 +39,7 @@ import {
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
 import type { readLocalProviderAccountUsage } from '../quota-overview/service.js';
+import { parseProviderAccountUsageQuery } from '../../shared/providerAccountQuota.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
 import { isAccountServiceUnreachable } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -105,6 +106,17 @@ export function registerSubscriptionAccountsIpc(readProviderAccountUsage: typeof
       ...(usage !== undefined ? { schedulingVersion: 1 } : {}),
     };
   });
+  ipcMain.handle(PROVIDER_ACCOUNT_USAGE_CHANNEL, async (event, raw: unknown) => {
+    const context = getDeviceLinkInvokeContext();
+    if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+    if (!context) assertTrustedAppRendererEvent(event);
+    const query = parseProviderAccountUsageQuery(raw);
+    if (!query) throwIpcError('INVALID_PARAMS', 'Invalid provider quota query');
+    const owner = activeOwnerScopeKey();
+    const result = await readProviderAccountUsage(query.providerId);
+    if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+    return result;
+  });
   ipcMain.handle(SUBSCRIPTION_ACCOUNTS_CHANNEL, async (event, raw: unknown) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask)
@@ -137,21 +149,19 @@ export function registerSubscriptionAccountsIpc(readProviderAccountUsage: typeof
       }
     }
     if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'action' in raw
-      && (raw.action === 'usage' || raw.action === 'provider-account-usage')) {
+      && raw.action === 'usage') {
       if (context && !isOwnComputerContext(context))
         throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
       const value = raw as Record<string, unknown>;
       const providerId = value.providerId;
-      const validProvider = raw.action === 'usage' ? isSubscriptionPoolProviderIdShape : isAccountProviderIdShape;
       if (
         !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
-        || (providerId !== undefined && !validProvider(providerId))
+        || (providerId !== undefined && !isSubscriptionPoolProviderIdShape(providerId))
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }
       const owner = activeOwnerScopeKey();
-      const read = raw.action === 'usage' ? readSubscriptionUsage : readProviderAccountUsage;
-      const result = await read(providerId);
+      const result = await readSubscriptionUsage(providerId);
       if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
       return result;
     }

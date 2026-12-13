@@ -155,7 +155,7 @@ import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime
 import { broadcast } from '../../device-link/index.js';
 import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
+import { PROVIDER_ACCOUNT_USAGE_CHANNEL, SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
 import { AccountServiceUnreachableError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
@@ -879,7 +879,8 @@ it('serves desensitized subscription usage only to own computers and rejects gue
 
 it('restricts provider quota requests to the same owner before and after reading', async () => {
   const providerId = 'acp-plugin:example:engine~aaaaaaaa';
-  const request = { action: 'provider-account-usage', providerId };
+  const invoke = (query: unknown) => h.handlers.get(PROVIDER_ACCOUNT_USAGE_CHANNEL)!({}, query);
+  const request = { providerId };
   const reading = { status: 'unavailable', accounts: [] };
   h.providerAccountUsage.mockResolvedValue(reading);
   h.context = { controllerDeviceId: 'guest', sharedTask: { sessionId: 's1' } };

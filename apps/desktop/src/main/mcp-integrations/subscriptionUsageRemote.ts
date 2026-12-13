@@ -1,5 +1,5 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
+import { PROVIDER_ACCOUNT_USAGE_CHANNEL, SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 import { parseProviderAccountUsage } from '../../shared/providerAccountQuota.js';
 
 export type SubscriptionUsageAction = 'usage' | 'provider-account-usage';
@@ -8,7 +8,8 @@ export interface SubscriptionUsageRemotePorts {
   local(providerId?: string): Promise<Record<string, unknown>>;
   remote?(
     deviceId: string,
-    payload: { action: SubscriptionUsageAction; providerId?: string },
+    channel: typeof SUBSCRIPTION_ACCOUNTS_CHANNEL | typeof PROVIDER_ACCOUNT_USAGE_CHANNEL,
+    payload: { action?: 'usage'; providerId?: string },
     preSend: () => void,
   ): Promise<InvokeResultPayload>;
 }
@@ -23,14 +24,14 @@ function encodedIpcCode(message: string): string | null {
   return /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? null;
 }
 
-function mapRemoteUsageError(code: string, message: string): Error {
+function mapRemoteUsageError(code: string, message: string, channel: string): Error {
   const actual = code === 'IPC_ERROR' ? (encodedIpcCode(message) ?? code) : code;
   if (
     actual === 'CHANNEL_NOT_ALLOWED'
     || actual === 'VERSION_MISMATCH'
     || actual === 'UNSUPPORTED_CAPABILITY'
     || (actual === 'INVALID_PARAMS' && /Invalid (subscription provider|account command)/.test(message))
-    || (actual === 'NOT_FOUND' && message.includes(`'${SUBSCRIPTION_ACCOUNTS_CHANNEL}'`))
+    || (actual === 'NOT_FOUND' && message.includes(`'${channel}'`))
   ) {
     return codedError('REMOTE_UNSUPPORTED', 'Destination computer does not support remote subscription usage reads');
   }
@@ -73,27 +74,29 @@ export async function runSubscriptionUsageRequest(
   if (!ports.remote) {
     throw codedError('REMOTE_UNSUPPORTED', 'Remote subscription usage is unavailable on this host');
   }
-  const payload: { action: SubscriptionUsageAction; providerId?: string } = {
-    action: request.action ?? 'usage',
+  const providerQuota = request.action === 'provider-account-usage';
+  const channel = providerQuota ? PROVIDER_ACCOUNT_USAGE_CHANNEL : SUBSCRIPTION_ACCOUNTS_CHANNEL;
+  const payload = {
+    ...(providerQuota ? {} : { action: 'usage' as const }),
     ...(request.providerId !== undefined ? { providerId: request.providerId } : {}),
   };
   let response: InvokeResultPayload;
   try {
-    response = await ports.remote(request.device, payload, () => {
+    response = await ports.remote(request.device, channel, payload, () => {
       assertCurrentSync?.();
     });
   } catch (error) {
     await assertCurrent();
     if (error instanceof DeviceLinkError) {
-      throw mapRemoteUsageError(error.code, error.message);
+      throw mapRemoteUsageError(error.code, error.message, channel);
     }
-    throw mapRemoteUsageError('IPC_ERROR', error instanceof Error ? error.message : '');
+    throw mapRemoteUsageError('IPC_ERROR', error instanceof Error ? error.message : '', channel);
   }
   await assertCurrent();
   if (!response.ok) {
-    throw mapRemoteUsageError(response.error.code, response.error.message);
+    throw mapRemoteUsageError(response.error.code, response.error.message, channel);
   }
-  if (request.action === 'provider-account-usage') {
+  if (providerQuota) {
     const usage = parseProviderAccountUsage(response.result, request.providerId);
     if (!usage) throw new Error('SUBSCRIPTION_USAGE_UNAVAILABLE');
     return { scope: 'remote', device: request.device, ...usage };

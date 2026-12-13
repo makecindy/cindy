@@ -11,7 +11,11 @@ import { customProviderHeaderStorageKey, customProviderSecretStorageKey, provide
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import {
+  setAccountUsageFetch, setAccountUsageKeyReader, setAccountUsageOAuthReader,
+  setAccountUsageOwnerStampReader, setAccountUsageProviderReader, setCopilotUsageCredentialReader,
+} from '../../../desktop/src/main/maker-host/provider-account-usage.js';
 import { createProviderService } from '../../../desktop/src/main/maker-host/provider-service.js';
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
@@ -353,6 +357,21 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   };
   setCustomProviderKeyReader(readKey);
+  setAccountUsageOwnerStampReader(getActiveAppSession);
+  setAccountUsageProviderReader(id => isCurrent() && !profileHeld() ? getActiveCatalog().providers.find(provider => provider.id === id) : undefined);
+  setAccountUsageKeyReader(readKey);
+  setAccountUsageFetch((input, init) => {
+    const assertAccessible = captureMigrationGuard();
+    assertAccessible();
+    return hostOutbound.outboundFetch(input, init, assertAccessible);
+  });
+  setCopilotUsageCredentialReader(provider => provider.auth.oauth
+    ? oauth.readCopilotUsageCredential(storedCustomProviderId(provider.id), provider.auth.oauth) : null);
+  setAccountUsageOAuthReader(id => oauth.readCachedGenericOAuthAccessToken(storedCustomProviderId(id), undefined), async id => {
+    check();
+    const descriptor = getActiveCatalog().providers.find(provider => provider.id === id)?.auth.oauth;
+    if (descriptor && !profileHeld()) await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor);
+  });
   setCustomProviderHeaderReader(readHeaders);
   setOAuthTokenReader(id => {
     check();

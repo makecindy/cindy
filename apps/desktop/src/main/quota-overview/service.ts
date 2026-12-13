@@ -39,7 +39,7 @@ import { onProviderPresentationChanged } from '../maker-host/provider-presentati
 import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
-import { readProviderAccountUsage, readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
+import { providerPlanUsageReaders } from './planReaders.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import {
   readClaudeSubscriptionUsageSnapshotForDeviceLink,
@@ -627,13 +627,7 @@ export class QuotaOverviewService {
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
-      readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
-      readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readBailianCoding: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
-      readPlanUsage: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
+      ...providerPlanUsageReaders(forceProvider),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
       readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),

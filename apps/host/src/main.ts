@@ -82,6 +82,7 @@ import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import {
+  DeviceLinkError,
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
   remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
@@ -153,6 +154,7 @@ import {
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
+import { readHostProviderAccountUsage } from './provider-account-usage.js';
 import {
   createPeerUsageSync,
   peerUsageCacheFilePath,
@@ -1223,6 +1225,15 @@ function refreshByokOwner() {
 }
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
+const readProviderAccountUsage = (providerId?: string) => {
+  const generation = inputQueue.profileHoldGeneration();
+  return readHostProviderAccountUsage(
+    () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? Promise.resolve([]),
+    hostUsageService,
+    providerId,
+    () => !inputQueue.isHeldForDesktop() && inputQueue.profileHoldGeneration() === generation,
+  );
+};
 
 const botModelChainStore = createBotModelChainStore({
   legacyUserDataDir: () => profileDir,
@@ -1557,6 +1568,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   };
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     assertNewWork: maintenance.assertAccepting,
+    readProviderAccountUsage,
+    invokeRemoteSubscriptionUsage: (peer, channel, args, assertCurrent) => {
+      if (!deviceLink) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+      return deviceLink.invokeRemoteSubscriptionUsage(peer, channel, args, assertCurrent);
+    },
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
     hostDiagnostics: {
@@ -3560,6 +3576,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     readSession: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
     readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
     readUsage: readDefaultSubscriptionUsage,
+    readProviderAccountUsage,
     readPool: (providerId, options) => readDefaultSubscriptionPoolView(providerId, {
       ...options, readTask: id => agentGraph?.maker.getSessionMeta(id),
     }),
@@ -5621,6 +5638,7 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {
+      readProviderAccountUsage,
       isPluginEngineRemoteOffered: (providerId, model) => Boolean(
         pluginEngines
         && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)

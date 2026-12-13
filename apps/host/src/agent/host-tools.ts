@@ -6,7 +6,7 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type LiziMcpSessionContext, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -17,6 +17,9 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import { runSubscriptionUsageRequest, type SubscriptionUsageAction } from '../../../desktop/src/main/mcp-integrations/subscriptionUsageRemote.js';
+import { readDefaultSubscriptionUsage } from '../device-link-usage-plugins.js';
+import type { ProviderAccountQuotaResult } from '../../../desktop/src/shared/providerAccountQuota.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
@@ -69,6 +72,8 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
+  invokeRemoteSubscriptionUsage?(device: string, channel: string, args: unknown[], preSend: () => void): ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
@@ -160,6 +165,18 @@ export function createHostToolService(options: Options) {
     await assertCurrent();
     return result;
   };
+  const { invokeRemoteSubscriptionUsage } = options;
+  const readAccountUsage = (action: SubscriptionUsageAction, context: LiziMcpSessionContext, providerId?: string, device?: string) =>
+    withAccountDataAccess(context.sessionId, (assertCurrent, assertCurrentSync) =>
+      runSubscriptionUsageRequest(
+        { action, providerId, device: device === options.deviceId?.() ? 'local' : device },
+        {
+          local: action === 'usage' ? readDefaultSubscriptionUsage : id => options.readProviderAccountUsage(id),
+          remote: invokeRemoteSubscriptionUsage && ((peer, channel, payload, preSend) =>
+            invokeRemoteSubscriptionUsage(peer, channel, [payload], preSend)),
+        },
+        assertCurrent, assertCurrentSync,
+      ));
   const projectTools = createProjectToolCallbacks({
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
@@ -253,6 +270,10 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      subscriptionUsage: {
+        read: (context, providerId, device) => readAccountUsage('usage', context, providerId, device),
+        readProviderAccounts: (context, providerId, device) => readAccountUsage('provider-account-usage', context, providerId, device),
+      },
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat

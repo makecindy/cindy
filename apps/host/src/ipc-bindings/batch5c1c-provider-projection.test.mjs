@@ -140,11 +140,61 @@ const writeScope = (h, botId, tasks) => {
 const responsibility = (responsible = true) => ({ responsible, created: true, updatedAt: '2026-01-02T00:00:00Z' });
 
 import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
+import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
+import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { getBaseOfficialCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
+
+test('Host quota queries share an owner-scoped Kimi request and expose only quota facts', async t => {
+  const h = await fixture(t);
+  const id = 'kimi-quota-fixture';
+  const secret = 'synthetic-quota-credential';
+  const name = 'Private provider label';
+  const resetsAtMs = Date.now() + 5 * 60 * 60_000;
+  let held = true;
+  const config = createHostProviderConfig({
+    profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(),
+    credentials: { read: key => key.includes(id) ? secret : null },
+    isProfileHeld: () => held,
+  });
+  try {
+    await createCustomProvider({
+      id, name, auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'fixture', name: 'Fixture', contextWindow: 8192 }] } },
+    });
+    const views = await config.publicViewsReadOnly(false);
+    const selected = views.filter(view => view.id === id);
+    assert.equal(selected.length, 1);
+    assert.equal(selected[0].connected, true);
+    const send = t.mock.method(hostOutbound, 'outboundFetch', async (url, init) => {
+      assert.equal(url, 'https://api.kimi.com/coding/v1/usages');
+      assert.equal(init.headers.Authorization, 'Bearer ' + secret);
+      return Response.json({ usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(resetsAtMs).toISOString() } } });
+    });
+    const read = providerId => readHostProviderAccountUsage(async () => selected, null, providerId);
+    assert.equal((await read(id)).status, 'unavailable');
+    assert.equal(send.mock.callCount(), 0);
+    held = false;
+    const [all, filtered] = await Promise.all([read(), read(id)]);
+    assert.deepEqual(filtered, all);
+    assert.equal(filtered.status, 'available');
+    assert.equal(filtered.accounts[0].windows[0].usedPercent, 23);
+    assert.equal(filtered.accounts[0].windows[0].resetsAtMs, resetsAtMs);
+    assert.equal(JSON.stringify(filtered).includes(secret), false);
+    assert.equal(JSON.stringify(filtered).includes(name), false);
+    assert.deepEqual(await read(id), filtered);
+    assert.equal(send.mock.callCount(), 1);
+    const changed = await readHostProviderAccountUsage(async () => { h.changeOwner(); return selected; }, null, id);
+    assert.deepEqual(changed, { status: 'unavailable', accounts: [] });
+    assert.equal(send.mock.callCount(), 1);
+  } finally {
+    await config.close();
+  }
+});
 
 const diffFiles = (a,b) => {
   const x = new Map(a.files.map(r=>[r[0],JSON.stringify(r)]));

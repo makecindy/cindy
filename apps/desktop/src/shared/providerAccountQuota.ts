@@ -1,5 +1,13 @@
 import { GHOST_HARNESS_MODELS_MAX, isGhostHarnessModelId } from '@cindy/plugin-protocol';
 import { z } from 'zod';
+import { isAccountProviderIdShape } from './subscriptionAccounts.js';
+
+const querySchema = z.object({ providerId: z.custom<string>(isAccountProviderIdShape).optional() }).strict();
+
+export function parseProviderAccountUsageQuery(raw: unknown) {
+  const query = querySchema.safeParse(raw);
+  return query.success ? query.data : null;
+}
 
 const accountId = z.string().regex(/^(?:default|cindy-[a-f0-9]{12}-[a-f0-9-]{36})$/);
 export function publicQuotaAccountId(value: unknown): string | undefined {

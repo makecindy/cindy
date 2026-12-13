@@ -2633,10 +2633,7 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
 function usageAccountBound(state: OwnerRuntime, provider: SubscriptionProvider, id: string): boolean {
   return accountStillPresent(state, provider, id) && (id !== 'default' || defaultAccountBound(provider));
 }
-export function canReadSubscriptionAccountQuota(provider: SubscriptionProvider, providerId: string, id: string): boolean {
-  const state = currentRuntime();
-  return usageAccountBound(state, provider, id) && accountProviderId(provider, id) === providerId;
-}
+export { canReadSubscriptionAccountQuota } from './quotaEligibility.js';
 export async function readSubscriptionUsage(providerId?: string) {
   const state = currentRuntime();
   assertOwner(state);

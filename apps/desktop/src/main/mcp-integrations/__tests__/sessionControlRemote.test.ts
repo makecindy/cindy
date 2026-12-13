@@ -685,7 +685,7 @@ describe('runSubscriptionUsageRequest', () => {
     const local = vi.fn(), assertCurrent = vi.fn();
     const result = await runSubscriptionUsageRequest(request, { local, remote }, assertCurrent);
     expect(result).toEqual({ scope: 'remote', device: request.device, status: 'available', accounts: [account] });
-    expect(remote).toHaveBeenCalledWith('paired', { action: request.action, providerId: request.providerId }, expect.any(Function));
+    expect(remote).toHaveBeenCalledWith('paired', 'maker:provider-account-usage', { providerId: request.providerId }, expect.any(Function));
     expect(assertCurrent).toHaveBeenCalledTimes(2);
     expect(local).not.toHaveBeenCalled();
     const quotaBalance = { unit: 'premiumRequests', remaining: 0, total: null, resetsAtMs: null };
@@ -705,14 +705,14 @@ describe('runSubscriptionUsageRequest', () => {
       { ...account.windows[0], models: [{ privateMetadata: 'private' }] },
     ] }] } });
     await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
-    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: "No handler for 'maker:provider-account-usage'" } });
     await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
   });
 
   it('routes local vs remote usage and maps old peers, offline/revoked peers, and owner switches cleanly', async () => {
     const local = vi.fn(async () => ({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] }));
     const preSendSync = vi.fn();
-    const remote = vi.fn(async (_device, _payload, preSend): Promise<InvokeResultPayload> => {
+    const remote = vi.fn(async (_device, _channel, _payload, preSend): Promise<InvokeResultPayload> => {
       preSend();
       return {
         ok: true,
@@ -733,7 +733,7 @@ describe('runSubscriptionUsageRequest', () => {
       scope: 'remote', device: 'studio-1', accounts: [{ providerId: 'openai', accountId: 'a2' }],
     });
     expect(preSendSync).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith('studio-1', { action: 'usage', providerId: 'openai' }, expect.any(Function));
+    expect(remote).toHaveBeenCalledWith('studio-1', 'maker:subscription-accounts', { action: 'usage', providerId: 'openai' }, expect.any(Function));
 
     remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid subscription provider' } });
     await expect(runSubscriptionUsageRequest({ device: 'old-mac' }, { local, remote }, noop, noop))

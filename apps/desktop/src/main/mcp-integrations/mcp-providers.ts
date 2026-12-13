@@ -781,7 +781,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           local: action === 'usage' ? readSubscriptionUsage : readLocalProviderAccountUsage,
           ...(deps.historyRemote
             ? {
-                remote: async (deviceId, payload, preSend) => {
+                remote: async (deviceId, channel, payload, preSend) => {
                   const assertAccess = deps.historyRemote!.captureAccess();
                   const assertTarget = deps.captureRemoteControlTargetAccess?.(deviceId);
                   const assertRemoteCurrent = () => {
@@ -789,7 +789,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                     assertTarget?.();
                     preSend();
                   };
-                  const result = await deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
+                  const result = await deps.invokeRemote(deviceId, channel, [payload], {
                     preSend: assertRemoteCurrent,
                   });
                   assertRemoteCurrent();

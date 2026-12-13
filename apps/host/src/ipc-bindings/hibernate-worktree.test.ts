@@ -268,6 +268,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   });
 
   const toolService = createHostToolService({
+    readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
     profileDir: f.profile,
     ownerId: OWNER,
     owner: () => ({ dataOwnerId: OWNER, ownerGeneration: 1 }),
