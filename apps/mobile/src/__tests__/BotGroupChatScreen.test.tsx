@@ -191,7 +191,7 @@ vi.mock('react-native', () => {
     },
     Modal: ({ visible, children }: any) => (visible ? el('div', { 'data-testid': 'modal' }, children) : null),
     Pressable: ({ children, onPress, onLongPress, disabled, testID, accessibilityLabel, accessibilityRole, accessibilityHint, accessibilityState,
-      accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
+      accessibilityValue, accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
       const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
       const flatStyle = Object.assign({}, ...[resolvedStyle].flat(Infinity).filter(Boolean));
       return el(
@@ -202,6 +202,7 @@ vi.mock('react-native', () => {
         'data-hitslop': hitSlop !== undefined ? JSON.stringify(hitSlop) : undefined,
         'aria-label': accessibilityLabel,
         'aria-description': accessibilityHint,
+        'aria-valuetext': accessibilityValue?.text,
         'aria-checked': accessibilityState?.checked !== undefined ? String(accessibilityState.checked) : undefined,
         role: accessibilityRole,
         disabled: onPress ? disabled : undefined,
@@ -6894,6 +6895,36 @@ it('summarizes multiple inline failures under one source message without renderi
 });
 
 describe('Topic Mode interactive UI flows', () => {
+  it.each([
+    ['zh-CN', 0, null],
+    ['zh-CN', 1, '1 条回复'],
+    ['zh-CN', 2, '2 条回复'],
+    ['en', 0, null],
+    ['en', 1, '1 reply'],
+    ['en', 2, '2 replies'],
+  ] as const)('shows the localized topic reply count in %s with count %i', async (lng, replyCount, countLabel) => {
+    const translate = i18n.getFixedT(lng);
+    h.translate = (key, options) => translate(key, options);
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true, chatMode: 'topic', supportsTopicMode: true,
+      messages: [message('root', 1, { authorKind: 'user', authorName: 'Ada', content: 'Release notes', replyCount })],
+    }), 'ready', undefined, '');
+
+    const bar = byId('botGroup.topicCard.replyBar');
+    const reply = translate('groupChat.topicCard.replyTopic');
+    expect(bar?.textContent).toBe(countLabel ? countLabel + reply : reply);
+    expect(bar?.getAttribute('aria-label')).toBe(countLabel ? translate('groupChat.thread.open') : reply);
+    expect(bar?.getAttribute('aria-valuetext')).toBe(countLabel);
+    if (countLabel) {
+      const style = JSON.parse(bar!.getAttribute('data-style')!);
+      expect(style.flexWrap).toBe('wrap');
+      expect(style.columnGap).toBeGreaterThan(0);
+    }
+    await click('botGroup.topicCard.replyBar');
+    expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'root' } });
+  });
+
   it('renders optional topic titles and sends normalized title from composer', async () => {
     h.chat.server = true;
     await render(group({
