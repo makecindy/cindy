@@ -334,7 +334,7 @@ export default {
       await row.hover();
       await add.click();
       const gapToPrevious = () => row.evaluate(node => {
-        const previous = node.previousElementSibling;
+        const previous = node.closest('[data-testid="bot-group-timeline"]').querySelector('[data-bot-group-message-id="a1"]');
         return node.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
       });
       const originalGap = await gapToPrevious();
@@ -895,20 +895,33 @@ export default {
       return;
     }
     if (ui.case === 'read-receipts-fill') {
-      const rows = await page.evaluate(() => [...document.querySelectorAll('[data-bot-group-message-id]')].flatMap(row => {
-        const mark = row.querySelector('[data-testid=read-receipt]'), bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
-        if (!mark || !bubble) return [];
-        const m = mark.getBoundingClientRect(), b = bubble.getBoundingClientRect();
-        const walker = document.createTreeWalker(row.querySelector('p'), NodeFilter.SHOW_TEXT);
-        let last = null;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent.trim()) last = node;
-        const range = document.createRange(); range.selectNodeContents(last);
-        const covers = [...range.getClientRects()].some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
-        const tail = row.querySelector('[data-read-tail]')?.getBoundingClientRect();
-        const rects = [...range.getClientRects()].map(r => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
-        return [{ id: row.getAttribute('data-bot-group-message-id'), height: Math.round(b.height), covers, ...(covers ? { mark: [m.left, m.top, m.right, m.bottom].map(Math.round), tail: tail && [tail.left, tail.top, tail.right, tail.bottom].map(Math.round), rects } : {}) }];
-      }));
-      assert.ok(rows.length === 30 && rows.every(row => !row.covers), `no check covers text: ${JSON.stringify(rows)}`);
+      const timeline = page.getByTestId('bot-group-timeline');
+      const ids = Array.from({ length: 30 }, (_, index) => `rr-fill-${index}`);
+      const items = timeline.locator('[data-render-item-key^="rr-fill-"]');
+      assert.deepEqual(await items.evaluateAll(list => list.map(item => item.dataset.renderItemKey)), ids);
+      const rows = [];
+      for (const id of ids) {
+        const slot = timeline.locator(`[data-render-item-key="${id}"]`);
+        await slot.scrollIntoViewIfNeeded();
+        const message = slot.locator(`[data-bot-group-message-id="${id}"]`);
+        await message.getByTestId('read-receipt').waitFor();
+        rows.push(await message.evaluate(row => {
+          const mark = row.querySelector('[data-testid=read-receipt]'), bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const m = mark.getBoundingClientRect(), b = bubble.getBoundingClientRect();
+          const walker = document.createTreeWalker(row.querySelector('p'), NodeFilter.SHOW_TEXT);
+          let last = null;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent.trim()) last = node;
+          const range = document.createRange(); range.selectNodeContents(last);
+          const boxes = [...range.getClientRects()];
+          if (!boxes.some(r => r.width > 0 && r.height > 0)) throw new Error(`Missing text in ${row.dataset.botGroupMessageId}`);
+          const covers = boxes.some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
+          const tail = row.querySelector('[data-read-tail]')?.getBoundingClientRect();
+          const rects = boxes.map(r => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
+          return { id: row.getAttribute('data-bot-group-message-id'), height: Math.round(b.height), covers, ...(covers ? { mark: [m.left, m.top, m.right, m.bottom].map(Math.round), tail: tail && [tail.left, tail.top, tail.right, tail.bottom].map(Math.round), rects } : {}) };
+        }));
+      }
+      assert.deepEqual(rows.map(row => row.id), ids);
+      assert.ok(rows.every(row => !row.covers), `no check covers text: ${JSON.stringify(rows)}`);
       console.log('heights', rows.map(row => row.height).join(','));
       await ui.capture('fill');
       return;
@@ -1069,10 +1082,28 @@ export default {
       assert.ok(label.includes('3'), `the hint counts the two Threads that mention the reader and the one they follow (${label})`);
       await ui.capture('hint');
       await hint.locator('button').first().click();
-      const rows = page.locator('[data-thread-hint-row]');
+      const panel = page.getByTestId('bot-group-thread-list-panel');
+      const rows = panel.locator('[data-thread-index-row]');
+      const readThreads = () => rows.evaluateAll(list => list.map(row => [
+        row.dataset.threadIndexRow,
+        row.querySelector('[data-thread-index-unread]')?.dataset.threadIndexUnread ?? null,
+      ]));
+      await panel.getByRole('tab', { name: await ui.t('bots.groupChat.server.thread.filterMine'), exact: true, selected: true }).waitFor();
       await rows.first().waitFor();
-      assert.deepEqual(await rows.evaluateAll(list => list.map(row => row.getAttribute('data-thread-hint-row'))), ['a1', 'q3', 'q2', 'q4']);
+      const unread = [['a1', '2'], ['q3', '1'], ['q2', '1']];
+      assert.deepEqual(await readThreads(), unread);
+      await ui.capture('related');
+      const all = panel.getByRole('tab', { name: await ui.t('bots.groupChat.server.thread.filterAll'), exact: true });
+      await all.click();
+      assert.equal(await all.getAttribute('aria-selected'), 'true');
+      const older = panel.getByRole('button', { name: await ui.t('ccAgent.sidebar.dateGroup.older') });
+      assert.equal(await older.getAttribute('aria-expanded'), 'false');
+      await older.click();
+      await panel.locator('[data-thread-index-row="q4"]').waitFor();
+      assert.deepEqual(await readThreads(), [...unread, ['q4', null]]);
       await ui.capture('list');
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
       return;
     }
 
