@@ -40,7 +40,11 @@ import {
   isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
-import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
+import {
+  isTerminalTurnErrorEvent,
+  resolveWorkerTerminalOutcome,
+  type SessionListActivityTracker,
+} from './sessionTurnActivityTracker.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
@@ -243,18 +247,10 @@ export function finishSessionTerminalEvent(
       reason?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalFinalText =
-      typeof workerTerminalDoneData?.result === 'string' && workerTerminalDoneData.result.length > 0
-        ? workerTerminalDoneData.result
-        : '';
-    const workerTerminalDiagnostic = isTerminalTurnErrorEvent(event)
-      ? [
-          workerTerminalDoneData?.message,
-          workerTerminalDoneData?.sdkError,
-          workerTerminalDoneData?.reason,
-          workerTerminalDoneData?.error?.message,
-        ].find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-      : undefined;
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const workerTerminalStatus = workerTerminalOutcome.status;
+    const workerTerminalFinalText = workerTerminalOutcome.finalText;
+    const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
@@ -542,7 +538,7 @@ export function finishSessionTerminalEvent(
         ? observed : {};
       if (deps.stashProviderGroupHeldError?.(session.id, providerGroupDoneHoldId, detail, eventAgentMeta) !== false) {
         deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupDoneHoldId, {
-          status: 'done', finalText: workerTerminalFinalText,
+          status: workerTerminalStatus, finalText: workerTerminalFinalText,
           diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
         }, groupTerminal);
         providerGroupHeldWorkerTerminal = true;
@@ -620,7 +616,7 @@ export function finishSessionTerminalEvent(
             await deps.workerTurnStartSequencer.waitForStart(session.id);
             await deps.orcaTeamServiceForEvents?.handleWorkerTerminalTurn({
               sessionId: session.id,
-              status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+              status: workerTerminalStatus,
               finalText: workerTerminalFinalText,
               diagnostic: workerTerminalDiagnostic,
               capture: workerTerminalCapture,

@@ -397,6 +397,8 @@ export function useWorkerTeamFavorites({
   return {
     enabled,
     available: !!scope,
+    checkingAvailability: open && context?.leadIsOnCurrentComputer === true
+      && context.capabilities?.supportsOrcaWorkerProject === undefined,
     entries,
     listReady: !!scope && list?.scope === scope,
     matched,
@@ -439,11 +441,13 @@ export function TeamFavoriteRows({
 }) {
   const { t } = useTranslation();
   const warningId = useId();
-  const { available, entries, listReady, matched, pending, marked } = favorites;
+  const { available, checkingAvailability, entries, listReady, matched, pending, marked } = favorites;
   return (
     <section className="grid gap-1">
       <h2 className="px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.favorites.title')}</h2>
-      {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p> : (
+      {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{
+        checkingAvailability ? t('ccAgent.common.loading') : t('orca.teamView.favorites.unavailable')
+      }</p> : (
         <>
           <Button type="button" size="sm" variant="secondary" tone="quiet"
             aria-label={t('orca.teamView.favorites.saveNew')}

@@ -65,6 +65,7 @@ vi.mock('../agentNetRuntime.js', () => ({ currentAgentNetClient: () => state.act
   refreshCurrentAgentNetDirectory: () => state.refreshDirectory(),
   setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { agentNetProviderShareRoutes, agentNetSharingRoute, bindAgentNetSharing, stopAgentNetSharing } from '../agentNetSharing.js';
+import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
 import { __testing, ensureLinkedProviderShares, grantLinkedProviderShareExecutor, handleProviderShareAgentNetLink,
   hasLinkedProviderShareGuest, isLinkedProviderShareConnecting, linkReceivedProviderShares, linkedProviderShareAdmission,
   linkedProviderShareExecutorProof, linkedProviderShareMediaClient, linkedProviderShareMediaTarget,
@@ -94,6 +95,13 @@ const calls = (method: string, suffix: string) => state.http.mock.calls.filter((
   String(url).endsWith(suffix) && ((init as RequestInit | undefined)?.method ?? 'GET') === method);
 
 beforeEach(() => {
+  vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
+  vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
+    check();
+    if (state.writeFail) throw new Error('ENOSPC');
+    state.writes++;
+    state.files.set(file, cipher);
+  });
   state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.onAsyncRename = null; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
   state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();

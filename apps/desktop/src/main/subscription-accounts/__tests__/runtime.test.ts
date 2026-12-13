@@ -10717,4 +10717,77 @@ describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switchin
     await runSubscriptionAccountCommand({ action: 'remove', providerId: targetId, accountId: 'a1' });
     expect(h.created[targetId]?.name).toBe('OpenAI · dashhuang@gmail.com');
   });
+
+  it('rebinds a fresh Codex task away from a bound account whose model discovery failed', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.rpc.mockImplementation(async (directory: string) => {
+      if (directory.endsWith('default')) throw new Error('temporary model list failure');
+      return { data: [{ id: 'gpt-6.3-astra' }], nextCursor: null };
+    });
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6.3-astra', 'codex')).toBe(false);
+
+    h.bindings.set('task:fresh-worker', { providerId: 'openai', accountId: 'default' });
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6.3-astra', ['task:fresh-worker'], false, {
+      resuming: false,
+      agent: 'codex',
+    });
+    expect(lease?.accountId).toBe('second');
+    lease?.release();
+
+    h.rpc.mockRejectedValue(new Error('all model reads failed'));
+    await refreshSubscriptionPoolCodexModels(true);
+    h.bindings.set('task:fresh-all-failed', { providerId: 'openai', accountId: 'default' });
+    await expect(
+      acquireSubscriptionAccount('openai', 'gpt-never-discovered', ['task:fresh-all-failed'], false, {
+        resuming: false,
+        agent: 'codex',
+      }),
+    ).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  });
+
+  it('retries a sibling account on fresh startSession failure even when bound to the first account', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.rpc.mockResolvedValue({ data: [{ id: 'gpt-6.3-astra' }], nextCursor: null });
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    h.bindings.set('task:fresh-retry', { providerId: 'openai', accountId: 'default' });
+    const attempted: string[] = [];
+    const startSession = vi.fn<BaseAgent['startSession']>(async (options: StartSessionOptions) => {
+      const accountConfig = options[NATIVE_SUBSCRIPTION_ACCOUNT];
+      attempted.push(accountConfig?.configDir ?? '');
+      if (accountConfig?.configDir?.endsWith('default')) {
+        throw new AgentNotAuthenticatedError('codex', 'codex not authenticated: no_oauth');
+      }
+      return { id: 'thread-second', close: async () => {} } as unknown as AgentSessionHandle;
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      sessionId: 'fresh-retry',
+      workingDir: '/work',
+    } as StartSessionOptions);
+    expect(handle.id).toBe('thread-second');
+    expect(attempted).toEqual(['openai/default', 'openai/second']);
+    expect(h.bindings.get('task:fresh-retry')?.accountId).toBe('second');
+    await handle.close();
+
+    h.bindings.set('task:fresh-both-fail', { providerId: 'openai', accountId: 'default' });
+    const failAll = vi.fn<BaseAgent['startSession']>(async () => {
+      throw new AgentNotAuthenticatedError('codex', 'codex not authenticated: no_oauth');
+    });
+    const failingAgent = withSubscriptionAccounts({ kind: 'codex', startSession: failAll } as unknown as BaseAgent);
+    await expect(
+      failingAgent.startSession({
+        providerId: 'openai',
+        model: 'gpt-6.3-astra',
+        sessionId: 'fresh-both-fail',
+        workingDir: '/work',
+      } as StartSessionOptions),
+    ).rejects.toThrow('codex not authenticated');
+    expect(failAll).toHaveBeenCalledTimes(2);
+  });
 });
