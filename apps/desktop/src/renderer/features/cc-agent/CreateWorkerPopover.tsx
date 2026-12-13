@@ -220,6 +220,7 @@ export interface CreateWorkerPopoverProps {
   teamModeLockReason?: string;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
+  onSingleSubmit?: (member: TeamEnableMember, draft: WorkerTeamDraft) => void;
   title?: string;
   description?: string;
   submitLabel?: string;
@@ -334,6 +335,7 @@ function CreateWorkerPopoverForm({
   teamModeLockReason,
   onClose,
   onCreate,
+  onSingleSubmit,
   title,
   description,
   submitLabel,
@@ -2067,8 +2069,24 @@ function CreateWorkerPopoverForm({
       }
     };
     try {
+      if (onSingleSubmit && !isDataOwnerGenerationCurrent(owner)) return;
       rememberSubmission(submittedTask);
-      await submitWorker(makeWorkerRequest(submittedTask));
+      const form = makeWorkerRequest(submittedTask);
+      if (onSingleSubmit) {
+        const id = crypto.randomUUID();
+        onSingleSubmit({
+          id,
+          form,
+          displayName: selectedCompanion?.bot.name ?? roleDisplayName(form.role),
+          modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName,
+          pluginEngineName: activePluginEngine?.engine.name,
+        }, {
+          ...EMPTY_TEAM,
+          members: [{ id, values: { ...draft, initialTask: submittedTask } }],
+        });
+      } else {
+        await submitWorker(form);
+      }
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
