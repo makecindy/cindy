@@ -1560,9 +1560,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
     alignmentPlan: (request: { routeId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
-      ipcRenderer.invoke('model-groups:alignment-plan', { routeId: request.routeId }, request.activityWindow),
+      ipcRenderer.invoke('model-groups:alignment-plan', request),
     alignmentApply: (request: { routeId: string; planId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }): Promise<{ planId: string; pending: number }> =>
-      ipcRenderer.invoke('model-groups:alignment-apply', { routeId: request.routeId, planId: request.planId }, request.activityWindow),
+      ipcRenderer.invoke('model-groups:alignment-apply', request),
     alignmentUndo: (request: { routeId: string; planId: string }): Promise<{ undone: number }> =>
       ipcRenderer.invoke('model-groups:alignment-undo', request),
     alignmentPending: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]> =>

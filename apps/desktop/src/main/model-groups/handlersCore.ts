@@ -132,7 +132,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
       throwIpcError('INVALID_PARAMS', 'routeId is required');
     }
-    return { routeId: request.routeId, planId: request.planId };
+    return { routeId: request.routeId, planId: request.planId, activityWindow: request.activityWindow };
   }
 
   function alignmentActivityWindow(value: unknown) {
@@ -346,13 +346,13 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       });
     },
 
-    alignmentPlan(raw: unknown, assertLocal?: () => void, activityWindow?: unknown) {
-      const { routeId } = alignmentRequest(raw, assertLocal);
+    alignmentPlan(raw: unknown, assertLocal?: () => void) {
+      const { routeId, activityWindow } = alignmentRequest(raw, assertLocal);
       return alignment().plan(routeId, alignmentActivityWindow(activityWindow));
     },
 
-    alignmentApply(raw: unknown, assertLocal?: () => void, activityWindow?: unknown) {
-      const { routeId, planId } = alignmentRequest(raw, assertLocal);
+    alignmentApply(raw: unknown, assertLocal?: () => void) {
+      const { routeId, planId, activityWindow } = alignmentRequest(raw, assertLocal);
       return alignment().apply(routeId, alignmentPlanId(planId), alignmentActivityWindow(activityWindow));
     },
 
