@@ -187,7 +187,7 @@ async function setup(t: TestContext, options: { legacy?: boolean } = {}) {
     await rm(dir, { recursive: true, force: true });
   });
   return {
-    state, ops, hits, writes, hooks, shareHits, shareState, logs, production,
+    state, ops, runtime, hits, writes, hooks, shareHits, shareState, logs, production,
     count: (pattern: string) => [...hits].filter(([key]) => key.replaceAll('\\/', '/').includes(pattern)).reduce((sum, [, n]) => sum + n, 0),
     setReads(next: typeof reads) { reads = next; },
     setReactorPages(next: string[][]) { reactorPages = next; },
@@ -223,6 +223,11 @@ test('listThreads rate limit defers later calls without contacting the server', 
   const before = h.count('threads');
   await assert.rejects(h.ops().listThreads({ groupId: ROOM }), (error: { retryAt?: number }) => typeof error.retryAt === 'number');
   assert.equal(h.count('threads'), before);
+  delete h.hooks['^GET /conversations/00000000-0000-4000-8000-000000000001/threads'];
+  h.reconnect();
+  await h.ops().listThreads({ groupId: ROOM });
+  assert.equal(h.count('threads'), before + 1);
+  assert.equal(h.count('snapshot'), 2);
 });
 
 for (const [name, change] of [
@@ -284,6 +289,35 @@ test('readers caches only while writable and reports unsupported servers', async
   await assert.rejects(held.ops().readers({ groupId: ROOM, messageId: '00000000-0000-4000-8000-0000000000b2' }), /CHAT_UNAVAILABLE/);
 });
 
+test('readers cache follows the account, actor and connection', async t => {
+  const h = await setup(t);
+  const read = () => h.ops().readers({ groupId: ROOM, messageId: M1 });
+  await read();
+  h.state.owner = 'other';
+  await read();
+  await read();
+  assert.equal(h.count('readers'), 2);
+  h.state.self = ANN;
+  await read();
+  assert.equal(h.count('readers'), 3);
+  h.reconnect();
+  await read();
+  assert.equal(h.count('readers'), 4);
+});
+
+test('a late readers response cannot populate a replacement connection', async t => {
+  const h = await setup(t);
+  const read = () => h.ops().readers({ groupId: ROOM, messageId: M1 });
+  h.hooks['readers$'] = async () => {
+    delete h.hooks['readers$'];
+    h.reconnect();
+    await h.ops().listThreads({ groupId: ROOM });
+  };
+  await assert.rejects(read(), /OWNER_CHANGED/);
+  await read();
+  assert.equal(h.count('readers'), 2);
+});
+
 test('readers rejects a malformed server reply', async t => {
   const h = await setup(t);
   h.hooks['readers$'] = () => ({ status: 200, eligibleCount: -1 });
@@ -305,6 +339,7 @@ test('thread without markRead is a pure read', async t => {
 test('thread markRead records the newest sequence once and returns the prior read', async t => {
   const h = await setup(t);
   const value = await h.ops().thread({ groupId: ROOM, rootId: ROOT, markRead: true });
+  assert.equal(h.count('snapshot'), 1);
   assert.equal(value.readBefore, 11);
   assert.equal(h.writes.length, 1);
   assert.equal(h.writes[0].readSeq, '14');
@@ -312,6 +347,20 @@ test('thread markRead records the newest sequence once and returns the prior rea
   h.setReads([{ thread_key: ROOT, read_seq: '14' }]);
   assert.equal((await h.ops().thread({ groupId: ROOM, rootId: ROOT, markRead: true })).readBefore, 14);
   assert.equal(h.writes.length, 1);
+});
+
+test('thread markRead rejects a page from a previous connection', async t => {
+  const h = await setup(t);
+  const effects = {
+    read() {}, write() {},
+    request: async () => { throw Error('unexpected request'); },
+    once: async () => { throw Error('unexpected dispatch'); },
+  };
+  const input = { groupId: ROOM, rootId: ROOT, markRead: true };
+  const page = await h.runtime.projections.thread(input, effects);
+  h.reconnect();
+  await assert.rejects(h.runtime.markThread(input, page, effects), /CHAT_HISTORY_CHANGED/);
+  assert.equal(h.writes.length, 0);
 });
 
 test('thread markRead refuses to write once the profile is held before dispatch', async t => {

@@ -52,35 +52,40 @@ export class ChatReadDeferred extends Error {
   constructor(readonly retryAt: number) { super('RATE_LIMITED'); }
 }
 
-interface Scope {
-  e: RoomEffects;
-  session: ChatReadsSession;
-  identity: ChatReadsIdentity;
-  read: Check;
-  write: Check;
-  deliver: Check;
-}
-
 const THREAD_PAGE_SIZE = 50;
 
 export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatServerReadsQueries {
+  interface Scope {
+    state: ReturnType<typeof createSessionState>;
+    session: ChatReadsSession;
+    identity: ChatReadsIdentity;
+    read: Check;
+    write: Check;
+    deliver: Check;
+  }
+
+  let active: Scope['state'] | undefined;
   const calls = new AsyncLocalStorage<Scope>();
-  const verified = new Set<string>();
-  const rawPages = new WeakMap<object, { room: string; root: Message; page: Message[] }>();
   const attachmentName = (block: Message['content'][number]) => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment'));
 
   function bind(e: RoomEffects): Scope {
     e.read();
     const session = ports.session();
     const identity = ports.identity();
-    if (!session?.owner || !session.connection || session.signal.aborted || !identity?.self) throw Error('CHAT_UNAVAILABLE');
-    const { owner, connection, signal, lease } = session;
+    if (!session?.owner || !session.connection || session.signal.aborted || !identity?.self) {
+      active = undefined;
+      throw Error('CHAT_UNAVAILABLE');
+    }
+    if (!active?.matches(session, identity)) active = createSessionState(session, identity.self);
+    const state = active;
+    const { signal, lease } = session;
     const live = () => {
       signal.throwIfAborted();
-      const now = ports.session();
-      if (!now || now.owner !== owner || now.connection !== connection || now.signal !== signal || now.lease !== lease)
+      if (active !== state) throw Error('OWNER_CHANGED');
+      if (!state.matches(ports.session(), ports.identity())) {
+        active = undefined;
         throw Error('OWNER_CHANGED');
-      if (ports.identity()?.self !== identity.self) throw Error('OWNER_CHANGED');
+      }
     };
     const deliverable = () => {
       live();
@@ -89,7 +94,7 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     };
     const read = () => { e.read(); deliverable(); };
     const write = () => { e.write(); live(); lease.assertCurrent(); };
-    return { e, session, identity, read, write, deliver: read };
+    return { state, session, identity, read, write, deliver: read };
   }
 
   function scope(): Scope {
@@ -130,10 +135,10 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
   }
 
   async function groupRoom(room: string) {
-    const key = JSON.stringify([scope().session.owner, room]);
-    if (!verified.has(key)) {
+    const { verified } = scope().state;
+    if (!verified.has(room)) {
       await snapshot(room);
-      verified.add(key);
+      verified.add(room);
     }
     return room;
   }
@@ -145,28 +150,36 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     mediaNames: (message: Message) => chatMediaNames(message, attachmentName),
   };
 
-  const threadList = createThreadList({
-    ...projector,
-    room: groupRoom,
-    supported: () => scope().identity.capabilities.supportsGroupThreadIndex === true,
-    knownMembers: () => undefined,
-    api: get,
-    deferred: at => new ChatReadDeferred(at),
-  });
-
   const reactors = createReactorReads({
     api: get, selfId: () => scope().identity.self, memberName: projector.memberName, isGroupRoom: room => isGroupRoom(room as Snapshot['room']),
   });
 
-  const readers = createMessageReaders({
-    supported: () => scope().identity.capabilities.supportsMessageReaders === true,
-    room: async room => room,
-    refresh: snapshot,
-    api: get,
-    memberName: projector.memberName,
-    checkAccess: () => scope().read(),
-    canCache: () => { try { scope().write(); return true; } catch { return false; } },
-  });
+  function createSessionState({ owner, connection, signal, lease }: ChatReadsSession, self: string) {
+    const matches = (now: ChatReadsSession | null, actor: ChatReadsIdentity | null) =>
+      now?.owner === owner && now.connection === connection && now.signal === signal && now.lease === lease && actor?.self === self;
+    const verified = new Set<string>();
+    const rawPages = new WeakMap<object, { room: string; root: Message; page: Message[]; readSeq: string | undefined }>();
+    const threadList = createThreadList({
+      ...projector,
+      room: groupRoom,
+      supported: () => scope().identity.capabilities.supportsGroupThreadIndex === true,
+      knownMembers: () => undefined,
+      api: get,
+      deferred: at => new ChatReadDeferred(at),
+    });
+
+    const readers = createMessageReaders({
+      supported: () => scope().identity.capabilities.supportsMessageReaders === true,
+      room: async room => room,
+      refresh: snapshot,
+      api: get,
+      memberName: projector.memberName,
+      checkAccess: () => scope().read(),
+      canCache: () => { try { scope().write(); return true; } catch { return false; } },
+    });
+
+    return { matches, verified, rawPages, threadList, readers };
+  }
 
   const invites = createInvitePreview({
     resolveShare: (shareId, check) => ports.shares.resolveChatInviteShare(shareId, {
@@ -194,25 +207,25 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     const shown = projection.shownMessages([...page].reverse(), members, device);
     const replies = projection.messageViews(room, shown, members, members, device);
     const sequences = page.map(message => Number(message.seq));
-    const following = i.before || !state.reads ? undefined : state.reads.find(read => read.thread_key === root.id)?.following === true;
+    const position = state.reads?.find(read => read.thread_key === root.id);
+    const following = i.before || !state.reads ? undefined : position?.following === true;
     s.read();
     const result: Reply<'thread'> = {
       root: rootView, replies, executionFailures: [], hasMore: page.length === THREAD_PAGE_SIZE,
       ...(page.length === replies.length ? {} : { pageOldestSequence: Math.min(...sequences), pageNewestSequence: Math.max(...sequences) }),
       ...(following !== undefined ? { following } : {}),
     };
-    rawPages.set(result, { room, root, page });
+    s.state.rawPages.set(result, { room, root, page, readSeq: state.reads ? position?.read_seq ?? '0' : undefined });
     return result;
   }
 
   async function markThread(input: ThreadInput, page: Reply<'thread'>, s: Scope): Promise<number | undefined> {
     const i = threadInput.parse(input);
     if (!i.markRead || i.before) return undefined;
-    const raw = rawPages.get(page);
+    const raw = s.state.rawPages.get(page);
     if (!raw || raw.room !== i.groupId || raw.root.id !== i.rootId) throw Error('CHAT_HISTORY_CHANGED');
-    const state = await snapshot(i.groupId);
-    if (!state.reads) return undefined;
-    const reads = new Map(state.reads.map(read => [read.thread_key, BigInt(read.read_seq)]));
+    if (raw.readSeq === undefined) return undefined;
+    const reads = new Map([[raw.root.id, BigInt(raw.readSeq)]]);
     const { root } = raw;
     const { before, newest: readSeq, advanced } = threadReadAdvance(reads, root, raw.page);
     if (!advanced) return Number(before);
@@ -235,8 +248,8 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
   return {
     projections: {
       thread: (input, e) => run(e, () => threadPage(input)),
-      listThreads: (input, e) => run(e, () => threadList(input)),
-      readers: (input, e) => run(e, () => readers.read(input)),
+      listThreads: (input, e) => run(e, s => s.state.threadList(input)),
+      readers: (input, e) => run(e, s => s.state.readers.read(input)),
     },
     reactorMembers: (input, e) => run(e, async s => {
       const project = await reactors.members(input);
