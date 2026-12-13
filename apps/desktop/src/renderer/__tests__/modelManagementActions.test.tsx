@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import {
+  __resetForTest as resetMemory,
+  clearProviderModelEffort,
+  setProviderModelEffort,
+  setProviderModelMemoryOwner,
+} from '../state/providerModelMemory';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { buildUnionRows, UnifiedModelList } from '../components/settings/UnifiedModelList';
 import {
   __resetForTest,
@@ -85,6 +91,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   cleanup();
+  resetMemory();
   __resetForTest();
   resolveModelPricePresentation.mockReset();
   vi.restoreAllMocks();
@@ -144,6 +151,62 @@ it('waits for the shared lock and reports asynchronous write failures', async ()
     await waitFor(() => expect(writeFailure).toHaveBeenCalledWith('settings.providers.models.visibilityWriteFailed'));
     expect(enabled('pi')).toBe(true);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('reflects saved effort, mixed engines and reset without reopening the list', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = { ...models[0], efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+  const list = render(<UnifiedModelList provider={{
+    ...provider, agents: ['codex', 'pi'], models: {
+      codex: [model], pi: [{ ...model, piApi: 'openai-responses' }],
+    },
+  }} />);
+  const effort = () => list.container.querySelector('[data-model-fact="effort"]')?.textContent;
+  expect(effort()).toBe('effortLevels.high');
+  act(() => setProviderModelEffort('codex', provider.id, model.id, 'medium'));
+  expect(effort()).toBe('effortLevels.high');
+  expect(list.container.querySelector('[data-model-fact="effort"]')?.getAttribute('title'))
+    .toBe('Codex · effortLevels.medium\nPi · effortLevels.high');
+  act(() => setProviderModelEffort('pi', provider.id, model.id, 'medium'));
+  expect(effort()).toBe('effortLevels.medium');
+  act(() => {
+    clearProviderModelEffort('codex', provider.id, model.id);
+    clearProviderModelEffort('pi', provider.id, model.id);
+  });
+  expect(effort()).toBe('effortLevels.high');
+});
+
+it('shows the primary engine effort when different saved levels map from the same choice', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = { ...models[0], efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+  setProviderModelEffort('codex', provider.id, model.id, 'medium');
+  setProviderModelEffort('pi', provider.id, model.id, 'high');
+  const { container } = render(<UnifiedModelList provider={{
+    ...provider, agents: ['codex', 'pi'], models: {
+      codex: [model], pi: [{ ...model, efforts: ['high', 'max'], piApi: 'openai-responses' }],
+    },
+  }} />);
+  const effort = container.querySelector('[data-model-fact="effort"]');
+  expect(effort?.textContent).toBe('effortLevels.high');
+  expect(effort?.getAttribute('title')).toBe('Codex · effortLevels.medium\nPi · effortLevels.high');
+});
+
+it('inherits an effort saved on one alias without reporting a difference within Pi', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = {
+    ...models[0], id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', selectionAliasKey: 'deepseek-flash',
+    efforts: ['low', 'high'], defaultEffort: 'high', piApi: 'openai-completions',
+  };
+  const alias = { ...model, id: 'deepseek-v4-flash' };
+  const customProvider: ProviderView = {
+    ...provider, id: 'direct-ds', name: 'DeepSeek', source: 'user', agents: ['pi'], models: { pi: [model, alias] },
+  };
+  setProviderModelEffort('pi', customProvider.id, alias.id, 'low');
+  const { container } = render(<UnifiedModelList provider={customProvider} />);
+  const efforts = container.querySelectorAll('[data-model-fact="effort"]');
+  expect(efforts).toHaveLength(1);
+  expect(efforts[0].textContent).toBe('effortLevels.low');
+  expect(efforts[0].getAttribute('title')).toBeNull();
 });
 
 it('shows the effective window for the current connection and every chat engine in a merged row', () => {

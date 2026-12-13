@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
@@ -6,7 +7,10 @@ import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { getActiveAppSession } from '../appSessionState.js';
+import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
 import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
@@ -640,6 +644,103 @@ function directoryFor(provider: SubscriptionProvider, id: string): string {
   return id === 'default' && legacyCodexDefault(provider)
     ? getCodexHome()
     : accountDirectory(provider, id);
+}
+function resolveCanonicalPath(target: string, depth = 0): string {
+  const resolved = path.resolve(target);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = realpathSync.native(cursor);
+      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'win32' ? full.toLowerCase() : full;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' && depth < 16) {
+        try {
+          if (lstatSync(cursor, { bigint: true }).isSymbolicLink()) {
+            const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
+            const next = tail.length ? path.join(linkTarget, ...tail.reverse()) : linkTarget;
+            return resolveCanonicalPath(next, depth + 1);
+          }
+        } catch {
+        }
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function samePhysicalPath(a: string, b: string): boolean {
+  if (resolveCanonicalPath(a) === resolveCanonicalPath(b)) return true;
+  try {
+    const statA = statSync(a, { bigint: true });
+    const statB = statSync(b, { bigint: true });
+    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isFileBackedCodexCredentialStore(directory: string): boolean {
+  const readStore = (filePath: string): { store?: unknown; profile?: string; missing?: boolean } => {
+    let text: string;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { missing: true };
+      throw error;
+    }
+    const parsed = parseToml(text) as Record<string, unknown>;
+    const profileName = typeof parsed.profile === 'string' && parsed.profile.trim().length > 0
+      ? parsed.profile.trim()
+      : undefined;
+    const profiles = parsed.profiles && typeof parsed.profiles === 'object'
+      ? (parsed.profiles as Record<string, unknown>)
+      : undefined;
+    const profileTable = profileName && profiles?.[profileName] && typeof profiles[profileName] === 'object'
+      ? (profiles[profileName] as Record<string, unknown>)
+      : undefined;
+    return {
+      store: profileTable?.cli_auth_credentials_store ?? parsed.cli_auth_credentials_store,
+      profile: profileName,
+    };
+  };
+  try {
+    const root = readStore(path.join(directory, 'config.toml'));
+    let effectiveStore = root.store;
+    if (root.profile && !root.profile.includes('/') && !root.profile.includes('\\') && !root.profile.includes('..')) {
+      const layered = readStore(path.join(directory, `${root.profile}.config.toml`));
+      if (!layered.missing && layered.store !== undefined) effectiveStore = layered.store;
+    }
+    return effectiveStore === undefined || effectiveStore === 'file';
+  } catch {
+    return false;
+  }
+}
+
+function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
+  if (provider !== 'openai') return undefined;
+  const appHome = getCodexHome();
+  if (id === 'default') {
+    if (legacyCodexDefault(provider)) return undefined;
+    const candidate = samePhysicalPath(appHome, authDir)
+      ? legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, 'default-history')
+      : appHome;
+    return samePhysicalPath(candidate, authDir) ? undefined : candidate;
+  }
+  if (!readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin) return undefined;
+  const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
+  const candidate = legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
+  return samePhysicalPath(candidate, authDir) ? undefined : candidate;
 }
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
@@ -3433,6 +3534,45 @@ export async function acquireSubscriptionAccount(
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account does not offer this model');
     return currentModel;
   } : undefined;
+  const accountConfigDir = api ? undefined : directoryFor(provider, selected);
+  let accountHistoryDir = accountConfigDir
+    ? isolatedCodexHistoryDir(provider, selected, accountConfigDir)
+    : undefined;
+  if (accountHistoryDir && accountConfigDir) {
+    const fileBackedStore = isFileBackedCodexCredentialStore(accountConfigDir);
+    const bridged = fileBackedStore
+      ? await readNativeCodexTokens(accountConfigDir)
+          .then((tokens) => {
+            if (!tokens.canDispatch()) return false;
+            const accountEntry = readPool(provider)?.accounts.find((a) => a.id === selected);
+            const linked = accountEntry?.linkedLogin;
+            if (linked?.accountKey
+              && codexAccountDisplayKey(linked.identity, tokens.chatgptAccountId) !== linked.accountKey) {
+              return false;
+            }
+            const probedIdentity = (
+              state.cache.get(key)?.auth.identity
+              ?? linked?.identity
+              ?? accountEntry?.lastConfirmedIdentity
+            )?.trim().toLowerCase();
+            if (probedIdentity && tokens.identity && tokens.identity.trim().toLowerCase() !== probedIdentity) {
+              return false;
+            }
+            return true;
+          })
+          .catch(() => false)
+      : false;
+    try {
+      assertCurrent();
+    } catch (error) {
+      if (!control) {
+        active.delete(token);
+        changed(provider, undefined, 'load');
+      }
+      throw error;
+    }
+    if (!bridged) accountHistoryDir = undefined;
+  }
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -3525,7 +3665,8 @@ export async function acquireSubscriptionAccount(
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
       ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
-      configDir: directoryFor(provider, selected),
+      configDir: accountConfigDir!,
+      ...(accountHistoryDir ? { historyDir: accountHistoryDir } : {}),
       defaultProfile: selected === 'default',
       assertCurrent,
       readState: async () => {

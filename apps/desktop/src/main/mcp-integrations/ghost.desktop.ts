@@ -23,9 +23,11 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
 import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
+import { readPluginRosterOptions } from '../plugin-usage/current.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
 const gateway = createGhostGateway({
+  readRosterOptions: () => readPluginRosterOptions(),
   callEvaluate: (...args) => callEvaluate(...args),
   readEvaluationImageFile: (...args) => readEvaluationImageFile(...args),
   resolveEvaluationImage: (...args) => resolveEvaluationImage(...args),
