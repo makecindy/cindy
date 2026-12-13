@@ -229,7 +229,8 @@ test('regional unbind stops one poll and clears the original SQLite binding', as
 test('regional settings wait for the previous companion lock before entering the lifecycle', async t => {
   const f = await setup(t);
   await f.invoke('wechatBot:set-companion', ['old']);
-  writeWechatWorkingDir(f.ownerRoot, f.ownerRoot);
+  const written = writeWechatWorkingDir(f.ownerRoot, f.ownerRoot);
+  assert.ok(written.workingDir);
   let reset!: Promise<unknown>;
   await withBotProfileLocks(['old'], async () => {
     reset = f.invoke('wechatBot:reset-working-directory');
@@ -238,7 +239,7 @@ test('regional settings wait for the previous companion lock before entering the
     f.hold();
   });
   await assert.rejects(reset);
-  assert.equal(readWechatChannelSettings(f.ownerRoot).workingDir, f.ownerRoot);
+  assert.equal(readWechatChannelSettings(f.ownerRoot).workingDir, written.workingDir);
 });
 
 for (const mode of ['hold', 'owner', 'database', 'document', 'release']) {
