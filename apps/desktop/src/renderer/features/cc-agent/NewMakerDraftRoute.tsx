@@ -35,7 +35,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -79,6 +79,8 @@ import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
 import { BRAND_ICON_SIZE, ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { useDraftHeaderWrapMotion } from './useDraftHeaderWrapMotion';
+import { WinterSnow } from '@/components/xmas/WinterDecor';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
@@ -804,6 +806,7 @@ export function NewMakerDraftRoute() {
 
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
@@ -2330,6 +2333,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       effortsUnknown: model ? model.effortsUnknown === true : true,
+      preferModelDefault: !effectiveRemoteHostId && !draftModelChosenByUser && !savedDraft.defaultTupleCustomized,
     });
   }, [
     sshCodexDraftHostId,
@@ -2343,6 +2347,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     modelPresetVersion,
     localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
+    effectiveRemoteHostId,
+    draftModelChosenByUser,
+    savedDraft.defaultTupleCustomized,
   ]);
 
   const resolveDraftFast = useCallback(
@@ -5414,6 +5421,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ? wtDefaultSource.sourceBranch
       : '');
   const wtSourceReady = wtBranchPreferenceReady && !!wtEffectiveSourceBranch;
+  const draftLeadWorktreePath = wtExistingWorktree?.path;
+  const localTeamLeadProject = useMemo(() => ({
+    workingDir: effectiveWorkingDir,
+    worktreePath: draftLeadWorktreePath,
+    projects: projectPickerOptions,
+  }), [effectiveWorkingDir, draftLeadWorktreePath, projectPickerOptions]);
+
   const wtRef = useRef({
     enabled: effectiveWtEnabledForDraft,
     oneOff: wtOneOff !== null && !wtExistingWorktree,
@@ -6688,6 +6702,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const routedTo: GhostModelRoute | ModelGroupResolvedRoute | null = pluginRoute?.outcome === 'routed'
             ? pluginRoute.route
             : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : keptPluginRoute;
+          if (modelGroupAtSend && pluginRoute?.outcome !== 'routed' && isBelowReserveUnavailable(modelGroupRoute)) {
+            toast.error(t('modelGroups.why.belowReserve'));
+            return;
+          }
           if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute))
@@ -6857,9 +6875,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            const remoteSeedMatchesDraftCatalog =
+              (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
+            const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
+              ? modelCatalogKey(routeAgentDeviceId ?? deviceId, controlledModelRoute.catalogHostDeviceId)
+              : undefined;
+            const remoteSeedProvider =
+              !isRoutedPluginEngine && remoteSeedMatchesDraftCatalog && createArgs.providerId
+                ? agentCatalogProviders.find((provider) => provider.id === createArgs.providerId)
+                : undefined;
+            const remoteSeedModelName = !isRoutedPluginEngine && createArgs.model
+              ? (modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.modelName : undefined) ??
+                (remoteSeedProvider ? getModel(remoteSeedProvider, createArgs.model, capabilityAgentKind)?.name : undefined) ??
+                (remoteSeedMatchesDraftCatalog && !createArgs.providerId
+                  ? agentCatalogProviders
+                      .map((provider) => getModel(provider, createArgs.model, capabilityAgentKind)?.name)
+                      .find((name): name is string => typeof name === 'string' && name.length > 0)
+                  : undefined)
+              : undefined;
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
+              ...(remoteSeedCatalogDeviceId ? { catalogDeviceId: remoteSeedCatalogDeviceId } : {}),
+              ...(modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed'
+                ? {
+                    modelGroupPreview: {
+                      selection: modelGroupAtSend,
+                      config: modelGroupsConfig,
+                      routeResult: modelGroupRoute,
+                      taskEffortLevel: routeTaskEffortAtSend,
+                    },
+                  }
+                : {}),
               ...(mentions?.length ? { mentions } : {}),
               ...(remoteCollabOptions ? { collabOptions: remoteCollabOptions } : {}),
               ...(usesWorktree
@@ -8320,6 +8368,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ? pluginRoute.route
           : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : null;
         if (goalModelGroup && !routedTo) assertDraftCatalogReady();
+        if (goalModelGroup && !routedTo && isBelowReserveUnavailable(modelGroupRoute)) {
+          throw new Error(t('modelGroups.why.belowReserve'));
+        }
         if (goalModelGroup && !routedTo && !effectiveRemoteHostId && (
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute))
@@ -9397,10 +9448,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         <div
           data-testid="create-agent-shell"
           className={cn(
+            christmasActive && 'winter-panel',
             'relative flex h-full w-full items-center justify-center overflow-x-hidden overflow-y-auto px-3 py-8',
             'app-wallpaper-surface bg-[var(--surface)]',
           )}
         >
+          {christmasActive && <WinterSnow />}
           {pageDragOver && (
             <div
               className="pointer-events-none absolute inset-0 z-float"
@@ -9437,7 +9490,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               <ThemeBrandLockup
                 theme={activeColorTheme}
                 testId="create-agent-brand-lockup"
-                className="mb-3.5 mr-auto shrink-0"
+                className={cn('mb-3.5 mr-auto shrink-0', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo')}
               />
               <div
                 ref={draftChipsRef}
@@ -9876,6 +9929,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             leadName: deriveOptimisticSessionTitle({ text: composerDocPlainText(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text) }) || t('ccAgent.common.newSession'),
             newTask: {
               draftKey: NEW_MAKER_DRAFT_KEY,
+              leadProject: !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId ? localTeamLeadProject : undefined,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>

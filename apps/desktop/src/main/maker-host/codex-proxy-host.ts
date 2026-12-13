@@ -18,6 +18,7 @@ import {
 import {
   isCindyAutoModelId,
   isCustomRoutedProvider,
+  isOpenAiSubscriptionProvider,
   availableModelInterfaces,
   copilotModelsUrl,
   modelWithInterface,
@@ -35,7 +36,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -135,7 +136,12 @@ import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
-import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, readPoolExecutionRoute } from '../subscription-accounts/session.js';
+import {
+  getSessionSubscriptionAccount,
+  getSessionSubscriptionAccountSignal,
+  readPoolExecutionRoute,
+  readPoolSessionExecution,
+} from '../subscription-accounts/session.js';
 import { composeResponseObservers } from './claude-rate-limit-headers-observer.js';
 import { createProviderUpstreamErrorObserver, reportProviderUpstreamError } from './provider-upstream-error-observer.js';
 import { xaiServerSideTools } from './xai-server-side-tools.js';
@@ -1148,14 +1154,27 @@ function applyReasoningEffortOverride(
   return next;
 }
 
+function codexRouteEfforts(providerId: string, modelId: string, sessionId?: string): readonly Effort[] {
+  const provider = getActiveCatalog().providers.find(entry => entry.id === providerId);
+  if (sessionId && isOpenAiSubscriptionProvider(provider)) {
+    const selectedId = getSessionProvider(sessionId) ?? 'openai';
+    const execution = readPoolSessionExecution(sessionId);
+    const nativeAlias = execution?.providerId === selectedId && execution.connectionId === providerId && 'account' in execution;
+    if (providerId === selectedId || nativeAlias) {
+      const account = getSessionSubscriptionAccount(sessionId);
+      if (account?.readCodexModelEfforts) return account.readCodexModelEfforts(modelId) ?? [];
+    }
+  }
+  return provider?.models.codex?.find(candidate => candidate.id === modelId)?.efforts ?? [];
+}
+
 function reconcileProviderReasoningEffort(
   body: Record<string, unknown>,
   providerId: string,
   modelId: string,
+  sessionId?: string,
 ): Record<string, unknown> {
-  const model = getActiveCatalog().providers.find(provider => provider.id === providerId)
-    ?.models.codex?.find(candidate => candidate.id === modelId);
-  return reconcileResponsesReasoningEffort(body, model?.efforts ?? []);
+  return reconcileResponsesReasoningEffort(body, codexRouteEfforts(providerId, modelId, sessionId));
 }
 
 function reconcileResponsesReasoningEffort(
@@ -1163,20 +1182,22 @@ function reconcileResponsesReasoningEffort(
   efforts: readonly Effort[],
 ): Record<string, unknown> {
   if (!isPlainObject(body.reasoning) || !Object.hasOwn(body.reasoning, 'effort')) return body;
+  if (body.reasoning.effort === 'disabled' && efforts.includes('persistent')) return body;
   const effort = reconcileOutboundReasoningEffort(body.reasoning.effort, efforts);
   return effort === body.reasoning.effort ? body : applyReasoningEffortOverride(body, effort ?? null);
 }
 
 function httpEffortForRoute(
   route: CodexSubagentRouteSnapshot,
+  sessionId?: string,
 ): CodexSubagentRouteSnapshot['reasoningEffort'] | undefined {
   if (route.reasoningEffort === undefined) return undefined;
-  const model = getActiveCatalog().providers.find(provider => provider.id === route.providerId)
-    ?.models.codex?.find(candidate => candidate.id === route.catalogModel);
-  const efforts = model?.efforts ?? [];
-  if (efforts.length === 0) return route.reasoningEffort;
-  const resolved = reconcileOutboundReasoningEffort(route.reasoningEffort, efforts);
-  return resolved ?? null;
+  const accountSession = route.reasoningEffort === 'persistent' ? sessionId : undefined;
+  const efforts = codexRouteEfforts(route.providerId, route.catalogModel, accountSession);
+  const resolved = efforts.length === 0
+    ? route.reasoningEffort
+    : reconcileOutboundReasoningEffort(route.reasoningEffort, efforts) ?? null;
+  return resolved === 'persistent' ? undefined : resolved;
 }
 
 function observedReasoningEffort(body: Record<string, unknown>): string | undefined {
@@ -1221,7 +1242,7 @@ function getObservedCodexSubagentIdentity(
 function createForcedSubagentRequestTransform(): RequestTransform {
   return (body, ctx) => {
     if (!isPlainObject(body)) return null;
-    sessionIdFromHeaders(ctx.headers);
+    const sessionId = sessionIdFromHeaders(ctx.headers);
     const requestedModel = typeof body.model === 'string' ? body.model : '';
     const route = subagentRouteFromHeaders(ctx.headers)
       ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel);
@@ -1230,7 +1251,7 @@ function createForcedSubagentRequestTransform(): RequestTransform {
       ...body,
       model: route.catalogModel,
     };
-    return applyReasoningEffortOverride(next, httpEffortForRoute(route));
+    return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
   };
 }
 
@@ -2427,7 +2448,7 @@ function responsesCompatibilityRoute(
     providerId = defaultProviderId;
   }
 
-  return { routing, providerId, catalogModel: providerContext.catalogModel };
+  return { ...providerContext, routing, providerId };
 }
 
 function responsesCompatibilityRouting(
@@ -2631,7 +2652,7 @@ function createMiniMaxResponsesCompatTransform(): RequestTransform {
       || typeof body.model !== 'string'
       || !isMiniMaxResponsesSession(ctx, body.model)
     ) return null;
-    return normalizeMiniMaxResponsesReasoning(body);
+    return normalizeMiniMaxResponsesRequest(body);
   };
 }
 
@@ -2644,7 +2665,11 @@ function createProviderModelRewriteTransform(
     if (isPlainObject(body) && typeof body.model === 'string') {
       const route = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
       if (route.providerId) {
-        normalized = reconcileProviderReasoningEffort(body, route.providerId, route.catalogModel);
+        const useSelectedAccount = observedReasoningEffort(body) === 'disabled'
+          || route.subagentRoute?.reasoningEffort === 'persistent';
+        normalized = reconcileProviderReasoningEffort(
+          body, route.providerId, route.catalogModel, useSelectedAccount ? route.sessionId : undefined,
+        );
       }
     }
     body = normalized;
@@ -3716,7 +3741,7 @@ function resolveCodexCustomProviderRoutingDecision(
               ? subagentRoute.catalogModel
               : undefined,
             ctx,
-            subagentRoute.reasoningEffort,
+            httpEffortForRoute(subagentRoute, sessionId),
           ) ?? unresolvedCollabSpawnRouteDecision();
         }).catch(() => oauthRefreshFailedDecision());
       }

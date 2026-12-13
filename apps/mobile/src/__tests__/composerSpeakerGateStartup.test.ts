@@ -72,7 +72,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       takeRefinementContextTail: (value: string) => value,
       buildMobileVoiceSessionRefinementContext: () => ({}), renderItems: [],
       formatRemoteError: String,
-      prewarmAgentOnTyping: () => {},
+      prewarmAgentOnTyping: () => {}, resumeHomeMoveIfIdle: vi.fn(),
       voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
       NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };

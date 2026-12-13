@@ -169,17 +169,18 @@ export function createNetworkRecoveryStore(options: {
       );
       return saved;
     },
-    async take(sessionId: string, id: string): Promise<boolean> {
+    async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;
       await track(
         file.updateAtomic((current) => {
           const waits = { ...current.value.waits };
-          if (waits[sessionId]?.id === id) {
-            delete waits[sessionId];
-            taken = true;
-          }
+          const stored = waits[sessionId];
+          if (stored?.id !== id) return null;
+          if (stoppedAt === undefined) delete waits[sessionId];
+          else waits[sessionId] = { ...stored, autoResumeStoppedAt: stoppedAt };
+          taken = true;
           return { waits };
-        }),
+        }, { assertWritable }),
       );
       return taken;
     },
