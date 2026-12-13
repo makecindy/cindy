@@ -17671,8 +17671,8 @@
       "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
-        "title": "开启 Full access？",
-        "description": "Full access 会关闭工作区沙箱并跳过常规审批，Cindy 无需询问即可：",
+        "title": "开启完全访问？",
+        "description": "开启后会关闭工作区沙箱并跳过常规审批，Cindy 无需询问即可：",
         "items": {
           "files": {
             "title": "文件与文件夹",
@@ -17688,7 +17688,7 @@
           }
         },
         "note": "内置高风险操作仍会要求确认。",
-        "confirm": "开启 Full access",
+        "confirm": "开启完全访问",
         "cancel": "取消"
       },
       "attachmentRejection": {
@@ -24126,7 +24126,8 @@
       "companionModel": "伙伴自带模型",
       "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
       "viewProgress": "查看进度",
-      "retryFailed": "重试没建成的"
+      "retryFailed": "重试没建成的",
+      "taskComputer": "任务所在电脑"
     },
     "teamView": {
       "localComputerDescription": "本机 · 这台电脑",
