@@ -347,8 +347,13 @@ export function freezeHard30(historical: Array<{ taskId: string; solveRate: numb
   return { schemaVersion: 1, source: 'independent-historical-data', taskIds, taskListDigest: sha256(JSON.stringify(taskIds)) };
 }
 
+export async function readEvaluationJson(file: string): Promise<unknown> {
+  const text = await readFile(file, 'utf8');
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
 export async function writePlan(manifestPath: string, outputPath: string): Promise<void> {
-  const manifest = validateManifest(JSON.parse(await readFile(manifestPath, 'utf8')));
+  const manifest = validateManifest(await readEvaluationJson(manifestPath));
   await writeFile(outputPath, JSON.stringify(expandPlan(manifest), null, 2) + '\n', 'utf8');
 }
 

@@ -279,7 +279,7 @@ import {
   composerHistoryEntryToDocument,
   type ComposerHistoryEntry,
 } from '@/lib/composerQuoteDocument';
-import { deriveStableComposerHistory } from './composerHistoryProjection';
+import { projectComposerHistory, type ComposerHistoryProjection } from './composerHistoryProjection';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import {
   pastedSessionChipAttrs,
@@ -1315,8 +1315,8 @@ export function ChatInput({
   const effectiveDenseToolbar = denseToolbar || autoDenseToolbar;
   const effectiveCompactToolbar = compactToolbar || autoCompactToolbar;
 
-  const userHistoryRef = useRef<ComposerHistoryEntry[]>([]);
-  userHistoryRef.current = deriveStableComposerHistory(messages, userHistoryRef.current);
+  const userHistoryRef = useRef<ComposerHistoryProjection>({ messages: undefined, entries: [] });
+  userHistoryRef.current = projectComposerHistory(messages, userHistoryRef.current);
   const historyIndexRef = useRef(-1);
   const draftRef = useRef<JSONContent | null>(null);
   const hydratedHistoryDocumentRef = useRef<ProseMirrorNode | null>(null);
@@ -2371,7 +2371,7 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current;
+          const history = userHistoryRef.current.entries;
           if (history.length === 0) return false;
 
           const editorInstance = view.state.doc;

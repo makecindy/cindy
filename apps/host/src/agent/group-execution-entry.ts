@@ -56,6 +56,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
+  assertController?(): void;
   outboxReceipt(): BotGroupOutboxSendAuthority['acknowledge'] | undefined;
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
@@ -127,7 +128,8 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const control = createChatExecutionPlans({
     ...bindings, request: controllerRequest, recentSnapshot: controllerSnapshot,
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
-  }, executor.core.cancelLocalRun);
+    replacePlanIntent(room) { ports.assertController?.(); return send.replacePlanIntent(room); },
+  }, (id, epoch) => { ports.assertController?.(); return executor.core.cancelLocalRun(id, epoch); });
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
   const createAssistantSessionIdsLookup = (getRevision?: () => number) => {
     if (!current()) return Object.assign((): string[] => [], { trackedRoomIds: (): string[] => [] });
@@ -198,10 +200,12 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     current, refreshOwnership: executor.refreshOwnership,
     cleanupDetachedRoom,
     collectLocalCloudRoomIds, reconcileRooms,
+    threadMentions: { namesNobody: send.namesNobody, withReplyRecipient: send.withReplyRecipient,
+      resolveMentions: send.resolveMentions, namedBroadcastMentions: send.namedBroadcastMentions },
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
     continueRound: (id: string) => action(() => control.continueRound(id)),
     stopRound: (id: string, scope?: unknown) => action(async () => {
-      await edits.beforeStop(id, scope);
+      await edits.beforeStop(id, scope, ports.assertController);
       return control.stopRound(id, scope);
     }),
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),

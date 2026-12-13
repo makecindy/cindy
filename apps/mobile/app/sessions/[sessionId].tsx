@@ -7354,11 +7354,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             observedMessages: latestMessagesRef.current,
             historySnapshot: historyView.view.getSnapshot(),
           });
+          const threadRootSessionId = readRouteParam(params.resourceThreadRootSessionId);
+          const threadRootClientId = readRouteParam(params.resourceThreadRootClientId);
           record = {
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
             ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
+            ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
+              ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
+              : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
@@ -13652,7 +13657,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? spacing.md
+                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
+                        && sessionOperationLayout.composerSlot === 'editable'
+                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
+                        : spacing.md
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}

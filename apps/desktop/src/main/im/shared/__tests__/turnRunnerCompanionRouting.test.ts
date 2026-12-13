@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import * as ownerStorage from '../../ownerScopedStorage';
+import * as ownerStorage from '../../../appSessionState.js';
 import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
@@ -416,7 +416,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
   it('steers exactly the configured iMessage chats into their own live inbound turns', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'imessage-steering-'));
     const file = path.join(directory, 'steering.json');
-    const location = vi.spyOn(ownerStorage, 'ownerScopedImUserDataPath').mockReturnValue(file);
+    const location = vi.spyOn(ownerStorage, 'ownerScopedUserDataPath').mockReturnValue(file);
     const chats = [OWNER, 'g/group', 'dm-a', 'dm-b'];
     const connection = 'test-connection';
     try {
