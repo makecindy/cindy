@@ -5600,11 +5600,23 @@
         "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
       },
       "cardSetup": {
-        "permission": "Kartenberechtigungen aktivieren",
+        "permission": "Berechtigungen verwalten",
+        "guide": "Berechtigungen einrichten",
+        "importHint": "Öffne in der Berechtigungsverwaltung den Sammelimport und wähle Importieren. Füge das JSON ein und beantrage die benötigten Berechtigungen.",
+        "copyJson": "Berechtigungs-JSON kopieren",
+        "copied": "Berechtigungs-JSON kopiert",
+        "copyFailed": "Berechtigungs-JSON konnte nicht kopiert werden",
+        "scope0": "Direktnachrichten lesen",
+        "scope1": "Gruppen-Erwähnungen empfangen",
+        "scope2": "Nachrichten als Bot senden",
+        "scope3": "Karten erstellen und aktualisieren",
+        "scope4": "Vor dem Senden von Karten die Gruppenmitgliedschaft prüfen",
+        "historyHint": "Beantrage den Gruppenverlauf separat. Meist ist eine Freigabe durch die Administration nötig.",
+        "historyLink": "Zugriff auf den Gruppenverlauf beantragen",
+        "callbackHint": "Speichere die Bot-Zugangsdaten, wähle in den Callback-Einstellungen eine dauerhafte Verbindung und füge den Karten-Callback hinzu.",
         "callback": "Karten-Callbacks einrichten",
         "version": "Versionen verwalten",
-        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe.",
-        "permissionStep": "Aktiviere zum Senden von Karten die Berechtigung zum Erstellen und Aktualisieren von Karten (cardkit:card:write)."
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe."
       }
     },
     "wechatBot": {

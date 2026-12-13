@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
+import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingFeishuPermissions } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -2416,14 +2416,15 @@ export class FeishuApiError extends Error {
   readonly code: number | undefined;
   readonly httpStatus: number | undefined;
   readonly apiMsg: string;
-  readonly missingCardWritePermission: boolean;
-  constructor(args: { code?: number; httpStatus?: number; msg: string; missingCardWritePermission?: boolean }) {
+  readonly missingPermissions: readonly string[];
+  permissionApp?: Pick<BotCredentials, 'service' | 'appId'>;
+  constructor(args: { code?: number; httpStatus?: number; msg: string; missingPermissions?: readonly string[] }) {
     super(`feishu api ${args.httpStatus ?? ''} code=${args.code ?? '?'} ${args.msg}`.replace(/\s+/g, ' ').trim());
     this.name = 'FeishuApiError';
     this.code = args.code;
     this.httpStatus = args.httpStatus;
     this.apiMsg = args.msg;
-    this.missingCardWritePermission = args.missingCardWritePermission === true;
+    this.missingPermissions = args.code === 99991672 ? args.missingPermissions ?? [] : [];
   }
 }
 
@@ -2433,9 +2434,9 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   if (r && (typeof r.status === 'number' || r.data)) {
     return new FeishuApiError({
       code: typeof r.data?.code === 'number' ? r.data.code : undefined,
-      missingCardWritePermission: missingCardWritePermission(r.data),
+      missingPermissions: missingFeishuPermissions(r.data),
       httpStatus: typeof r.status === 'number' ? r.status : undefined,
-      msg: r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
+      msg: r.data?.code === 99991672 ? 'Feishu permission denied' : r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
     });
   }
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
@@ -2443,8 +2444,8 @@ function toFeishuApiError(err: unknown): FeishuApiError {
 
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
-    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.msg ?? 'rejected',
-      missingCardWritePermission: missingCardWritePermission(res) });
+    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.code === 99991672 ? 'Feishu permission denied' : res.msg ?? 'rejected',
+      missingPermissions: missingFeishuPermissions(res) });
   }
   return res;
 }
@@ -2468,7 +2469,12 @@ export async function callApi(args: {
     });
     return unwrapApiResponse((res ?? {}) as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
-    throw toFeishuApiError(err);
+    const failure = toFeishuApiError(err);
+    const creds = S().creds;
+    if (failure.missingPermissions.length && S().client === c && creds) {
+      failure.permissionApp = { service: creds.service, appId: creds.appId };
+    }
+    throw failure;
   }
 }
 

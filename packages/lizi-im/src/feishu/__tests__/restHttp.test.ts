@@ -22,7 +22,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
     if (!tokenRoute && cardDenied) {
       const { code, status, subject } = cardDenied;
-      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }] } };
+      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }, { subject: 'im:chat:readonly' }, { subject }, { subject: 'https://untrusted.example' }] } };
       if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
       return { data, config, status, statusText: 'OK', headers: {} };
     }
@@ -67,14 +67,16 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
-    for (const [status, code, subject, missing] of [
-      [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
-      [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
+    for (const [status, code, subject] of [
+      [403, 99991672, 'cardkit:card:write'], [200, 99991672, 'cardkit:card:write'],
+      [403, 99991672, 'im:message'], [200, 230001, 'cardkit:card:write'],
     ] as const) {
       cardDenied = { status, code, subject };
       const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
-      await expect(refusal).rejects.toMatchObject({ code, missingCardWritePermission: missing });
-      expect(inspect(await refusal.catch(err => err))).not.toContain(secret);
+      await expect(refusal).rejects.toMatchObject({ code, missingPermissions: code === 99991672 ? [subject, 'im:chat:readonly'] : [] });
+      const diagnostic = inspect(await refusal.catch(err => err));
+      expect(diagnostic).not.toContain(secret);
+      expect(diagnostic).not.toContain('untrusted.example');
     }
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
