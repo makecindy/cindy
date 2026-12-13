@@ -4282,10 +4282,6 @@
         "modelFilterAll": "Todos los modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
-        "nextTurnSwitchTo": "El próximo turno cambia a {{target}}",
-        "nextTurnOtherSource": "otra fuente",
-        "nextTurnOtherAccount": "otra cuenta",
-        "nextTurnRoute": "El próximo turno cambia de ruta inteligente",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",

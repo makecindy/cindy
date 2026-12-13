@@ -4223,10 +4223,6 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
-        "nextTurnSwitchTo": "Next turn switches to {{target}}",
-        "nextTurnOtherSource": "another source",
-        "nextTurnOtherAccount": "another account",
-        "nextTurnRoute": "Next turn changes smart route",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",

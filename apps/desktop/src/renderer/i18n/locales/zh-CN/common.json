@@ -4174,10 +4174,6 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
-        "nextTurnSwitchTo": "下一轮换到{{target}}",
-        "nextTurnOtherSource": "别的来源",
-        "nextTurnOtherAccount": "另一个账号",
-        "nextTurnRoute": "下一轮换智能路由",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",

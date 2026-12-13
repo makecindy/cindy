@@ -293,9 +293,12 @@ void mountPage({
       { ...localTask, runtimeEffective: effective('openai', 'share:alex') },
     ] : [shareTask, localTask];
     if (disabledShare) Object.assign(window, {
+      markSourceTransfer: () => sessionsStore.patchLocal(shareTask.id, { runtimePending: {
+        generation: 1, source: 'agent', profile: effective('byok-1', null),
+      } }),
       settleSourceTransfers: () => {
         sessionStorage.setItem('next-turn-source-changes', 'settled');
-        for (const row of settledRows()) sessionsStore.patchLocal(row.id, { runtimeEffective: row.runtimeEffective });
+        for (const row of settledRows()) sessionsStore.patchLocal(row.id, { runtimeEffective: row.runtimeEffective, runtimePending: null });
       },
     });
     firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;

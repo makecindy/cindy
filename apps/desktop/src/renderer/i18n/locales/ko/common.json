@@ -4174,10 +4174,6 @@
         "modelFilterAll": "모든 모델",
         "modelFilterTotal": "{{shown}} / {{total}}개",
         "nextTurnTarget": "다음 턴 → {{target}}",
-        "nextTurnSwitchTo": "다음 턴에 {{target}}(으)로 전환",
-        "nextTurnOtherSource": "다른 소스",
-        "nextTurnOtherAccount": "다른 계정",
-        "nextTurnRoute": "다음 턴에 스마트 라우팅 변경",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",

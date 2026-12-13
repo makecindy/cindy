@@ -216,17 +216,12 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
     const nextSource = nextTurn?.source;
-    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t)
-      : nextTurn?.sourceChange === 'source' ? t(`${key}.nextTurnOtherSource`)
-      : nextTurn?.sourceChange === 'account' ? t(`${key}.nextTurnOtherAccount`) : undefined;
+    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
     const nextEngineName = nextTurn?.agentKind
       ? nextTurn.engineName ?? modelGroupHarnessLabel(nextTurn.agentKind) ?? t('newChat.pluginEngines.genericName') : undefined;
     const nextModelName = nextTurn?.modelName && localizedModelName(nextTurn.modelName, t);
     const nextTarget = [...new Set([nextModelName, nextSourceName, nextEngineName].filter(Boolean))].join(' · ');
-    const nextTurnText = nextSourceName && !nextModelName && !nextEngineName
-      ? t(`${key}.nextTurnSwitchTo`, { target: nextSourceName })
-      : nextTarget ? t(`${key}.nextTurnTarget`, { target: nextTarget })
-      : nextTurn?.routing ? t(`${key}.nextTurnRoute`) : undefined;
+    const nextTurnText = nextTarget ? t(`${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
     return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
       <div className="flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">

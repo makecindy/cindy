@@ -4174,10 +4174,6 @@
         "modelFilterAll": "すべてのモデル",
         "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
-        "nextTurnSwitchTo": "次のターンは{{target}}に切り替え",
-        "nextTurnOtherSource": "別のソース",
-        "nextTurnOtherAccount": "別のアカウント",
-        "nextTurnRoute": "次のターンはスマートルーティングが変更されます",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",

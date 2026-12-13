@@ -4174,10 +4174,6 @@
         "modelFilterAll": "诸模型",
         "modelFilterTotal": "{{shown}} / {{total}} 项",
         "nextTurnTarget": "次轮 → {{target}}",
-        "nextTurnSwitchTo": "次轮改用{{target}}",
-        "nextTurnOtherSource": "他源",
-        "nextTurnOtherAccount": "他号",
-        "nextTurnRoute": "次轮换智能路由",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
