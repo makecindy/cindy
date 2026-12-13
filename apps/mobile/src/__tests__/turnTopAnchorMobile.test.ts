@@ -1612,5 +1612,31 @@ function productionHarness(options: {
         animated: false,
       }));
     });
+
+    it('restores bottom follow when viewport shrink drops question anchor and the reply itself still fits', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const mediumQuestion = Array.from({ length: 15 }, (_, i) => `Q${i + 1}`).join('\n');
+      const shortReply = Array.from({ length: 6 }, (_, i) => `Reply ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', mediumQuestion),
+        makeMessageItem('a1', 'assistant', shortReply),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1200);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({
+        index: 0,
+      }));
+
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 540 } } } as any);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
   });
 });

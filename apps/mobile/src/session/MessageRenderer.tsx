@@ -2297,6 +2297,21 @@ export function MessageRenderer({
     if (decision.action === 'hold-reply-top') {
       return 'hold-reply-top';
     }
+    if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
+      anchoredTurnTopKeyRef.current = null;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = null;
+      }
+      if (
+        (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
+        && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+        && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
+      ) {
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+      }
+    }
     return 'follow-bottom';
   }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);

@@ -165,6 +165,13 @@ export function evaluateMobileTurnTopAnchor(
       ? input.anchorIndex
       : input.replyIndex;
 
+  const overflows =
+    input.isOverflowingViewport ||
+    (typeof input.replyHeight === 'number' &&
+      Number.isFinite(input.replyHeight) &&
+      input.viewportHeight > 0 &&
+      input.replyHeight > input.viewportHeight - DEFAULT_TURN_TOP_PADDING_PX);
+
   if (input.anchoredReplyKey === input.replyKey) {
     const previousTargetIndex =
       typeof input.anchoredTargetIndex === 'number'
@@ -173,11 +180,14 @@ export function evaluateMobileTurnTopAnchor(
         ? input.anchoredTargetIndex
         : null;
     if (previousTargetIndex !== null && previousTargetIndex !== resolvedTargetIndex) {
-      return {
-        action: 'anchor-reply-top',
-        targetIndex: resolvedTargetIndex,
-        nextAnchoredReplyKey: input.replyKey,
-      };
+      if (overflows && input.contentHeight > input.viewportHeight) {
+        return {
+          action: 'anchor-reply-top',
+          targetIndex: resolvedTargetIndex,
+          nextAnchoredReplyKey: input.replyKey,
+        };
+      }
+      return { action: 'follow-bottom', targetIndex: null, nextAnchoredReplyKey: null };
     }
     return {
       action: 'hold-reply-top',
@@ -185,13 +195,6 @@ export function evaluateMobileTurnTopAnchor(
       nextAnchoredReplyKey: input.replyKey,
     };
   }
-
-  const overflows =
-    input.isOverflowingViewport ||
-    (typeof input.replyHeight === 'number' &&
-      Number.isFinite(input.replyHeight) &&
-      input.viewportHeight > 0 &&
-      input.replyHeight > input.viewportHeight - DEFAULT_TURN_TOP_PADDING_PX);
 
   if (overflows && input.contentHeight > input.viewportHeight) {
     return {

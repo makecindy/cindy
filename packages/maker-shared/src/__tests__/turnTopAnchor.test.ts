@@ -467,6 +467,20 @@ describe('turnTopAnchor', () => {
         targetIndex: 3,
         nextAnchoredReplyKey: 'reply-1',
       });
+
+      const restoredBottomFollow = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        replyHeight: 200,
+        isOverflowingViewport: false,
+        anchorIndex: 3,
+        anchoredTargetIndex: 1,
+        anchoredReplyKey: 'reply-1',
+      });
+      expect(restoredBottomFollow).toEqual({
+        action: 'follow-bottom',
+        targetIndex: null,
+        nextAnchoredReplyKey: null,
+      });
     });
 
     it('follows bottom when contentHeight does not exceed viewportHeight', () => {
