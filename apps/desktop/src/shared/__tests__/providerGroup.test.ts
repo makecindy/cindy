@@ -55,6 +55,14 @@ describe('group detail diagnostics compatibility', () => {
       .toMatchObject({ appVersion: '0.1.104-beta', guestSupport: 'needs-update', state: 'available' });
   });
 
+  it('keeps a strict quotaSnapshotStale flag through the remote view round-trip', () => {
+    const sent = JSON.parse(JSON.stringify(payload({ quotaSnapshotStale: true })));
+    expect(parseProviderGroupRemoteView(sent, 'anthropic').members[0]).toMatchObject({ state: 'available', quotaSnapshotStale: true });
+    expect(parseProviderGroupRemoteView(payload({ quotaSnapshotStale: 'true' }), 'anthropic').members[0])
+      .not.toHaveProperty('quotaSnapshotStale');
+    expect(parseProviderGroupRemoteView(payload({}), 'anthropic').members[0]).not.toHaveProperty('quotaSnapshotStale');
+  });
+
   it.each([{}, { appVersion: 1, guestSupport: true }, { appVersion: 'secret hostname', guestSupport: 'all-good' }, { appVersion: '1.2.3-' + 'a'.repeat(65) }])(
     'accepts old replies and drops malformed diagnostics: %j', (extra) => {
       const member = parseProviderGroupRemoteView(payload(extra), 'anthropic').members[0];

@@ -620,6 +620,21 @@ describe('provider-group quota routing', () => {
     expect((await h.router.view('anthropic', OPUS)).members[1]).not.toHaveProperty('quotaSnapshotStale');
   });
 
+  it('does not mark a pool-scheduled member as quotaSnapshotStale in the view', async () => {
+    const summary = { version: 1 as const, accounts: 2, running: 0, totalRunning: 0, full: false, urgency: null, fiveHourTight: false };
+    const readPoolScheduling = vi.fn(async (m: ProviderGroupMember) => m.kind === 'local' ? summary : null);
+    const h = harness(undefined, { readPoolScheduling });
+    const remote = h.config.members[1].key;
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.config.staleQuotaAction = 'skip';
+    h.advance(11 * 60_000);
+    const members = (await h.router.view('anthropic', OPUS)).members;
+    expect(readPoolScheduling).toHaveBeenCalled();
+    expect(members[0]).not.toHaveProperty('quotaSnapshotStale');
+    expect(members[1]).toMatchObject({ quotaSnapshotStale: true });
+  });
+
   it.each(ROUTE_STRATEGIES)('applies quota prefiltering to own tasks with the %s strategy', async (strategy) => {
     const context = harness();
     context.config.strategy = strategy;

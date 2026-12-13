@@ -861,6 +861,7 @@ export function parseProviderGroupRemoteView(raw: unknown, groupProviderId: stri
       ...(usageLimit ? { usageLimit } : {}),
       ...(quota ? { quota } : {}),
       ...(model && item.belowReserve === true ? { belowReserve: true as const } : {}),
+      ...(item.quotaSnapshotStale === true ? { quotaSnapshotStale: true as const } : {}),
       ...(fiveHourTight ? { fiveHourTight: true as const } : {}),
     }];
   });

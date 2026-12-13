@@ -600,6 +600,19 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           : remembered === null ? quota.resetAtMs
           : quota.resetAtMs === null ? remembered : Math.max(remembered, quota.resetAtMs);
         const count = memberRunning(providerId, r);
+        const staleCandidate = config.staleQuotaAction === 'skip' && !basic
+          && providerGroupClaudeQuotaSnapshotFresh(r, model, deps.now(), viewOptions?.agentKind) === false;
+        let schedule: SubscriptionPoolScheduling | null = null;
+        if (staleCandidate && !isPluginGroupProviderId(providerId) && deps.readPoolScheduling && model
+          && r.member.kind !== 'share') {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            schedule = await Promise.race([
+              deps.readPoolScheduling(r.member, model, { remote: r.member.kind !== 'local' }).catch(() => null),
+              new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS); }),
+            ]);
+          } finally { clearTimeout(timer); }
+        }
         const providerName = r.pluginEngine?.name || r.view?.name || r.member.providerName;
         const state = r.member.paused
           ? 'paused' as const
@@ -635,9 +648,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           ...(model && viewOptions?.reservePercent && (quota.limited
             || (quota.minWindowLeft != null && quota.minWindowLeft <= viewOptions.reservePercent))
             ? { belowReserve: true as const } : {}),
-          ...(config.staleQuotaAction === 'skip' && !basic
-            && providerGroupClaudeQuotaSnapshotFresh(r, model, deps.now(), viewOptions?.agentKind) === false
-            ? { quotaSnapshotStale: true as const } : {}),
+          ...(staleCandidate && !schedule ? { quotaSnapshotStale: true as const } : {}),
           ...(quota.quota && r.member.kind !== 'share' && fiveHourTightFor({ ...quota, running: count }) ? { fiveHourTight: true as const } : {}),
         };
       })),
