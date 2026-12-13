@@ -2498,6 +2498,19 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
+      "limitedAppearance": {
+        "label": "界面特效",
+        "mascot": "节日猫咪",
+        "options": {
+          "off": "无",
+          "christmas": "圣诞白雪"
+        },
+        "menu": {
+          "hideMascot": "隐藏猫咪",
+          "closeAll": "关闭所有",
+          "openSettings": "前往外观设置"
+        }
+      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -20050,7 +20063,10 @@
       "waitingWorkflowProgress": "正在等待 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "正在处理，{{name}}",
       "issueTip": "{{name}}，试试用 /issue 给我们提反馈或建议",
-      "runningTool": "{{tool}} 运行中…"
+      "runningTool": "{{tool}} 运行中…",
+      "waitingBackgroundTool": "等待后台工具：{{tool}}",
+      "waitingBackgroundTools": "等待 {{count}} 个后台工具：{{tool}}",
+      "waitingBackgroundToolGeneric": "等待后台工具完成…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备的连接中断，正在重连…",

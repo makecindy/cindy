@@ -63,6 +63,7 @@ import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
+import { buildClaudeSystemPromptAppend } from '../claude-code/index.js';
 
 type Handler = (params: AcpRecord) => unknown;
 
@@ -803,6 +804,11 @@ describe('AcpSession turns', () => {
         { usageModel: 'quoted', usagePrice: nextQuote, usage: { inputTokens: 50 } },
       ] } : { usagePrice: quote }),
     });
+    if (!changedQuote) {
+      const parts = (events.at(-1)?.data as { usageParts?: Array<{ usageModel: string }> }).usageParts;
+      expect(parts).toHaveLength(changedQuote || resumedUsage ? 2 : 1);
+      expect(parts?.every(part => part.usageModel === 'quoted')).toBe(true);
+    }
     if (changedQuote) expect(events.at(-1)?.data).not.toHaveProperty('usagePrice');
     await session.close();
   });
@@ -1433,6 +1439,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         type: 'acp/compact_usage',
         usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
         usageModel: '',
+        usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
       { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
@@ -3553,6 +3560,20 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.setModel?.('default');
     expect(handle.model).toBe('first');
     await handle.close();
+  });
+
+  it('shares compressed and fallback roster text with the native Claude briefing', () => {
+    const roster = [
+      '<ghost-roster>',
+      '{"id":"art","name":"Art","command":"art","recall":"生成或编辑图片时使用。"}',
+      '{"id":"archive","name":"Archive","brief":"任务归档。"}',
+      '{"id":"sync","name":"Sync","brief":"可以同步文件。可以导出文件。"}',
+      '</ghost-roster>',
+    ].join('\n');
+    const acp = renderPluginEngineCapabilityBriefing({ pluginRoster: roster, skills: [] }, ['cindy']);
+    const native = buildClaudeSystemPromptAppend({ ghostRosterPrompt: roster });
+    expect(acp).toBe(roster);
+    expect(native).toBe([buildClaudeSystemPromptAppend({}), acp].filter(Boolean).join('\n\n'));
   });
 
   it('defuses slash-command mentions in host briefings and handoffs without touching paths, URLs or user text', async () => {
@@ -7879,9 +7900,156 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
   it('includes cindy_scheduler turn-lifecycle guidance only when cindy_scheduler is accepted', () => {
     const withScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy_scheduler']);
     expect(withScheduler).toContain('finish your turn');
+    expect(withScheduler).toContain('non-daemon background commands');
     expect(withScheduler).toContain('cindy_scheduler');
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
+  });
+
+  it('reports waiting-for-background-tool status after idle text flush and resets when tools settle or model resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      await session.send({ type: 'user', content: 'check remote logs' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const longCmd = 'grep -rn "Cindy could not approve this tool call" /Users/dash/Code/Cindy/projects/cindy-src';
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: longCmd, status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-2', title: 'npm run bench', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'Here is what I found.' } });
+
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+      const statusTexts = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status?: string } | null)?.status);
+
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: npm run bench');
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
+      await vi.waitFor(() => {
+        expect(statusTexts().at(-1)).toBe(
+          `Waiting for background tool: ${longCmd.slice(0, 47).trimEnd()}…`,
+        );
+      });
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
+      agent.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' } });
+      agent.update({ sessionUpdate: 'unknown_noop_update' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(statusTexts().at(-1)).toBe(
+        `Waiting for background tool: ${longCmd.slice(0, 47).trimEnd()}…`,
+      );
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'completed' });
+      await vi.waitFor(() => expect(statusTexts().at(-1)).toBe('running'));
+
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-3', title: 'git status', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply-2', content: { type: 'text', text: 'Done checking.' } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+      expect(statusTexts().at(-1)).toBe('Waiting for background tool: git status');
+
+      agent.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Continuing...' } });
+      await vi.waitFor(() => expect(statusTexts().at(-1)).toBe('running'));
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps idle waiting detection armed across in-flight tool updates and clears on steer, permission, rejection, or elicitation', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent({
+        handlers: {
+          initialize: () => ({
+            protocolVersion: 1,
+            agentCapabilities: {},
+            authMethods: [],
+            _meta: { steering: { supported: true } },
+          }),
+          '_session/steering': () => ({ outcome: 'injected' }),
+        },
+      });
+      const resolver = vi.fn(async (req: InteractionRequest) => {
+        if (req.kind === 'ask_user_question') {
+          return { kind: 'ask_user_question' as const, answers: { confirm: 'yes' } };
+        }
+        return { kind: 'permission' as const, behavior: 'deny' as const, reason: 'denied' };
+      });
+      const { session, events } = await open(agent);
+      const statusTexts = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status?: string } | null)?.status);
+
+      await session.send({ type: 'user', content: 'run checks' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'grep -rn foo .', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-2', title: 'npm run lint', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r1', content: { type: 'text', text: 'Summary ready.' } });
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'in_progress', rawOutput: 'scanning...' });
+
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS - 3_000);
+      expect(statusTexts().at(-1)).toBe('Waiting for background tool: grep -rn foo .');
+
+      await session.steer({ type: 'user', content: 'stop grep' });
+      await vi.waitFor(() => expect(statusTexts().at(-1)).toBe('running'));
+
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-perm', title: 'sudo rm', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r2', content: { type: 'text', text: 'Waiting again.' } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: sudo rm');
+
+      const rejectedTracked = await agent.requestPermission({
+        toolCall: { toolCallId: 'bg-perm', title: 'sudo rm', kind: 'execute' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      expect(rejectedTracked).toMatchObject({ outcome: { outcome: 'selected', optionId: 'deny' } });
+      await vi.waitFor(() => expect(statusTexts().at(-1)).toBe('Waiting for background tool: grep -rn foo .'));
+
+      session.setInteractionResolver(resolver);
+      const permOutcome = await agent.requestPermission({
+        toolCall: { toolCallId: 'new-perm', title: 'rm -rf /tmp/x', kind: 'execute' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      expect(permOutcome).toMatchObject({ outcome: { outcome: 'selected', optionId: 'deny' } });
+      expect(statusTexts().at(-1)).toBe('running');
+
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r3', content: { type: 'text', text: 'Still waiting.' } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+      expect(statusTexts().at(-1)).toBe('Waiting for background tool: grep -rn foo .');
+
+      const elicitPromise = agent.requestElicitation({
+        mode: 'form',
+        message: 'Confirm?',
+        requestedSchema: {
+          type: 'object',
+          properties: { confirm: { type: 'string', title: 'Continue?' } },
+        },
+      });
+      await vi.waitFor(() => expect(statusTexts().at(-1)).toBe('running'));
+      await elicitPromise;
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('translates ACP stopReason=refusal into a terminal provider-safety-refusal error', async () => {

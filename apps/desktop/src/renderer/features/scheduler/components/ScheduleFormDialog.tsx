@@ -243,10 +243,10 @@ export function ScheduleFormDialog({
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
-    () => (isBound ? [form.targetSessionId] : []),
-    [isBound, form.targetSessionId],
+    () => (open && isBound ? [form.targetSessionId] : []),
+    [open, isBound, form.targetSessionId],
   );
-  const boundSessionReferences = useSessionReferences(boundSessionIds, activeTargetDeviceId);
+  const boundSessionReferences = useSessionReferences(boundSessionIds, open ? activeTargetDeviceId : null);
   const boundSessionReference = isBound
     ? boundSessionReferences.get(form.targetSessionId)
     : undefined;
@@ -255,11 +255,12 @@ export function ScheduleFormDialog({
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
   const catalogDeviceId = isRemoteHost ? activeTargetDeviceId : selectedAgentDeviceId;
-  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(catalogDeviceId);
+  const activeCatalogDeviceId = open ? catalogDeviceId : null;
+  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(activeCatalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
-  const caps = useAgentCapabilities(form.agentKind, catalogDeviceId ?? undefined);
+  const caps = useAgentCapabilities(open ? form.agentKind : null, activeCatalogDeviceId ?? undefined);
   const localProviders = useProviders();
-  const deviceProviders = useDeviceProviders(catalogDeviceId ?? undefined);
+  const deviceProviders = useDeviceProviders(activeCatalogDeviceId ?? undefined);
   const { providers, loading: providersLoading } = catalogDeviceId ? deviceProviders : localProviders;
   const legacyRemoteCatalog = !!catalogDeviceId && deviceProviders.unsupported;
   const modelCatalogReady = (!isBound || form.modelAgentDeviceId !== undefined || !!boundSessionReference) && !caps.loading && !providersLoading;
@@ -393,13 +394,13 @@ export function ScheduleFormDialog({
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: null,
-    leadAgentDeviceId: pluginEngineChoice?.deviceId ?? selectedAgentDeviceId,
+    leadAgentDeviceId: open ? (pluginEngineChoice?.deviceId ?? selectedAgentDeviceId) : null,
   });
   const rememberedPluginEngineDeviceId = pluginEngineChoice?.deviceId ?? null;
   const {
     pluginEngineDevices: sharedPluginEngineDevices,
     nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
+  } = useProviderShareAgentDevices(open && pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
     if (!open || !pluginEnginesAllowed || form.primaryHostKey || isRemoteHost) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])

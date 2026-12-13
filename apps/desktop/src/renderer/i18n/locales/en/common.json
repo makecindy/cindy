@@ -2536,6 +2536,19 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "limitedAppearance": {
+        "label": "Interface effects",
+        "mascot": "Holiday cat",
+        "options": {
+          "off": "None",
+          "christmas": "White Christmas"
+        },
+        "menu": {
+          "hideMascot": "Hide cat",
+          "closeAll": "Turn everything off",
+          "openSettings": "Open appearance settings"
+        }
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -20159,7 +20172,10 @@
       "waitingWorkflowProgress": "Waiting for Workflow · {{done}}/{{total}} agents",
       "turnStart": "{{status}}",
       "issueTip": "{{name}}, try /issue to send us feedback or suggestions",
-      "runningTool": "{{tool}} running…"
+      "runningTool": "{{tool}} running…",
+      "waitingBackgroundTool": "Waiting for background tool: {{tool}}",
+      "waitingBackgroundTools": "Waiting for {{count}} background tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Waiting for background tool…"
     },
     "remoteSession": {
       "reconnecting": "Connection to the remote device was lost — reconnecting…",

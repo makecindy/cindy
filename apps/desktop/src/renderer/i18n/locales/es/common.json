@@ -2584,6 +2584,19 @@
       },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
+      "limitedAppearance": {
+        "label": "Efectos de la interfaz",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Ninguno",
+          "christmas": "Navidad blanca"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desactivar todo",
+          "openSettings": "Abrir ajustes de apariencia"
+        }
+      },
       "appIcon": {
         "label": "Icono del Dock",
         "description": "Elige el icono que usa la app en el Dock",
@@ -20375,7 +20388,10 @@
       "waitingWorkflowProgress": "Esperando a Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Procesando, {{name}}…",
       "issueTip": "{{name}}, prueba /issue para enviarnos comentarios o sugerencias",
-      "runningTool": "{{tool}} en ejecución…"
+      "runningTool": "{{tool}} en ejecución…",
+      "waitingBackgroundTool": "Esperando herramienta en segundo plano: {{tool}}",
+      "waitingBackgroundTools": "Esperando {{count}} herramientas en segundo plano: {{tool}}",
+      "waitingBackgroundToolGeneric": "Esperando herramienta en segundo plano…"
     },
     "remoteSession": {
       "reconnecting": "Se perdió la conexión con el dispositivo remoto. Reconectando…",
