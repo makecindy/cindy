@@ -396,6 +396,46 @@ describe('composerDraftSyncBridge', () => {
     expect(activeAttachments.get(sessionKey)?.map((file) => file.id)).toEqual(['att-after-text']);
   });
 
+  it.each([true, false])('replays text stashed before an attachment acknowledgment (push=%s)', async withPush => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const sessionKey = 'sess-attachment-ack';
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const clear = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(clear.promise);
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    const textDraft = { sessionKey, text: 'next draft', attachments: [], revision: 3, updatedAt: 3000 };
+    localPushCb?.({
+      sessionKey, op: 'setText', draft: textDraft, revision: 3, updatedAt: 3000,
+    }, ownerStamp);
+
+    const mediaUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const attachment = {
+      id: 'next-image', name: 'next.png', ext: '.png', size: 10,
+      category: 'image' as const, mimeType: 'image/png', mediaUrl, addedAt: 4000,
+    };
+    const attachmentDraft = { ...textDraft, attachments: [attachment], revision: 4, updatedAt: 4000 };
+    localMutate.mockResolvedValueOnce({ applied: true, revision: 4, draft: attachmentDraft, attachment });
+    await bridge.syncAttachmentDiff(sessionKey, [{ ...attachment, path: mediaUrl, url: mediaUrl }]);
+    await Promise.resolve();
+    if (withPush) {
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', draft: attachmentDraft, revision: 4, updatedAt: 4000,
+      }, ownerStamp);
+    }
+
+    clear.resolve({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await clearing;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('next draft');
+    expect(activeAttachments.get(sessionKey)?.map(({ id }) => id)).toEqual([attachment.id]);
+    await bridge.pushText(sessionKey, plainTextToComposerDocument('new edit'));
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'setText', baseRevision: 4 }), ownerStamp,
+    );
+  });
+
   it('replays a post-clear draft when the clear response times out after a retained host clear notification', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });

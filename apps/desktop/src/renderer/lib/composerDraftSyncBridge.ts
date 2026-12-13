@@ -317,11 +317,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const watchedRemoteDrafts = new Set<{ deviceId: string; sessionKey: string }>();
   const clearEpochByKey = new Map<string, number>();
   const inFlightLocalClearsByKey = new Map<string, number>();
-  const pendingLocalClearRecordsByKey = new Map<string, Map<number, {
-    record: ComposerDraftRecord;
-    op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment';
-    rejected?: boolean;
-  }>>();
+  const pendingLocalClearUpdatesByKey = new Map<string, {
+    records: Map<number, {
+      record: ComposerDraftRecord;
+      op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment';
+    }>;
+    attachmentRevision?: number;
+  }>();
   const localClearBatchByKey = new Map<string, {
     unconfirmed: boolean;
     clearRevision: number | undefined;
@@ -581,18 +583,26 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return { text, plain, richKey, pending, hasPendingLocalTextTimer };
   }
 
+  function isLocalClearPending(revKey: string): boolean {
+    return inFlightLocalClearsByKey.has(revKey) || pendingLocalClearRecoveriesByKey.has(revKey);
+  }
+
+  function getPendingLocalClearUpdates(revKey: string) {
+    let updates = pendingLocalClearUpdatesByKey.get(revKey);
+    if (!updates) {
+      updates = { records: new Map() };
+      pendingLocalClearUpdatesByKey.set(revKey, updates);
+    }
+    return updates;
+  }
+
   function stashLocalClearRecord(
     revKey: string,
     record: ComposerDraftRecord,
     op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
-    rejected = false,
   ): void {
-    let stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
-    if (!stashedByRevision) {
-      stashedByRevision = new Map();
-      pendingLocalClearRecordsByKey.set(revKey, stashedByRevision);
-    }
-    stashedByRevision.set(record.revision, { record, op, rejected });
+    const stashedByRevision = getPendingLocalClearUpdates(revKey).records;
+    stashedByRevision.set(record.revision, { record, op });
     if (stashedByRevision.size > 32) {
       let latestTextRevision: number | undefined;
       for (const [revision, entry] of stashedByRevision) {
@@ -629,8 +639,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       return;
     }
-    if (!remoteDeviceId && ((inFlightLocalClearsByKey.get(revKey) ?? 0) > 0
-      || pendingLocalClearRecoveriesByKey.has(revKey))) {
+    if (!remoteDeviceId && isLocalClearPending(revKey)) {
       stashLocalClearRecord(revKey, record, op);
       return;
     }
@@ -1027,11 +1036,26 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function applyAttachmentResponse(
     localKey: string,
     target: DraftSyncTarget,
-    { draft, revision, clearedAt }: ComposerDraftMutateResult,
+    { applied, draft, revision, clearedAt }: ComposerDraftMutateResult,
+    op: 'addAttachment' | 'removeAttachment',
   ): void {
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     if (!isDraftSnapshotCurrent(revKey, revision)) return;
+    if (target.kind === 'local' && isLocalClearPending(revKey)) {
+      const updates = getPendingLocalClearUpdates(revKey);
+      updates.attachmentRevision = Math.max(updates.attachmentRevision ?? 0, revision);
+      if (applied && !updates.records.has(revision)) {
+        if (draft?.revision === revision && draft.sessionKey === target.sessionKey) {
+          stashLocalClearRecord(revKey, draft, op);
+        } else if (!draft && clearedAt !== undefined) {
+          stashLocalClearRecord(revKey, {
+            sessionKey: target.sessionKey, revision, updatedAt: clearedAt, text: '', attachments: [],
+          }, op);
+        }
+      }
+      return;
+    }
     lastRevisionByKey.set(revKey, revision);
     const dirty = dirtyRemoteTextByKey.get(key);
     if (target.kind !== 'remote' || pendingRemoteClearsByKey.has(key) || !dirty) return;
@@ -1095,7 +1119,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             return false;
           }
           if (!res) break;
-          applyAttachmentResponse(localKey, { kind: 'remote', deviceId, sessionKey }, res);
+          applyAttachmentResponse(localKey, { kind: 'remote', deviceId, sessionKey }, res, 'removeAttachment');
           pendingRemoved.ids.delete(attachmentId);
           if (pendingRemoved.ids.size === 0) {
             pendingRemoteRemovedByKey.delete(key);
@@ -1628,7 +1652,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
           if (!res) return;
-          applyAttachmentResponse(localKey, target, res);
+          applyAttachmentResponse(localKey, target, res, 'removeAttachment');
           clearCancelledAndPendingRemoval(attachmentId);
         })
         .catch((err) => {
@@ -1702,7 +1726,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .then((res) => {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
-          if (res) applyAttachmentResponse(localKey, target, res);
+          if (res) applyAttachmentResponse(localKey, target, res, 'addAttachment');
           const wasCancelled =
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));
@@ -1839,7 +1863,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (res) {
         if (res.draft) {
           batch.rejected = true;
-          stashLocalClearRecord(revKey, res.draft, 'hydrate', true);
+          stashLocalClearRecord(revKey, res.draft, 'hydrate');
         } else {
           batch.clearRevision = batch.clearRevision === undefined
             ? res.revision
@@ -1875,28 +1899,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function finishLocalClearBatch(revKey: string, ownerAtStart: string, generation: number): void {
     const batch = localClearBatchByKey.get(revKey);
     if (batch) localClearBatchByKey.delete(revKey);
-    if (!batch?.unconfirmed && batch?.clearRevision !== undefined) {
+    if (batch && !batch.unconfirmed && (batch.clearRevision !== undefined || batch.rejected)) {
       pendingLocalClearRecoveriesByKey.delete(revKey);
-      const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
-      if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
-      const candidates = [...(stashedByRevision?.values() ?? [])]
-        .sort((left, right) => left.record.revision - right.record.revision);
-      for (const candidate of candidates) {
-        if (candidate.record.revision > batch.clearRevision) {
-          applyRecord(candidate.record, candidate.op);
-        }
-      }
-      return;
-    }
-    if (!batch?.unconfirmed && batch?.rejected) {
-      pendingLocalClearRecoveriesByKey.delete(revKey);
-      const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
-      if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
-      const candidates = [...(stashedByRevision?.values() ?? [])]
-        .sort((left, right) => left.record.revision - right.record.revision);
-      for (const candidate of candidates) {
-        applyRecord(candidate.record, candidate.op);
-      }
+      replayLocalClearUpdates(revKey, batch.clearRevision ?? -1);
       return;
     }
     recoverLocalClearBatch(
@@ -1907,6 +1912,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       batch?.count ?? 1,
       batch?.carriedUnconfirmed ?? false,
     );
+  }
+
+  function replayLocalClearUpdates(revKey: string, floor: number | undefined): void {
+    const updates = pendingLocalClearUpdatesByKey.get(revKey);
+    pendingLocalClearUpdatesByKey.delete(revKey);
+    if (!updates || floor === undefined) return;
+    const candidates = [...updates.records.values()]
+      .sort((left, right) => left.record.revision - right.record.revision);
+    for (const candidate of candidates) {
+      if (candidate.record.revision > floor) {
+        applyRecord(candidate.record, candidate.op);
+      }
+    }
+    if (updates.attachmentRevision !== undefined && updates.attachmentRevision > floor) {
+      lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, updates.attachmentRevision));
+    }
   }
 
   function recoverLocalClearBatch(
@@ -1943,19 +1964,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): void {
     if (!isOwnerGenerationCurrent(entry.ownerAtStart, entry.generation)) return;
     if ((inFlightLocalClearsByKey.get(revKey) ?? 0) > 0) return;
-    const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
-    if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
-    if (!stashedByRevision) return;
     const floor = localClearRevisionByKey.get(revKey) ?? -1;
-    if (outcome === 'failed'
-      && !(entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart)) return;
-    const candidates = [...stashedByRevision.values()]
-      .sort((left, right) => left.record.revision - right.record.revision);
-    for (const candidate of candidates) {
-      if (candidate.record.revision > floor) {
-        applyRecord(candidate.record, candidate.op);
-      }
-    }
+    const canReplay = outcome === 'ok'
+      || (entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart);
+    replayLocalClearUpdates(revKey, canReplay ? floor : undefined);
   }
 
   async function runLocalClearRecoveries(runToken: object): Promise<void> {
@@ -2293,7 +2305,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     watchedRemoteDrafts.clear();
     clearEpochByKey.clear();
     inFlightLocalClearsByKey.clear();
-    pendingLocalClearRecordsByKey.clear();
+    pendingLocalClearUpdatesByKey.clear();
     localClearBatchByKey.clear();
     pendingLocalClearRecoveriesByKey.clear();
     localClearRecoveryRunToken = null;
