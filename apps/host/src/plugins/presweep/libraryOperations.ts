@@ -175,7 +175,9 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
         fixed.push(directoryChain(path.dirname(paths.stagingRoot(id))), directoryChain(paths.trashRoot));
       }
       if ((read || attach) && id !== manifestId && original.supported) {
-        offer = await legacyOffer(store, original, bindings, ports.bareOffer(original));
+        const status = ports.bareOffer(original);
+        offer = attach ? await legacyOffer(store, original, bindings, status)
+          : await legacyOffer(store, original, bindings, status).catch(error => { ports.warn(error); return null; });
         if (offer && offer !== 'in-use') guards.push(pinDirectory(offer.root));
       }
       const verifySelection = () => { for (const guard of guards) guard(); };
@@ -301,7 +303,8 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
   requireLibrary(!physicalId(dest) && !path.resolve(dest).startsWith(path.resolve(fromRoot) + path.sep));
   const applyBinding = async () => {
     check();
-    if (physicalId(fromRoot)) {
+    const migrated = physicalId(fromRoot) !== null;
+    if (migrated) {
       requireLibrary(destCheck);
       check();
       await relocateOrAdoptLibraryMeta(dest, id, id, async () => { throw Error('Unexpected migration metadata'); }, Date.now(), check);
@@ -313,7 +316,7 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
       return { ok: true };
     }
     return store.withWriteGuard(check, () => store.setBinding(id, parent, statfsFreeBytes, {
-      assertRecord: actual => requireLibrary(equal(actual, previous)),
+      libraryReady: migrated, assertRecord: actual => requireLibrary(equal(actual, previous)),
     }));
   };
   if (!physicalId(fromRoot)) return applyBinding();

@@ -140,6 +140,7 @@ test('moves and reverts a real SQLite library and grants only the resulting dire
   const dst = join(f.picked, id);
   verify(dst);
   assert.equal((await f.store.readSnapshot()).bindings[id]?.root, f.picked);
+  assert.equal((await f.store.readSnapshot()).bindings[id]?.libraryReady, true);
   assert.equal(fs.existsSync(f.root), false);
   assert.deepEqual(await f.invoke('ghosts:library-revert-default'), { ok: true });
   assert.deepEqual(f.grants, [dst, f.root]);
@@ -166,6 +167,27 @@ test('delete requires confirmation and recycles only the approved library', asyn
   verify(join(f.paths.trashRoot, entries[0]!));
   assert.deepEqual(f.grants, [null]);
   assert.equal((await f.store.readSnapshot()).bindings[id], undefined);
+});
+
+test('relocating a library that was never created keeps the binding uninitialised', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.invoke('ghosts:library-relocate', [id, f.picked]), { ok: true });
+  assert.equal((await f.store.readSnapshot()).bindings[id]?.libraryReady, false);
+});
+
+for (const fault of ['owner', 'meta']) test('an unreadable legacy library does not block the current overview: ' + fault, async t => {
+  const f = await fixture(t);
+  const legacy = f.paths.defaultRoot('hello');
+  plant(legacy, fault === 'owner' ? 'other' : 'hello');
+  if (fault === 'meta') fs.writeFileSync(join(legacy, '.cindy-library/meta.json'), '{');
+  plant(f.root);
+  const info = await f.invoke('ghosts:library-overview') as { usedBytes: number; legacyLibrary: unknown };
+  assert.equal(info.usedBytes, 22);
+  assert.equal(info.legacyLibrary, null);
+  await assert.rejects(f.invoke('ghosts:library-reattach-legacy'));
+  assert.equal(f.state.stopped, 0);
+  verify(legacy, fault === 'owner' ? 'other' : 'hello');
+  verify(f.root);
 });
 
 for (const custom of [true, false]) test('reattaches the original legacy store and cleans the journal, custom=' + custom, async t => {

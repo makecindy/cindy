@@ -581,7 +581,11 @@ export class LibraryBindingStore {
     ghostId: string,
     candidate: string,
     getDiskFreeBytes?: (root: string) => Promise<number | null>,
-    opts?: { allowInsideManagedRoot?: boolean; assertRecord?(record: LibraryBindingRecord | null): void },
+    opts?: {
+      allowInsideManagedRoot?: boolean;
+      libraryReady?: boolean;
+      assertRecord?(record: LibraryBindingRecord | null): void;
+    },
   ): Promise<{ ok: true; record: LibraryBindingRecord; warnings: string[] } | LocationValidationFailure> {
     if (!isLibraryOwnerId(ghostId)) {
       return { ok: false, errorCode: 'PATH_INVALID', message: 'ghostId 非法' };
@@ -620,7 +624,7 @@ export class LibraryBindingStore {
         identity,
         grantedAt: this.now,
         generation: (prev?.generation ?? 0) + 1,
-        libraryReady: false,
+        libraryReady: opts?.libraryReady === true,
       };
       data.bindings[ghostId] = record;
       await this.writeData(data, access.file);
