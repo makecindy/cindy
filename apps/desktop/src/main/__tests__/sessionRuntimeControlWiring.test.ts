@@ -2163,9 +2163,15 @@ describe('Desktop recovery assembly ordering and fences', () => {
       running = true;
       return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
     });
+    const runtime = {
+      isTurnRunning: () => running,
+      getTurnGeneration: () => 1,
+      closeSessionForRebuild: vi.fn(async () => { running = false; }),
+    };
     const coordinator = new AgentInputCoordinator({
-      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => running,
-      getTurnGeneration: () => 1, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => mode === 'continue',
+      ...runtime,
+      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
+      hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => mode === 'continue',
       isResumableTurnErrorCandidate: () => automatic && send.mock.calls.length === 1,
       onResumableTurnError: () => automatic && send.mock.calls.length === 1
         ? { error: 'turn failed', attempt: 1, maxAttempts: 2, sessionTotal: 1 } : null,
@@ -2216,6 +2222,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     await coordinator.retryLastError(id);
     if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(beforeRetry + 1));
     else expect(send).toHaveBeenCalledTimes(beforeRetry);
+    expect(runtime.closeSessionForRebuild).not.toHaveBeenCalled();
     if (mode !== 'unused') {
       expect(await handoff.peek(id)).toContain(text);
       expect(await handoff.peek(id, 'unrelated')).toContain(text);
