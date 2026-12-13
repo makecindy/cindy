@@ -107,15 +107,43 @@ vi.mock('@/session/ContextSheet', () => {
         {typeof trailing !== 'string' ? trailing : null}
       </div>
     ),
-    ContextSheetTextField: ({ testID, value, onChange, toolbar }: { testID?: string; value: string; onChange(v: string): void; toolbar?: { action: { testID?: string; onPress(): void } } }) => (
+    ContextSheetTextField: ({ testID, value, onChange, toolbar }: { testID?: string; value: string; onChange(v: string): void; toolbar?: { action: { label: string; testID?: string; onPress(): void } } }) => (
       <div>
         <input data-testid={testID} value={value} onChange={event => onChange(event.target.value)} />
-        {toolbar ? <button data-testid={toolbar.action.testID} onClick={toolbar.action.onPress} /> : null}
+        {toolbar ? <button data-testid={toolbar.action.testID} onClick={toolbar.action.onPress}>{toolbar.action.label}</button> : null}
       </div>
     ),
     ContextSheetError: ({ text, testID }: { text: string; testID?: string }) => <div data-testid={testID}>{text}</div>,
     ContextSheetNote: ({ text, testID }: { text: string; testID?: string }) => <div data-testid={testID}>{text}</div>,
   };
+});
+
+it('lets the user switch between an ordinary Worker and a buddy with its own model', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  function Form() {
+    const [botId, setBotId] = useState<string>();
+    return <OrcaWorkerFormView
+      form={{ botId, role: 'developer', agent: 'codex', model: null, permissionMode: 'auto', initialTask: '' }}
+      companions={[{ id: 'buddy', name: 'Sora' }]} onSelectCompanion={setBotId}
+      customRoleMode={false} roles={['developer']} rolesEditable={false} agents={['codex']} busy={false}
+      onSelectRole={vi.fn()} onRemoveRole={vi.fn()} onChange={vi.fn()} onAgentChange={vi.fn()}
+      onPermissionChange={vi.fn()} onPickModel={vi.fn()} onPickDirectory={vi.fn()} />;
+  }
+  try {
+    await act(async () => root.render(<Form />));
+    const select = container.querySelector<HTMLSelectElement>('[data-testid="collab.member"]')!;
+    expect([...select.options].map(option => option.label)).toEqual(['session.collab.ordinaryWorker', 'Sora']);
+    await act(async () => { select.value = 'bot:buddy'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(container.textContent).toContain('session.collab.companionModel');
+    expect(container.querySelector('[data-testid="collab.moreSettings"]')).toBeNull();
+    await act(async () => { select.value = 'ordinary'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(container.textContent).toContain('session.collab.modelDefault');
+    expect(container.querySelector('[data-testid="collab.moreSettings"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it.each([false, true])('keeps the work computer editable after choosing a model computer (work chosen first=%s)', async workFirst => {
@@ -165,6 +193,7 @@ it.each([false, true])('shows the effective Worker model in the team list and ma
   }
   const [worker] = parseOrcaTeamWorkers([{
     id: 'w', sessionId: 's', session: { agentKind: 'codex', model: 'old' },
+    bot: { id: 'buddy', name: 'Sora' },
     modelIdentity: { agentKind: 'acp', providerId, model: 'active', effort: null },
     ...(remote && { executionDevice: { deviceId: execution, remoteSessionId: 'remote-s', reachable: true } }),
   }]);
@@ -178,6 +207,7 @@ it.each([false, true])('shows the effective Worker model in the team list and ma
         onCreateWorker={vi.fn()} onEndTeam={vi.fn()} onWorkerPress={vi.fn()} onWorkerLongPress={vi.fn()} />,
     ));
     expect(container.querySelector('[data-testid="collab.worker.w"]')?.textContent).toContain(expected);
+    expect(container.querySelector('[data-testid="collab.worker.w"]')?.textContent).toContain('Sora · developer');
     await act(async () => root.render(
       <OrcaWorkerManageView deviceId={lead} worker={worker!} busy={false} canUpdateWorker
         onOpen={vi.fn()} onArchive={vi.fn()} onDispatch={vi.fn()} onEdit={vi.fn()} onIdle={vi.fn()} />,

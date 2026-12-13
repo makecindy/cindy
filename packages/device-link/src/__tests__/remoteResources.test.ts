@@ -53,6 +53,13 @@ describe('remote resource request parsing', () => {
       .toBeNull();
   });
 
+  it('only requests the Worker view of the teammate collection', () => {
+    const request = { client, collectionId: 'teammates', view: 'orca-worker' };
+    expect(parseRemoteCollectionListRequest(request)?.view).toBe('orca-worker');
+    expect(parseRemoteCollectionListRequest({ ...request, collectionId: 'plugins' })?.view).toBeUndefined();
+    expect(parseRemoteCollectionListRequest({ ...request, view: true })?.view).toBeUndefined();
+  });
+
   it('requires a fully scoped resource reference', () => {
     expect(parseRemoteResourceGetRequest({
       client,

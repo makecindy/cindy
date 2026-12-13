@@ -2287,6 +2287,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     openSession: openCollabSession,
     workerAgentLocationSelectable: capabilities?.supportsOrcaWorkerAgentDevice === true,
     workerModelGroupSelectable: capabilities?.supportsOrcaWorkerModelGroup === true,
+    workerCompanionSelectable: hostCapabilities?.supportsOrcaWorkerCompanion === true,
     screenFocused: pluginPushRefreshActive,
     canUpdateWorker: capabilities?.supportsOrcaWorkerUpdate === true,
     hasOlderMessages: hasOlderMessages || historyView.snapshot.hasMore,
@@ -3836,10 +3837,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void fetchAgentCapabilities(deviceId, currentAgentKind, () => withTransientRemoteRetry(async () => {
+    void withTransientRemoteRetry(async () => {
       await openLink(deviceId);
       return maker.getCapabilities(currentAgentKind);
-    }))
+    })
       .then((result) => {
         if (capabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -13153,6 +13154,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : contextSheetView === 'collab' || contextSheetView === 'collab-create' ? (
             <OrcaWorkerFormView
               agents={collab.workerForm.agents}
+              companions={collab.companions}
+              onSelectCompanion={collab.workerForm.selectCompanion}
               deviceId={deviceId}
               executionDevices={collab.workerForm.executionDevices}
               executionDevicesLoading={collab.workerForm.executionDevicesLoading}
@@ -13511,10 +13514,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   const cached = getCachedAgentCapabilities(cacheKey);
                   if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
                   const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                  const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
-                    await openLink(targetDeviceId);
-                    return collab.workerForm.maker.getCapabilities(agent);
-                  });
+                  await openLink(targetDeviceId);
+                  const raw = await collab.workerForm.maker.getCapabilities(agent);
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
                   commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);

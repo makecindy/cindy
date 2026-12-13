@@ -13,6 +13,7 @@ import {
   isOrcaCollabEligible,
   isOrcaDispatchOutcomeUnconfirmed,
   orcaWorkerFormFromPrefs,
+  orcaWorkerDisplayName,
   readOrcaCollabEntryStatus,
   rememberOrcaStartFailure,
   resolveOrcaDispatchSnapshotBeforeMs,
@@ -138,6 +139,57 @@ describe('mobile Orca collaboration mutations', () => {
     role: 'Reviewer',
     initialTask: 'check tests',
   };
+
+  const companionCapabilities = { supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerCompanion: true };
+
+  it('leaves prefilled routing to the companion and keeps Worker permission and task', async () => {
+    const maker = fakeMaker({ capabilities: companionCapabilities });
+    await createOrcaWorker(maker, 'lead-1', {
+      ...form, botId: 'buddy', modelGroup: { id: 'group', name: 'Group', effort: 'high' },
+      model: { id: 'prefill', providerId: 'source', effort: 'high', fast: true }, agentDeviceId: 'other',
+    }, []);
+    expect(vi.mocked(maker.orca.createWorker).mock.calls[0]![0]).toStrictEqual({
+      leadSessionId: 'lead-1', role: 'Reviewer', label: 'reviewer', botId: 'buddy',
+      workerPermissionMode: 'auto', initialTask: 'check tests',
+    });
+    expect(orcaWorkerDisplayName({ role: 'Reviewer', label: 'reviewer', bot: { id: 'buddy', name: 'Sora' } }))
+      .toBe('Sora · Reviewer #reviewer');
+  });
+
+  it('keeps a deliberate model override and the follow-default permission flag with the companion', async () => {
+    const maker = fakeMaker({ capabilities: companionCapabilities });
+    await createOrcaWorker(maker, 'lead-1', {
+      ...form, botId: 'buddy', modelSelectionExplicit: true, followPermissionDefault: true,
+      model: { id: 'picked', providerId: 'source', effort: 'low', fast: false },
+    }, []);
+    expect(vi.mocked(maker.orca.createWorker).mock.calls[0]![0]).toStrictEqual({
+      leadSessionId: 'lead-1', role: 'Reviewer', label: 'reviewer', botId: 'buddy',
+      agent: 'codex', model: 'picked', providerId: 'source', effort: 'low', fast: false,
+      followsWorkerPermissionDefault: true, initialTask: 'check tests',
+    });
+  });
+
+  it.each([undefined, false, 'true', 1])('fails closed on missing or invalid companion support (%s)', async support => {
+    const maker = fakeMaker({ capabilities: { ...companionCapabilities, supportsOrcaWorkerCompanion: support } });
+    await expect(createOrcaWorker(maker, 'lead-1', { ...form, botId: 'buddy' }, [])).rejects.toThrow('CHANNEL_NOT_ALLOWED');
+    await expect(createOrcaWorker(maker, 'lead-1', { ...form, botId: 'buddy', executionDeviceId: 'other' }, []))
+      .rejects.toThrow('INVALID_PARAMS');
+    expect(maker.orca.createWorker).not.toHaveBeenCalled();
+    await createOrcaWorker(maker, 'lead-1', form, []);
+    expect(vi.mocked(maker.orca.createWorker).mock.calls[0]![0]).not.toHaveProperty('botId');
+  });
+
+  it('does not confirm a timeout by matching the same label on another buddy', async () => {
+    const maker = fakeMaker({ capabilities: companionCapabilities, orca: {
+      createWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
+      listWorkers: vi.fn(async () => ['other', 'buddy'].map(id => ({
+        id, sessionId: 'session-' + id, label: 'reviewer', bot: { id, name: id },
+      }))),
+    } });
+    await expect(createOrcaWorker(maker, 'lead-1', { ...form, botId: 'buddy' }, []))
+      .resolves.toEqual({ workerSessionId: 'session-buddy' });
+    expect(maker.orca.createWorker).toHaveBeenCalledOnce();
+  });
 
   it('preserves the remote device for first and added Workers and sends a folder only in path mode', async () => {
     const remote = { ...form, executionDeviceId: 'device-b', remoteDirMode: 'dialogue' as const, remoteDir: '/stale' };

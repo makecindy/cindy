@@ -47,6 +47,7 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import { subscribeRemoteOrcaWorkerChanged } from '@/device-link/DeviceLinkContext';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { useOrcaWorkerCompanions } from '@/session/useOrcaWorkerCompanions';
 import { canSubmitOrcaWorkerForm } from '@/session/ContextSheetCollabView';
 import {
   BUILTIN_ORCA_ROLE_ENTRIES,
@@ -587,7 +588,7 @@ export function useOrcaWorkerForm(params: {
       initialTask,
       ...(entry?.permission && !leadFullAccessRef.current ? { permissionMode: entry.permission } : {}),
     };
-    if (!entry || !roleRouteApplies(next, entry)) return next;
+    if (value.botId || !entry || !roleRouteApplies(next, entry)) return next;
     if (entry.pluginEngine) {
       const pe = entry.pluginEngine;
       return {
@@ -854,7 +855,8 @@ export function useOrcaWorkerForm(params: {
         agentsRef.current = next;
         setAgents(next);
         if (
-          formRef.current.modelSelectionExplicit
+          formRef.current.botId
+          || formRef.current.modelSelectionExplicit
           || formRef.current.agent === 'acp'
           || (formRef.current.modelGroup && !formRef.current.model)
           || orcaWorkerAgentElsewhere(formRef.current, leadAgentDeviceIdRef.current)
@@ -905,6 +907,31 @@ export function useOrcaWorkerForm(params: {
     else applyPrefs(currentPrefs());
     loadRoles(epoch);
   }, [applyPhonePrefs, applyPrefs, currentPrefs, loadRoles, memoryHome]);
+
+  const ordinaryDraft = useRef<OrcaWorkerFormValue | null>(null);
+  const selectCompanion = useCallback((botId: string | undefined) => {
+    const current = formRef.current;
+    if (current.executionDeviceId || current.botId === botId) return;
+    touchedRef.current = true;
+    convergeGenRef.current += 1;
+    if (botId) {
+      if (!current.botId) ordinaryDraft.current = current;
+      leadModelActiveRef.current = false;
+      setForm({
+        ...current, botId, agent: agentsRef.current[0] ?? 'claude-code',
+        model: null, modelGroup: undefined, modelSelectionExplicit: false, agentDeviceId: undefined,
+      });
+    } else if (ordinaryDraft.current) {
+      const original = ordinaryDraft.current;
+      const restored = {
+        ...current, botId: undefined, agent: original.agent, model: original.model, modelGroup: original.modelGroup,
+        modelSelectionExplicit: original.modelSelectionExplicit, agentDeviceId: original.agentDeviceId,
+      };
+      setForm(current.role === original.role ? restored : withRole(
+        restored, current.role, roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES, current.initialTask,
+      ));
+    }
+  }, [withRole]);
 
   const changeAgent = useCallback((agent: OrcaWorkerAgentKind) => {
     if (formRef.current.agent === agent) return;
@@ -1392,6 +1419,7 @@ export function useOrcaWorkerForm(params: {
     roles,
     rolesEditable: roleEntries !== null,
     selectRole,
+    selectCompanion,
     removeRole,
     patch,
     changeAgent,
@@ -1469,6 +1497,7 @@ export function useSessionOrcaCollab(params: {
   openSession(sessionId: string, target?: { deviceId: string; deviceName?: string | null }): void;
   workerAgentLocationSelectable?: boolean;
   workerModelGroupSelectable?: boolean;
+  workerCompanionSelectable?: boolean;
   screenFocused?: boolean;
   canUpdateWorker?: boolean;
   hasOlderMessages?: boolean;
@@ -1617,12 +1646,24 @@ export function useSessionOrcaCollab(params: {
   }, [eligible, resetWorkerForm, setSheetView]);
 
   const form = workerForm.submission;
-  const formValid = workerForm.valid;
+  const companions = useOrcaWorkerCompanions({
+    enabled: eligible && isLead && sheetOpen && sheetView === 'collab-create'
+      && params.screenFocused !== false && params.workerCompanionSelectable === true
+      && session?.id === sessionId && !session.remoteHostId && !form.executionDeviceId,
+    deviceId, sessionId, connectionEpoch, prefsScope,
+    leadBotId: session?.companion?.id,
+    workers: team.workers,
+  });
+  const formValid = workerForm.valid && (!form.botId || (
+    !team.loading && !team.error && companions.some(bot => bot.id === form.botId)
+  ));
+  const selectedCompanionRef = useRef<string | null | undefined>(undefined);
+  selectedCompanionRef.current = form.botId && !formValid ? null : form.botId;
   const getProvidersRef = useRef(getProviders);
   getProvidersRef.current = getProviders;
 
   const submitEnable = useCallback(async () => {
-    if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !deviceId || !formValid || busyRef.current) return;
+    if (form.botId || !eligible || !isOrcaCollabEligible(sessionRef.current) || !deviceId || !formValid || busyRef.current) return;
     const gen = sessionGenerationRef.current;
     busyRef.current = true;
     setBusy(true);
@@ -1650,6 +1691,7 @@ export function useSessionOrcaCollab(params: {
 
   const submitCreate = useCallback(async () => {
     if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !formValid || busyRef.current) return;
+    if (form.botId !== selectedCompanionRef.current || (form.botId && sessionRef.current?.id !== sessionId)) return;
     const gen = sessionGenerationRef.current;
     busyRef.current = true;
     setBusy(true);
@@ -1659,7 +1701,7 @@ export function useSessionOrcaCollab(params: {
       const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null,
         currentSession?.remoteHostId ? null : currentSession?.agentDeviceId);
       await createOrcaWorker(makerRef.current, sessionId, submitted, team.workers);
-      rememberWorkerForm(submitted);
+      if (!submitted.botId) rememberWorkerForm(submitted);
       if (sessionGenerationRef.current !== gen) return;
       if (sheetViewRef.current === 'collab-create') setSheetView('collab');
       void refreshTeam();
@@ -2039,7 +2081,8 @@ export function useSessionOrcaCollab(params: {
     workerForm,
     busy,
     error,
-    canSubmit: eligible && workerForm.valid && !busy,
+    companions,
+    canSubmit: eligible && formValid && !busy,
     selectedWorker,
     dispatchTask,
     setDispatchTask,
