@@ -7214,6 +7214,34 @@ describe('native account assignment on the executing computer', () => {
     });
     expect(resetAt).toBeNull();
   });
+  it('resolves the earliest OpenAI pool reset from native Codex buckets for Pi sessions too', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const nowSec = Math.round(Date.now() / 1000);
+    const soonSec = nowSec + 2220;
+    const laterSec = nowSec + 259200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            limitName: 'codex',
+            updatedAt: Date.now(),
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: dir.endsWith('default') ? laterSec : soonSec },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    }));
+    for (const agentKind of ['codex', 'pi']) {
+      const resetAt = await readSubscriptionPoolResetAt('openai', {
+        providerId: 'openai',
+        agentKind,
+        modelId: 'chatgpt/gpt-6-astra',
+      });
+      expect(resetAt).toBe(soonSec * 1000);
+    }
+  });
   it('uses native Codex quota for ChatGPT bridge models and aggregates each model bucket separately', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
     h.usage.mockImplementation(async (_provider: string, dir: string) => {
