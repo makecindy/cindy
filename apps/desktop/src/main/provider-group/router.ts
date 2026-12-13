@@ -48,6 +48,7 @@ export interface ProviderGroupRouterDeps {
   readCaps?(member: ProviderGroupMember): Promise<RemoteAgentCaps>;
   readPoolModelAvailability?(member: ProviderGroupMember, model: string, options: { remote: boolean; ownComputer?: boolean }): Promise<boolean | null>;
   readPoolScheduling?(member: ProviderGroupMember, model: string, options: { remote: boolean; ownComputer?: boolean; capability?: 'image.generate'; reservePercent?: number }): Promise<SubscriptionPoolScheduling | null>;
+  refreshMemberUsage?(member: ProviderGroupMember): void | Promise<unknown>;
   readGroup(providerId: string): ProviderGroupConfig | null;
   listBindings(): Record<string, ProviderGroupBinding>;
   isTurnRunning(sessionId: string): boolean;
@@ -269,6 +270,29 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
     return providerGroupMemberUsageState(r, model, now, agentKind);
   }
 
+  const staleRefreshPending = new Set<string>();
+  // Async by design: the member is skipped for this pick, the forced refresh lands
+  // in the background, and the next pick sees the fresh snapshot. Awaiting the
+  // refresh here would stall routing on remote read timeouts for every stale member.
+  function triggerStaleRefresh(member: ProviderGroupMember) {
+    if (!deps.refreshMemberUsage || staleRefreshPending.has(member.key)) return;
+    staleRefreshPending.add(member.key);
+    let result: void | Promise<unknown>;
+    try {
+      result = deps.refreshMemberUsage(member);
+    } catch {
+      staleRefreshPending.delete(member.key);
+      return;
+    }
+    if (result !== undefined && result !== null && typeof (result as Promise<unknown>).then === 'function') {
+      void (result as Promise<unknown>).then(
+        () => staleRefreshPending.delete(member.key),
+        () => staleRefreshPending.delete(member.key));
+    } else {
+      staleRefreshPending.delete(member.key);
+    }
+  }
+
   function usableFor(input: Pick<ProviderGroupPickInput, 'providerId' | 'agentKind' | 'model' | 'capability'>,
     recovered?: (memberKey: string) => boolean, staleQuotaSkip = false) {
     return (r: ResolvedProviderGroupMember) =>
@@ -386,12 +410,14 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           : usable(r);
         const minWindowLeft = schedule?.minWindowLeft ?? (schedule ? undefined : quota.minWindowLeft);
         const belowReserve = !!input.reservePercent && minWindowLeft != null && minWindowLeft <= input.reservePercent;
-        const staleSkipped = config.staleQuotaAction === 'skip'
-          && providerGroupClaudeQuotaSnapshotFresh(r, input.model, now, input.agentKind) === false;
+        if (!schedule && config.staleQuotaAction === 'skip'
+          && providerGroupClaudeQuotaSnapshotFresh(r, input.model, now, input.agentKind) === false) {
+          triggerStaleRefresh(r.member);
+        }
         const residentLoad = pluginGroup ? 0 : deps.externalResident?.(input.providerId, r.member.key) ?? 0;
         return {
           key: r.member.key,
-          usable: ready && !staleSkipped && !belowReserve && (!schedule || schedule.accounts > 0 || accountFull) && (!input.quotaRebalance
+          usable: ready && !belowReserve && (!schedule || schedule.accounts > 0 || accountFull) && (!input.quotaRebalance
             || (r.member.kind !== 'share' && memberRunning(input.providerId, r) < effectiveConcurrencyLimit(r.member)
               && !!quota.quota && !fiveHourTightFor({ ...quota, running: physicalRunning }))),
           paused: paused(r),
@@ -612,6 +638,9 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           ...(model && viewOptions?.reservePercent && (quota.limited
             || (quota.minWindowLeft != null && quota.minWindowLeft <= viewOptions.reservePercent))
             ? { belowReserve: true as const } : {}),
+          ...(config.staleQuotaAction === 'skip' && !basic
+            && providerGroupClaudeQuotaSnapshotFresh(r, model, deps.now(), viewOptions?.agentKind) === false
+            ? { quotaSnapshotStale: true as const } : {}),
           ...(quota.quota && r.member.kind !== 'share' && fiveHourTightFor({ ...quota, running: count }) ? { fiveHourTight: true as const } : {}),
         };
       })),

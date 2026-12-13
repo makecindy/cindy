@@ -308,6 +308,12 @@ describe('providerGroupClaudeQuotaSnapshotFresh', () => {
     expect(fresh({ member: member('local') }, NOW)).toBeNull();
   });
 
+  it('allows snapshots up to 60 seconds in the future and rejects beyond that', () => {
+    const at = (offset: number) => ({ member: member('local'), claudeUsage: { ...snapshot(), updatedAt: NOW + offset } });
+    expect(fresh(at(60_000), NOW)).toBe(true);
+    expect(fresh(at(60_001), NOW)).toBe(false);
+  });
+
   it('applies the same age boundary to Claude share snapshots and ignores other snapshot kinds', () => {
     const share = { updatedAt: NOW, providerKind: 'claude' as const,
       windows: [{ usedPercent: 10, resetAtMs: NOW + DAY, windowMs: DAY }] };
@@ -347,6 +353,30 @@ describe('provider group usage reads', () => {
     h.reader.invalidate();
     await h.reader.read(REMOTE);
     expect(h.readRemote).toHaveBeenCalledTimes(4);
+  });
+
+  it('refresh bypasses the cache and forces a fresh source read', async () => {
+    const h = harness();
+    await h.reader.read(REMOTE);
+    expect(h.readRemote).toHaveBeenCalledExactlyOnceWith('mini', 'anthropic');
+    await h.reader.refresh(REMOTE);
+    expect(h.readRemote).toHaveBeenLastCalledWith('mini', 'anthropic', { fresh: true });
+    expect(h.readRemote).toHaveBeenCalledTimes(2);
+    await h.reader.read(REMOTE);
+    expect(h.readRemote).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent refreshes into one forced read', async () => {
+    const h = harness();
+    await Promise.all([h.reader.refresh(member('local', null)), h.reader.refresh(member('local', null))]);
+    expect(h.readLocal).toHaveBeenCalledExactlyOnceWith('anthropic', { fresh: true });
+  });
+
+  it('refresh returns null for unreadable members without hitting the source', async () => {
+    const h = harness();
+    expect(await h.reader.refresh(member('share', 'share:s1'))).toBeNull();
+    expect(h.readLocal).not.toHaveBeenCalled();
+    expect(h.readRemote).not.toHaveBeenCalled();
   });
 
   it('discards a late quota reply after account settings invalidate it', async () => {

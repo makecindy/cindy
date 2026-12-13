@@ -76,6 +76,7 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
     () => new Map((statusStale ? [] : group.view?.members ?? []).map((status) => [status.key, status])),
     [group.view, statusStale],
   );
+  const claudeGroup = providerId === 'anthropic' || providerId.startsWith('anthropic-sub-');
 
   const save = useCallback(
     async (next: ProviderGroupConfig, success?: string): Promise<boolean> => {
@@ -265,6 +266,20 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
                 />
               }
             />
+            {claudeGroup && (
+              <SettingsRow
+                title={t('providerGroup.staleQuota.label')}
+                hint={t('providerGroup.staleQuota.description')}
+                trailing={
+                  <Switch
+                    checked={config.staleQuotaAction === 'skip'}
+                    disabled={blocked}
+                    aria-label={t('providerGroup.staleQuota.label')}
+                    onCheckedChange={(checked) => void save({ ...config, staleQuotaAction: checked ? 'skip' : 'allow' })}
+                  />
+                }
+              />
+            )}
             {fastPolicySupported && (
               <SettingsRow
                 title={t('subscriptionFastPolicy.label')}

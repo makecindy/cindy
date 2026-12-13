@@ -61,6 +61,10 @@ export interface ProviderGroupMember {
 export const PROVIDER_GROUP_STALE_QUOTA_ACTIONS = ['allow', 'skip'] as const;
 export type ProviderGroupStaleQuotaAction = (typeof PROVIDER_GROUP_STALE_QUOTA_ACTIONS)[number];
 
+function isProviderGroupStaleQuotaAction(value: unknown): value is ProviderGroupStaleQuotaAction {
+  return (PROVIDER_GROUP_STALE_QUOTA_ACTIONS as readonly string[]).includes(value as string);
+}
+
 export interface ProviderGroupConfig {
   allowFast?: boolean;
   staleQuotaAction?: ProviderGroupStaleQuotaAction;
@@ -144,6 +148,7 @@ export interface ProviderGroupMemberStatus {
   usageLimit?: ProviderGroupUsageLimit;
   quota?: ProviderGroupMemberQuota;
   belowReserve?: true;
+  quotaSnapshotStale?: true;
   fiveHourTight?: true;
   unreachableHere?: boolean;
   reshare?: ProviderGroupReshareSummary;
@@ -441,10 +446,9 @@ function normalizeGroupConfig(raw: unknown, groupProviderId: string, pluginGroup
     members.push(member);
   }
   if (members.length === 0) return null;
-  const staleQuotaAction = value.staleQuotaAction === 'allow' || value.staleQuotaAction === 'skip'
+  const staleQuotaAction = isProviderGroupStaleQuotaAction(value.staleQuotaAction)
     ? value.staleQuotaAction : undefined;
-  if (pluginGroup) return { strategy, autoSwitch: value.autoSwitch !== false, members,
-    ...(staleQuotaAction !== undefined ? { staleQuotaAction } : {}) };
+  if (pluginGroup) return { strategy, autoSwitch: value.autoSwitch !== false, members };
   const localAccountIds = Array.isArray(value.localAccountIds)
     ? [...new Set(value.localAccountIds.filter((id): id is string => isProviderGroupProviderId(id) && id !== groupProviderId))]
       .slice(0, PROVIDER_GROUP_STORAGE_MEMBER_CAP - members.length)

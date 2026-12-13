@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PROVIDER_GROUP_DEFAULT_LIMIT,
   PROVIDER_GROUP_MAX_LIMIT,
+  normalizeLocalProviderGroupConfig,
   normalizeProviderGroupConfig,
   providerGroupBindingMatchesLocation,
   providerGroupDeviceCount,
@@ -36,6 +37,8 @@ describe('group detail diagnostics compatibility', () => {
     expect(normalizeProviderGroupConfig({ staleQuotaAction: 'allow', members: [{ kind: 'local' }] }, 'anthropic')?.staleQuotaAction).toBe('allow');
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
     expect(normalizeProviderGroupConfig({ staleQuotaAction: 'block', members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
+    expect(normalizeLocalProviderGroupConfig({ staleQuotaAction: 'skip', members: [{ kind: 'local' }] }, 'acp-plugin:example:ag'))
+      .not.toHaveProperty('staleQuotaAction');
   });
   const config = { members: [{ kind: 'local' }] };
   const payload = (extra: Record<string, unknown>) => ({ config, members: [{ key: 'local', state: 'available', ...extra }] });
