@@ -116,7 +116,9 @@ import { readStoredActiveAccountFromVault } from '../../desktop/src/main/authAcc
 import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
-import { hasLocalModeTransition, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup } from './auth/local-mode.ts';
+import {
+  hasLocalModeTransition, isHostOwnerReady, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup, verifyPersistedCloudOwner,
+} from './auth/local-mode.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
@@ -3922,11 +3924,20 @@ const serverDeps = {
   projectSearch,
   ...windowTerminalAssembly,
   instanceId,
-  isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
+  isOwnerReady: () => isHostOwnerReady({
+    runtimeState: runtime.state,
+    runtimeOwner: runtime.owner,
+    activeOwner,
+    authenticated: account.authenticated,
+    sessionMode: getActiveAppSession().mode,
+    boundaryPending: isAppSessionBoundaryPending(),
+  }),
   isCleanlySignedOutIdle: () =>
     startupSettled
     && !shuttingDown
     && !account.authenticated
+    && getActiveAppSession().mode === 'signed-out'
+    && !localRuntimePending
     && !agentGraph
     && runtime.state !== 'ready'
     && !runtime.unavailable
@@ -4890,9 +4901,21 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     opened.db.close();
     check();
   },
-  verifyCloudOwner(owner) {
-    if (!account.authenticated || accountUser?.id !== owner || activeOwner !== owner)
-      throwIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+  async verifyCloudOwner(owner, reason) {
+    if (account.authenticated && accountUser?.id === owner && activeOwner === owner) return;
+    if (reason !== 'recover') throwIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+    await verifyPersistedCloudOwner(owner, {
+      readStore: () => createCredentialStore({ userDataDir: resolveHostDataDir(),
+        keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }),
+      resolveAccountUser: async (expectedOwner, realm) => {
+        if (shuttingDown) return null;
+        await authRefreshFlight;
+        if (invalidation) await invalidation.catch(() => undefined);
+        authClosed = false;
+        account = { authenticated: false, realm };
+        return resolveAccountUser(expectedOwner);
+      },
+    });
   },
   async retireCloudSession(_owner, check) {
     const store = await createCredentialStore({ userDataDir: resolveHostDataDir(),
@@ -4902,12 +4925,13 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
   confirmNewLocalProfile: () => true,
   publish(target) {
     configureHostOwner({ userDataDir: resolveHostDataDir(), ownerId: target.owner, mode: target.mode });
+    if (target.mode === 'cloud' && !shuttingDown) authClosed = false;
     account = { authenticated: false, realm: null };
     accountUser = null;
     currentSessionToken = null;
     runtime.unavailable = null;
-    runtime.detail = target.mode === 'local' ? undefined : 'no signed-in session';
-    localRuntimePending = target.mode === 'local';
+    runtime.detail = target.mode === 'signed-out' ? 'no signed-in session' : undefined;
+    localRuntimePending = target.mode === 'local' && startupSettled;
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
   },
   state: () => projectAuthState(),

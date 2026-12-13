@@ -62,7 +62,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
 const accountReadFunctions = ['resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
 const functions = [];
 function visit(node) {
-  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
+  if (ts.isFunctionDeclaration(node) && ['openHostOwnerDatabase', 'ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
     functions.push(node.getText(source).replaceAll('import.meta.url', "'file:///test/main.ts'"));
   } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'validateTaskConfig') {
     functions.push(`const validatePluginTaskConfig = ${node.initializer.getText(source)};`);
@@ -71,7 +71,7 @@ function visit(node) {
 visit(source);
 const compiled = ts.transpileModule(`
 let activeOwner = null, runtimeLease = null, currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
-let closeStorage = null, sessionStorage = null;
+let closeStorage = null, sessionStorage = null, ownerDatabaseEpoch = 0;
 let authClosed = false, authRefreshEpoch = 0;
 let account = { authenticated: false, realm: 'global' };
 const runtime = { owner: null };
@@ -99,6 +99,8 @@ function setup(overrides = {}) {
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
+    LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
+    getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
