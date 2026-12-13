@@ -160,7 +160,7 @@ import {
 } from '@legendapp/list/react-native';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
-import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import { isFoldableBlockExpanded, useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
@@ -935,8 +935,10 @@ export function MessageRenderer({
     : 0;
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
+  const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
+    anchoredTurnTopTargetIndexRef.current = null;
   }
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
@@ -2223,7 +2225,14 @@ export function MessageRenderer({
       0,
       scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
     );
-    const questionLead = findMobileTurnQuestionLead(currentItems, reply.index);
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
+      isBlockExpanded: typeof isFoldableBlockExpanded === 'function' ? isFoldableBlockExpanded : undefined,
+      getMeasuredPositionAtIndex:
+        listState && typeof listState.positionAtIndex === 'function'
+          ? (idx) => listState.positionAtIndex(idx)
+          : undefined,
+    });
     const useQuestionAnchor =
       questionLead !== null
       && shouldAnchorTurnToQuestion({
@@ -2243,10 +2252,15 @@ export function MessageRenderer({
       bottomInsetPx: bottomOverlayInset,
       leadHeightPx: anchorLeadHeightPx,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
+      anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
@@ -2256,6 +2270,9 @@ export function MessageRenderer({
 
     if (decision.action === 'anchor-reply-top') {
       anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = decision.targetIndex;
+      }
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();

@@ -447,11 +447,24 @@ describe('turnTopAnchor', () => {
       const held = evaluateMobileTurnTopAnchor({
         ...baseInput,
         anchorIndex: 1,
+        anchoredTargetIndex: 1,
         anchoredReplyKey: 'reply-1',
       });
       expect(held).toEqual({
         action: 'hold-reply-top',
         targetIndex: 1,
+        nextAnchoredReplyKey: 'reply-1',
+      });
+
+      const reanchored = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        anchorIndex: 3,
+        anchoredTargetIndex: 1,
+        anchoredReplyKey: 'reply-1',
+      });
+      expect(reanchored).toEqual({
+        action: 'anchor-reply-top',
+        targetIndex: 3,
         nextAnchoredReplyKey: 'reply-1',
       });
     });

@@ -134,6 +134,7 @@ export interface MobileTurnTopAnchorInput {
   replyKey: string | null;
   replyIndex: number;
   anchorIndex?: number | null;
+  anchoredTargetIndex?: number | null;
   contentHeight: number;
   viewportHeight: number;
   replyHeight?: number | null;
@@ -165,6 +166,19 @@ export function evaluateMobileTurnTopAnchor(
       : input.replyIndex;
 
   if (input.anchoredReplyKey === input.replyKey) {
+    const previousTargetIndex =
+      typeof input.anchoredTargetIndex === 'number'
+      && Number.isInteger(input.anchoredTargetIndex)
+      && input.anchoredTargetIndex >= 0
+        ? input.anchoredTargetIndex
+        : null;
+    if (previousTargetIndex !== null && previousTargetIndex !== resolvedTargetIndex) {
+      return {
+        action: 'anchor-reply-top',
+        targetIndex: resolvedTargetIndex,
+        nextAnchoredReplyKey: input.replyKey,
+      };
+    }
     return {
       action: 'hold-reply-top',
       targetIndex: resolvedTargetIndex,

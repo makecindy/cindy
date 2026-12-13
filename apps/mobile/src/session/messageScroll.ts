@@ -597,24 +597,83 @@ export interface MobileTurnQuestionLead {
   leadHeightPx: number;
 }
 
-function estimateMobileItemHeightPx(item: MobileMessageRenderItem, isQuestion: boolean): number {
-  if (item.type === 'message' || item.type === 'pending_send') {
+export interface MobileTurnQuestionLeadOptions {
+  measuredLeadHeightPx?: number | null;
+  getMeasuredPositionAtIndex?: (index: number) => number | undefined;
+  isBlockExpanded?: (blockId: string) => boolean;
+}
+
+function estimateWrappedLinesFromText(text: string): number {
+  if (!text) return 0;
+  let lines = 0;
+  for (const line of text.split('\n')) {
+    if (!line) {
+      lines += 1;
+      continue;
+    }
+    let w = 0;
+    for (let i = 0; i < line.length; i += 1) {
+      w += line.charCodeAt(i) > 127 ? 2 : 1;
+    }
+    lines += Math.max(1, Math.ceil(w / 24));
+  }
+  return lines;
+}
+
+function extractPendingSendText(item: Extract<MobileMessageRenderItem, { type: 'pending_send' }>): string {
+  if (typeof item.text === 'string' && item.text.length > 0) return item.text;
+  if (Array.isArray(item.sentInlineTokens) && item.sentInlineTokens.length > 0) {
+    return item.sentInlineTokens
+      .map((token) => {
+        const t = token as any;
+        if (typeof t?.text === 'string') return t.text;
+        if (typeof t?.label === 'string') return t.label;
+        return '';
+      })
+      .filter((part) => part.length > 0)
+      .join(' ');
+  }
+  return '';
+}
+
+function estimateMobileItemLead(
+  item: MobileMessageRenderItem,
+  isQuestion: boolean,
+  isBlockExpanded?: (blockId: string) => boolean,
+): { heightPx: number; reliable: boolean } {
+  const checkExpanded = (id: string): boolean => (isBlockExpanded ? isBlockExpanded(id) : false);
+
+  if (item.type === 'pending_send') {
+    const body = extractPendingSendText(item);
+    const visibleText = visibleMarkdownTextForHeightEstimate(body);
+    const lines = estimateWrappedLinesFromText(visibleText);
+    const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
+    const mdImgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    const mdImageCount = mdImgMatches ? mdImgMatches.length : 0;
+    const thumbCount = Array.isArray(item.thumbs) ? item.thumbs.length : 0;
+    const fileCount = typeof item.fileCount === 'number' && Number.isFinite(item.fileCount)
+      ? Math.max(0, item.fileCount)
+      : 0;
+    const fileNamesCount = Array.isArray(item.fileNames) ? item.fileNames.length : 0;
+    const fileBadgeCount = Math.max(fileCount, fileNamesCount);
+    const reportedAttachmentCount =
+      typeof item.attachmentCount === 'number' && Number.isFinite(item.attachmentCount)
+        ? Math.max(0, item.attachmentCount)
+        : 0;
+    const extraAttachments = Math.max(0, reportedAttachmentCount - thumbCount - fileBadgeCount);
+    const imageCount = mdImageCount + thumbCount + extraAttachments;
+    const hasAttachments = imageCount > 0 || fileBadgeCount > 0;
+    const effectiveLines = lines > 0 ? lines : (hasAttachments ? 0 : 1);
+    return {
+      heightPx: effectiveLines * 26 + imageCount * 113 + fileBadgeCount * 40 + (isQuestion ? 32 : 24),
+      reliable: true,
+    };
+  }
+
+  if (item.type === 'message') {
     const body = extractMessageBody(item);
     const visibleText = visibleMarkdownTextForHeightEstimate(body);
-    let lines = 0;
-    if (visibleText.length > 0) {
-      for (const line of visibleText.split('\n')) {
-        if (!line) {
-          lines += 1;
-          continue;
-        }
-        let w = 0;
-        for (let i = 0; i < line.length; i += 1) {
-          w += line.charCodeAt(i) > 127 ? 2 : 1;
-        }
-        lines += Math.max(1, Math.ceil(w / 24));
-      }
-    }
+    const lines = estimateWrappedLinesFromText(visibleText);
     const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
     const imgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
     const anyItem = item as any;
@@ -624,14 +683,70 @@ function estimateMobileItemHeightPx(item: MobileMessageRenderItem, isQuestion: b
       + (Array.isArray(anyItem.attachments) ? anyItem.attachments.length : 0);
     const imageCount = (imgMatches ? imgMatches.length : 0) + attachmentCount;
     const effectiveLines = lines > 0 ? lines : (imageCount > 0 ? 0 : 1);
-    return effectiveLines * 26 + imageCount * 113 + (isQuestion ? 32 : 24);
+    return {
+      heightPx: effectiveLines * 26 + imageCount * 113 + (isQuestion ? 32 : 24),
+      reliable: true,
+    };
   }
-  return 48;
+
+  if (item.type === 'work_group') {
+    const anyItem = item as any;
+    const expanded =
+      item.isStreaming === true
+      || item.deferred?.expanded === true
+      || (typeof item.openTail === 'number' && item.openTail > 0)
+      || checkExpanded(item.key)
+      || checkExpanded(`work-${item.key}`);
+    if (!expanded) {
+      return { heightPx: 48, reliable: true };
+    }
+    const childCount = Array.isArray(anyItem.children) ? anyItem.children.length : 0;
+    return { heightPx: 48 + Math.max(1, childCount) * 44, reliable: false };
+  }
+
+  if (item.type === 'thinking') {
+    const expanded =
+      item.message?.isStreaming === true
+      || checkExpanded(item.key)
+      || checkExpanded(`work-${item.key}`);
+    if (!expanded) {
+      return { heightPx: 48, reliable: true };
+    }
+    const lines = estimateWrappedLinesFromText(
+      typeof item.message?.body === 'string' ? item.message.body : '',
+    );
+    return { heightPx: 48 + Math.max(1, lines) * 26, reliable: false };
+  }
+
+  if (item.type === 'tool_group') {
+    const expanded = checkExpanded(item.key);
+    if (!expanded) {
+      return { heightPx: 48, reliable: true };
+    }
+    const toolCount = Array.isArray((item as any).tools) ? (item as any).tools.length : 0;
+    return { heightPx: 48 + Math.max(1, toolCount) * 44, reliable: false };
+  }
+
+  if (item.type === 'subagent_group') {
+    const expanded = item.deferred?.expanded === true || checkExpanded(item.key);
+    if (!expanded) {
+      return { heightPx: 48, reliable: true };
+    }
+    const childCount = Array.isArray(item.childItems) ? item.childItems.length : 0;
+    return { heightPx: 48 + Math.max(1, childCount) * 48, reliable: false };
+  }
+
+  if (item.type === 'fork_origin') {
+    return { heightPx: 32, reliable: true };
+  }
+
+  return { heightPx: 48, reliable: false };
 }
 
 export function findMobileTurnQuestionLead(
   items: readonly MobileMessageRenderItem[],
   replyIndex: number,
+  options?: MobileTurnQuestionLeadOptions,
 ): MobileTurnQuestionLead | null {
   if (replyIndex <= 0 || replyIndex >= items.length) return null;
   const replyItem = items[replyIndex];
@@ -671,10 +786,44 @@ export function findMobileTurnQuestionLead(
 
   if (questionIndex < 0 || !questionKey) return null;
 
-  let leadHeightPx = 0;
+  let estimatedLeadHeightPx = 0;
+  let allReliable = true;
   for (let k = questionIndex; k < replyIndex; k += 1) {
-    leadHeightPx += estimateMobileItemHeightPx(items[k], k === questionIndex);
+    const estimate = estimateMobileItemLead(items[k], k === questionIndex, options?.isBlockExpanded);
+    estimatedLeadHeightPx += estimate.heightPx;
+    if (!estimate.reliable) {
+      allReliable = false;
+    }
   }
+
+  let measuredLeadHeightPx: number | null =
+    typeof options?.measuredLeadHeightPx === 'number'
+    && Number.isFinite(options.measuredLeadHeightPx)
+    && options.measuredLeadHeightPx > 0
+      ? options.measuredLeadHeightPx
+      : null;
+
+  if (measuredLeadHeightPx === null && typeof options?.getMeasuredPositionAtIndex === 'function') {
+    const qPos = options.getMeasuredPositionAtIndex(questionIndex);
+    const rPos = options.getMeasuredPositionAtIndex(replyIndex);
+    if (
+      typeof qPos === 'number'
+      && typeof rPos === 'number'
+      && Number.isFinite(qPos)
+      && Number.isFinite(rPos)
+      && rPos > qPos
+    ) {
+      measuredLeadHeightPx = rPos - qPos;
+    }
+  }
+
+  if (!allReliable && measuredLeadHeightPx === null) {
+    return null;
+  }
+
+  const leadHeightPx = measuredLeadHeightPx !== null
+    ? Math.max(measuredLeadHeightPx, estimatedLeadHeightPx)
+    : estimatedLeadHeightPx;
 
   return {
     questionKey,
