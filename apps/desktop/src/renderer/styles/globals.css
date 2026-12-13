@@ -5,6 +5,12 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --sidebar-scroll-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');
@@ -1070,6 +1076,10 @@ html:lang(ko) {
   display: none;
 }
 
+[data-pool-tab-id][data-pool-presentation='visible'] {
+  pointer-events: auto;
+}
+
 body.resizing-pane #browser-webview-pool,
 body.resizing-pane [data-pool-tab-id],
 body.resizing-pane [data-ghost-webview] {
@@ -1738,6 +1748,76 @@ body.resizing-pane [data-ghost-webview] {
   }
   to {
     opacity: 1;
+  }
+}
+
+.msg-stream-items:not([data-share-selection-active]):has(> * > [data-automation-summary]):has(> [data-work-row]) {
+  container-type: inline-size;
+  flex-flow: row wrap;
+  column-gap: 0;
+
+  & > * {
+    flex: 0 0 100%;
+    min-width: 0;
+  }
+
+  & > :has(> [data-automation-summary]:only-child):has(+ [data-work-row]) {
+    flex-basis: auto;
+    align-self: flex-start;
+    max-width: 42%;
+    padding-right: 4px;
+
+    &:is([data-work-row] + *),
+    &:has(+ [data-work-row] + * + [data-work-row]) {
+      flex-basis: min(42%, 12rem);
+
+      & + [data-work-row] {
+        flex-basis: calc(100% - min(42%, 12rem));
+      }
+    }
+
+    & [data-message-origin="scheduler"] {
+      margin-right: 4px;
+      min-height: 32px;
+      font-size: var(--text-12);
+    }
+    & .automation-label:has(+ .automation-name),
+    & [data-message-origin="scheduler"] > svg:last-child {
+      display: none;
+    }
+    & .automation-name {
+      display: block;
+    }
+
+    & + [data-work-row] {
+      flex: 1 0 58%;
+
+      & > .work-group > div > :first-child,
+      & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
+        min-height: 32px;
+      }
+      & > .work-group > div > :first-child:has(> [data-work-rhythm]) {
+        flex-wrap: wrap;
+      }
+      & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
+        flex-shrink: 0;
+        max-width: 100%;
+      }
+      & > .work-group > div > :first-child > [data-work-rhythm] {
+        flex: none;
+        max-width: calc(100% - 4px);
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      & > .work-group > div > :not(:first-child) {
+        width: 100cqw;
+        margin-left: calc(100% - 100cqw);
+      }
+      & > .work-group > div > :first-child .work-group-title {
+        font-size: var(--text-12);
+        font-variant-numeric: tabular-nums;
+      }
+    }
   }
 }
 

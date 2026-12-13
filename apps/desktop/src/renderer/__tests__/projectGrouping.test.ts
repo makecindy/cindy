@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  attachArchivedWorkerSearchSessionIds,
   buildPersistentLocalProjects,
   deviceLinkProjectKey,
   extractDisplayName,
@@ -9,6 +10,7 @@ import {
   normalizeProjectKey,
   normalizeWorkingDir,
   projectIdentityKey,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
 } from '@/features/cc-agent/lib/projectGrouping';
@@ -51,6 +53,7 @@ function s(partial: Partial<Session>): Session {
     userSendAt,
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
+    orcaRole: partial.orcaRole,
     source: partial.source,
     remoteHostId: partial.remoteHostId ?? null,
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
@@ -1349,4 +1352,73 @@ it('groups a group lane under its buddy before the first message without changin
   expect(result.unclassified).toHaveLength(0);
   expect(result.projects[0].workingDir).toBe('/buddy/workspace');
   expect(result.projects[0].sessions[0].workingDir).toBe('/group/repo');
+});
+
+it('excludes active and archived Orca workers from projects, dialogues, unclassified, and pinned rows', () => {
+  const lead = s({ id: 'lead', workingDir: '/repos/app', orcaRole: 'lead' });
+  const activeWorker = s({
+    id: 'worker-active',
+    workingDir: '/tmp/eval-runs/uuid-active',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedWorker = s({
+    id: 'worker-archived',
+    workingDir: '/tmp/eval-runs/uuid-archived',
+    orcaRole: 'worker',
+    status: 'archived',
+    pinnedAt: '2026-06-01T00:00:00.000Z',
+  });
+  const dialogueWorker = s({
+    id: 'worker-dialogue',
+    workingDir: '/dialogues/lead/eval-runs/uuid-dialogue',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const result = groupSessions([lead, activeWorker, archivedWorker, dialogueWorker], {
+    includePinnedInProjects: true,
+  });
+  expect(result.projects.map(p => p.workingDir)).toEqual(['/repos/app']);
+  expect(result.projects[0].sessions.map(item => item.id)).toEqual(['lead']);
+  expect(result.dialogues).toHaveLength(0);
+  expect(result.unclassified).toHaveLength(0);
+  expect(result.pinned).toHaveLength(0);
+});
+
+it('attaches archived Orca worker IDs to existing local projects for scoped search without creating standalone projects', () => {
+  const lead = s({ id: 'lead-1', workingDir: 'C:/Repos/App', orcaRole: 'lead' });
+  const archivedProjectWorker = s({
+    id: 'worker-archived-in-project',
+    workingDir: 'c:/repos/app/packages/sub',
+    projectDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const activeProjectWorker = s({
+    id: 'worker-active-in-project',
+    workingDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedOrphanWorker = s({
+    id: 'worker-archived-orphan',
+    workingDir: 'C:/Temp/eval-runs/uuid-99',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const archivedDialogueWorker = s({
+    id: 'worker-archived-dialogue',
+    workingDir: 'C:/Repos/App',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const all = [lead, archivedProjectWorker, activeProjectWorker, archivedOrphanWorker, archivedDialogueWorker];
+  const grouped = groupSessions(all, { localPlatform: 'win32' });
+  const searchable = attachArchivedWorkerSearchSessionIds(grouped.projects, all, 'win32');
+
+  expect(searchable).toHaveLength(1);
+  expect(searchable[0].sessions.map(item => item.id)).toEqual(['lead-1']);
+  expect(projectSearchSessionIds(searchable[0])).toEqual(['lead-1', 'worker-archived-in-project']);
 });

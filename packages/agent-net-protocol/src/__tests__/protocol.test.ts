@@ -2,7 +2,20 @@ import { expect, it } from 'vitest';
 import {
   encodeDatagrams, decodeDatagrams, MAX_FRAME_BYTES, buildAgentNetMediaKey, parseAgentNetMediaKey, isAgentNetMediaReference, agentNetStunServer,
   parseDirectMediaGrant, DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, DIRECT_ACCELERATE_PREFERENCE_TTL_MS,
+  sharingAccountPayload, sharingIdentityPayload, providerShareMembershipsValid, MAX_PROVIDER_SHARE_MEMBERSHIPS,
 } from '../index.js';
+it('separates account-only sharing identities from network sessions and validates membership answers', () => {
+  const key = 'A'.repeat(43);
+  expect(JSON.parse(sharingAccountPayload('device', key))[0]).not.toBe(JSON.parse(sharingIdentityPayload('network', key, 'device', key))[0]);
+  const membership = { shareId: 'share-1', networkId: 'network-1', rootPublicKey: key };
+  expect(providerShareMembershipsValid({ memberships: [] })).toBe(true);
+  expect(providerShareMembershipsValid({ memberships: [membership, { ...membership, shareId: 'share-2', status: 'future-field' }] })).toBe(true);
+  for (const invalid of [null, [], {}, { memberships: {} }, { memberships: [membership, membership] },
+    { memberships: [{ ...membership, rootPublicKey: 'B'.repeat(43) }] }, { memberships: [{ ...membership, networkId: '' }] },
+    { memberships: [{ ...membership, shareId: 7 }] }, { memberships: [null] },
+    { memberships: Array.from({ length: MAX_PROVIDER_SHARE_MEMBERSHIPS + 1 }, (_, i) => ({ ...membership, shareId: 'share-' + i })) }])
+    expect(providerShareMembershipsValid(invalid)).toBe(false);
+});
 it('round trips an addressed batch and rejects every incomplete boundary before delivering anything', () => {
   const packets = [Uint8Array.of(3, 4), Uint8Array.of(5, 6, 7)];
   const frame = encodeDatagrams('peer', packets);
@@ -51,6 +64,11 @@ it('parses direct media grants with optional accelerate while ignoring malformed
   const primary = { method: 'POST' as const, url: 'https://oss-cn.example.test/obj?position=0', headers: { 'content-md5': 'abc==' }, expiresAt: 100_000 };
   const accelerate = { method: 'POST' as const, url: 'https://oss-accelerate.example.test/obj?position=0', headers: { 'content-md5': 'abc==' }, expiresAt: 100_000 };
   expect(parseDirectMediaGrant({ request: primary, accelerate }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: true }, false)).toEqual({ request: primary, accelerate, preferAccelerate: true });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: false }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: 'yes' }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, preferAccelerate: true }, false)).toEqual({ request: primary });
+  expect(parseDirectMediaGrant({ request: primary, accelerate: 'invalid', preferAccelerate: true }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary, accelerate: { ...accelerate, url: primary.url } }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary, accelerate: { ...accelerate, method: 'PUT' } }, false)).toEqual({ request: primary });
@@ -91,4 +109,44 @@ it('tracks direct media route preference, slow primary promotion, TTL expiry and
   now += 2;
   expect(route.prefersAccelerate()).toBe(false);
   expect(route.shouldProbeFirstChunk()).toBe(true);
+});
+
+it('honors server preferAccelerate hint without pinning it, suppresses broken accelerate for TTL, and resets cleanly', () => {
+  let now = 50_000;
+  const route = new DirectMediaRouteState(() => now);
+  expect(route.prefersAccelerate(true)).toBe(true);
+  expect(route.shouldProbeFirstChunk(true)).toBe(false);
+  expect(route.prefersAccelerate(false)).toBe(false);
+  expect(route.shouldProbeFirstChunk(false)).toBe(true);
+
+  route.noteAccelerateHealthy();
+  expect(route.prefersAccelerate(false)).toBe(false);
+  expect(route.prefersAccelerate(true)).toBe(true);
+
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  expect(route.shouldProbeFirstChunk(true)).toBe(true);
+  route.notePrimaryUploadOutcome(100 * 1024, 3_000, true);
+  expect(route.prefersAccelerate(true)).toBe(false);
+  expect(route.prefersAccelerate(false)).toBe(false);
+  expect(route.shouldProbeFirstChunk(true)).toBe(false);
+  route.notePrimarySlow();
+  expect(route.prefersAccelerate(true)).toBe(false);
+
+  now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS - 1;
+  expect(route.prefersAccelerate(true)).toBe(false);
+  now += 2;
+  expect(route.prefersAccelerate(true)).toBe(true);
+  route.notePrimarySlow();
+  expect(route.prefersAccelerate(false)).toBe(true);
+
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  route.preferAccelerate();
+  expect(route.prefersAccelerate(false)).toBe(true);
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  route.reset();
+  expect(route.prefersAccelerate(true)).toBe(true);
+  expect(route.prefersAccelerate(false)).toBe(false);
 });

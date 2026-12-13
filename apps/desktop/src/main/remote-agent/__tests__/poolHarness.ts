@@ -26,7 +26,9 @@ import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stamp
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
+  isSubscriptionAccountUnavailableError,
   liveSharedClaudeNativeId,
+  liveSharedNativeId,
   type MakerSendTransactionDeps,
 } from '../../maker-ipc/makerSendTransaction';
 
@@ -47,6 +49,9 @@ import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
 import { RemoteConnectionPool } from '../controller/connectionPool';
+import { runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
+import { remoteRunResume } from '../controller/readRecovery';
+import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
@@ -161,7 +166,7 @@ const compiledCollabSendToSession = compileRegisterPart('    sendToSession: asyn
   `return ({${source}, sendInternal: sendToSessionInternal});`);
 const mcpSource = fs.readFileSync(new URL('../../mcp-integrations/mcp-providers.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 const compiledToolAdapter = transpileModule(`return ({${mcpSource.slice(
-  mcpSource.indexOf('      sendToSession: async ({'),
+  mcpSource.indexOf('      sendToSession: guardSharedTaskDispatch('),
   mcpSource.indexOf('      botMessaging: {'),
 )}}).sendToSession;`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
 
@@ -211,7 +216,8 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
+  const sendToSession: SendToSessionCallback = new Function('guardSharedTaskDispatch', 'tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
+    (_dispatcherOf: unknown, send: unknown) => send,
     () => collab,
     () => null,
     none,
@@ -260,6 +266,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
     applyPersistedCindyMakeMarker: noop,
@@ -271,6 +278,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     options: { waitForAccountProviderModelsReady: noop },
     resolveAgentSendToSessionHint,
     resolveAgentSessionReadHint,
+    readSessionAcpSendToSessionHint: async () => undefined,
     getSelfDeviceId: () => 'test-device',
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
@@ -325,8 +333,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
-    withSharedSessionResumeRecovery, withSharedReconnectHandoff, isProviderShareAgentDeviceId,
-    watchSessionPermissionChanges, liveSharedClaudeNativeId,
+    withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
+    watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError, RemoteAgentRemoteError,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,

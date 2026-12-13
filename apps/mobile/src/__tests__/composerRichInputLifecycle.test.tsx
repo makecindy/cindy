@@ -7,7 +7,10 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
-import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
+import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
+import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
+import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
+import type { RemoteSession } from '@/session/types';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
@@ -23,7 +26,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
-  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
+  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     pageCallbacks.set(node.name.getText(sourceFile), ts.transpileModule(`(${callback.getText(sourceFile)})`, {
@@ -263,11 +266,13 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
+    resolveComposerDraftSyncAction,
     sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
     ...voiceDictationBindings(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
+    ...voiceDictationBindings(),
     queueEditingRef, composerInputRef: ref, composerDocumentRef, composerDocumentProjectedText,
     composerDocumentHasContent, normalizeComposerDocument,
     setQueueEditing: vi.fn(), queueEditLockOwnerRef: { current: null },
@@ -295,6 +300,90 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     unsubscribe();
   }
 });
+
+it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
+  'saves queue-edit dictation provenance through the page lifecycle (%s)', async (scenario) => {
+    const currentSession = { id: 'task', agentKind: 'cc', workingDir: '/repo', permissionMode: 'ask' } as RemoteSession;
+    const original = buildQueuedTextMessage(currentSession, 'original typed message', new Date(), 'queue-1', {
+      voiceDictation: scenario === 'original-dictation',
+    });
+    const other = buildQueuedTextMessage(currentSession, 'another typed message', new Date(), 'queue-2');
+    const stashed = textComposerDocument('personal dictated draft');
+    const composerDocumentRef = { current: stashed };
+    const draftRef = { current: composerDocumentProjectedText(stashed) };
+    const voiceDictationMarks = createComposerVoiceDictationMarks();
+    voiceDictationMarks.mark('task');
+    voiceDictationMarks.mark('another-task');
+    const bindings: Record<string, unknown> = {
+      sessionId: 'task', deviceId: 'device', currentSession, composerDocumentRef, draftRef,
+      queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,
+      queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
+      queueEditSaveInFlightRef: { current: null }, attachmentsRef: { current: [] },
+      composerInputRef: { current: { blur: vi.fn(), applyDocumentAndSetSelection: vi.fn(), applyDocumentAndSetSelectionToEnd: vi.fn() } },
+      composerDraftSource: createComposerDraftSource(stashed), pendingSkillSelectionRef: { current: null },
+      voiceDictionaryLearningTrackerRef: { current: null }, sendInFlightRef: { current: false },
+      syncedComposerDraftRef: { current: null }, composerDocumentProjectedText, composerDocumentHasContent,
+      normalizeComposerDocument, composerDocumentsEqual, serializeComposerDocument, resolveComposerDraftSyncAction,
+      createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine, queuedMessageReplyQuote,
+      acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
+      queueAvailabilityReason: null, queueBusy: false, pendingUploads: [], attachments: [],
+      setQueueEditing: vi.fn(), setQueueSelectedClientId: vi.fn(), setAttachments: vi.fn(), setAttachmentError: vi.fn(),
+      setQueueEditLock: vi.fn(), discardQueueEditTransientAttachments: vi.fn(), saveComposerDocumentDraft: vi.fn(), saveComposerDraft: vi.fn(),
+      setError: vi.fn(), t: (key: string) => key,
+    };
+    bindings.voiceDictationScope = pageCallback('voiceDictationScope', bindings);
+    bindings.applyComposerDocument = pageCallback('applyComposerDocument', bindings);
+    bindings.exitQueueEdit = pageCallback('exitQueueEdit', bindings);
+    const begin = pageCallback('beginQueueEdit', bindings);
+    const cancel = pageCallback('cancelQueueEdit', bindings);
+    const applyDocument = bindings.applyComposerDocument as (document: ComposerDocument, options?: { persist: boolean }) => void;
+    const scope = bindings.voiceDictationScope as () => string;
+    begin(original);
+    const editScope = scope();
+    voiceDictationMarks.noteVoiceDraft(voiceDictationMarks.beginVoiceRun(editScope, draftRef.current), 'dictated edit');
+    applyDocument(textComposerDocument('dictated edit'), { persist: false });
+    expect(voiceDictationMarks.has(editScope)).toBe(true);
+    if (scenario !== 'dictated-save') {
+      if (scenario === 'switch') begin(other);
+      else cancel();
+      expect(voiceDictationMarks.has(editScope)).toBe(false);
+      begin(original);
+      applyDocument(textComposerDocument('pure typed replacement'), { persist: false });
+    }
+    const updateContent = vi.fn().mockResolvedValue({ pendingQueue: [] });
+    const remoteSessionStore = {
+      acquireSessionMessageWork: () => ({ release: vi.fn() }), getSessions: () => [currentSession],
+      getInputProjection: () => ({ pendingQueue: [original, other] }), captureInputProjectionAuthorityEpoch: () => 1,
+    };
+    const sendBindings = {
+      ...bindings, remoteSessionStore, maker: { input: { updateContent } },
+      getCurrentMobileOutboxRecords: () => [], hasUncreatedHostSession,
+      messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, voiceState: 'idle', sending: false,
+      setSending: vi.fn(), getMobileAuthOwner: () => ({ accountKey: 'account' }), isMobileAuthOwnerCurrent: () => true,
+      beginSendHandoff: () => undefined, params: {}, readRouteParam: () => undefined, slashCommandsRef: { current: [] },
+      canUseComposer: true, deviceIdRef: { current: 'device' }, outboxSessionAliveRef: { current: 'task' },
+      outboxConnectionBlockedNow: () => false, invalidateHistoryRecoveryNavigation: vi.fn(),
+      parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null,
+      canConfigureSessionModel: false, readSessionRowNow: () => currentSession, commandNeedsRemoteSession: () => false,
+      outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
+      setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() }, dismissPromptRecommendation: vi.fn(),
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(),
+      waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
+      invoke: vi.fn(), rememberSentAttachmentPreviews: vi.fn(), attachmentPreviews: {}, applyProjectionIfCurrent: vi.fn(),
+      setMediaAssetAttachments: vi.fn(), setAttachmentPreviews: vi.fn(),
+      finishQueueEditSave: pageCallback('finishQueueEditSave', bindings), formatRemoteError: (err: unknown) => String(err),
+    };
+    await pageCallback('send', sendBindings)();
+    expect(bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(updateContent).toHaveBeenCalledOnce();
+    const updated = updateContent.mock.calls[0][2];
+    expect(updated.text).toBe(scenario === 'dictated-save' ? 'dictated edit' : 'pure typed replacement');
+    expect(updated.voiceDictation === true).toBe(scenario === 'dictated-save' || scenario === 'original-dictation');
+    expect(voiceDictationMarks.has(editScope)).toBe(false);
+    expect(voiceDictationMarks.has('task')).toBe(true);
+    expect(voiceDictationMarks.has('another-task')).toBe(true);
+  },
+);
 
 it('never writes an older native edit back over later typing, but applies external replacements', () => {
   const { page, send, onChangeDocument, renderDocument } = mount();
@@ -647,6 +736,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
+    resolveComposerDraftSyncAction,
     sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
     ...voiceDictationBindings(),
   });
@@ -714,6 +804,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     setCreating: vi.fn(),
     setError: vi.fn(),
     setComposerVoiceHoldArmed,
+    firstMessageRef: { current: '' },
     firstMessageInputRef: { current: { blur } },
     Keyboard: { dismiss },
     auth: { user: { id: 'u1' } },
@@ -781,6 +872,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     sending: false,
     setSending: vi.fn(),
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
+    params: {}, readRouteParam: () => undefined,
     sessionId: 's1',
     taskAutoArchive,
     deviceId: 'd1',
@@ -800,6 +892,10 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
       text: composerDocumentProjectedText(value), quotesEncoded: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [],
     }),
     canUseComposer: true,
+    status: 'online',
+    holdBackgroundConnection: vi.fn(() => vi.fn()),
+    beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => vi.fn()),
     attachments: [],
     attachmentsRef: { current: [] },
     pendingUploads: [{ localId: 'u1' }],

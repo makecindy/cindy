@@ -43,6 +43,10 @@ function requireBaseRepo(value: unknown): string {
   return baseRepo;
 }
 
+export function requireBranchPreferenceBaseRepo(request: unknown): string {
+  return requireBaseRepo(requireRequest(request).baseRepo);
+}
+
 function requireSourceBranch(value: unknown): string {
   if (typeof value !== 'string') {
     throwIpcError('INVALID_PARAMS', 'sourceBranch must be string');
@@ -68,8 +72,7 @@ export function registerNewMakerWorktreeBranchPreferenceHandler(
 
   registry.handle(MAKER_INVOKE.GET_NEW_MAKER_WORKTREE_BRANCH_PREF, (event, request: unknown) => {
     assertOrigin(event);
-    const baseRepo = requireBaseRepo(requireRequest(request).baseRepo);
-    return deps.getPreference(baseRepo);
+    return deps.getPreference(requireBranchPreferenceBaseRepo(request));
   });
 
   registry.handle(MAKER_INVOKE.APPLY_NEW_MAKER_WORKTREE_BRANCH_PREF, async (event, request: unknown) => {

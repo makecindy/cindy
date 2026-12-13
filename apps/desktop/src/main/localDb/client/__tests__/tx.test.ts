@@ -1,6 +1,7 @@
 import { createViewStateStorage, reconcileDeletedTaskViewState } from '../../../mcp-apps/viewStateStore.js';
 import { viewStateSnapshot } from '../../../mcp-apps/viewState.js';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { writeGoalEdit } from '../../../goal-host/writeGoalEdit.js';
 import type { GoalState } from '../../../goal-host/types.js';
 import os from 'node:os';
@@ -783,6 +784,12 @@ describe('db worker tx handlers', () => {
         { id: 'mcp', text: JSON.stringify({ isError: true, content: [{ type: 'text',
           text: JSON.stringify({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'PRIVATE' }) }] }),
           expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' } },
+        { id: 'browser-batch', text: JSON.stringify({ isError: true, content: [
+          { type: 'text', text: JSON.stringify({ action: 'batch', ok: false, failedStep: 1, completed: 1, total: 2,
+            steps: [{ ok: true }, { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'STALE_REF', message: 'PRIVATE' } }] }) },
+          { type: 'image', data: 'PRIVATE'.repeat(2000), mimeType: 'image/png' },
+        ] }), expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'STALE_REF',
+          failedStep: 1, completed: 1, total: 2 } },
         { id: 'refused', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'STALE_SNAPSHOT',
           data: { message: 'PRIVATE' } }) + '</tool_use_error>', expected: { ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' } },
         { id: 'success', text: JSON.stringify({ ok: true }), expected: { ok: true } },
@@ -3095,8 +3102,8 @@ describe('db worker tx handlers', () => {
         ['after', 'user', 300],
       ] as const) {
         await client.exec(
-          'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          [id, id, 's1', role, JSON.stringify(id), createdAt],
+          'INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [id, id, 's1', role, JSON.stringify(id), createdAt, id === 'auto-resume' ? '{"autoResume":true}' : null],
         );
       }
       for (const id of ['target', 'thinking', 'after']) {
@@ -3213,6 +3220,9 @@ describe('db worker tx handlers', () => {
       expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
       expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
 
+      const outputEvidence = (messageId: string, tool: string | null = null) => JSON.stringify({
+        deleteEvidence: 1, messageId, head: false, round: 'before', tool,
+      });
       await expect(
         client.query<{
           id: string;
@@ -3230,28 +3240,28 @@ describe('db worker tx handlers', () => {
           id: 'target',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('target'),
           rewind_at: 500,
         },
         {
           id: 'thinking',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('thinking'),
           rewind_at: 500,
         },
         {
           id: 'auto-resume',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('auto-resume'),
           rewind_at: 500,
         },
         {
           id: 'tool',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('tool', createHash('sha256').update('spawn-tool').digest('hex')),
           rewind_at: 500,
         },
         { id: 'after', role: 'user', content: '"after"', agent_meta: null, rewind_at: null },
@@ -3321,7 +3331,7 @@ describe('db worker tx handlers', () => {
   );
 
   for (const inline of [false, true]) {
-    for (const scenario of ['consecutive', 'legacy', 'forward', 'reverse']) {
+    for (const scenario of ['consecutive', 'embedded', 'legacy', 'forward', 'reverse']) {
       it(`Host deletion round evidence: ${scenario}, inline=${inline}`, async () => {
         await withClient(async (initial, reopen) => {
           let client = initial;
@@ -3365,7 +3375,20 @@ describe('db worker tx handlers', () => {
               expect((await snapshot('A2')).slice(2)).toEqual(next.slice(2));
             }
           } else {
-            await erase('U2');
+            if (scenario === 'embedded') {
+              await client.tx('message.delete', {
+                sessionId: 's1', clientIds: ['U2'], updatedAt: 400,
+                contextMarker: { id: 'embedded-context', clientId: 'embedded-context', content: '{}', createdAt: 400 },
+              });
+              client = await reopen();
+              expect(await snapshot('A2')).toEqual(next);
+              expect(await client.query('SELECT role, content, agent_meta FROM messages WHERE id = ?', ['U2']))
+                .toEqual([{ role: 'message_tombstone', content: 'null', agent_meta: JSON.stringify({
+                  deleteEvidence: 1, messageId: 'U2', head: true, round: 'U2', tool: null,
+                }) }]);
+            } else {
+              await erase('U2');
+            }
             if (scenario === 'legacy') {
               await client.exec("UPDATE messages SET agent_meta = NULL WHERE id = 'U2'");
               await expect(client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' }))

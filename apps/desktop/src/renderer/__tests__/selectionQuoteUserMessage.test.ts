@@ -211,7 +211,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
               }),
               cards,
               nextUser && createElement(UserMessage, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, workingDir: '', content: nextUser }),
-              createElement(SelectionQuoteButton, { sessionId, draftKey, containerRef, onAskInSideChat }),
+              createElement(SelectionQuoteButton, { sessionId, draftKey, containerRef, dismissOnCopy: true, onAskInSideChat }),
             ),
             createElement('p', null, 'Outside the message stream'),
           ),
@@ -254,6 +254,22 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     ]);
     expect(selection.isCollapsed).toBe(true);
     expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
+  it('keeps the copied selection when a pending mouseup frame would reopen the quote button', async () => {
+    await renderMessages();
+    const message = screen.getByText(assistantText);
+    const selection = selectText(message);
+    const quote = { name: 'chat.quote.addToChat' };
+    fireEvent.copy(screen.getByText('Outside the message stream'));
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+    fireEvent.mouseUp(message);
+    fireEvent.copy(message);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(selection.toString()).toBe(assistantText);
+    expect(screen.queryByRole('button', quote)).toBeNull();
+    selectText(screen.getByText(userText));
+    expect(screen.getByRole('button', quote)).toBeTruthy();
   });
 
   it('adds a selected reply to the active side-chat draft', async () => {

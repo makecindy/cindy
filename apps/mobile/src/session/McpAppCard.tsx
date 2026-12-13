@@ -140,7 +140,8 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       return;
     }
     if (!mcpAppSurfaceAvailable || !open) {
-      setState((previous) => ({ ...previous, loading: false, error: 'mcpApps.mobileUpdateRequired' }));
+      setState((previous) => ({ ...previous, loading: false,
+        error: !mcpAppSurfaceAvailable && isPlugin ? 'mcpApps.openOnPluginComputer' : 'mcpApps.mobileUpdateRequired' }));
       return;
     }
     if (!deviceId) {

@@ -8,6 +8,13 @@ describe('isolated-on-production-profile startup refuse', () => {
     '\n',
   );
 
+  it('checks the version launch and resolved writer profile before Desktop starts its services', () => {
+    const entry = indexSource.slice(indexSource.indexOf('function acquireStartupProfile('), indexSource.indexOf('  initLogger({'));
+    expect(entry).toContain("if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;");
+    expect(entry).toMatch(/enterLegacyWriter\(directory\)[\s\S]+?if \(!\(error instanceof AdmissionError\)\) throw error;[\s\S]+?dialog\.showErrorBox\('Cindy', error\.message\);\s+exit\(1\);/);
+    expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? app\.getPath\('userData'\)\)/);
+  });
+
   it('main process fail-closes before applying userData or isolated deviceId', () => {
     const refuseIdx = indexSource.indexOf('if (devFlags.isolatedOnProductionProfile)');
     const setPathIdx = indexSource.indexOf("app.setPath('userData', devFlags.userDataDirOverride)");

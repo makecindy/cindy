@@ -281,6 +281,18 @@ describe('GhostHandoffStore', () => {
     expect(s.isBusy('art')).toBe(false);
   });
 
+  it('does not recheck the write lease after committing a deletion', async () => {
+    const { root, store: handoffStore } = store({ value: Date.now() });
+    const [file] = await handoffStore.import('art', [{ name: 'a.csv', bytes: bytes('1') }], () => {});
+    const directory = path.join(root, 'art');
+    const entry = path.join(directory, file!.ref.slice('handoff:'.length));
+    await expect(handoffStore.delete('art', file!.ref, root, () => {
+      if (!fs.existsSync(entry)) throw new Error('write lease expired after commit');
+    })).resolves.toBe(true);
+    expect(fs.existsSync(entry)).toBe(false);
+    expect(fs.readdirSync(path.join(directory, '.tmp'))).toEqual([]);
+  });
+
   it('does not open another instance reference', async () => {
     const { store: s } = store({ value: Date.now() });
     const [file] = await s.import('art', [{ name: 'a.csv', bytes: bytes('x') }], () => {});
@@ -295,5 +307,29 @@ describe('GhostHandoffStore', () => {
     await expect(s.assertQuota('art', [1])).rejects.toBeInstanceOf(GhostHandoffQuotaError);
     await expect(s.import('art', [{ name: 'late.csv', bytes: bytes('z') }], () => {})).rejects.toBeInstanceOf(GhostHandoffQuotaError);
     expect((await s.list('art')).map((file) => file.name).sort()).toEqual(['1.csv', '2.csv']);
+  });
+
+  it('reads bounded byte ranges and rejects out-of-range, oversized, or mutated files', async () => {
+    const { root, store: s } = store({ value: Date.now() });
+    const [file] = await s.import('art', [{ name: 'clip.bin', bytes: bytes('0123456789') }], () => {});
+    const mid = await s.readRange('art', file!.ref, 2, 4, 16);
+    expect(mid).toMatchObject({ totalSize: 10, name: 'clip.bin' });
+    expect((mid as { bytes: Buffer }).bytes.toString('utf8')).toBe('2345');
+    const tail = await s.readRange('art', file!.ref, 6, undefined, 16);
+    expect((tail as { bytes: Buffer }).bytes.toString('utf8')).toBe('6789');
+    expect(await s.readRange('art', file!.ref, 10, undefined, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, 8, 5, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, -1, 2, 16)).toBe('range_invalid');
+    expect(await s.readRange('art', file!.ref, 0, undefined, 5)).toBe('too_large');
+    expect(await s.readRange('other', file!.ref, 0, 2, 16)).toBeNull();
+    const blob = path.join(root, 'art', file!.ref.slice('handoff:'.length), 'clip.bin');
+    const mutating = new (class extends GhostHandoffStore {
+      override async open(instance: string, ref: string) {
+        const opened = await super.open(instance, ref);
+        fs.truncateSync(blob, 3);
+        return opened;
+      }
+    })({ root: () => root });
+    expect(await mutating.readRange('art', file!.ref, 0, 5, 16)).toBe('changed');
   });
 });

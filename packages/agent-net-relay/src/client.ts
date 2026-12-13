@@ -188,7 +188,7 @@ function parseResponseByteBounds(response: Response): { baseOffset: number; expe
 }
 export class AgentNetClient {
   readonly base: string;
-  private readonly directUploads = new Set<string>();
+  private readonly directUploads = new Map<string, { preferAccelerate: boolean }>();
   private readonly directReads = new Map<string, { grant: DirectMediaGrant; until: number }>();
   private readonly mediaRoute: DirectMediaRouteState;
   private seenRouteGeneration: number;
@@ -306,11 +306,11 @@ export class AgentNetClient {
     return new Uint8Array(await (await this.mediaResponse(id)).arrayBuffer());
   }
   async createMedia(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }> {
-    const created = await this.request<{ id: string; chunkBytes: number; transfer?: unknown }>('POST', '/media',
+    const created = await this.request<{ id: string; chunkBytes: number; transfer?: unknown; preferAccelerate?: unknown }>('POST', '/media',
       { recipient, size, chunkFormat: 'binary-v1', ...(this.directReachable() ? { transfer: MEDIA_TRANSFER_DIRECT } : {}) }, { signal });
     if (created.transfer === MEDIA_TRANSFER_DIRECT) {
-      if (this.directUploads.size >= 64) this.directUploads.delete(this.directUploads.values().next().value!);
-      this.directUploads.add(created.id);
+      if (this.directUploads.size >= 64) this.directUploads.delete(this.directUploads.keys().next().value!);
+      this.directUploads.set(created.id, { preferAccelerate: created.preferAccelerate === true });
     }
     return { id: created.id, chunkBytes: created.chunkBytes };
   }
@@ -335,11 +335,12 @@ export class AgentNetClient {
     this.directReads.clear();
   }
   directUploadChunkLimit(id: string, chunkBytes: number, totalSize: number, written: number): number {
+    const upload = this.directUploads.get(id);
     if (
       written === 0
       && totalSize > DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES
-      && this.directUploads.has(id)
-      && this.mediaRoute.shouldProbeFirstChunk()
+      && upload
+      && this.mediaRoute.shouldProbeFirstChunk(upload.preferAccelerate)
     ) {
       return Math.min(chunkBytes, DIRECT_UPLOAD_PROBE_CHUNK_BYTES);
     }
@@ -379,13 +380,13 @@ export class AgentNetClient {
     this.syncRouteGeneration();
     const resource = '/media/' + encodeURIComponent(id);
     const md5 = createHash('md5').update(body).digest('base64');
-    const grant = this.directGrant(await this.request<{ request?: unknown; accelerate?: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal }));
+    const grant = this.directGrant(await this.request<{ request?: unknown; accelerate?: unknown; preferAccelerate?: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal }));
     const noAccelerateTimeoutMs = this.transport.directUploadTimeoutMs ?? DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS;
     const fallbackTimeoutMs = this.transport.directUploadTimeoutMs ?? DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS;
     const primaryCutoffMs = this.transport.directUploadPrimaryCutoffMs
       ? this.transport.directUploadPrimaryCutoffMs(body.length)
       : directUploadPrimaryCutoffMs(body.length);
-    const useAccelerateFirst = !!grant.accelerate && this.mediaRoute.prefersAccelerate();
+    const useAccelerateFirst = !!grant.accelerate && this.mediaRoute.prefersAccelerate(grant.preferAccelerate);
     const firstTarget = useAccelerateFirst ? grant.accelerate! : grant.request;
     const firstTimeoutMs = !grant.accelerate
       ? noAccelerateTimeoutMs
@@ -541,15 +542,15 @@ export class AgentNetClient {
             activeAbort.abort();
             if (!switched && bodyFallback && bounds && !callerSignal?.aborted) {
               switched = true;
-              if (bodyFallback.role === 'accelerate') this.mediaRoute.preferAccelerate();
-              else this.mediaRoute.clearAccelerate();
+              if (bodyFallback.role === 'primary') this.mediaRoute.clearAccelerate();
               const nextOffset = bounds.baseOffset + delivered;
               if (bounds.expectedEnd !== undefined && nextOffset > bounds.expectedEnd) {
                 controller.close();
                 return;
               }
               activeReader = await fetchRemainingFallback(nextOffset);
-              if (bodyFallback.role === 'primary') this.mediaRoute.notePrimaryHealthy();
+              if (bodyFallback.role === 'accelerate') this.mediaRoute.preferAccelerate();
+              else this.mediaRoute.notePrimaryHealthy();
               continue;
             }
             throw error;
@@ -558,7 +559,7 @@ export class AgentNetClient {
           if (next.done) {
             activeReader = null;
             if (!switched && bodyFallback?.role === 'accelerate' && isSlowDirectUpload(delivered, Math.max(0, this.nowMs() - startedAt))) {
-              this.mediaRoute.preferAccelerate();
+              this.mediaRoute.notePrimarySlow();
             }
             controller.close();
             return;
@@ -654,7 +655,7 @@ export class AgentNetClient {
       this.directUnreachable();
       return undefined;
     }
-    if (this.mediaRoute.prefersAccelerate()) {
+    if (this.mediaRoute.prefersAccelerate(grant.preferAccelerate)) {
       const first = await this.fetchDirectRead(grant.accelerate, range, signal, timeoutMs, {
         awaitFirstChunk: true,
         callerSignal: signal,

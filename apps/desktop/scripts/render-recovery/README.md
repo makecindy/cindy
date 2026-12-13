@@ -1,7 +1,7 @@
 # Windows 窗口恢复对照
 
 为 [Cindy #5627](https://github.com/makecindy/cindy/issues/5627) 提供不依赖提报者的
-Electron 渲染实验。生产 Electron pin 已升级到 42.11.12；候选版本只安装到独立临时目录。
+Electron 渲染实验。生产 Electron pin 已升级到 42.11.16；候选版本只安装到独立临时目录。
 
 ## 假设与版本选择
 
@@ -19,7 +19,7 @@ Electron 渲染实验。生产 Electron pin 已升级到 42.11.12；候选版本
 
 保留独立脚本供有明确新证据目标时手动运行，不提供 GitHub Actions workflow 或标签触发。
 
-脚本中的 41.10.3 与 43.7.9 组合是 2026-10-09 已完成的历史对照，不是当前生产 pin；当前生产 runtime 为 42.11.12。
+脚本中的 41.10.3 与 43.7.9 组合是 2026-10-09 已完成的历史对照，不是当前生产 pin；当前生产 runtime 为 42.11.16。
 在 Windows PowerShell 中，从仓库根目录运行一组对照（需 Node.js 22 与 npm）：
 
 ```powershell

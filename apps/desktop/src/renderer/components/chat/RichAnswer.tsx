@@ -23,7 +23,6 @@ import {
   Fragment,
   cloneElement,
   createContext,
-  createElement,
   isValidElement,
   type ReactElement,
   useMemo,
@@ -41,7 +40,6 @@ import { useTranslation } from 'react-i18next';
 import {
   richVisualStyle,
   richColor,
-  richVector,
   RichAnswerStream,
   RichInteractionMemory,
   RichSubmissionController,
@@ -88,6 +86,7 @@ import {
   type RichValues,
 } from '@cindy/maker-shared/rich-answer';
 import { RichAnnotate, type RichImageResolver } from './RichAnnotate';
+import { RICH_ANSWER_PALETTE, RichVectorSvg } from './RichVectorSvg';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge } from '@/components/ui/badge';
@@ -103,15 +102,7 @@ export function isInvalidRichImageSource(source: string): boolean {
     && !/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.(webp|mp4)$/.test(source);
 }
 
-const palette: RichPalette = {
-  primary: 'var(--text-primary)',
-  secondary: 'var(--text-secondary)',
-  tertiary: 'var(--text-tertiary)',
-  success: 'var(--status-success)',
-  warning: 'var(--warning-fg)',
-  danger: 'var(--error-fg)',
-  border: 'var(--border-default)',
-};
+const palette: RichPalette = RICH_ANSWER_PALETTE;
 const answerIcons = {
   mail: Mail,
   calendar: CalendarDays,
@@ -479,22 +470,8 @@ function RichAnswerDocument({
         </div>
       );
     switch (node.kind) {
-      case 'svg': {
-        const vector = richVector(node, palette);
-        return (
-          <svg
-            data-chat-rich-svg
-            role="img"
-            aria-label={label || richString(node, 'alt')}
-            viewBox={vector.viewBox}
-            style={{ width: '100%', height: 'auto', display: 'block', fill: 'currentColor' }}
-          >
-            {vector.shapes.map(({ type, props: { fill, stroke, ...props }, text }, index) =>
-              createElement(type, { ...props, style: { fill, stroke }, key: index }, text),
-            )}
-          </svg>
-        );
-      }
+      case 'svg':
+        return <RichVectorSvg node={node} label={label || richString(node, 'alt')} />;
       case 'heading':
         return <h3 className="rich-answer-heading">{richLabel(node, values)}</h3>;
       case 'text':

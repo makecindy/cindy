@@ -184,6 +184,39 @@ function memoryStore(initial: Partial<SlackHookConfigState>) {
 }
 
 describe('createProjectWorkspaceSync', () => {
+  it('写租约失效时返回原错误，并继续处理队列中的后续同步', async () => {
+    const mem = memoryStore({ projectCatalogMigrated: true });
+    const reading = Promise.withResolvers<void>();
+    const catalogReady = Promise.withResolvers<ProjectCatalogSnapshot>();
+    const admissionLost = new Error('Writer admission lost');
+    const onSynced = vi.fn();
+    const warn = vi.fn();
+    let admitted = true;
+    const sync = createProjectWorkspaceSync({
+      getStore: () => mem.store,
+      loadCatalog: async () => {
+        reading.resolve();
+        return catalogReady.promise;
+      },
+      registerDirectory: async () => {},
+      onSynced,
+      log: { warn },
+    });
+    const first = sync.run(() => { if (!admitted) throw admissionLost; });
+    const failure = expect(first).rejects.toBe(admissionLost);
+    await reading.promise;
+    admitted = false;
+    catalogReady.resolve({ projects: [{ path: '/code/cindy', name: 'cindy' }], isCurrent: () => true, isRemoved: () => false });
+    await failure;
+    expect(mem.state().workspaces).toEqual({});
+    expect(onSynced).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+
+    await sync.run();
+    expect(mem.state().workspaces).toEqual({ cindy: '/code/cindy' });
+    expect(onSynced).toHaveBeenCalledOnce();
+  });
+
   it('升级后第一次: 把手动配置过的目录登记成项目, 之后只按项目列表整理', async () => {
     const mem = memoryStore({ workspaces: { xdmaker: '/code/cindy' } });
     const registered: string[] = [];

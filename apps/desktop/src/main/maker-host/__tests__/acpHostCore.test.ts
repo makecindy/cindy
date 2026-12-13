@@ -322,11 +322,12 @@ describe('plugin engine turn tracking', () => {
 
     const transport = await endpoints!.connect('grok-acp:grok', {
       hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+      sessionId: 'local-session',
     });
     expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
       providerId: 'xai',
       model: 'grok-4.6',
-    });
+    }, 'local-session');
     expect(spawnHarness).toHaveBeenCalledWith(
       'grok-acp:grok',
       expect.objectContaining({

@@ -3,45 +3,31 @@ import { lstat, realpath } from 'node:fs/promises';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
 
-const mime = new Map(Object.entries({
-  '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.wasm': 'application/wasm',
-  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
-  '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp',
-  '.svg': 'image/svg+xml', '.gif': 'image/gif', '.avif': 'image/avif', '.ico': 'image/x-icon',
-}));
+import { decodeAssetPath, pluginAssetType } from '@cindy/maker-shared/mcp-apps';
+
+export { decodeAssetPath, pluginAssetType };
+
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 export const assetPrefix = '/__cindy/assets/';
 
-export function decodeAssetPath(pathname: string): string | undefined {
-  if (pathname.length > 256 * 12) return;
-  const segments = pathname.split('/').map(segment => decodeURIComponent(segment));
-  for (const segment of segments) {
-    if (segment.length > 64 || !/^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment) ||
-        /[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)) return;
-    const name = segment.normalize('NFKC').toUpperCase();
-    if (/^(?:MAIN\.JS|GHOST\.JSON)$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/.test(name)) return;
-  }
-  const relative = segments.join('/');
-  return relative.length <= 256 ? relative : undefined;
-}
-
-export function pluginAssetType(relative: string): string | undefined {
-  return mime.get(path.extname(relative).toLowerCase());
-}
-
 export function pluginAssetSource(directory: string, root: string) {
   const installParent = path.dirname(directory);
   const packageRoot = path.basename(directory) + '/' + root;
-  const expectedRoot = realpath(installParent).then(parent => path.join(parent, packageRoot), () => undefined);
+  const expectedRoot = realpath(installParent)
+    .then(async parent => {
+      const rootPath = await resolveGhostContentPath(parent, packageRoot, { expect: 'directory', label: 'plugin asset' });
+      const anchor = await realpath(rootPath);
+      return path.relative(path.join(parent, packageRoot), anchor) === '' ? anchor : undefined;
+    })
+    .catch(() => undefined);
   return {
     async resolve(relative: string, expect: 'directory' | 'file') {
       const anchor = await expectedRoot;
       if (!anchor) throw new Error('MCP_APP_ASSET_UNAVAILABLE');
       const file = await resolveGhostContentPath(installParent, relative ? packageRoot + '/' + relative : packageRoot,
         { expect, label: 'plugin asset' });
-      if (path.relative(anchor, await realpath(path.join(directory, root))) !== '')
+      if (anchor !== await realpath(path.join(directory, root)))
         throw new Error('MCP_APP_ASSET_UNAVAILABLE');
       return { file, anchor };
     },

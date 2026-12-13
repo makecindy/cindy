@@ -11,7 +11,7 @@ import {
   type CustomProviderConfig,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
-import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
 import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
@@ -85,6 +85,7 @@ export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  profileDir?: string;
   byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
   close: () => Promise<void>;
   onRevoked?: (listener: () => void) => () => void;
@@ -92,6 +93,11 @@ export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
 
 export interface PluginHarnessModelProxyPorts {
   outboundFetch: typeof fetch;
+  prepareModelRequest?(request: Record<string, unknown>, signal: AbortSignal): Promise<
+    | { kind: 'unchanged' | 'degraded' }
+    | { kind: 'transformed'; request: Record<string, unknown>; isCurrent?: () => Promise<boolean> }
+    | { kind: 'skip' | 'block'; reason: string }
+  >;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
@@ -200,7 +206,7 @@ function resolveUpstreamGeminiEndpointUrl(
     const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, '');
     const encodedModel = encodeGeminiUpstreamModel(route.upstreamModelId);
     const modelSuffix = `/models/${encodedModel}:${parsedPath.action}`;
-    const targetPath = normalizedBasePath
+    const targetPath = /\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(normalizedBasePath)
       ? modelSuffix
       : `/${parsedPath.versionPrefix ?? 'v1beta'}${modelSuffix}`;
     endpoint = appendProviderRequestPath(baseUrl, targetPath);
@@ -209,6 +215,8 @@ function resolveUpstreamGeminiEndpointUrl(
   const alt = incomingUrl.searchParams.get('alt');
   if (alt === 'sse' || alt === 'json') {
     targetUrl.searchParams.set('alt', alt);
+  } else if (parsedPath.action === 'streamGenerateContent' && !targetUrl.searchParams.has('alt')) {
+    targetUrl.searchParams.set('alt', 'sse');
   }
   return targetUrl.toString();
 }
@@ -346,6 +354,14 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 200, { ok: true });
       return;
     }
+    if (isGemini && method === 'GET' && (pathname === '/v1/models' || pathname === '/v1beta/models')) {
+      sendJson(res, 200, { models: [{ name: `models/${route.upstreamModelId}`,
+        ...(route.contextWindow !== undefined ? { inputTokenLimit: route.contextWindow } : {}),
+        ...(route.maxOutputTokens !== undefined ? { outputTokenLimit: route.maxOutputTokens } : {}),
+        supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+      }] });
+      return;
+    }
     if (method === 'GET' && (pathname === '/v1/models' || pathname === '/models')) {
       sendJson(res, 200, {
         object: 'list',
@@ -398,16 +414,14 @@ export async function openPluginHarnessModelProxy(
         return;
       }
 
-      let forwardedBody: string;
+      let parsed: Record<string, unknown>;
       try {
-        const parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+        parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           sendJson(res, 400, { error: { message: 'Request body must be a JSON object' } });
           return;
         }
-        if (isGemini) delete parsed.model;
-        else parsed.model = route.upstreamModelId;
-        forwardedBody = JSON.stringify(parsed);
+        parsed.model = route.upstreamModelId;
       } catch {
         sendJson(res, 400, { error: { message: 'Request body must be valid JSON' } });
         return;
@@ -459,10 +473,26 @@ export async function openPluginHarnessModelProxy(
       const upstreamUrl = isGemini
         ? resolveUpstreamGeminiEndpointUrl(route, incomingUrl, geminiPath!, resolvedBaseUrl)
         : resolveUpstreamEndpointUrl(route, expectedPath!, resolvedBaseUrl);
+      const prepared = ports.prepareModelRequest ? await ports.prepareModelRequest(parsed, controller.signal) : undefined;
+      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
+      const forwarded = prepared?.kind === 'transformed' && (!prepared.isCurrent || await prepared.isCurrent())
+        ? prepared.request : parsed;
+      if (prepared && !(await enforceAuthorized(res))) return;
+      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
+      if (prepared?.kind === 'skip' || prepared?.kind === 'block') {
+        sendJson(res, 422, { type: 'error', error: {
+          type: prepared.kind === 'skip' ? 'plugin_request_skipped' : 'plugin_request_blocked',
+          message: prepared.reason,
+        } });
+        return;
+      }
+      const outboundBody = { ...forwarded, model: route.upstreamModelId };
+      if (isGemini) Reflect.deleteProperty(outboundBody, 'model');
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
-        body: forwardedBody,
+        body: JSON.stringify(outboundBody),
+        ...(isGemini ? { redirect: 'manual' as const } : {}),
         signal: controller.signal,
       });
 
@@ -645,17 +675,13 @@ function resolveCustomRuntimeTarget(
         ? 'anthropic-messages'
         : undefined
   );
-  if (
-    rawWire !== 'openai-responses'
-    && rawWire !== 'openai-chat'
-    && rawWire !== 'anthropic-messages'
-    && rawWire !== 'google-generative-ai'
-  ) {
+  const protocol = GHOST_HARNESS_MODEL_PROTOCOLS.find(value => value === rawWire);
+  if (!protocol) {
     return null;
   }
   return {
     agent,
-    protocol: rawWire,
+    protocol,
     baseUrl,
     ...(descriptor.requestPath ? { requestPath: descriptor.requestPath } : {}),
   };
@@ -924,13 +950,19 @@ export interface PluginHarnessModelProxyOpenerPorts {
   isBoundaryPending(): boolean;
   routeDeps: Omit<HostModelRouteResolverDeps, 'assertOwnerBoundary'>;
   outboundFetch: typeof fetch;
+  prepareModelRequest?(identity: {
+    sessionId: string;
+    harnessId: string;
+    providerId: string;
+    companionEligible(): boolean;
+  }, request: Record<string, unknown>, signal: AbortSignal): ReturnType<NonNullable<PluginHarnessModelProxyPorts['prepareModelRequest']>>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
 export function createPluginHarnessModelProxyOpener(
   ports: PluginHarnessModelProxyOpenerPorts,
-): (harnessKey: string, route: { providerId: string; model?: string }) => Promise<PluginHarnessModelProxyHandle> {
-  return async (harnessKey, route) => {
+): (harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string) => Promise<PluginHarnessModelProxyHandle> {
+  return async (harnessKey, route, sessionId) => {
     const harness = ports.getHarness(harnessKey);
     if (!harness?.hostModelRouting?.protocols.length) {
       throw new Error(`Task engine ${harness?.name ?? harnessKey} does not declare hostModelRouting`);
@@ -964,6 +996,12 @@ export function createPluginHarnessModelProxyOpener(
     return openPluginHarnessModelProxy(resolved, {
       outboundFetch: ports.outboundFetch,
       log: ports.log,
+      ...(sessionId && ports.prepareModelRequest ? {
+        prepareModelRequest: (request, signal) => ports.prepareModelRequest!({
+          sessionId, harnessId: harnessKey, providerId: route.providerId,
+          companionEligible: () => !ports.isBoundaryPending() && ports.getOwnerScope() === ownerScope,
+        }, request, signal),
+      } : {}),
     });
   };
 }

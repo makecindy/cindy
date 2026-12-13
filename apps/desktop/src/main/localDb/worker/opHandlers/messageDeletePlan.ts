@@ -11,19 +11,42 @@ interface HistoryRow {
   rewindAt: number | null;
 }
 
+interface MessageDeletePlan {
+  target: { role: 'user' | 'assistant'; deletedClientIds: string[] };
+  evidence: Map<string, string>;
+  allowedTools: Set<string>;
+}
+
 export function planMessageDelete(
   db: Database.Database,
   sessionId: string,
   clientId: string,
   hash: (tool: string) => string,
   triggerPrefix: string,
-) {
+): MessageDeletePlan | null;
+export function planMessageDelete(
+  db: Database.Database,
+  sessionId: string,
+  clientIds: readonly string[],
+  hash: (tool: string) => string,
+  triggerPrefix: string,
+): Map<string, string> | null;
+export function planMessageDelete(
+  db: Database.Database,
+  sessionId: string,
+  selection: string | readonly string[],
+  hash: (tool: string) => string,
+  triggerPrefix: string,
+): MessageDeletePlan | Map<string, string> | null {
   const session = db.prepare('SELECT cleared_at AS clearedAt FROM sessions WHERE id = ? AND status <> ?')
     .get(sessionId, 'deleted') as { clearedAt: number | null } | undefined;
-  const requested = db.prepare('SELECT role, created_at AS createdAt FROM messages WHERE session_id = ? AND client_id = ? AND rewind_at IS NULL')
-    .get(sessionId, clientId) as { role: string; createdAt: number } | undefined;
-  if (!session || !requested || !['user', 'assistant'].includes(requested.role)
-    || (session.clearedAt !== null && requested.createdAt <= session.clearedAt)) return null;
+  if (!session) return null;
+  const evidenceTargets = typeof selection === 'string' ? null : new Set(selection);
+  const requested = typeof selection === 'string'
+    ? db.prepare("SELECT role, created_at AS createdAt FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user','assistant') AND rewind_at IS NULL")
+      .get(sessionId, selection) as { role: 'user' | 'assistant'; createdAt: number } | undefined
+    : undefined;
+  if (!evidenceTargets && (!requested || (session.clearedAt !== null && requested.createdAt <= session.clearedAt))) return null;
 
   const rows = db.prepare(`
     SELECT id, client_id AS clientId, role, tool_use_id AS tool, created_at AS createdAt,
@@ -34,6 +57,7 @@ export function planMessageDelete(
     ORDER BY created_at, rowid`);
   const parentRounds = new Map<string, string | null>();
   const allowedTools = new Set<string>();
+  const evidence = new Map<string, string>();
   let completeParentHistory = true;
   let round: string | null = null;
   let visibleRound: string | null = null;
@@ -47,6 +71,9 @@ export function planMessageDelete(
   };
   const addParent = (digest: string, anchor: string | null) => {
     parentRounds.set(digest, parentRounds.has(digest) && parentRounds.get(digest) !== anchor ? null : anchor);
+  };
+  const recordEvidence = (row: HistoryRow, head: boolean, anchor: string | null, tool: string | null) => {
+    evidence.set(row.id, JSON.stringify({ deleteEvidence: 1, messageId: row.id, head, round: anchor, tool }));
   };
   for (const row of rows.iterate(sessionId) as Iterable<HistoryRow>) {
     const visible = session.clearedAt === null || row.createdAt > session.clearedAt;
@@ -65,7 +92,7 @@ export function planMessageDelete(
           visibleRound = null;
         }
       } else {
-        if (typeof meta.tool === 'string') addParent(meta.tool, meta.round as string | null);
+        if (requested && typeof meta.tool === 'string') addParent(meta.tool, meta.round as string | null);
         if (meta.head) {
           round = row.id;
           if (visible) { visibleRound = round; current = []; }
@@ -84,23 +111,30 @@ export function planMessageDelete(
         current = [];
       }
     }
-    if (row.tool) addParent(hash(row.tool), round);
+    if (requested && row.tool) addParent(hash(row.tool), round);
     if (!visible || row.rewindAt !== null) continue;
-    if (!head && requested.role === 'assistant') current.push(row);
-    if (row.clientId === clientId) {
+    if (evidenceTargets) {
+      if (evidenceTargets.delete(row.clientId)) {
+        recordEvidence(row, head, visibleRound, row.tool ? hash(row.tool) : null);
+        if (evidenceTargets.size === 0) break;
+      }
+      continue;
+    }
+    if (!head && requested?.role === 'assistant') current.push(row);
+    if (requested && row.clientId === selection) {
       selected = requested.role === 'user' ? [row] : current;
       selectedRound = visibleRound;
       selectedHead = head;
     }
   }
-  if (!selected || (requested.role === 'assistant' && (!selectedRound || unknownBoundary)))
+  if (evidenceTargets) return evidence;
+  if (!requested || !selected || (requested.role === 'assistant' && (!selectedRound || unknownBoundary)))
     throw Object.assign(new Error('Cannot establish deletion round'), { code: 'PRECONDITION_FAILED' });
-  const evidence = new Map<string, string>();
   for (const row of selected) {
     const tool = row.tool && hash(row.tool);
     if (tool && completeParentHistory && selectedRound && parentRounds.get(tool) === selectedRound)
       allowedTools.add(row.tool!);
-    evidence.set(row.id, JSON.stringify({ deleteEvidence: 1, messageId: row.id, head: selectedHead, round: selectedRound, tool }));
+    recordEvidence(row, selectedHead, selectedRound, tool);
   }
-  return { target: { role: requested.role as 'user' | 'assistant', deletedClientIds: selected.map(row => row.clientId) }, evidence, allowedTools };
+  return { target: { role: requested.role, deletedClientIds: selected.map(row => row.clientId) }, evidence, allowedTools };
 }

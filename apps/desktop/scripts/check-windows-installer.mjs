@@ -38,7 +38,7 @@ try {
     config: {
       appId: 'app.cindy.installer-test',
       productName: 'CindyInstallerProbe',
-      electronVersion: '42.11.12',
+      electronVersion: '42.11.16',
       compression: 'store',
       directories: { output: path.join(root, 'out'), buildResources: resources },
       win: { signAndEditExecutable: false, sign: async () => {} },

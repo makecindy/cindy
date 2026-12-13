@@ -1134,6 +1134,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
             </span>
           ) : null}
 
+          <span className="text-11 leading-relaxed text-[var(--text-tertiary)]">
+            {t('settings.remoteControl.hook.slackPluginHint')}
+          </span>
+
           {hook.enabled && !multiUi && bindingState === 'pending' && hook.binding?.authorizeUrl ? (
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-[var(--border-default)] px-2.5 py-2">
               <span className="min-w-0 flex-1 truncate text-12 text-[var(--text-tertiary)]">
