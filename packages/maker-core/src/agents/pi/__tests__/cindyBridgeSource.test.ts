@@ -1932,7 +1932,7 @@ describe('cindy-bridge extension source', () => {
     ]);
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(out)).toContain('call_ok');
-    expectRejectedToolCallRecovery(out);
+    expect(JSON.stringify(out)).not.toContain('The previous');
     expect(JSON.stringify(anthropic)).toContain('call_bad');
 
     const chat = {
@@ -1943,14 +1943,11 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const chatOut = filter(chat, rejected);
-    expect(chatOut.messages).toHaveLength(2);
-    expect(chatOut.messages[0]).toEqual({
-      role: 'assistant', content: null,
-      tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }],
-    });
-    expect(chatOut.messages[1].role).toBe('user');
-    expect(chatOut.messages[1].content).toContain('The validator rejected tool "codemode": bad');
-    expectRejectedToolCallRecovery(chatOut.messages[1].content);
+    expect(chatOut.messages).toEqual([
+      { role: 'assistant', content: null,
+        tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
+    ]);
+    expect(JSON.stringify(chatOut)).not.toContain('The previous');
 
     expect(filter(anthropic, new Set())).toBe(anthropic);
   });
@@ -1993,9 +1990,9 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(responses, rejected);
-    expect(out.input.map((item: any) => item.call_id ?? item.role)).toEqual(['user', 'call_ok', 'call_ok', 'user']);
+    expect(out.input.map((item: any) => item.call_id ?? item.role)).toEqual(['user', 'call_ok', 'call_ok']);
     expect(JSON.stringify(out)).not.toContain('call_bad');
-    expectRejectedToolCallRecovery(out.input.at(-1));
+    expect(JSON.stringify(out)).not.toContain('The previous');
     expect(JSON.stringify(responses)).toContain('call_bad');
 
     const chatWithText = {
@@ -2035,6 +2032,46 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages[0].content).toContain('The validator rejected tool "codemode": missing code');
     expect(out.messages[0].content).toContain('Received arguments');
     expectRejectedToolCallRecovery(out.messages[0].content);
+  });
+
+  it('keeps recovery feedback for every rejected call in the final turn', () => {
+    const filter = loadRejectedToolCallFilter();
+    const codemodeRejection = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
+    const bashRejection = 'Validation failed for tool "bash": missing command\n\nReceived arguments:\n{}';
+    const out = filter({ messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+        { id: 'call_bad_2', type: 'function', function: { name: 'bash' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: codemodeRejection },
+      { role: 'tool', tool_call_id: 'call_bad_2', content: bashRejection },
+    ] }, new Set(['call_bad', 'call_bad_2']));
+    expect(out.messages).toHaveLength(1);
+    expect(out.messages[0].role).toBe('user');
+    expectRejectedToolCallRecovery(out.messages[0].content, 'codemode');
+    expectRejectedToolCallRecovery(out.messages[0].content, 'bash');
+  });
+
+  it('does not repeat recovery feedback for an exchange that was already resolved (greptile P1)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const rejection = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
+    const out = filter({ messages: [
+      { role: 'user', content: 'run codemode' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: rejection },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_ok', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_ok', content: 'CODEMODE_OK_12150' },
+      { role: 'user', content: 'now inspect the output' },
+    ] }, new Set(['call_bad']));
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain('call_bad');
+    expect(wire).toContain('CODEMODE_OK_12150');
+    expect(wire).toContain('now inspect the output');
+    expect(wire).not.toContain('The previous');
   });
 
   it('drops a Responses reasoning item whose only following call is rejected (codex P1)', () => {
@@ -2116,10 +2153,10 @@ describe('cindy-bridge extension source', () => {
       { functionCall: { id: 'call_ok', name: 'bash', args: {} } },
     ] });
     expect(out.contents[2].role).toBe('user');
-    expect(out.contents[2].parts[0]).toEqual({
+    expect(out.contents[2].parts).toEqual([{
       functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } },
-    });
-    expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
+    }]);
+    expect(JSON.stringify(out)).not.toContain('The previous');
     expect(JSON.stringify(google)).toContain('call_bad');
 
     const withoutModel = filter({
@@ -2129,9 +2166,8 @@ describe('cindy-bridge extension source', () => {
       ],
     }, rejected).contents;
     expect(withoutModel).toHaveLength(1);
-    expect(withoutModel[0].role).toBe('user');
-    expect(withoutModel[0].parts[0]).toEqual({ text: 'keep' });
-    expectRejectedToolCallRecovery(withoutModel[0].parts[1].text);
+    expect(withoutModel[0]).toEqual({ role: 'user', parts: [{ text: 'keep' }] });
+    expect(JSON.stringify(withoutModel)).not.toContain('The previous');
 
     const noIdsInput = {
       contents: [{ role: 'model', parts: [{ functionCall: { name: 'codemode', args: {} } }] }],
@@ -2202,9 +2238,9 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(google, rejected);
-    expect(out.contents.map((entry: any) => entry.role)).toEqual(['user', 'model', 'user']);
+    expect(out.contents.map((entry: any) => entry.role)).toEqual(['user', 'model']);
     expect(out.contents[1].parts.map((part: any) => part.text)).toEqual(['trying', 'switched to direct call']);
-    expectRejectedToolCallRecovery(out.contents[2].parts[0].text);
+    expect(JSON.stringify(out)).not.toContain('The previous');
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(google)).toContain('call_bad');
   });
@@ -2267,12 +2303,11 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(chat, rejected);
-    expect(out.messages).toHaveLength(6);
-    expect(out.messages.slice(0, 5).map((message: any) => message.content)).toEqual([
+    expect(out.messages).toHaveLength(5);
+    expect(out.messages.map((message: any) => message.content)).toEqual([
       'q1', null, 'first ok', null, 'retried ok',
     ]);
-    expect(out.messages[5].role).toBe('user');
-    expectRejectedToolCallRecovery(out.messages[5].content);
+    expect(JSON.stringify(out)).not.toContain('The previous');
     expect(out.messages.filter((message: any) => message.role === 'assistant').length).toBe(2);
   });
 
@@ -2376,11 +2411,8 @@ describe('cindy-bridge extension source', () => {
       { role: 'tool', tool_call_id: 'ok', content: 'ordinary failure' },
     ];
     const expectRecoveredRequest = (messages: any[]): void => {
-      expect(messages).toHaveLength(4);
-      expect(messages.slice(0, 3)).toEqual(keptMessages);
-      expect(messages[3].role).toBe('user');
-      expect(messages[3].content).toContain('The previous codemode call was rejected');
-      expect(messages[3].content).not.toContain('Validation failed for tool "');
+      expect(messages).toEqual(keptMessages);
+      expect(JSON.stringify(messages)).not.toContain('The previous');
     };
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
@@ -2522,7 +2554,7 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain(wireCompositeId);
     expect(wire).not.toContain(wirePlainId);
     expect(wire).toContain('call_ok');
-    expectRejectedToolCallRecovery(out.input.at(-1));
+    expect(wire).not.toContain('The previous');
   });
 
   it('matches a Chat call after the native id is shortened to 40 characters (codex P2)', async () => {
@@ -2550,7 +2582,7 @@ describe('cindy-bridge extension source', () => {
     const wire = JSON.stringify(out);
     expect(wire).not.toContain(wireCallId);
     expect(wire).toContain('call_ok');
-    expectRejectedToolCallRecovery(out.messages.at(-1));
+    expect(wire).not.toContain('The previous');
   });
 
   it('matches a Chat composite id after the serializer hashes it (codex P2)', async () => {

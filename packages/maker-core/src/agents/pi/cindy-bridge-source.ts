@@ -5492,13 +5492,23 @@ export default async function cindyBridge(piApi: any) {
     };
     // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
     // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
-    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown }>>();
+    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown; topIndex: number }>>();
     const removals = new Map<any[], Set<number>>();
-    const recoveryNotes = new Set<string>();
+    const recoveryByGroup = new Map<number, Set<string>>();
+    const groupLastRemoval = new Map<number, number>();
     const markRemoval = (array: any[], index: number): void => {
       let set = removals.get(array);
       if (!set) removals.set(array, set = new Set());
       set.add(index);
+    };
+    // A recovery note belongs to the rejected call's own exchange, never to
+    // whatever user turn happens to be last. groupLastRemoval lets the caller
+    // inject notes only while that exchange is still the tail of the request.
+    const noteRecovery = (group: number, removalIndex: number, note: string): void => {
+      let notes = recoveryByGroup.get(group);
+      if (!notes) recoveryByGroup.set(group, notes = new Set());
+      notes.add(note);
+      groupLastRemoval.set(group, Math.max(groupLastRemoval.get(group) ?? -1, group, removalIndex));
     };
     const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
     const sharesTruncatedId = (left: string, right: string): boolean => {
@@ -5515,13 +5525,13 @@ export default async function cindyBridge(piApi: any) {
       for (const recorded of rejectedIds) if (sharesTruncatedId(recorded, id)) return true;
       return false;
     };
-    const pushCall = (id: string, array: any[], index: number, name?: unknown): void => {
+    const pushCall = (id: string, array: any[], index: number, topIndex: number, name?: unknown): void => {
       if (!matchesRejectedId(id)) return;
       let queue = pendingCalls.get(id);
       if (!queue) pendingCalls.set(id, queue = []);
-      queue.push({ array, index, drop: false, name });
+      queue.push({ array, index, drop: false, name, topIndex });
     };
-    const consumeResult = (id: string, entry: any): boolean => {
+    const consumeResult = (id: string, entry: any, topIndex: number): boolean => {
       if (!matchesRejectedId(id)) return false;
       const queue = pendingCalls.get(id);
       const front = queue && queue.length ? queue.shift() : undefined;
@@ -5533,7 +5543,7 @@ export default async function cindyBridge(piApi: any) {
         || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
       if (front.drop) {
         markRemoval(front.array, front.index);
-        recoveryNotes.add(rejectedToolCallRecoveryText(front.name, info?.text));
+        noteRecovery(front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));
       }
       return front.drop;
     };
@@ -5548,21 +5558,21 @@ export default async function cindyBridge(piApi: any) {
           const part = message.parts[i];
           if (!part || typeof part !== 'object') continue;
           if (part.functionCall && typeof part.functionCall.id === 'string') {
-            pushCall(part.functionCall.id, message.parts, i, part.functionCall.name);
+            pushCall(part.functionCall.id, message.parts, i, j, part.functionCall.name);
           } else if (part.functionResponse && typeof part.functionResponse.id === 'string'
-            && consumeResult(part.functionResponse.id, part)) {
+            && consumeResult(part.functionResponse.id, part, j)) {
             markRemoval(message.parts, i);
           }
         }
         continue;
       }
       // 配对的调用被删后，孤立的工具结果同样会让 provider 拒绝。
-      if (typeof message.tool_call_id === 'string' && consumeResult(message.tool_call_id, message)) {
+      if (typeof message.tool_call_id === 'string' && consumeResult(message.tool_call_id, message, j)) {
         markRemoval(payload[key], j);
         continue;
       }
       if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
-        && typeof message.call_id === 'string' && consumeResult(message.call_id, message)) {
+        && typeof message.call_id === 'string' && consumeResult(message.call_id, message, j)) {
         markRemoval(payload[key], j);
         continue;
       }
@@ -5570,7 +5580,7 @@ export default async function cindyBridge(piApi: any) {
       // 不删它等于只删了结果。
       if ((message.type === 'function_call' || message.type === 'custom_tool_call')
         && typeof message.call_id === 'string') {
-        pushCall(message.call_id, payload[key], j, message.name);
+        pushCall(message.call_id, payload[key], j, j, message.name);
         continue;
       }
       if (Array.isArray(message.content)) {
@@ -5579,9 +5589,9 @@ export default async function cindyBridge(piApi: any) {
           if (!block || typeof block !== 'object') continue;
           if (block.type === 'tool_use' || block.type === 'function_call') {
             const id = block.id ?? block.call_id;
-            if (typeof id === 'string') pushCall(id, message.content, i, block.name);
+            if (typeof id === 'string') pushCall(id, message.content, i, j, block.name);
           } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string'
-            && consumeResult(block.tool_use_id, block)) {
+            && consumeResult(block.tool_use_id, block, j)) {
             markRemoval(message.content, i);
           }
         }
@@ -5590,7 +5600,7 @@ export default async function cindyBridge(piApi: any) {
         for (let i = 0; i < message.tool_calls.length; i++) {
           const call = message.tool_calls[i];
           if (call && typeof call === 'object' && typeof call.id === 'string') {
-            pushCall(call.id, message.tool_calls, i, call.function?.name ?? call.name);
+            pushCall(call.id, message.tool_calls, i, j, call.function?.name ?? call.name);
           }
         }
       }
@@ -5598,15 +5608,41 @@ export default async function cindyBridge(piApi: any) {
     for (const queue of pendingCalls.values()) {
       for (const call of queue) {
         markRemoval(call.array, call.index);
-        recoveryNotes.add(rejectedToolCallRecoveryText(call.name));
+        noteRecovery(call.topIndex, call.topIndex, rejectedToolCallRecoveryText(call.name));
       }
     }
     if (!removals.size) return payload;
+    const finalIndex = payload[key].length - 1;
+    const topLevel = removals.get(payload[key]);
+    const finalMessage = payload[key][finalIndex];
+    // Feedback is only still actionable when the final exchange left nothing
+    // behind. A kept sibling result, a text answer, or a later user turn means
+    // the rejection is already resolved and must not become a fresh retry order.
+    const finalMessageRemoved = ((): boolean => {
+      if (topLevel?.has(finalIndex)) return true;
+      if (!finalMessage || typeof finalMessage !== 'object') return false;
+      let sawArray = false;
+      for (const field of ['parts', 'content', 'tool_calls'] as const) {
+        const array = finalMessage[field];
+        if (!Array.isArray(array) || !array.length) continue;
+        sawArray = true;
+        const removed = removals.get(array);
+        if (!removed || removed.size < array.length) return false;
+      }
+      if (!sawArray) return false;
+      return !(typeof finalMessage.content === 'string' && finalMessage.content.trim().length > 0);
+    })();
+    const recoveryNotes = new Set<string>();
+    if (finalMessageRemoved) {
+      for (const [group, lastRemoval] of groupLastRemoval) {
+        if (lastRemoval !== finalIndex) continue;
+        for (const note of recoveryByGroup.get(group) ?? []) recoveryNotes.add(note);
+      }
+    }
     const rebuild = (array: any[]): any[] => {
       const set = removals.get(array);
       return set ? array.filter((_, i) => !set.has(i)) : array;
     };
-    const topLevel = removals.get(payload[key]);
     const messages: any[] = [];
     const droppedToolTurns = new Set<number>();
     for (let j = 0; j < payload[key].length; j++) {
