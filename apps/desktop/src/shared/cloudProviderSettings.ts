@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PI_REASONING_EFFORTS } from '@cindy/model-providers';
 
 export const CLOUD_PROVIDER_SETTINGS_CHANNEL = 'cloud:provider-settings:v1';
 export const CLOUD_PROVIDER_SETTINGS_MAX_BYTES = 2 * 1024 * 1024;
@@ -182,6 +183,13 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
             kind: z.literal('capability'),
             media: z.enum(['image', 'video']),
             value: z.enum(['default', 'generate', 'edit']),
+          }),
+        z
+          .strictObject({
+            kind: z.literal('reasoning'),
+            reasoning: z.boolean().nullable(),
+            efforts: z.array(z.enum(PI_REASONING_EFFORTS)).max(PI_REASONING_EFFORTS.length),
+            defaultEffort: z.enum(PI_REASONING_EFFORTS).nullable(),
           }),
       ]),
     }),

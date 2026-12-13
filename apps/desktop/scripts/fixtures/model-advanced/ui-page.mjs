@@ -21,6 +21,7 @@ export default {
     unavailable:{about:'Account has not enabled Ultrafast'},
     'third-party-speed':{about:'#13496: supplier-declared Ultrafast unavailable on this Codex connection'},
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
+    'reasoning-custom':{about:'Custom Pi model reasoning capability declaration'},
   },
   async check(page,ui) {
     if (ui.case.startsWith('byok-')) {
@@ -86,6 +87,23 @@ export default {
       if (!(await row.textContent())?.includes(expected)) {
         throw Error('Model details do not explain the difference between the supplier declaration and availability');
       }
+      return;
+    }
+    if (ui.case === 'reasoning-custom') {
+      const support = page.getByRole('combobox', { name: await ui.t('settings.providers.custom.fields.modelSupportsReasoning'), exact: true });
+      await support.waitFor();
+      const xhigh = page.getByRole('checkbox', { name: await ui.t('effortLevels.xhigh'), exact: true });
+      await xhigh.waitFor();
+      if (await xhigh.isChecked()) throw Error('xhigh should start unchecked');
+      await xhigh.scrollIntoViewIfNeeded();
+      await ui.capture('reasoning-efforts');
+      await xhigh.click();
+      await page.waitForFunction(label => {
+        const input = [...document.querySelectorAll('input[type="checkbox"]')]
+          .find(candidate => candidate.getAttribute('aria-label') === label);
+        return input?.checked === true;
+      }, await ui.t('effortLevels.xhigh'));
+      await ui.capture('reasoning-xhigh');
       return;
     }
     if (ui.case.startsWith('pricing')) {

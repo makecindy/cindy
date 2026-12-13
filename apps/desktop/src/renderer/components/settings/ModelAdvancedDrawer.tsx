@@ -25,6 +25,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
 import { Select, type SelectOption } from '@/components/ui/select';
+import { Checkbox } from '@/components/ui/checkbox';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
 import { MODEL_PROTOCOL_LABEL, MODEL_PROTOCOL_OPTIONS } from '@/lib/modelProtocolLabel';
@@ -60,7 +61,11 @@ import {
   setProviderModelEffort as localSetProviderModelEffort,
   useProviderModelMemoryVersion,
 } from '@/state/providerModelMemory';
-import { applyCustomModelEdit, type CustomModelEdit } from '../../../shared/customModelEdit';
+import {
+  applyCustomModelEdit,
+  customModelReasoningEffortsForAgent,
+  type CustomModelEdit,
+} from '../../../shared/customModelEdit';
 import { useModelSettingsSource } from './modelSettingsSource';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 
@@ -79,6 +84,8 @@ import type {
   CatalogModel,
   Effort,
   PiModelApi,
+  PiReasoningEffort,
+  ProviderRuntimeModelConfig,
   ProviderView,
 } from '@cindy/model-providers';
 
@@ -103,6 +110,43 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
 };
 
 const EFFORT_ORDER = EFFORT_VALUES;
+
+type ReasoningDraftValues = {
+  signature: string;
+  reasoning: boolean | null;
+  efforts: PiReasoningEffort[] | undefined;
+  defaultEffort: PiReasoningEffort | null;
+};
+
+type ReasoningDraft = {
+  key: string;
+  baseSignature: string;
+  states: ReasoningDraftValues[];
+};
+
+function reasoningValuesSignature(
+  agent: AgentKind,
+  reasoning: boolean | null,
+  efforts: readonly PiReasoningEffort[] | undefined,
+  defaultEffort: PiReasoningEffort | null,
+): string {
+  const ordered = efforts === undefined
+    ? null
+    : customModelReasoningEffortsForAgent(agent).filter((effort) => efforts.includes(effort));
+  return JSON.stringify({ reasoning, efforts: ordered, defaultEffort });
+}
+
+function reasoningConfigSignature(
+  agent: AgentKind,
+  config: ProviderRuntimeModelConfig | undefined,
+): string {
+  return reasoningValuesSignature(
+    agent,
+    config?.reasoning ?? null,
+    config?.reasoningEfforts,
+    config?.reasoningDefaultEffort ?? null,
+  );
+}
 
 function formatExactTokens(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale);
@@ -215,8 +259,10 @@ export function ModelAdvancedDrawer({
   const canEnable = canEnableProp ?? selectionAvailable;
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
   const pricePendingRef = useRef(false);
+  const modelEditSavingRef = useRef(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
   const source = useModelSettingsSource();
@@ -294,6 +340,33 @@ export function ModelAdvancedDrawer({
   const maximumContext = provider.id === MANAGED_LLAMACPP_PROVIDER_ID
     ? llamaCppMaxContextSize(localModelRepo?.id === primaryModel?.id && localModelRepo ? localModelRepo : { repo: '' })
     : 100_000_000;
+  const reasoningDraftKey = primaryAgent && primaryModel
+    ? `${provider.id}:${primaryAgent}:${primaryModel.id}`
+    : '';
+  const [reasoningDraft, setReasoningDraft] = useState<ReasoningDraft | null>(null);
+  const reasoningHostSignature = primaryAgent && primaryModel
+    ? reasoningConfigSignature(primaryAgent, primaryModel.userModelConfig)
+    : '';
+  useEffect(() => {
+    setReasoningDraft(null);
+  }, [reasoningDraftKey]);
+  useEffect(() => {
+    if (!reasoningDraft || reasoningDraft.key !== reasoningDraftKey || !reasoningHostSignature) return;
+    setReasoningDraft((current) => {
+      if (!current || current.key !== reasoningDraftKey) return current;
+      if (reasoningHostSignature === current.baseSignature) return current;
+      const index = current.states.findIndex((state) => state.signature === reasoningHostSignature);
+      if (index === current.states.length - 1) return null;
+      if (index >= 0) {
+        return {
+          ...current,
+          baseSignature: reasoningHostSignature,
+          states: current.states.slice(index + 1),
+        };
+      }
+      return null;
+    });
+  }, [reasoningDraft, reasoningDraftKey, reasoningHostSignature]);
 
   const contextAgent = primaryAgent && chatAgents.includes(primaryAgent) ? primaryAgent : null;
   const contextModel = contextAgent ? row?.byAgent[contextAgent] : null;
@@ -333,18 +406,31 @@ export function ModelAdvancedDrawer({
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
-    let save: () => Promise<boolean>;
-    if (source) save = () => source.editModel(provider, agent, modelId, edit);
-    else {
-      const config = providerViewToCustomProviderConfig(provider);
-      if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
-      save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
-    }
+    const failSave = () => {
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+      return false;
+    };
+    if (modelEditSavingRef.current) return failSave();
+    modelEditSavingRef.current = true;
     setSaving(true);
     try {
-      if (!await save()) toast.error(t('settings.providers.custom.toast.saveFailed'));
-    } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
-    finally { setSaving(false); }
+      let save: () => Promise<boolean>;
+      if (source) save = () => source.editModel(provider, agent, modelId, edit);
+      else {
+        const config = providerViewToCustomProviderConfig(provider);
+        if (!applyCustomModelEdit(config, agent, modelId, edit)) return failSave();
+        save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
+      }
+      const ok = await save();
+      if (!ok) toast.error(t('settings.providers.custom.toast.saveFailed'));
+      return ok;
+    } catch {
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+      return false;
+    } finally {
+      modelEditSavingRef.current = false;
+      setSaving(false);
+    }
   };
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;
@@ -663,6 +749,99 @@ export function ModelAdvancedDrawer({
   const protocols = modelProtocolComparison(provider, row.byAgent);
   const protocolLabel = (api: PiModelApi | null) =>
     api ? MODEL_PROTOCOL_LABEL[api] ?? null : t('settings.providers.models.advanced.undeclared');
+  const reasoningUserConfig = primaryModel.userModelConfig;
+  const activeReasoningDraft = reasoningDraft?.key === reasoningDraftKey ? reasoningDraft : null;
+  const activeReasoningDraftState = activeReasoningDraft?.states.at(-1) ?? null;
+  const configuredReasoning = activeReasoningDraftState
+    ? activeReasoningDraftState.reasoning
+    : reasoningUserConfig?.reasoning;
+  const configuredReasoningEfforts = activeReasoningDraftState
+    ? activeReasoningDraftState.efforts
+    : reasoningUserConfig?.reasoningEfforts;
+  const configuredReasoningDefaultEffort = activeReasoningDraftState
+    ? activeReasoningDraftState.defaultEffort
+    : reasoningUserConfig?.reasoningDefaultEffort;
+  const canEditReasoning = conversational && primaryAgent === 'pi' && canEditProtocol && Boolean(reasoningUserConfig);
+  const reasoningEffortOptions = customModelReasoningEffortsForAgent(primaryAgent);
+  const declaredReasoningEfforts = reasoningEffortOptions.filter((effort) =>
+    configuredReasoningEfforts?.includes(effort),
+  );
+  const inheritedReasoningEfforts = reasoningEffortOptions.filter((effort) =>
+    primaryModel.efforts.includes(effort),
+  );
+  const fallbackReasoningEfforts = reasoningEffortOptions.filter((effort) =>
+    effort === 'low' || effort === 'medium' || effort === 'high',
+  );
+  const hasDeclaredReasoningEfforts = configuredReasoningEfforts !== undefined;
+  const implicitReasoningEfforts = configuredReasoning === true &&
+    !hasDeclaredReasoningEfforts &&
+    inheritedReasoningEfforts.length === 0
+    ? reasoningEffortOptions.filter((effort) => effort !== 'xhigh' && effort !== 'max')
+    : [];
+  const reasoningEditorEfforts = hasDeclaredReasoningEfforts
+    ? declaredReasoningEfforts
+    : inheritedReasoningEfforts.length > 0
+      ? inheritedReasoningEfforts
+      : implicitReasoningEfforts.length > 0
+        ? implicitReasoningEfforts
+        : fallbackReasoningEfforts;
+  const reasoningDefaultEffort = configuredReasoningDefaultEffort &&
+    reasoningEditorEfforts.includes(configuredReasoningDefaultEffort)
+    ? configuredReasoningDefaultEffort
+    : null;
+  const reasoningCapabilityValue = configuredReasoning === true
+    ? 'supported'
+    : configuredReasoning === false
+      ? 'unsupported'
+      : 'default';
+  const saveReasoningEdit = async (
+    reasoning: boolean | null,
+    efforts: PiReasoningEffort[],
+    defaultEffort: PiReasoningEffort | null,
+  ) => {
+    if (reasoningSaving || !canEditReasoning) return;
+    const ok = await saveModelEdit(
+      primaryAgent,
+      primaryModel.id,
+      { kind: 'reasoning', reasoning, efforts, defaultEffort },
+      setReasoningSaving,
+    );
+    if (ok) {
+      const savedEfforts = reasoning === true ? [...efforts] : undefined;
+      const state = {
+        signature: reasoningValuesSignature(primaryAgent, reasoning, savedEfforts, defaultEffort),
+        reasoning,
+        efforts: savedEfforts,
+        defaultEffort,
+      };
+      setReasoningDraft((current) => current?.key === reasoningDraftKey
+        ? { ...current, states: [...current.states, state] }
+        : { key: reasoningDraftKey, baseSignature: reasoningHostSignature, states: [state] });
+    }
+  };
+  const setReasoningCapability = async (value: string) => {
+    if (value === reasoningCapabilityValue) return;
+    if (value === 'default') {
+      await saveReasoningEdit(null, [], null);
+      return;
+    }
+    if (value === 'unsupported') {
+      await saveReasoningEdit(false, [], null);
+      return;
+    }
+    if (value === 'supported') await saveReasoningEdit(true, reasoningEditorEfforts, reasoningDefaultEffort);
+  };
+  const toggleReasoningEffort = async (effort: PiReasoningEffort, checked: boolean) => {
+    const next = reasoningEffortOptions.filter((candidate) =>
+      candidate === effort ? checked : reasoningEditorEfforts.includes(candidate),
+    );
+    if (next.length === 0) return;
+    await saveReasoningEdit(
+      true,
+      next,
+      reasoningDefaultEffort && next.includes(reasoningDefaultEffort) ? reasoningDefaultEffort : null,
+    );
+  };
   const displayedLimit = ctxDirtyRef.current
     ? ctxDraft.trim() === ''
       ? defaultWindow
@@ -1289,6 +1468,57 @@ export function ModelAdvancedDrawer({
                       <p role="alert" className="text-12 leading-5 text-[var(--error-fg)]">
                         {t('settings.providers.custom.toast.saveFailed')}
                       </p>
+                    )}
+                    {canEditReasoning && (
+                      <>
+                        <Row label={t('settings.providers.custom.fields.modelSupportsReasoning')}>
+                          <Select
+                            data-settings-search-action="Declare whether this custom model supports reasoning"
+                            label={t('settings.providers.custom.fields.modelSupportsReasoning')}
+                            size="compact"
+                            width="sm"
+                            value={reasoningCapabilityValue}
+                            disabled={reasoningSaving || !selectionAvailable || paymentRequired}
+                            onValueChange={value => void setReasoningCapability(value)}
+                            options={[
+                              { value: 'default', label: t('settings.providers.models.advanced.protocol.automatic') },
+                              { value: 'supported', label: t('settings.providers.models.advanced.supported') },
+                              { value: 'unsupported', label: t('settings.providers.models.advanced.unsupported') },
+                            ]}
+                          />
+                        </Row>
+                        <p className="text-12 leading-5 text-[var(--text-tertiary)]">
+                          {t('settings.providers.custom.fields.modelSupportsReasoningHelp')}
+                        </p>
+                        {reasoningCapabilityValue === 'supported' && (
+                          <>
+                            <Row label={t('settings.providers.custom.fields.modelReasoningEfforts')}>
+                              <div className="flex flex-wrap justify-end gap-x-3 gap-y-1.5">
+                                {reasoningEffortOptions.map((effort) => (
+                                  <label
+                                    key={effort}
+                                    className="inline-flex cursor-pointer items-center gap-1.5 text-12 text-[var(--text-primary)]"
+                                  >
+                                    <Checkbox
+                                      data-settings-search-action="Choose whether this reasoning effort level is supported"
+                                      checked={reasoningEditorEfforts.includes(effort)}
+                                      disabled={
+                                        reasoningSaving ||
+                                        !selectionAvailable ||
+                                        paymentRequired ||
+                                        (reasoningEditorEfforts.length === 1 && reasoningEditorEfforts[0] === effort)
+                                      }
+                                      onChange={event => void toggleReasoningEffort(effort, event.currentTarget.checked)}
+                                      aria-label={t(`effortLevels.${effort}`)}
+                                    />
+                                    <span>{t(`effortLevels.${effort}`)}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </Row>
+                          </>
+                        )}
+                      </>
                     )}
                     {(planDetails || displayModalities) &&
                       (['input', 'output'] as const).map((direction) => (
