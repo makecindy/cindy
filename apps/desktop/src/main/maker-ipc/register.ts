@@ -3739,7 +3739,7 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     }
     if (holdForSleep()) return 'capacity-wait';
     if (!startupInterrupted && !saved.record.sleepHeld && saved.record.reason === 'network'
-      && saved.record.item.createOpts.agentKind === 'acp' && isLocalSleepWait(saved.record)) {
+      && saved.record.errorReason !== REMOTE_RUN_ENDED_REASON && isLocalSleepWait(saved.record)) {
       const row = await readSubscriptionRuntimeSession(sessionId);
       if (!isCurrent()) return 'superseded';
       if (row?.agentKind === 'acp' && isLocalSleepExecution({ createOpts: row }, getSelfDeviceId())) {
