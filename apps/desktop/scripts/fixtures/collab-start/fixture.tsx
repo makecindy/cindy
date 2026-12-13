@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
+import { AppearanceMotionContext } from '../../../src/renderer/appearance/AppearanceMotionContext';
 import {
   CreateWorkerPopover,
   type CreateWorkerForm,
@@ -129,6 +130,7 @@ function TeamChat({ viewId }: { viewId: string }) {
 
 function makeV5ComparisonRun(scenario: string, viewId: string) {
   const leadSessionId = 'fixture-lead';
+  const singleDevice = scenario === 'single-progress';
   const longTitle = scenario === 'v5-new-progress-long-title';
   const newTask = scenario === 'v5-new-progress' || longTitle;
   const summary = scenario === 'v5-summary';
@@ -142,7 +144,9 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
     { id: 'win', name: '开发 2', role: 'developer', model: 'GPT-6.2-Sol', agent: 'codex', deviceId: 'win', deviceName: 'Windows 工作站', effort: 'high' },
     { id: 'writer', name: '写作伙伴', role: 'writer', model: '', agent: 'codex', deviceId: 'linux', deviceName: 'Linux 构建机', effort: '' },
   ] as const;
-  const lineup = motion
+  const lineup = singleDevice
+    ? [samples[0], { ...samples[0], id: 'test', name: '测试', role: 'tester' } as const, samples[1]]
+    : motion
     ? samples.map(sample => sample.id === 'writer'
       ? { ...sample, deviceId: 'win', deviceName: 'Windows 工作站' } as const
       : sample)
@@ -170,7 +174,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
   }));
   const canvas: WorkerTeamCanvas = {
     lead: { name: title, agent: 'codex', modelLabel: 'GPT-6.2-Sol', computer: { name: 'MacBook Pro', platform: 'darwin', isCurrent: true } },
-    devices: [
+    devices: singleDevice ? [] : [
       { deviceId: 'win', name: 'Windows 工作站', platform: 'win32', protocol: 'agent-net', online: true, supported: true },
       ...(!motion ? [{ deviceId: 'linux', name: 'Linux 构建机', platform: 'linux', protocol: 'device-link', online: true, supported: true } as const] : []),
     ],
@@ -205,7 +209,8 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
     enableFirst: forbid('v5 fixture enable'), append: forbid('v5 fixture append'),
   }, draft, () => {}, { canvas, leadTitle: title, viewId: newTask ? undefined : viewId });
   if (!run) throw new Error('Could not open the v5 comparison run');
-  const states = summary ? ['created', 'created', 'not-created', 'created'] as const
+  const states = singleDevice ? ['created', 'creating', 'pending'] as const
+    : summary ? ['created', 'created', 'not-created', 'created'] as const
     : newTask ? ['created', 'creating', 'creating', 'pending'] as const
     : ['created', 'pending', 'creating', 'created'] as const;
   const snapshot: OrcaMemberCreationQueueSnapshot = {
@@ -569,8 +574,12 @@ void mountPage({
     };
   },
   render: (ctx) => {
-    if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
-      return <V5ComparisonFixture scenario={ctx.case} />;
+    if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'single-progress', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
+      return (
+        <AppearanceMotionContext.Provider value={ctx.case === 'progress-motion-reduced'}>
+          <V5ComparisonFixture scenario={ctx.case} />
+        </AppearanceMotionContext.Provider>
+      );
     }
     if (ctx.case === 'saved-unavailable') {
       const scope = workerModelSelectionScope(getDataOwnerGeneration().dataOwnerId, 'local');

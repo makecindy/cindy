@@ -282,4 +282,43 @@ describe('full-screen audio attachment controls', () => {
     act(() => root.render(null));
     expect(hasActiveNativeModal()).toBe(false);
   });
+
+  it('uses resolveForShare to export original .webm bytes instead of transcoded MP4 playback bytes', async () => {
+    runtime.os = 'ios';
+    const releaseOriginal = vi.fn();
+    const resolve = vi.fn(async () => ({
+      url: 'https://cdn.example/compat.mp4',
+      mimeType: 'video/mp4',
+      size: 50_000,
+    }));
+    const resolveForShare = vi.fn(async () => ({
+      url: 'https://cdn.example/original.webm',
+      mimeType: 'video/webm',
+      size: 40_000,
+      protectLocalFile: () => releaseOriginal,
+    }));
+    runtime.shareCopy.mockResolvedValue('file:///tmp/clip.webm');
+
+    await act(async () =>
+      root.render(
+        <RemoteAttachmentPreview
+          name="clip.webm"
+          resolve={resolve}
+          resolveForShare={resolveForShare}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+
+    expect(resolveForShare).toHaveBeenCalledTimes(1);
+    expect(runtime.shareCopy).toHaveBeenCalledWith(
+      'https://cdn.example/original.webm',
+      'video/webm',
+      'clip.webm',
+      expect.any(AbortSignal),
+    );
+    expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
+    expect(releaseOriginal).toHaveBeenCalledTimes(1);
+  });
 });
