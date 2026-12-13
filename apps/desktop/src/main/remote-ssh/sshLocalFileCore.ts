@@ -84,7 +84,7 @@ export function captureCodexAuthFile(file: string, systemFile: string) {
   const alias = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!alias) return null;
   if (!alias.isSymbolicLink() && alias.nlink === 1n) return captureSshLocalFile(file);
-  if (alias.isSymbolicLink() && !fs.lstatSync(systemFile, { throwIfNoEntry: false })) return null;
+  if (alias.isSymbolicLink() && !fs.lstatSync(systemFile, { bigint: true, throwIfNoEntry: false })) return null;
   const directory = captureKeyDirectory(path.dirname(file));
   const verifyAlias = () => {
     directory();
