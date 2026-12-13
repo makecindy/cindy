@@ -83,6 +83,9 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
 function mainBuildProgressPlugin(): Plugin {
   let parsed = 0;
   let reported = 0;
+  let rendered = 0;
+  let reportedRendered = 0;
+  let lastCpu = process.cpuUsage();
   let timer: ReturnType<typeof setInterval> | null = null;
   const stop = () => {
     if (timer === null) return;
@@ -96,15 +99,30 @@ function mainBuildProgressPlugin(): Plugin {
       stop();
       parsed = 0;
       reported = 0;
+      rendered = 0;
+      reportedRendered = 0;
+      lastCpu = process.cpuUsage();
       timer = setInterval(() => {
-        if (parsed === reported) return;
+        const cpu = process.cpuUsage();
+        const advanced = (cpu.user - lastCpu.user) + (cpu.system - lastCpu.system);
+        const parsedChanged = parsed !== reported;
+        const renderedChanged = rendered !== reportedRendered;
+        if (!parsedChanged && !renderedChanged && advanced < 500_000) return;
+        lastCpu = cpu;
         reported = parsed;
-        console.log(`[vite-main] parsed ${parsed} modules`);
+        reportedRendered = rendered;
+        console.log(`[vite-main] parsed ${parsed} modules, rendered ${rendered} chunks, cpu +${Math.round(advanced / 1000)}ms`);
       }, 30_000);
       timer.unref?.();
     },
     moduleParsed() {
       parsed += 1;
+    },
+    renderStart() {
+      console.log('[vite-main] rendering chunks');
+    },
+    renderChunk() {
+      rendered += 1;
     },
     buildEnd: stop,
     closeBundle: stop,
