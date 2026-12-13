@@ -648,7 +648,7 @@ const callbackNames = [
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd',
   'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
-  'handleContentSize', 'handleListLayout', 'reconcileReopeningAnchor',
+  'handleContentSize', 'handleListLayout', 'reconcileReopeningAnchor', 'keepInlineKeyboard',
 ] as const;
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
@@ -796,6 +796,7 @@ function productionHarness(options: {
     historyPositioningRef,
     readingOlderRef,
     inlineEditorCountRef,
+    setInlineEditorCount: vi.fn(),
     nativeScrollEventSequenceRef,
     historyPrependTransactionRef,
     historyAnchorVerifyFrameRef,
@@ -1765,6 +1766,42 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each([true, false])('preserves inline-editor ownership during disclosure resize with expanding=%s', (expanding) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, 700);
+      const releaseKeyboard = h.callbacks.keepInlineKeyboard();
+      if (!expanding) h.callbacks.releaseTurnTopAnchor(false);
+      h.callbacks.handleContentSize(400, 720);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      expect(h.inlineEditorCountRef.current).toBe(1);
+      releaseKeyboard();
+      expect(h.inlineEditorCountRef.current).toBe(0);
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it('does not correct the viewport for an active inline editor with a stale following flag', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 700, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor();
+      const releaseKeyboard = h.callbacks.keepInlineKeyboard();
+      h.nearBottomRef.current = true;
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      releaseKeyboard();
       h.callbacks.getTailFollower().reset();
     });
 

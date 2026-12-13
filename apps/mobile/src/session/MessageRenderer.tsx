@@ -3013,6 +3013,7 @@ export function MessageRenderer({
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
     if (disclosureResizePendingRef.current !== null && nearBottomRef.current
+      && inlineEditorCountRef.current === 0
       && previous.viewportHeight > viewportHeight && previous.contentHeight > viewportHeight
       && !readingOlderRef.current && !isUserControllingScroll()) {
       const endOffset = mobileMessageListEndOffset(scrollMetricsRef.current);
@@ -3122,7 +3123,7 @@ export function MessageRenderer({
     if (disclosureResizePendingRef.current !== null) {
       const expanding = disclosureResizePendingRef.current;
       if (!expanding || height > previous.viewportHeight) disclosureResizePendingRef.current = null;
-      if (!processViewport.inspecting.current && previous.viewportHeight > 0) {
+      if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0) {
         if (height <= previous.viewportHeight && !nearBottomRef.current) {
           nearBottomRef.current = true;
           userScrollForOlderRef.current = false;
