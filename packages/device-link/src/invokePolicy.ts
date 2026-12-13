@@ -12,6 +12,7 @@ import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePe
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
@@ -26,6 +27,7 @@ import {
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:get-capabilities',
   'maker:list-plugin-engines',
   'maker:model-catalog:read',
@@ -136,8 +138,19 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
+  if (isSshTunnelCloseInvoke(channel, args)) return true;
+  const request = args?.[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL) return (request as { op?: unknown }).op === 'close';
+  if (channel === DL_VOICE_CALL_CHANNEL) return (request as { op?: unknown }).op === 'end';
+  return false;
+}
+
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
+  if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
@@ -277,11 +290,11 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
 ]);
 
 export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): boolean {
-  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args);
+  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
-  return remoteAgentInvokeHoldMs(channel, args);
+  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args);
 }
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {

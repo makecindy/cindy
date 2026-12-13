@@ -138,4 +138,47 @@ describe("recipe browser sessions", () => {
       sessions.dispose();
     }
   });
+
+  it("selectively ends matching scopes and releases their transports without disturbing peers", async () => {
+    const sessions = new RecipeBrowserSessions();
+    const makeTransport = () => {
+      const unsubscribe = vi.fn();
+      const dispose = vi.fn();
+      const send = vi.fn(async () => ({ root: { nodeId: 1 } }));
+      return {
+        unsubscribe,
+        dispose,
+        send,
+        transport: {
+          send,
+          subscribe: () => unsubscribe,
+          dispose,
+        },
+      };
+    };
+    const a1 = makeTransport();
+    const a2 = makeTransport();
+    const b1 = makeTransport();
+    const idA1 = sessions.begin("profile-a/tab-1", a1.transport);
+    const idA2 = sessions.begin("profile-a/tab-2", a2.transport);
+    const idB1 = sessions.begin("profile-b/tab-1", b1.transport);
+    try {
+      expect(sessions.size).toBe(3);
+      sessions.endMatching((scope) => scope.startsWith("profile-a/"));
+      expect(sessions.size).toBe(1);
+      expect(a1.unsubscribe).toHaveBeenCalledOnce();
+      expect(a1.dispose).toHaveBeenCalledOnce();
+      expect(a2.unsubscribe).toHaveBeenCalledOnce();
+      expect(a2.dispose).toHaveBeenCalledOnce();
+      expect(b1.unsubscribe).not.toHaveBeenCalled();
+      expect(b1.dispose).not.toHaveBeenCalled();
+      await expect(sessions.call("profile-a/tab-1", idA1, "DOM.getDocument")).rejects.toThrow("unavailable");
+      await expect(sessions.call("profile-a/tab-2", idA2, "DOM.getDocument")).rejects.toThrow("unavailable");
+      expect(await sessions.call("profile-b/tab-1", idB1, "DOM.getDocument")).toEqual({ root: { nodeId: 1 } });
+    } finally {
+      sessions.dispose();
+    }
+    expect(sessions.size).toBe(0);
+    expect(b1.dispose).toHaveBeenCalledOnce();
+  });
 });

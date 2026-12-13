@@ -199,6 +199,73 @@ describe('BotWorkspaceLocationSettings', () => {
     await waitFor(() => expect(api.restart).toHaveBeenCalledWith('bot-1'));
   });
 
+  describe('cancelling a pending migration', () => {
+    const source = 'C:\\Cindy\\bots\\bot-1\\workspace';
+    const external = 'D:\\CindyWorkspaces\\bot-1-workspace';
+    const anotherExternal = 'E:\\CindyWorkspaces\\bot-1-workspace';
+
+    it.each([
+      {
+        move: 'a return to the default location',
+        target: source,
+        currentTarget: external,
+        availableAfterCancel: true,
+        badge: 'moved',
+      },
+      {
+        move: 'a first move from the default location',
+        target: external,
+        currentTarget: undefined,
+        availableAfterCancel: true,
+        badge: 'default',
+      },
+      {
+        move: 'a move between external locations',
+        target: anotherExternal,
+        currentTarget: external,
+        availableAfterCancel: true,
+        badge: 'default',
+      },
+      {
+        move: 'a return whose current target became unavailable',
+        target: source,
+        currentTarget: external,
+        availableAfterCancel: false,
+        badge: 'default',
+      },
+    ])('shows the $badge badge after cancelling $move', async ({
+      target, currentTarget, availableAfterCancel, badge,
+    }) => {
+      const pending: WorkspaceMigrationStatus = {
+        botId: 'bot-1',
+        source,
+        target,
+        currentTarget,
+        workspaceAvailable: true,
+        phase: 'pending',
+        canSchedule: true,
+      };
+      const { api } = installApi({
+        status: pending,
+        cancel: async () => ({ ...pending, phase: 'cancelled', workspaceAvailable: availableAfterCancel }),
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+
+      const pendingCard = await screen.findByTestId('workspace-migration-pending');
+      fireEvent.click(within(pendingCard).getByRole('button', {
+        name: 'bots.homeFolder.workspaceLocation.cancel',
+      }));
+
+      expect(await screen.findByText(`bots.homeFolder.workspaceLocation.status.${badge}`)).toBeTruthy();
+      expect(api.cancel).toHaveBeenCalledWith('bot-1');
+      expect(screen.queryByTestId('workspace-migration-pending')).toBeNull();
+      const pathButton = screen.getByRole('button', {
+        name: 'bots.homeFolder.workspaceLocation.fullPath',
+      });
+      expect(pathButton.getAttribute('title')).toBe(currentTarget ?? source);
+    });
+  });
+
   it('shows moved target open button and alerts when a moved target is unavailable', async () => {
     const { api, openPath } = installApi({
       status: {
