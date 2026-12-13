@@ -4,7 +4,7 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
-import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
+import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
@@ -479,11 +479,11 @@ it.each([
   ].join('\n');
   const items = buildMobileMessageRenderItems([{ ...msg('long', text, { turnCompleted: true }), role: 'assistant' }]);
   const render = (foreground = true, active = true) => act(() => root.render(
-    <MessageHistoryPositioning.Provider value={foreground}>
+    <LongReplyHistoryPositioning.Provider value={foreground}>
       <MessageHistoryActive.Provider value={active}>
         <MessageRenderer items={items} companion={companion} />
       </MessageHistoryActive.Provider>
-    </MessageHistoryPositioning.Provider>,
+    </LongReplyHistoryPositioning.Provider>,
   ));
   let offset = 0;
   const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
