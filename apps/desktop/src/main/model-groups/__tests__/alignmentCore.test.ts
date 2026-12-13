@@ -32,6 +32,22 @@ describe('model group distribution alignment', () => {
     expect(alignmentTargets(rows, 1, 'weighted')).toEqual([0, 1, 0]);
   });
 
+  it.each(['weighted', 'rotate'])('accepts either distribution of three tasks across equal shares in %s', strategy => {
+    for (const onA of [1, 2]) {
+      const rows = Array.from({ length: 3 }, (_, index) => task(String(index), { source: index < onA ? 'a' : 'b' }));
+      const plan = planModelGroupAlignment(sources, rows, strategy, now);
+      expect(plan.aligned).toBe(true);
+      expect(plan.moves).toEqual([]);
+      expect(plan.sources.map(({ projected }) => projected)).toEqual([onA, 3 - onA]);
+    }
+  });
+
+  it('empties a zero-weight source even when the other shares are within bounds', () => {
+    const plan = planModelGroupAlignment([{ key: 'a', weight: 0 }, sources[1]], [task('stranded')], 'weighted', now);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['stranded']);
+    expect(plan.sources.map(({ projected }) => projected)).toEqual([0, 1]);
+  });
+
   it('counts recent assigned and unassigned tasks separately without a target in drain mode', () => {
     const plan = planModelGroupAlignment(sources, [
       task('from-b', { source: 'b' }), task('waiting', { source: null }),
@@ -82,7 +98,7 @@ describe('model group distribution alignment', () => {
     expect(alignmentTargets([{ key: 'a', weight: 0 }], 4, 'weighted')).toEqual([0]);
   });
 
-  it('moves only the fewest tasks to reach the exact target', () => {
+  it('moves only the fewest tasks to satisfy integral shares', () => {
     const rows = Array.from({ length: 8 }, (_, i) => task(String(i)));
     const plan = planModelGroupAlignment(sources, rows, 'rotate', now);
     expect(plan.aligned).toBe(false);
@@ -181,15 +197,15 @@ function seeded(seed: number) {
   };
 }
 
-function exactAlignmentCost(
-  tasks: readonly AlignmentTask[], keys: readonly string[], actual: readonly number[], targets: readonly number[],
+function minimumAlignmentCost(
+  tasks: readonly AlignmentTask[], keys: readonly string[], actual: readonly number[], shares: readonly number[],
 ) {
   const counts = [...actual];
   let best = Infinity;
   function search(i: number, moves: number) {
     if (moves >= best) return;
     if (i === tasks.length) {
-      if (counts.every((count, index) => count === targets[index])) best = moves;
+      if (counts.every((count, index) => count >= Math.floor(shares[index]) && count <= Math.ceil(shares[index]))) best = moves;
       return;
     }
     search(i + 1, moves);
@@ -246,8 +262,11 @@ it('matches an exhaustive minimum over 400 reproducible distributions', () => {
     expect(new Set(plan.moves.map(move => move.sessionId)).size).toBe(plan.moves.length);
     const counts = pool.map(source => recent.filter(item => item.source === source.key).length);
     expect(counts).toEqual(plan.sources.map(item => item.actual));
-    const target = plan.sources.map(item => item.target!);
-    const optimal = exactAlignmentCost(recent, keys, counts, target);
+    const assigned = counts.reduce((sum, count) => sum + count, 0);
+    const weights = pool.map(source => strategy === 'rotate' ? 1 : source.weight);
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    const shares = weights.map(weight => weight * assigned / totalWeight);
+    const optimal = minimumAlignmentCost(recent, keys, counts, shares);
     for (const move of plan.moves) {
       const item = recent.find(item => item.id === move.sessionId)!;
       expect(item).toBeDefined();
@@ -260,7 +279,7 @@ it('matches an exhaustive minimum over 400 reproducible distributions', () => {
     expect(counts).toEqual(plan.sources.map(item => item.projected));
     if (Number.isFinite(optimal)) {
       expect(plan.moves, `seed 0x18125 case ${sample}`).toHaveLength(optimal);
-      expect(counts.every((count, index) => count === target[index])).toBe(true);
+      expect(counts.every((count, index) => count >= Math.floor(shares[index]) && count <= Math.ceil(shares[index]))).toBe(true);
     } else {
       expect(plan.blocked, `seed 0x18125 case ${sample}`).not.toEqual([]);
     }
