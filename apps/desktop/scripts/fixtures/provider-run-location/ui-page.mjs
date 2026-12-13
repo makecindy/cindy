@@ -77,11 +77,19 @@ export default {
       await actions.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).waitFor();
       await ui.capture('04-local-reconnect-visible');
       const signIn = actions.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true });
-      await signIn.click();
-      await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
-      const commands = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands);
-      assert.ok(commands.some(c => c.action === 'login' && c.accountId === 'default'));
-      assert.equal(commands.some(c => ['add', 'connect', 'create'].includes(c.action)), false);
+      const openAiTitle = page.getByTestId('provider-detail-metadata').getByText(await ui.t('settings.providers.openai.title'), { exact: true });
+      const startLogin = async attempt => {
+        await openAiTitle.waitFor();
+        await signIn.click();
+        await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
+        const commands = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands);
+        const logins = commands.filter(c => c.action === 'login');
+        assert.equal(logins.length, attempt);
+        assert.equal(logins.at(-1).providerId, 'openai');
+        assert.equal(logins.at(-1).accountId, 'default');
+        assert.equal(commands.some(c => ['add', 'connect', 'create'].includes(c.action)), false);
+      };
+      await startLogin(1);
       const cancel = actions.getByRole('button', { name: await ui.t('settings.providers.button.cancel'), exact: true });
       await cancel.waitFor();
       await actions.getByText(await ui.t('settings.providers.pill.connecting'), { exact: true }).waitFor();
@@ -105,11 +113,11 @@ export default {
       else assert.equal(await page.getByText(await ui.t('subscriptionAccounts.failed'), { exact: true }).count(), 0);
       if (ui.case !== 'recovery-success') {
         await ui.capture('07-after-cancel-or-failure');
-        await signIn.click();
-        await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
+        await startLogin(2);
         await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.finish(true));
       }
       await actions.getByRole('button', { name: await ui.t('settings.providers.button.disconnect'), exact: true }).waitFor();
+      await openAiTitle.waitFor();
       await visibleAccount.waitFor();
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
       const recovered = await page.evaluate(() => window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: 'openai' }));
