@@ -789,7 +789,7 @@ function refusedTurnFragmentSet(
     }
   }
   const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
-  const firstTurnBoundary = messages.findIndex(isRefusalTurnBoundary);
+  const firstTurnBoundary = messages.findIndex(row => !row.replaySupplement && isRefusalTurnBoundary(row));
   for (const [index, row] of messages.entries()) {
     if (row.role !== 'agent_switch') continue;
     const content = asRecord(parseJsonObjectString(row.content));
