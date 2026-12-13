@@ -169,11 +169,11 @@ async function startDesktop(): Promise<void> {
     );
     exit(1);
   }
-  const profileDir = devFlags.userDataDirOverride ?? app.getPath('userData');
-  acquireStartupProfile(profileDir);
+  acquireStartupProfile(devFlags.userDataDirOverride ?? app.getPath('userData'));
 
   setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
+  const profileDir = devFlags.userDataDirOverride ?? app.getPath('userData');
   initLogger({
     isPackaged: app.isPackaged,
     userDataDir: profileDir,
