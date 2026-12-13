@@ -54,7 +54,7 @@ export function getWorkerDisplayIdentity(worker: WorkerInfo, workers: readonly W
     : null;
   const qualifier = label ? `#${label}${role ? ` · ${role}` : ''}` : role ? `· ${role}` : null;
   return {
-    displayName, label, role, qualifier, baseName: nameWithCustomLabel,
+    displayName, label, role, qualifier,
     name: qualifier ? `${displayName} ${qualifier}` : displayName,
   };
 }

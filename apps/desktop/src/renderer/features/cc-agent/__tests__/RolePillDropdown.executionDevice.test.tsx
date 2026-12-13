@@ -171,20 +171,23 @@ describe('RolePillDropdown worker on another computer', () => {
   });
 
   it.each([
-    { layout: 'tabs', labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
-    { layout: 'dropdown', labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
-    { layout: 'dropdown', labels: [null, null], names: ['开发', '审查'] },
-  ])('distinguishes a Bot across roles using $names in $layout and in archive confirmations', async ({ layout, labels, names }) => {
+    { layout: 'tabs', isBot: true, labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
+    { layout: 'dropdown', isBot: true, labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
+    { layout: 'dropdown', isBot: true, labels: [null, null], names: ['开发', '审查'] },
+    { layout: 'tabs', isBot: false, labels: ['developer', 'worker'], names: ['#developer', '#worker'] },
+    { layout: 'dropdown', isBot: false, labels: ['developer', 'worker'], names: ['#developer', '#worker'] },
+  ])('distinguishes same-name members using $names in $layout and in archive confirmations', async ({ layout, isBot, labels, names }) => {
     localStorage.setItem('orca-worker-list-layout-v1', layout);
     onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
     confirm.mockClear();
-    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const bot = isBot ? { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' } : undefined;
+    const displayName = bot?.name ?? '开发';
     const executionDevice = {
       deviceId: 'studio', remoteSessionId: 'task-a', deviceName: 'Mac Studio', reachable: true, workingDir: null,
     };
     const developer = worker({ role: 'developer', label: labels[0] ?? null, bot, executionDevice });
     const reviewer = worker({
-      workerId: 'worker-b', sessionId: 'proxy-b', role: 'reviewer', label: labels[1] ?? null, bot,
+      workerId: 'worker-b', sessionId: 'proxy-b', role: isBot ? 'reviewer' : '开发', label: labels[1] ?? null, bot,
       executionDevice: { ...executionDevice, remoteSessionId: 'task-b' }, focused: false,
     });
     render(<WorkerListToolbar
@@ -198,7 +201,7 @@ describe('RolePillDropdown worker on another computer', () => {
       onOpenCreate={vi.fn()}
       onArchiveWorker={vi.fn()}
     />);
-    const expectedNames = names.map((name) => `${bot.name}${name.startsWith('#') ? ' ' : ' · '}${name}`);
+    const expectedNames = names.map((name) => `${displayName}${name.startsWith('#') ? ' ' : ' · '}${name}`);
     if (layout === 'tabs') {
       for (const name of expectedNames) expect(screen.getByRole('button', { name })).toBeTruthy();
       const tab = screen.getByRole('button', { name: expectedNames[1] });
@@ -210,13 +213,13 @@ describe('RolePillDropdown worker on another computer', () => {
         vi.useRealTimers();
       }
       const details = screen.getByRole('dialog', { name: expectedNames[1] });
-      expect(within(details).getByText('#reviewer')).toBeTruthy();
+      expect(within(details).getByText(`#${labels[1]}`)).toBeTruthy();
       fireEvent.keyDown(details, { key: 'Escape' });
     }
     const triggerName = layout === 'tabs' ? 'orca.rolePill.layoutMenuLabel' : expectedNames[0];
     for (const name of names) {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: triggerName })); });
-      const row = screen.getByRole('button', { name: new RegExp(`^审阅伙伴\\s*${name}\\s*Mac Studio\\s*claude-opus-5-5`) });
+      const row = screen.getByRole('button', { name: new RegExp(`^${displayName}\\s*${name}\\s*Mac Studio\\s*claude-opus-5-5`) });
       fireEvent.click(within(row.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
     }
     expect(confirm.mock.calls.map(([options]) => options.title)).toEqual(expectedNames.map((name) => `归档 Worker ${name}？`));

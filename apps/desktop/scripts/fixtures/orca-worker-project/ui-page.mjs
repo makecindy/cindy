@@ -249,7 +249,9 @@ async function checkModelIdentity(page, ui) {
   await measurePill(scroller.getByRole('button', { name: /^Unknown source/ }), null);
   await ui.capture('source-pills');
   await managed.hover();
-  const card = page.getByRole('dialog', { name: 'researcher', exact: true });
+  const card = page.getByRole('dialog', {
+    name: ui.role === 'before' ? 'researcher' : 'researcher #researcher', exact: true,
+  });
   await card.getByText(await t('status.running')).waitFor();
   await card.getByText('Codex', { exact: true }).waitFor();
   assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
@@ -515,14 +517,15 @@ async function checkWorkerInformation(page, ui) {
   const narrow = ui.case.endsWith('narrow');
   const unread = await t('unread');
   const researcher2 = tabs.nth(1);
+  const researcher2Name = ui.role === 'before' ? 'researcher' : 'researcher #researcher-2';
 
   if (!narrow) {
     const pill = await researcher2.boundingBox();
     const dot = await researcher2.getByRole('img', { name: unread }).locator('[aria-hidden=true]').first().boundingBox();
     assert.ok(pill && dot && closeTo(dot.y + dot.height / 2 - pill.y - pill.height / 2, 0));
     await researcher2.hover();
-    const card = page.getByRole('dialog', { name: 'researcher', exact: true });
-    await card.getByText('#researcher-2').waitFor();
+    const card = page.getByRole('dialog', { name: researcher2Name, exact: true });
+    await card.getByText('#researcher-2', { exact: true }).waitFor();
     await card.getByText('xd-litellm', { exact: true }).waitFor();
     const done = await t('status.done');
     assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), done);
@@ -735,7 +738,7 @@ async function checkWorkerInformation(page, ui) {
     const copyLabel = await t('copyIdentifier');
     const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
     const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
-    const details = page.getByRole('dialog', { name: 'researcher', exact: true });
+    const details = page.getByRole('dialog', { name: researcher2Name, exact: true });
     const identifier = details.getByText('#researcher-2', { exact: true });
     const copy = details.getByRole('button', { name: copyLabel, exact: true });
 

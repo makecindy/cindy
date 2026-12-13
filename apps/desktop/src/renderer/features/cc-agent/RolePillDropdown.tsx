@@ -1035,13 +1035,12 @@ function CreateWorkerTabButton({
 const WORKER_DETAILS_OPEN_DELAY_MS = 250;
 const WORKER_DETAILS_CLOSE_DELAY_MS = 180;
 
-function WorkerPillName({ identity, showQualifier, className, title }: {
+function WorkerPillName({ identity, className, title }: {
   identity: ReturnType<typeof getWorkerDisplayIdentity>;
-  showQualifier: boolean;
   className?: string;
   title?: string;
 }) {
-  const qualifier = showQualifier ? identity.qualifier : null;
+  const { qualifier } = identity;
   return (
     <span className={cn('min-w-0 truncate font-medium', className)} title={qualifier ? identity.name : title}>
       {qualifier ? (
@@ -1052,7 +1051,7 @@ function WorkerPillName({ identity, showQualifier, className, title }: {
             <span className="max-w-[60%] shrink-0 truncate">{qualifier}</span>
           </span>
         </>
-      ) : identity.baseName}
+      ) : identity.name}
     </span>
   );
 }
@@ -1091,7 +1090,6 @@ function WorkerTab({
   const returningFocus = useRef(false);
   const detailsId = useId();
   const identity = getWorkerDisplayIdentity(worker, workers, t);
-  const displayName = worker.bot?.name ? identity.name : identity.baseName;
   const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
     ? worker.label : null;
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
@@ -1200,7 +1198,7 @@ function WorkerTab({
               selected={selected}
               compact
             />
-            <WorkerPillName identity={identity} showQualifier={Boolean(worker.bot?.name)}
+            <WorkerPillName identity={identity}
               className={selected ? 'text-[var(--surface-on-card)]' : undefined} />
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1266,7 +1264,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {displayName}
+          {identity.name}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1778,7 +1776,7 @@ export function RolePillDropdown({
           isError={currentAttention === 'error'}
           compact
         />
-        <WorkerPillName identity={identity} showQualifier={Boolean(worker.bot?.name)}
+        <WorkerPillName identity={identity}
           className="text-[var(--text-primary)]" title={worker.label || undefined} />
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (
