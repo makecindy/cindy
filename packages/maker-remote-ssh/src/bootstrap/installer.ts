@@ -27,6 +27,7 @@ export interface ProbeResult {
   nodeVersion: string | null;
   installed: boolean;
   installedVersion: string | null;
+  fromPath?: boolean;
   installDir: string;
   binaryPath: string | null;
   error: string | null;
@@ -232,6 +233,89 @@ if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
     fi
   fi
 fi
+if [ "$AGENT_KIND" = "claude-code" ] && [ ! -f "$SENTINEL" ]; then
+  PATH_BIN="$(type -P claude 2>/dev/null || true)"
+  case "$PATH_BIN" in
+    /*) ;;
+    *) PATH_BIN="" ;;
+  esac
+  if [ -z "$PATH_BIN" ]; then
+    case "${'$'}{SHELL:-}" in
+      */zsh)
+        if [ -x "${'$'}{SHELL}" ] && { [ -f "$HOME/.zprofile" ] || [ -f "$HOME/.zshrc" ]; }; then
+          ZSH_CAND="$("${'$'}{SHELL}" -lc 'type -p claude 2>/dev/null || command -v claude 2>/dev/null' 2>/dev/null | tail -1 || true)"
+          case "$ZSH_CAND" in
+            /*) [ -x "$ZSH_CAND" ] && PATH_BIN="$ZSH_CAND" ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  if [ -z "$PATH_BIN" ]; then
+    for CAND in "$HOME/.local/share/mise/shims/claude" "$HOME/.local/bin/claude"; do
+      if [ -x "$CAND" ] || [ -L "$CAND" ]; then
+        PATH_BIN="$CAND"
+        break
+      fi
+    done
+  fi
+  if [ -n "$PATH_BIN" ]; then
+    case "$PATH_BIN" in
+      "$INSTALL_DIR"/*) PATH_BIN="" ;;
+    esac
+  fi
+  RESOLVED=""
+  if [ -n "$PATH_BIN" ]; then
+    IS_MISE_SHIM=0
+    case "$PATH_BIN" in */mise/shims/*) IS_MISE_SHIM=1 ;; esac
+    LINK_TARGET="$(readlink "$PATH_BIN" 2>/dev/null || true)"
+    if [ -n "$LINK_TARGET" ] && [ "$(basename "$LINK_TARGET")" = "mise" ]; then IS_MISE_SHIM=1; fi
+    if [ "$IS_MISE_SHIM" = "1" ]; then
+      MISE_CMD="$(type -P mise 2>/dev/null || true)"
+      [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
+      [ -z "$MISE_CMD" ] && [ -x /opt/homebrew/bin/mise ] && MISE_CMD=/opt/homebrew/bin/mise
+      [ -z "$MISE_CMD" ] && [ -x /usr/local/bin/mise ] && MISE_CMD=/usr/local/bin/mise
+      if [ -n "$MISE_CMD" ]; then
+        M="$("$MISE_CMD" which claude 2>/dev/null || true)"
+        [ -n "$M" ] && RESOLVED="$M"
+      fi
+    else
+      RESOLVED="$PATH_BIN"
+      R="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
+      if [ -n "$R" ] && [ "$(basename "$R")" != "mise" ]; then
+        RESOLVED="$R"
+      fi
+    fi
+  else
+    MISE_CMD="$(type -P mise 2>/dev/null || true)"
+    [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
+    if [ -n "$MISE_CMD" ]; then
+      M="$("$MISE_CMD" which claude 2>/dev/null || true)"
+      [ -n "$M" ] && RESOLVED="$M"
+    fi
+  fi
+  if [ -n "$RESOLVED" ]; then
+    case "$RESOLVED" in
+      /*)
+        case "$RESOLVED" in
+          "$INSTALL_DIR"/*) RESOLVED="" ;;
+        esac
+        ;;
+      *) RESOLVED="" ;;
+    esac
+  fi
+  if [ -n "$RESOLVED" ] && [ "$(basename "$RESOLVED")" != "mise" ] && { [ -x "$RESOLVED" ] || [ -f "$RESOLVED" ]; }; then
+    RUN_PATH="$(dirname "$RESOLVED")"
+    if [ -n "$PATH_BIN" ]; then
+      RUN_PATH="$RUN_PATH:$(dirname "$PATH_BIN")"
+    fi
+    V="$(PATH="$RUN_PATH:$PATH" "$RESOLVED" --version 2>/dev/null | head -1 || true)"
+    if [ -n "$V" ]; then
+      printf 'PATH_READY %s\t%s\n' "$RESOLVED" "$V"
+      exit 0
+    fi
+  fi
+fi
 printf 'NOT_INSTALLED\n'; exit 0
 `;
 
@@ -277,7 +361,7 @@ export async function installRemoteAgent(
 ): Promise<InstallResult> {
   if (getProxySetup) {
     const probe = await probeRemoteAgent(host, agentKind);
-    if (probe.installed && probe.installedVersion) {
+    if (probe.installed && probe.installedVersion && !probe.fromPath) {
       onEvent({ kind: 'ready', version: probe.installedVersion });
       return { ...probe, ready: true };
     }
@@ -528,6 +612,7 @@ function blankState(agentKind: RemoteAgentKind): ProbeResult {
     nodeVersion: null,
     installed: false,
     installedVersion: null,
+    fromPath: false,
     installDir: '',
     binaryPath: null,
     error: null,
@@ -566,6 +651,17 @@ function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind)
   } else if (line.startsWith('READY ')) {
     state.installed = true;
     state.installedVersion = line.slice('READY '.length).trim();
+    state.fromPath = false;
+  } else if (line.startsWith('PATH_READY ')) {
+    const rest = line.slice('PATH_READY '.length);
+    const tab = rest.indexOf('\t');
+    const binaryPath = (tab === -1 ? rest : rest.slice(0, tab)).trim();
+    if (binaryPath.startsWith('/')) {
+      state.binaryPath = binaryPath;
+      state.installedVersion = tab === -1 ? null : rest.slice(tab + 1).trim() || null;
+      state.installed = true;
+      state.fromPath = true;
+    }
   } else if (line.startsWith('NOT_INSTALLED')) {
     state.installed = false;
   } else if (line.startsWith('ERROR ')) {

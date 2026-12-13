@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -341,5 +341,201 @@ describe('remote agent installer', () => {
     expect(killIdx).toBeGreaterThanOrEqual(0);
     expect(rmIdx).toBeGreaterThanOrEqual(0);
     expect(killIdx).toBeLessThan(rmIdx);
+  });
+
+  const makeIsolatedBashHost = (root: string, extraPathDirs: string[] = []): Pick<RemoteHost, 'exec'> => ({
+    async exec(command, opts) {
+      const args = [...command.matchAll(/'([^']*)'/g)].map((match) => match[1]);
+      const prefixPath = extraPathDirs.length > 0 ? `${extraPathDirs.join(':')}:` : '';
+      const prelude = [
+        `export HOME=${JSON.stringify(root)}`,
+        `export PATH=${JSON.stringify(`${prefixPath}/usr/bin:/bin`)}`,
+        `export SHELL=/bin/sh`,
+      ].join('\n');
+      const result = spawnSync(bash, ['-s', '--', ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 20_000,
+        killSignal: 'SIGKILL',
+        windowsHide: true,
+        env: { HOME: root, PATH: `${prefixPath}/usr/bin:/bin`, SHELL: '/bin/sh', SystemRoot: process.env.SystemRoot },
+        input: `${prelude}\n${opts?.input ?? ''}`,
+      });
+      expect(result.error).toBeUndefined();
+      return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+    },
+  });
+
+  it('discovers PATH-installed claude (including spaces in path/version) when managed install is absent', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-path-probe-'));
+    try {
+      const binDir = path.join(root, 'custom tools', 'bin');
+      mkdirSync(binDir, { recursive: true });
+      const claudeBin = path.join(binDir, 'claude');
+      writeFileSync(claudeBin, '#!/bin/sh\nprintf "2.1.104 (Claude Code)\\n"\n');
+      chmodSync(claudeBin, 0o755);
+
+      const host = makeIsolatedBashHost(root, [binDir]);
+      const probe = await probeRemoteAgent(host, 'claude-code');
+      expect(probe.installed).toBe(true);
+      expect(probe.fromPath).toBe(true);
+      expect(probe.binaryPath).toBe(realpathSync(claudeBin));
+      expect(probe.installedVersion).toBe('2.1.104 (Claude Code)');
+      expect(probe.nodeReady).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the claude-code probe script valid bash', async () => {
+    let capturedScript = '';
+    const host = {
+      exec: async (_command: string, opts?: { input?: string }) => {
+        capturedScript = opts?.input ?? '';
+        return { exitCode: 0, stdout: 'INSTALL_DIR /home/u/.xdt-server/v1\nNOT_INSTALLED\n', stderr: '' };
+      },
+    } as Pick<RemoteHost, 'exec'> as RemoteHost;
+
+    await probeRemoteAgent(host, 'claude-code');
+    const syntax = spawnSync(bash, ['-n'], { input: capturedScript, encoding: 'utf8' });
+    expect(syntax.error).toBeUndefined();
+    expect(syntax.status, syntax.stderr).toBe(0);
+  });
+
+  it('resolves mise-shimmed claude to the real binary path and runs --version with sibling node even without bundled node', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-mise-probe-'));
+    try {
+      const realNodeBinDir = path.join(root, '.local', 'share', 'mise', 'installs', 'node', '24', 'bin');
+      const shimsDir = path.join(root, '.local', 'share', 'mise', 'shims');
+      const localBinDir = path.join(root, '.local', 'bin');
+      mkdirSync(realNodeBinDir, { recursive: true });
+      mkdirSync(shimsDir, { recursive: true });
+      mkdirSync(localBinDir, { recursive: true });
+
+      const fakeNode = path.join(realNodeBinDir, 'node');
+      writeFileSync(fakeNode, '#!/bin/sh\nprintf "2.1.104 (Claude Code)\\n"\n');
+      chmodSync(fakeNode, 0o755);
+
+      const realClaude = path.join(realNodeBinDir, 'claude');
+      writeFileSync(realClaude, '#!/usr/bin/env node\nconsole.log("unused");\n');
+      chmodSync(realClaude, 0o755);
+
+      const miseShim = path.join(shimsDir, 'claude');
+      writeFileSync(miseShim, '#!/bin/sh\nexit 127\n');
+      chmodSync(miseShim, 0o755);
+
+      const fakeMise = path.join(localBinDir, 'mise');
+      writeFileSync(
+        fakeMise,
+        `#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf '%s\\n' ${JSON.stringify(realClaude)}; exit 0; fi\nexit 1\n`,
+      );
+      chmodSync(fakeMise, 0o755);
+
+      const host = makeIsolatedBashHost(root, []);
+      const probe = await probeRemoteAgent(host, 'claude-code');
+      expect(probe.installed).toBe(true);
+      expect(probe.fromPath).toBe(true);
+      expect(probe.binaryPath).toBe(realClaude);
+      expect(probe.installedVersion).toBe('2.1.104 (Claude Code)');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves managed Claude priority and stale-pin upgrade behavior, and falls back to PATH after managed uninstall', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-managed-priority-'));
+    try {
+      const userBinDir = path.join(root, 'user-bin');
+      mkdirSync(userBinDir, { recursive: true });
+      const userClaude = path.join(userBinDir, 'claude');
+      writeFileSync(userClaude, '#!/bin/sh\nprintf "2.1.999 (Claude Code)\\n"\n');
+      chmodSync(userClaude, 0o755);
+
+      const installDir = path.join(root, '.xdt-server', 'v1');
+      const managedBin = path.join(installDir, 'node_modules', '.bin', 'claude');
+      mkdirSync(path.dirname(managedBin), { recursive: true });
+      writeFileSync(managedBin, `#!/bin/sh\nprintf "${PINNED_CLAUDE_CODE_VERSION} (Claude Code)\\n"\n`);
+      chmodSync(managedBin, 0o755);
+      const sentinel = path.join(installDir, '.installed-claude-code');
+      writeFileSync(sentinel, '');
+
+      const host = makeIsolatedBashHost(root, [userBinDir]);
+
+      const managedProbe = await probeRemoteAgent(host, 'claude-code');
+      expect(managedProbe.installed).toBe(true);
+      expect(managedProbe.fromPath).toBe(false);
+      expect(managedProbe.binaryPath).toBe(managedBin);
+      expect(managedProbe.installedVersion).toBe(`${PINNED_CLAUDE_CODE_VERSION} (Claude Code)`);
+
+      writeFileSync(managedBin, '#!/bin/sh\nprintf "1.0.0 (Claude Code)\\n"\n');
+      chmodSync(managedBin, 0o755);
+      const staleProbe = await probeRemoteAgent(host, 'claude-code');
+      expect(staleProbe.installed).toBe(false);
+      expect(staleProbe.fromPath).toBe(false);
+
+      rmSync(sentinel);
+      const fallbackProbe = await probeRemoteAgent(host, 'claude-code');
+      expect(fallbackProbe.installed).toBe(true);
+      expect(fallbackProbe.fromPath).toBe(true);
+      expect(fallbackProbe.binaryPath).toBe(realpathSync(userClaude));
+      expect(fallbackProbe.installedVersion).toBe('2.1.999 (Claude Code)');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not short-circuit explicit installRemoteAgent(claude-code) when only fromPath Claude is installed', async () => {
+    const calls: Array<{ command: string; input: string }> = [];
+    const host = {
+      exec: async (command: string, opts?: { input?: string }) => {
+        calls.push({ command, input: opts?.input ?? '' });
+        if (calls.length === 1) {
+          return {
+            exitCode: 0,
+            stdout: [
+              'INSTALL_DIR /home/u/.xdt-server/v1',
+              'NODE_MISSING',
+              'PATH_READY /home/u/.local/share/mise/installs/node/24/bin/claude\t2.1.104 (Claude Code)',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            'PROBE_START',
+            'INSTALL_DIR /home/u/.xdt-server/v1',
+            'NODE_INSTALL_DONE 22.13.0',
+            `READY ${PINNED_CLAUDE_CODE_VERSION}`,
+          ].join('\n'),
+          stderr: '',
+        };
+      },
+    } as Pick<RemoteHost, 'exec'> as RemoteHost;
+
+    const result = await installRemoteAgent(host, 'claude-code', undefined, async () => '');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].input).toContain('NPM_PKG="@anthropic-ai/claude-code@$CLAUDE_RELEASE"');
+    expect(result.ready).toBe(true);
+    expect(result.fromPath).toBe(false);
+    expect(result.binaryPath).toBe('/home/u/.xdt-server/v1/node_modules/.bin/claude');
+  });
+
+  it('keeps codex probe managed-only even when codex exists on PATH', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-path-ignored-'));
+    try {
+      const userBinDir = path.join(root, 'user-bin');
+      mkdirSync(userBinDir, { recursive: true });
+      const userCodex = path.join(userBinDir, 'codex');
+      writeFileSync(userCodex, `#!/bin/sh\nprintf "codex-cli ${PINNED_CODEX_RELEASE_VERSION}\\n"\n`);
+      chmodSync(userCodex, 0o755);
+
+      const host = makeIsolatedBashHost(root, [userBinDir]);
+      const probe = await probeRemoteAgent(host, 'codex');
+      expect(probe.installed).toBe(false);
+      expect(probe.fromPath).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

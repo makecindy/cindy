@@ -4,6 +4,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 import {
+  BUNDLED_NODE_INSTALL_SH,
+  BUNDLED_NODE_VERSION,
+  REMOTE_SERVER_SCHEMA_VERSION,
   installRemoteAgent,
   installCcManagerBundle,
   probeCcManager,
@@ -50,9 +53,53 @@ function broadcastSilentInstallStatus(payload: {
 
 const log = createLogger('remote-ssh/cc-manager-install');
 
+interface CachedClaudeRuntime {
+  binaryPath: string;
+  fromPath: boolean;
+}
+
+const REMOTE_CLAUDE_SENTINEL_PATH = `$HOME/.xdt-server/${REMOTE_SERVER_SCHEMA_VERSION}/.installed-claude-code`;
+
 const ccManagerInstalledCache = new Set<string>();
 const inFlightCcManagerInstall = new Map<string, { promise: Promise<void>; withForceReinstall: boolean }>();
-const claudeBinaryPathCache = new Map<string, string>();
+const claudeRuntimeCache = new Map<string, CachedClaudeRuntime>();
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+async function installBundledNodeOnly(host: RemoteHost, hostId: string): Promise<void> {
+  const proxySetup = (await getInstallerProxySetup(host)?.()) ?? '';
+  const nodeArgs = [REMOTE_SERVER_SCHEMA_VERSION, BUNDLED_NODE_VERSION].map(shellQuote).join(' ');
+  broadcastSilentInstallStatus({
+    hostId,
+    agentKind: 'claude-code',
+    phase: 'progress',
+    eventKind: 'node-install-start',
+  });
+  const nodeResult = await host.exec(`bash -s -- ${nodeArgs}`, {
+    input: proxySetup + BUNDLED_NODE_INSTALL_SH,
+    timeoutMs: 300_000,
+    label: 'cc-mgr-node-install',
+  });
+  if (nodeResult.exitCode !== 0) {
+    const detail =
+      nodeResult.stderr.trim().slice(0, 200) ||
+      nodeResult.stdout.trim().slice(0, 200) ||
+      `exit ${nodeResult.exitCode}`;
+    throw new Error(`bundled node install failed: ${detail}`);
+  }
+  const verify = await probeCcManager(host);
+  if (!verify.nodeReady) {
+    throw new Error('bundled node install completed but bundled node is still not runnable');
+  }
+  broadcastSilentInstallStatus({
+    hostId,
+    agentKind: 'claude-code',
+    phase: 'progress',
+    eventKind: 'node-install-done',
+  });
+}
 
 import { CC_MGR_BUNDLE_VERSION } from '@cindy/maker-cc-manager';
 
@@ -116,24 +163,70 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
   const hostId = host.id;
 
   if (!forceReinstall && ccManagerInstalledCache.has(hostId)) {
-    try {
-      const r = await host.exec(
-        `bash -c '[ -f "${REMOTE_CC_MGR_BUNDLE_PATH}" ] && [ -x "${REMOTE_XDT_NODE_PATH}" ] && [ -e "${REMOTE_CLAUDE_SHIM_PATH}" ] && echo OK || echo MISSING'`,
-        { timeoutMs: 3000, label: 'cc-mgr-bundle-stat' },
-      );
-      if (r.stdout.includes('OK')) return;
-      log.info('cc-mgr install: cached "installed" but bundle/node/claude shim missing on remote, reinstalling', {
-        hostId,
-      });
+    const cachedRuntime = claudeRuntimeCache.get(hostId);
+    if (!cachedRuntime) {
       ccManagerInstalledCache.delete(hostId);
-      claudeBinaryPathCache.delete(hostId);
-    } catch (err) {
-      log.warn('cc-mgr install: bundle stat failed (will fall through to full install)', {
-        hostId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      ccManagerInstalledCache.delete(hostId);
-      claudeBinaryPathCache.delete(hostId);
+    } else if (cachedRuntime.fromPath) {
+      try {
+        const refreshed = await probeRemoteAgent(host, 'claude-code');
+        if (refreshed.installed && refreshed.fromPath && refreshed.binaryPath) {
+          const r = await host.exec(
+            `bash -c '[ -f "${REMOTE_CC_MGR_BUNDLE_PATH}" ] && [ -x "${REMOTE_XDT_NODE_PATH}" ] && [ -x "$1" ] && echo OK || echo MISSING' _ ${shellQuote(refreshed.binaryPath)}`,
+            { timeoutMs: 3000, label: 'cc-mgr-bundle-stat' },
+          );
+          if (r.stdout.includes('OK')) {
+            if (refreshed.binaryPath !== cachedRuntime.binaryPath) {
+              log.info('cc-mgr install: updated cached PATH Claude binary', {
+                hostId,
+                previousBinaryPath: cachedRuntime.binaryPath,
+                binaryPath: refreshed.binaryPath,
+              });
+              claudeRuntimeCache.set(hostId, { binaryPath: refreshed.binaryPath, fromPath: true });
+            }
+            return;
+          }
+          log.info('cc-mgr install: cached PATH runtime missing bundle/node/binary on remote, reinstalling', {
+            hostId,
+            binaryPath: refreshed.binaryPath,
+          });
+        } else {
+          log.info('cc-mgr install: cached PATH Claude source changed or disappeared, invalidating cache', {
+            hostId,
+            previousBinaryPath: cachedRuntime.binaryPath,
+            installed: refreshed.installed,
+            fromPath: refreshed.fromPath === true,
+          });
+        }
+        ccManagerInstalledCache.delete(hostId);
+        claudeRuntimeCache.delete(hostId);
+      } catch (err) {
+        log.warn('cc-mgr install: PATH runtime cache check failed (will fall through)', {
+          hostId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        ccManagerInstalledCache.delete(hostId);
+        claudeRuntimeCache.delete(hostId);
+      }
+    } else {
+      try {
+        const r = await host.exec(
+          `bash -c '[ -f "${REMOTE_CC_MGR_BUNDLE_PATH}" ] && [ -x "${REMOTE_XDT_NODE_PATH}" ] && [ -f "${REMOTE_CLAUDE_SENTINEL_PATH}" ] && [ -e "${REMOTE_CLAUDE_SHIM_PATH}" ] && echo OK || echo MISSING'`,
+          { timeoutMs: 3000, label: 'cc-mgr-bundle-stat' },
+        );
+        if (r.stdout.includes('OK')) return;
+        log.info('cc-mgr install: cached "installed" but bundle/node/claude shim missing on remote, reinstalling', {
+          hostId,
+        });
+        ccManagerInstalledCache.delete(hostId);
+        claudeRuntimeCache.delete(hostId);
+      } catch (err) {
+        log.warn('cc-mgr install: bundle stat failed (will fall through to full install)', {
+          hostId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        ccManagerInstalledCache.delete(hostId);
+        claudeRuntimeCache.delete(hostId);
+      }
     }
   }
 
@@ -142,37 +235,62 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
   }
 
   let claudeRuntimeReady = forceReinstall;
-  if (!forceReinstall) {
-    try {
-      const agentProbe = await probeRemoteAgent(host, 'claude-code');
+  let claudeFromPath = false;
+  let claudeBinaryPath: string | null = null;
+  try {
+    const agentProbe = await probeRemoteAgent(host, 'claude-code');
+    if (!forceReinstall) {
       claudeRuntimeReady = agentProbe.installed;
-      if (agentProbe.installed && agentProbe.binaryPath) {
-        claudeBinaryPathCache.set(hostId, agentProbe.binaryPath);
-      } else {
-        log.info('cc-mgr install: Claude Code runtime missing or stale, installing current pin', {
-          hostId,
-          installedVersion: agentProbe.installedVersion,
-        });
-      }
-    } catch (err) {
-      claudeRuntimeReady = false;
-      log.warn('cc-mgr install: Claude Code version probe failed (will attempt install)', {
+    }
+    claudeFromPath = agentProbe.installed && agentProbe.fromPath === true && Boolean(agentProbe.binaryPath);
+    if (agentProbe.installed && agentProbe.binaryPath) {
+      claudeBinaryPath = agentProbe.binaryPath;
+      claudeRuntimeCache.set(hostId, { binaryPath: agentProbe.binaryPath, fromPath: claudeFromPath });
+    } else if (!forceReinstall) {
+      claudeRuntimeCache.delete(hostId);
+      log.info('cc-mgr install: Claude Code runtime missing or stale, installing current pin', {
         hostId,
-        error: err instanceof Error ? err.message : String(err),
+        installedVersion: agentProbe.installedVersion,
       });
     }
+  } catch (err) {
+    if (!forceReinstall) {
+      claudeRuntimeReady = false;
+    }
+    claudeFromPath = false;
+    claudeBinaryPath = null;
+    claudeRuntimeCache.delete(hostId);
+    log.warn('cc-mgr install: Claude Code version probe failed (will attempt install)', {
+      hostId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   if (!forceReinstall && claudeRuntimeReady) {
     try {
       const probe = await probeCcManager(host);
       if (probe.ccManagerInstalled && probe.nodeReady) {
-        const shimCheck = await host.exec(
-          `bash -c '[ -e "${REMOTE_CLAUDE_SHIM_PATH}" ] && echo OK || echo MISSING'`,
-          { timeoutMs: 3_000, label: 'cc-mgr-shim-check' },
-        );
-        if (!shimCheck.stdout.includes('OK')) {
-          log.info('cc-mgr probe ok but claude shim missing, falling through to install', { hostId });
+        const binaryCheck = claudeFromPath && claudeBinaryPath
+          ? await host.exec(
+              `bash -c '[ -x "$1" ] && echo OK || echo MISSING' _ ${shellQuote(claudeBinaryPath)}`,
+              { timeoutMs: 3_000, label: 'cc-mgr-path-binary-check' },
+            )
+          : await host.exec(
+              `bash -c '[ -e "${REMOTE_CLAUDE_SHIM_PATH}" ] && echo OK || echo MISSING'`,
+              { timeoutMs: 3_000, label: 'cc-mgr-shim-check' },
+            );
+        if (!binaryCheck.stdout.includes('OK')) {
+          log.info(
+            claudeFromPath
+              ? 'cc-mgr probe ok but PATH claude binary missing, falling through to install'
+              : 'cc-mgr probe ok but claude shim missing, falling through to install',
+            { hostId },
+          );
+          if (claudeFromPath) {
+            claudeFromPath = false;
+            claudeBinaryPath = null;
+            claudeRuntimeCache.delete(hostId);
+          }
         } else {
           const localVer = getLocalCcMgrBundleVersion();
           const remoteVer = probe.ccManagerVersion ?? 'unknown';
@@ -265,35 +383,61 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
 
     try {
       const probe = await probeCcManager(host);
-      if (!probe.nodeReady) {
-        log.info('cc-mgr install: bundled node missing, invalidating sentinel + bootstrapping', { hostId });
-        await uninstallRemoteAgent(host, 'claude-code').catch((err) => {
-          log.warn('cc-mgr install: sentinel invalidate failed (continuing)', {
+      let bundledNodeInstalled = false;
+      let managedClaudeInstalled = false;
+      let resolvedClaudeBinaryPath = claudeBinaryPath;
+      if (claudeFromPath && claudeBinaryPath) {
+        if (!probe.nodeReady) {
+          log.info('cc-mgr install: bundled node missing for PATH Claude runtime, installing bundled node only', {
             hostId,
-            error: err instanceof Error ? err.message : String(err),
+            nodeVersion: BUNDLED_NODE_VERSION,
+            claudeBinaryPath,
           });
-        });
-      }
-      const nodeInstall = await installRemoteAgent(host, 'claude-code', (e) => {
-        if (e.kind === 'install-log') {
-          log.debug('cc-mgr install: node bootstrap event', { hostId, kind: e.kind, line: e.line });
-        } else if (e.kind === 'error') {
-          log.warn('cc-mgr install: node bootstrap event', { hostId, kind: e.kind, message: e.message });
+          await installBundledNodeOnly(host, hostId);
+          bundledNodeInstalled = true;
         } else {
-          log.debug('cc-mgr install: node bootstrap event', { hostId, kind: e.kind });
+          log.info('cc-mgr install: bundled node already ready for PATH Claude runtime, skipping managed Claude CLI download', {
+            hostId,
+            claudeBinaryPath,
+          });
         }
-        broadcastSilentInstallStatus({
-          hostId,
-          agentKind: 'claude-code',
-          phase: 'progress',
-          eventKind: e.kind,
-        });
-      }, getInstallerProxySetup(host));
-      if (!nodeInstall.ready) {
-        throw new Error(`bundled node install failed: ${nodeInstall.error ?? 'unknown error'}`);
-      }
-      if (nodeInstall.binaryPath) {
-        claudeBinaryPathCache.set(hostId, nodeInstall.binaryPath);
+        claudeRuntimeCache.set(hostId, { binaryPath: claudeBinaryPath, fromPath: true });
+      } else {
+        if (!probe.nodeReady) {
+          log.info('cc-mgr install: bundled node missing, invalidating sentinel + bootstrapping', { hostId });
+          await uninstallRemoteAgent(host, 'claude-code').catch((err) => {
+            log.warn('cc-mgr install: sentinel invalidate failed (continuing)', {
+              hostId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+        const nodeInstall = await installRemoteAgent(host, 'claude-code', (e) => {
+          if (e.kind === 'node-install-done') {
+            bundledNodeInstalled = true;
+          }
+          if (e.kind === 'install-log') {
+            log.debug('cc-mgr install: node bootstrap event', { hostId, kind: e.kind, line: e.line });
+          } else if (e.kind === 'error') {
+            log.warn('cc-mgr install: node bootstrap event', { hostId, kind: e.kind, message: e.message });
+          } else {
+            log.debug('cc-mgr install: node bootstrap event', { hostId, kind: e.kind });
+          }
+          broadcastSilentInstallStatus({
+            hostId,
+            agentKind: 'claude-code',
+            phase: 'progress',
+            eventKind: e.kind,
+          });
+        }, getInstallerProxySetup(host));
+        if (!nodeInstall.ready) {
+          throw new Error(`bundled node install failed: ${nodeInstall.error ?? 'unknown error'}`);
+        }
+        managedClaudeInstalled = true;
+        if (nodeInstall.binaryPath) {
+          resolvedClaudeBinaryPath = nodeInstall.binaryPath;
+          claudeRuntimeCache.set(hostId, { binaryPath: nodeInstall.binaryPath, fromPath: false });
+        }
       }
 
       const ccBundlePath = resolveCcManagerBundlePath();
@@ -301,6 +445,13 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
       if (installProxyOnDemand && proxyBundlePath === null) {
         log.warn('cc-mgr install: proxy bundle not found despite installProxyOnDemand=true; skipping proxy', { hostId });
       }
+      log.info('cc-mgr install: uploading bundle', {
+        hostId,
+        claudeSource: claudeFromPath ? 'path' : 'managed',
+        claudeBinaryPath: resolvedClaudeBinaryPath,
+        bundledNodeInstalled,
+        managedClaudeInstalled,
+      });
       const result = await installCcManagerBundle(host, {
         ccManagerBundlePath: ccBundlePath,
         ...(proxyBundlePath ? { proxyBundlePath } : {}),
@@ -322,6 +473,10 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
       broadcastSilentInstallStatus({ hostId, agentKind: 'claude-code', phase: 'done' });
       log.info('cc-mgr install: done', {
         hostId,
+        claudeSource: claudeFromPath ? 'path' : 'managed',
+        claudeBinaryPath: resolvedClaudeBinaryPath,
+        bundledNodeInstalled,
+        managedClaudeInstalled,
         managerVersion: result.probe.ccManagerVersion,
         protocolVersion: result.probe.ccManagerProtocolVersion,
         proxyInstalled: result.probe.proxyInstalled,
@@ -357,28 +512,30 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
 export function clearCcManagerInstallCache(hostId?: string): void {
   if (hostId) {
     ccManagerInstalledCache.delete(hostId);
-    claudeBinaryPathCache.delete(hostId);
+    claudeRuntimeCache.delete(hostId);
     dismissPendingCcMgrUpgrade(hostId, 'cc');
     dismissPendingCcMgrUpgrade(hostId, 'pi');
   } else {
     ccManagerInstalledCache.clear();
-    claudeBinaryPathCache.clear();
+    claudeRuntimeCache.clear();
     upgrades.clearAll();
   }
 }
 
 export async function getRemoteClaudeBinaryPath(host: RemoteHost): Promise<string> {
   const hostId = host.id;
-  const cached = claudeBinaryPathCache.get(hostId);
-  if (cached) return cached;
+  const cached = claudeRuntimeCache.get(hostId);
+  if (cached && !cached.fromPath) return cached.binaryPath;
   const probe = await probeRemoteAgent(host, 'claude-code');
-  if (!probe.binaryPath) {
+  if (!probe.installed || !probe.binaryPath) {
+    claudeRuntimeCache.delete(hostId);
+    ccManagerInstalledCache.delete(hostId);
     throw new Error(
       `claude-code not installed on remote host ${hostId} — cc-mgr install pipeline should have ` +
         'piggy-backed it; check silent install logs',
     );
   }
-  claudeBinaryPathCache.set(hostId, probe.binaryPath);
+  claudeRuntimeCache.set(hostId, { binaryPath: probe.binaryPath, fromPath: probe.fromPath === true });
   return probe.binaryPath;
 }
 
@@ -399,7 +556,7 @@ export async function runCcMgrUpgrade(host: RemoteHost): Promise<void> {
   });
 
   ccManagerInstalledCache.delete(hostId);
-  claudeBinaryPathCache.delete(hostId);
+  claudeRuntimeCache.delete(hostId);
 
   await ensureCcManagerInstalledOrInstall({ host, forceReinstall: true });
 
