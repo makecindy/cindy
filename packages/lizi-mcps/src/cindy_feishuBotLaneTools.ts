@@ -449,7 +449,7 @@ export function registerFeishuLaneTools(
     },
     async ({ method, path, params, data }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope(hasScheduledCardDelivery?.() ? '本次定时计划要发交互卡片，请用 interactive_card（op=create）。' : '');
+      if (!scope) return noScope(hasScheduledCardDelivery?.() ? '如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。' : '');
       const normalized = normalizePath(path);
       if (!normalized.startsWith('open-apis/')) {
         return result({ ok: false, errorCode: 'INVALID_PATH', error: 'path 必须以 /open-apis/ 开头。' }, true);

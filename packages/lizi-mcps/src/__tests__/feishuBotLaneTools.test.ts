@@ -79,10 +79,13 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
   it('directs only call_api to interactive_card while scheduled delivery is registered', async () => {
     let registered = true;
     const h = await harness(() => null, undefined, () => registered);
-    const args = { method: 'POST', path: '/open-apis/im/v1/messages' };
+    const args = { method: 'GET', path: '/open-apis/im/v1/messages' };
     try {
       const hint = (await h.call('call_api', args)).payload;
-      expect(hint).toMatchObject({ errorCode: 'NO_ACTIVE_FEISHU_SCOPE', error: expect.stringContaining('interactive_card') });
+      expect(hint).toMatchObject({
+        errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
+        error: expect.stringContaining('如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。'),
+      });
       const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
       expect(ordinary.error).not.toContain('interactive_card');
       registered = false;
