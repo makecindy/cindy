@@ -7,7 +7,10 @@ import { parseGhostModelRoute, parseGhostContextBlocks, parseGhostMemoryEntries,
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
-import { MODEL_REQUEST_USAGE, type ModelRequestIdentity, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import {
+  MODEL_REQUEST_SOURCE, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE,
+  type ModelRequestIdentity, type SubagentUsageOrigin, type ToolLifecycleVerdict,
+} from '@cindy/maker-core/tool-lifecycle';
 import { ModelRequestUsageTurn } from '../maker-host/model-request-usage.js';
 
 import {
@@ -32,6 +35,7 @@ import {
   type GhostEventInteractionActivityData,
   type GhostEventThinkingData,
   type GhostEventTurnEndData,
+  type GhostEventSubagentUsageData,
   type GhostTurnUsageSegment,
   type GhostEventTurnStartData,
   type GhostMessageHookData,
@@ -1089,6 +1093,7 @@ export interface MinimalAgentEvent {
 export interface TurnEventSink {
   turnStart(data: GhostEventTurnStartData): void;
   turnEnd(data: GhostEventTurnEndData): void;
+  subagentUsage?(data: GhostEventSubagentUsageData): void;
 }
 
 export function readStatusIsRunning(ev: MinimalAgentEvent): boolean | null {
@@ -1304,7 +1309,27 @@ export class GhostActivityTracker {
 
 const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
 
-function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSegment {
+const usageSalt = randomUUID();
+
+function projectUsageOrigin(rec: Record<string, unknown>, base?: GhostEventTurnStartData) {
+  if (!base) return;
+  const child = (rec as { [MODEL_SUBAGENT_USAGE]?: SubagentUsageOrigin })[MODEL_SUBAGENT_USAGE];
+  if (child?.childId && typeof rec.id === 'string' && rec.id) {
+    const key = [usageSalt, base.sessionId, base.agent, child.childId];
+    const hash = (parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+    return {
+      agentRole: 'subagent' as const,
+      subagentId: hash(key),
+      usageId: hash([...key, rec.id]),
+      ...(child.includedInTurnTotal !== undefined ? { includedInTurnTotal: child.includedInTurnTotal } : {}),
+    };
+  }
+  if (MODEL_REQUEST_USAGE in rec || MODEL_REQUEST_SOURCE in rec) {
+    return { agentRole: 'main' as const, includedInTurnTotal: true };
+  }
+}
+
+function projectUsageSegmentRow(rec: Record<string, unknown>, base?: GhostEventTurnStartData): GhostTurnUsageSegment {
   const num = (...keys: string[]): number | undefined => {
     for (const key of keys) {
       const value = rec[key];
@@ -1365,6 +1390,7 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   const requestBoundaryUnknown = bool('requestBoundaryUnknown');
   const identity = (rec as { [MODEL_REQUEST_USAGE]?: ModelRequestIdentity })[MODEL_REQUEST_USAGE];
   return {
+    ...projectUsageOrigin(rec, base),
     ...(identity && !requestBoundaryUnknown
       ? { requestId: identity.requestId, requestStartedAt: identity.requestStartedAt }
       : {}),
@@ -1381,7 +1407,7 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   };
 }
 
-function normalizeUsageRequests(u: Record<string, unknown>, turn?: ModelRequestUsageTurn) {
+function normalizeUsageRequests(u: Record<string, unknown>, turn?: ModelRequestUsageTurn, base?: GhostEventTurnStartData) {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
     const candidate = u[key];
@@ -1415,14 +1441,14 @@ function normalizeUsageRequests(u: Record<string, unknown>, turn?: ModelRequestU
     if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
     const rec = row as Record<string, unknown>;
     if (!hasInputSignal(rec)) continue;
-    const projected = projectUsageSegmentRow(rec);
+    const projected = projectUsageSegmentRow(rec, base);
     turn?.project(rec, projected);
     cleaned.push(projected);
   }
   return { requests: cleaned.length ? cleaned : undefined, dropped: cleaned.length !== rows.length };
 }
 
-export function normalizeTurnUsage(raw: unknown, turn?: ModelRequestUsageTurn): GhostEventTurnEndData['usage'] {
+export function normalizeTurnUsage(raw: unknown, turn?: ModelRequestUsageTurn, base?: GhostEventTurnStartData): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const data = raw as Record<string, unknown>;
   const usageObj =
@@ -1446,7 +1472,7 @@ export function normalizeTurnUsage(raw: unknown, turn?: ModelRequestUsageTurn): 
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
-  const segments = normalizeUsageRequests(u, turn);
+  const segments = normalizeUsageRequests(u, turn, base);
   const requests = segments?.requests;
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -1514,6 +1540,8 @@ export class GhostTurnTranslator {
   private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
   private modelRequests?: ModelRequestUsageTurn;
+  private readonly seenChildUsage = new Set<string>();
+  private readonly pendingChildUsage: GhostEventSubagentUsageData[] = [];
 
   constructor(
     private readonly opts: {
@@ -1535,9 +1563,14 @@ export class GhostTurnTranslator {
       ...(model !== undefined ? { model } : {}),
     };
 
+    if (ev.type === 'account_usage') {
+      if (sink.subagentUsage) this.handleChildUsage(base, ev.data);
+      return;
+    }
+
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(ev.data, this.modelRequests);
+        const usage = normalizeTurnUsage(ev.data, this.modelRequests, base);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1580,7 +1613,7 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data, this.modelRequests);
+      const usage = normalizeTurnUsage(data, this.modelRequests, base);
       if (ev.type === 'error') {
         this.startDeferredEnd(base, 'error', usage);
         return;
@@ -1610,6 +1643,36 @@ export class GhostTurnTranslator {
       this.pendingEndReason ?? 'interrupted',
       mergeTurnUsage(this.continuationUsage, this.pendingUsage),
     );
+  }
+
+  private handleChildUsage(base: GhostEventTurnStartData, data: unknown) {
+    const receipt = data as {
+      type?: string;
+      isSubagent?: boolean;
+      usage?: { settlementId?: unknown; segments?: unknown };
+    } | undefined;
+    const codex = base.agent === 'codex' && receipt?.type === 'codex/usage_receipt' && receipt.isSubagent === true;
+    const settlementId = receipt?.usage?.settlementId;
+    const pi = base.agent === 'pi' && receipt?.type === 'pi/request_usage'
+      && typeof settlementId === 'string' && settlementId.startsWith('pi-subagent:');
+    const segments = receipt?.usage?.segments;
+    if ((!codex && !pi) || !Array.isArray(segments)) return;
+    const requests: GhostTurnUsageSegment[] = [];
+    let pending = false;
+    for (const segment of segments) {
+      if (!segment || typeof segment !== 'object' || !segment[MODEL_SUBAGENT_USAGE]) continue;
+      const row = projectUsageSegmentRow(segment, base);
+      if (row.includedInTurnTotal !== false || !row.usageId || row.inputTokens === undefined) continue;
+      if (this.seenChildUsage.has(row.usageId)) continue;
+      this.seenChildUsage.add(row.usageId);
+      if (this.seenChildUsage.size > 4096) this.seenChildUsage.delete(this.seenChildUsage.values().next().value!);
+      if (codex && this.modelRequests?.project(segment, row)) pending = true;
+      requests.push(row);
+    }
+    if (!requests.length) return;
+    const event = { sessionId: base.sessionId, agent: base.agent, requests };
+    if (pending) this.pendingChildUsage.push(event);
+    else this.opts.sink.subagentUsage?.(event);
   }
 
   private clearGraceTimer(): void {
@@ -1651,6 +1714,7 @@ export class GhostTurnTranslator {
     this.startedAgent = null;
     this.modelRequests?.close();
     this.modelRequests = undefined;
+    for (const event of this.pendingChildUsage.splice(0)) this.opts.sink.subagentUsage?.(event);
     this.continuationUsage = undefined;
     this.pendingUsage = undefined;
     this.pendingEndReason = null;

@@ -2163,8 +2163,9 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ] } } });
     expect(ends).toMatchObject([{ turnStartedAt: 90, durationMs: 1110, usage: { segmentsComplete: false } }]);
     expect(JSON.parse(JSON.stringify(ends[0])).usage.requests).toEqual([
-      { inputTokens: 50, ...first }, { inputTokens: 1000 },
-      { inputTokens: 100, requestBoundaryUnknown: true }, { inputTokens: 50, ...last },
+      { inputTokens: 50, ...first, agentRole: 'main', includedInTurnTotal: true }, { inputTokens: 1000 },
+      { inputTokens: 100, requestBoundaryUnknown: true, agentRole: 'main', includedInTurnTotal: true },
+      { inputTokens: 50, ...last, agentRole: 'main', includedInTurnTotal: true },
     ]);
   });
 

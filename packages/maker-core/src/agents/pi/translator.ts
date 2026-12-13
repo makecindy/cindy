@@ -34,7 +34,7 @@ import type { AsyncQueue } from '../shared/async-queue.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { CalibratedTokenSpeedMeter, estimateWordTokens } from '../shared/calibrated-token-speed.js';
 import { RequestUsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
-import { createModelRequestIdentity, MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../shared/tool-lifecycle.js';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE, type ModelRequestIdentity } from '../shared/tool-lifecycle.js';
 import {
   UPSTREAM_OVERLOAD_REASON,
   formatOverloadRetryMessage,
@@ -71,6 +71,11 @@ interface PiUsage {
   cost?: { total?: number };
   cacheWrite1h?: number;
   service_tier?: string;
+}
+
+export function piSubagentUsage(taskId: string, segmentId: string, includedInTurnTotal: boolean) {
+  const childId = JSON.stringify([taskId, segmentId.replace(/:\d+$/, '')]);
+  return { [MODEL_SUBAGENT_USAGE]: { childId, includedInTurnTotal } };
 }
 
 interface PiUsageReceipt extends UsageSegment {
@@ -705,7 +710,7 @@ function applyDelegatedUsage(
       ctx.turnCacheWrite += segment.cacheWrite;
       ctx.costUsd += segment.cost;
       ctx.requestUsageTracker.ingest({ model: segment.model, inputTokens: segment.input, outputTokens: segment.output, cacheReadTokens: segment.cacheRead, cacheCreateTokens: segment.cacheWrite });
-      ctx.turnUsageSegments.push({
+      const childSegment = {
         id: `pi-child:${identity}`,
         ...(segment.model ? { model: segment.model } : {}),
         inputTokens: segment.input,
@@ -713,8 +718,9 @@ function applyDelegatedUsage(
         cacheReadTokens: segment.cacheRead,
         cacheCreateTokens: segment.cacheWrite,
         ...(segment.cost > 0 ? { costUsd: segment.cost } : {}),
-      });
-      ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
+      };
+      ctx.usageReceipts.push({ ...childSegment, recordedAt: Date.now() });
+      ctx.turnUsageSegments.push({ ...childSegment, ...piSubagentUsage(taskId, segment.id, true) });
       if (segment.output > 0) ctx.generationTimingReliable = false;
     }
     return;

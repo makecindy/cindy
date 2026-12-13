@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MODEL_REQUEST_USAGE } from '../../shared/tool-lifecycle.js';
+import { MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
@@ -3102,7 +3102,7 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       const segments = [
         {
-          id: 'r1',
+          id: 'child-a:1',
           model: 'gpt-5.5',
           input: 100,
           output: 10,
@@ -3111,7 +3111,7 @@ describe('pi translator', () => {
           cost: 0.01,
         },
         {
-          id: 'r2',
+          id: 'child-a:2',
           model: 'gpt-5.5',
           input: 200,
           output: 20,
@@ -3148,6 +3148,12 @@ describe('pi translator', () => {
       ).usage;
       expect(usage.segmentsComplete).toBe(true);
       expect(usage.segments).toHaveLength(2);
+      const rows = usage.segments as Record<symbol, unknown>[];
+      expect(rows.map(row => row[MODEL_SUBAGENT_USAGE])).toEqual(Array(2).fill({
+        childId: JSON.stringify(['sa-1', 'child-a']), includedInTurnTotal: true,
+      }));
+      expect(ctx.usageReceipts).toHaveLength(2);
+      expect(ctx.usageReceipts.every(row => !(MODEL_SUBAGENT_USAGE in row))).toBe(true);
     });
 
     it('falls back to token-only accounting when child segments do not cover the cumulative total', () => {

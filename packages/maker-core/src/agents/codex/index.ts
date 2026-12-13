@@ -142,7 +142,7 @@ import {
 import type { ReviewableAction } from '../shared/auto-review.js';
 import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
-import { MODEL_REQUEST_SOURCE } from '../shared/tool-lifecycle.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
@@ -6247,6 +6247,10 @@ assertRouteCurrent();
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
+                [MODEL_SUBAGENT_USAGE]: { childId: childThreadId, includedInTurnTotal: false },
+                ...(usageTurnId && !seg.requestBoundaryUnknown ? {
+                  [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: childThreadId, turnId: usageTurnId },
+                } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
                 modelConfirmed: childModelConfirmed,

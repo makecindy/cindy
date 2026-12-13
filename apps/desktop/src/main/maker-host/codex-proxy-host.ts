@@ -414,14 +414,22 @@ function codexRequestTurn(threadId: string, headers: RequestTransformCtx['header
   const value = client?.['x-codex-turn-metadata'] ?? headerValue(headers, 'x-codex-turn-metadata');
   const metadata = typeof value === 'string' ? parseJsonObject(value) : undefined;
   return metadata?.thread_id === threadId && metadata.request_kind === 'turn'
-    && !headerValue(headers, 'x-openai-subagent') && typeof metadata.turn_id === 'string'
+    && typeof metadata.turn_id === 'string'
     ? metadata.turn_id : null;
+}
+
+function modelRequestScope(sessionId: string, headers: RequestTransformCtx['headers'], frame?: unknown) {
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (threadToSession.get(threadId) !== sessionId) return;
+  if (sessionToThread.get(sessionId) === threadId && headerValue(headers, 'x-openai-subagent')) return;
+  const turnId = codexRequestTurn(threadId, headers, frame);
+  return turnId ? { threadId, turnId } : undefined;
 }
 
 function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): (() => void) | undefined {
   const sessionId = threadToSession.get(threadId);
   if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
-  const turnId = codexRequestTurn(threadId, headers);
+  const turnId = headerValue(headers, 'x-openai-subagent') ? null : codexRequestTurn(threadId, headers);
   const active = activeResponsesByThread.get(threadId) ?? new Set<ResponsesAttempt>();
   const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false };
   for (const other of active) {
@@ -4099,11 +4107,8 @@ async function createCodexProxyHandle(
           agentKind: 'codex',
           providerId: customProviderId ?? context.providerId,
           onRequestIdentity: identity => {
-            const threadId = selectedThreadIdFromHeaders(ctx.headers);
-            const turnId = codexRequestTurn(threadId, ctx.headers);
-            if (turnId && sessionToThread.get(sessionId) === threadId) {
-              bindHttpModelRequest(ctx.headers, sessionId, identity, { threadId, turnId });
-            }
+            const scope = modelRequestScope(sessionId, ctx.headers);
+            if (scope) bindHttpModelRequest(ctx.headers, sessionId, identity, scope);
           },
           companionEligible: () => sessionToThread.get(sessionId) === selectedThreadIdFromHeaders(ctx.headers)
             && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
@@ -4142,10 +4147,9 @@ async function createCodexProxyHandle(
               agentKind: 'codex',
               providerId: wsCtx.providerId,
               onRequestIdentity: identity => {
-                const threadId = selectedThreadIdFromHeaders(ctx.headers);
-                const turnId = codexRequestTurn(threadId, ctx.headers, parsed);
-                if (!turnId || sessionToThread.get(wsSessionId) !== threadId) return;
-                const record = captureModelResponse(wsSessionId, identity, { threadId, turnId });
+                const scope = modelRequestScope(wsSessionId, ctx.headers, parsed);
+                if (!scope) return;
+                const record = captureModelResponse(wsSessionId, identity, scope);
                 if (record) onUsage(record);
               },
               companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)

@@ -90,10 +90,13 @@ async function reconcileSessionStates(sessionIds) {
 按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
 
 - `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
-- 本机 Pi、Codex 和 Claude Code 主请求的 `usage.requests[]` 可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，用请求开始时间判断所属时段。回合总量已经包含分段，不能重复相加。
-- Claude Code 通过本机代理收到的消息 ID 与 SDK 用量分段核对。Codex 在同一主线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
-- 这些引擎内部标识不交给插件。Claude Code 直连、Codex 缺少回合标识或未观察到响应时，插件仍可使用宿主总量。
-- 旧宿主、子任务、压缩、边界不明的用量及没有可靠关联的引擎可能缺少这两个字段。不要按数组下标、时间邻近或相同 Token 数猜配。未配对用量可单独汇总，不参与逐请求比较。
+- 本机 Pi 主请求，以及经本机代理且能唯一核对的 Codex、Claude Code 请求可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，按请求开始时间判断所属时段。
+- Claude Code 用代理消息 ID 核对 SDK 或代理补全的分段。Codex 在同一线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供请求标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
+- `did-turn-end.data.usage.requests[]` 是回合明细。可确认来源时，`agentRole` 为 `main` 或 `subagent`。Pi 同步子代理的分段计入回合总量。Claude Code 用上报总量核对各分段，可能有代理补回的子代理用量。
+- `includedInTurnTotal: true` 表示回合总量已含这条用量。只有 `includedInTurnTotal: false` 且分段完整时才额外计入。字段缺省时归属未确认，保留总量，勿直接累加。
+- `turn` 主题的 `did-subagent-usage` 单独报告 Codex 子线程和 Pi 后台子代理的独立结算。读取 `data.sessionId`、`data.agent` 和 `data.requests[]`。这些分段带 `includedInTurnTotal: false`，可能在父回合结束后到达。按会话计入一次，不要归给收到事件时正在运行的回合。
+- 同一宿主进程和会话内，子代理明细用匿名的 `subagentId` 分组，用 `usageId` 去重。二者都不能代替 `requestId`。宿主不提供原始线程、工具调用或供应商消息 ID。
+- Pi 子进程没有请求正文钩子。Claude Code 直连、未进入请求钩子的 Codex 子代理、压缩、旧宿主或边界不明的分段也可能没有请求标识。未配对的用量可以汇总，不参与逐请求比较。不要按数组下标、时间邻近或相同 Token 数猜配。
 - `usage.segmentsComplete === false` 表示宿主已知分段有缺口。字段缺省时也不能假定所有请求都有分段。使用实际收到且可关联的记录，并检查行内的 `complete` 和 `requestBoundaryUnknown`。
 
 `did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
@@ -146,6 +149,7 @@ cindy.onHostMessage(function (msg) {
     //   CC/ACP 与分段同在事件顶层。宿主把三引擎统一投影为同一套白名单扁平行:
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
     //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
+    //     agentRole?, subagentId?, usageId?, includedInTurnTotal?,
     //     requestId?, requestStartedAt?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
     //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
     //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
@@ -223,7 +227,7 @@ cindy.onHostMessage(function (msg) {
 
 硬规则(主机代码强制):
 
-- **旁听 topic**:`turn`(轮次开始/结束,带 agent / 模型 / 耗时 / token 用量)、
+- **旁听 topic**:`turn`(回合开始、结束及独立子代理用量)、
   `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
   同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
   activity 只带 `sessionId` + `blockId` 或 `requestId`;**不会给 reasoning、工具

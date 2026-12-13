@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import * as subagentRuns from '../pi-subagent-runs.js';
 import type { AutoReviewRequest } from '../../shared/auto-review-decision.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
@@ -939,6 +940,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
             cacheReadTokens: 400,
             cacheCreationTokens: 100,
             segmentsComplete: true,
+              segments: [expect.objectContaining({
+                [MODEL_SUBAGENT_USAGE]: { childId: JSON.stringify(['async-task-1', 'c1']), includedInTurnTotal: false },
+              })],
             receipts: [
               expect.objectContaining({
                 id: 'pi-child:async-task-1:c1:1',

@@ -7156,6 +7156,7 @@ export type GhostDidEventName =
   | 'did-task-state-changed'
   | 'did-turn-start'
   | 'did-turn-end'
+  | 'did-subagent-usage'
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
@@ -7181,7 +7182,15 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
   };
 }
 
+export interface GhostEventSubagentUsageData extends GhostEventTurnStartData {
+  requests: GhostTurnUsageSegment[];
+}
+
 export interface GhostTurnUsageSegment {
+  agentRole?: 'main' | 'subagent';
+  subagentId?: string;
+  usageId?: string;
+  includedInTurnTotal?: boolean;
   requestId?: string;
   requestStartedAt?: number;
   inputTokens?: number;
@@ -7213,7 +7222,7 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
   GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;

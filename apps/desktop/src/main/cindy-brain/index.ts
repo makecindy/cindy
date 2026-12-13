@@ -3848,6 +3848,7 @@ export function createGhostSessionTap(sessionId: string): {
             gw.publish('turn', 'did-turn-start', d);
             activity?.beginTurn();
           },
+          subagentUsage: (d) => gw.publish('turn', 'did-subagent-usage', d),
           turnEnd: (d) => {
             activity?.finishTurn();
             gw.publish('turn', 'did-turn-end', d);

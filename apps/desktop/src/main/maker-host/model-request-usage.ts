@@ -86,6 +86,7 @@ export class ModelRequestUsageTurn {
     if (!this.links.has(key)) return;
     const ambiguous = this.claimed.has(key) || row.requestBoundaryUnknown || row.complete === false;
     this.claimed.set(key, ambiguous ? null : row);
+    return !ambiguous;
   }
 }
 

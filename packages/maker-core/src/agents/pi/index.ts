@@ -264,6 +264,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
 } from './translator.js';
@@ -4062,6 +4063,7 @@ export class PiAgent extends BaseAgent {
           });
           newReceipts.push({
             id: `pi-child:${taskId}:${seg.id}`,
+            ...piSubagentUsage(taskId, seg.id, false),
             ...(seg.model ? { model: seg.model } : {}),
             inputTokens: seg.input,
             outputTokens: seg.output,

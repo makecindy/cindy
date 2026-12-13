@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
-import { MODEL_REQUEST_SOURCE } from '@cindy/maker-core/tool-lifecycle';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js';
 import { GhostTurnTranslator } from '../../cindy-brain/subscriptionGateway.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
@@ -164,13 +164,14 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
   }
 });
 
-it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'] as const)(
-  'links %s payload to one normalized usage row through the proxy',
-  async route => {
+it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(route =>
+  [false, true].map(child => ({ route, child }))))(
+  'links $route payload to one normalized usage row through the proxy (registered child $child)',
+  async ({ route, child }) => {
     const claude = route.startsWith('Claude');
     const agent = claude ? 'claude-code' : 'codex';
-    const sessionId = 'usage-' + route;
-    const threadId = 'root';
+    const sessionId = 'usage-' + route + (child ? '-child' : '');
+    const threadId = child ? 'registered-thread' : 'root';
     const turnId = 'turn';
     const requestId = 'upstream';
     const readSettings = () => ({ 'will-model-request': [{ pluginId: 'usage', onFailure: 'allow' as const }] });
@@ -195,12 +196,16 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'] as const)
       getResponsesBridgeHandler: () => undefined, subscriptionRequestAllowsFast: () => true,
     } as unknown as AnthropicCompatProxyHostPorts) : undefined;
     current.kind = sessionId;
-    codex?.registerComposed(sessionId, threadId, '');
+    codex?.registerComposed(sessionId, 'root', '');
+    if (child && codex) expect(codex.registerChildThread('root', threadId)).toBe(true);
     codex?.setCodexProxyAuthInjection('oauth-bearer');
     cc?.setClaudeProxySessionIdResolver(id => id === 'sdk' ? sessionId : null);
     setSessionProvider(sessionId, claude ? 'anthropic' : 'openai');
     const end = vi.fn();
-    const translator = new GhostTurnTranslator({ sessionId, agent, now: Date.now, sink: { turnStart: vi.fn(), turnEnd: end } });
+    const separate = vi.fn();
+    const translator = new GhostTurnTranslator({
+      sessionId, agent, now: Date.now, sink: { turnStart: vi.fn(), turnEnd: end, subagentUsage: separate },
+    });
     translator.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
     try {
       if (codex) await codex.ensureCodexProxyReady();
@@ -260,12 +265,29 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'] as const)
       expect(seen).toHaveLength(1);
       const source = claude ? { agent, messageId: requestId } : { agent, threadId, turnId };
       const counts = { inputTokens: 20, outputTokens: 5, cacheReadTokens: 10 };
-      const rows = [{ ...counts, [MODEL_REQUEST_SOURCE]: source }];
+      const rows = [{
+        ...counts, [MODEL_REQUEST_SOURCE]: source,
+        ...(child ? { id: 'usage-private', [MODEL_SUBAGENT_USAGE]: { childId: threadId, includedInTurnTotal: claude } } : {}),
+      }];
+      const independent = child && !claude;
+      if (independent) {
+        translator.handleEvent({ type: 'account_usage', source: agent, data: {
+          type: 'codex/usage_receipt', isSubagent: true, usage: { segments: rows },
+        } });
+        expect(separate).not.toHaveBeenCalled();
+      }
       translator.handleEvent({ type: 'done', source: agent, data: claude
-        ? { usage: message.usage, usageSegments: rows } : { usage: { ...counts, segments: rows } } });
+        ? { usage: message.usage, usageSegments: rows } : { usage: independent ? { inputTokens: 1 } : { ...counts, segments: rows } } });
       expect(end).toHaveBeenCalledTimes(1);
-      expect(end.mock.calls[0]![0].usage).toMatchObject({ ...counts, requests: [{ ...counts, ...seen[0] }] });
-      expect(JSON.stringify(end.mock.calls[0])).not.toContain(requestId);
+      expect(separate).toHaveBeenCalledTimes(independent ? 1 : 0);
+      const usage = independent ? separate.mock.calls[0]![0] : end.mock.calls[0]![0].usage;
+      if (independent) expect(end.mock.calls[0]![0].usage).toEqual({ inputTokens: 1 });
+      else expect(usage).toMatchObject(counts);
+      expect(usage.requests).toEqual([{
+        ...counts, ...seen[0], agentRole: child ? 'subagent' : 'main', includedInTurnTotal: !independent,
+        ...(child ? { usageId: expect.any(String), subagentId: expect.any(String) } : {}),
+      }]);
+      expect(JSON.stringify(usage)).not.toMatch(/upstream|usage-private|registered-thread/);
     } finally {
       translator.dispose();
       clearSessionProvider(sessionId);
