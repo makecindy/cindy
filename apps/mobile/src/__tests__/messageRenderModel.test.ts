@@ -8,6 +8,7 @@ import {
   type MobileMessageRenderItem,
 } from '@/session/messageRenderModel';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
+import { projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildAgentTaskCardModel, type AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteMessage, RemoteMessageRole } from '@/session/types';
@@ -821,12 +822,66 @@ describe('messageRenderModel', () => {
       const items = buildMobileMessageRenderItems([
         message({ id: 'u1', role: 'user', content: { text: 'q' }, createdAt: at(1) }),
         toolUse('stale-tail-tool', 'Bash', { command: 'sleep 999' }, 2),
-        message({ id: 'a1', role: 'assistant', content: '上一轮已完成回答', createdAt: at(3) }),
+        message({
+          id: 'a1',
+          role: 'assistant',
+          content: '上一轮已完成回答',
+          agentMeta: { turnCompleted: true },
+          createdAt: at(3),
+        }),
       ], { isSessionStreaming: true });
 
       expect(turnFinalKeys(items)).toEqual(['a1']);
       const tools = expectType(expectType(items[1], 'work_group').children[0], 'tool_group');
       expect(tools.tools[0].toolSettled).toBe(true);
+      expect(expectType(items[1], 'work_group').hasRunningTools).toBeUndefined();
+    });
+
+    it('keeps active-turn unsettled tools visible across idle-flushed answers and multi-phase folds on mobile', () => {
+      const idleFlushed = [
+        message({ id: 'u1', role: 'user', content: { text: 'check logs' }, createdAt: at(1) }),
+        toolUse('bg-grep', 'Bash', { command: 'grep -rn timeout .' }, 2),
+        message({ id: 'a1', role: 'assistant', content: '我已经查完结果。', createdAt: at(3) }),
+      ];
+
+      const liveItems = buildMobileMessageRenderItems(idleFlushed, { isSessionStreaming: true });
+      const liveGroup = expectType(liveItems[1], 'work_group');
+      expect(liveGroup.isStreaming).toBe(false);
+      expect(liveGroup.hasRunningTools).toBe(true);
+      expect(turnFinalKeys(liveItems)).toEqual([]);
+      const liveToolGroup = expectType(liveGroup.children[0], 'tool_group');
+      expect(liveToolGroup.tools[0].toolSettled).toBe(false);
+      expect(projectRunningMobileToolActivities(liveGroup.children).map((step) => step.key)).toEqual(['bg-grep']);
+
+      const settledItems = buildMobileMessageRenderItems([
+        ...idleFlushed,
+        message({ id: 'bg-grep-res', role: 'tool_result', toolUseId: 'bg-grep', content: 'done', createdAt: at(4) }),
+      ], { isSessionStreaming: true });
+      const settledGroup = expectType(settledItems[1], 'work_group');
+      expect(settledGroup.hasRunningTools).toBeUndefined();
+      expect(projectRunningMobileToolActivities(settledGroup.children)).toEqual([]);
+
+      const reconciled = reconcileMobileMessageRenderItems(liveItems, settledItems);
+      expect(reconciled[1]).not.toBe(liveItems[1]);
+      expect(expectType(reconciled[1], 'work_group').hasRunningTools).toBeUndefined();
+
+      const endedItems = buildMobileMessageRenderItems(idleFlushed, { isSessionStreaming: false });
+      expect(expectType(endedItems[1], 'work_group').hasRunningTools).toBeUndefined();
+
+      const multiPhaseItems = buildMobileMessageRenderItems([
+        message({ id: 'u1', role: 'user', content: { text: 'inspect' }, createdAt: at(1) }),
+        toolUse('bg-long', 'Bash', { command: 'grep -rn needle .' }, 2),
+        message({ id: 'a-mid', role: 'assistant', content: '先看第一阶段。', createdAt: at(3) }),
+        toolUse('t-next', 'Read', { file_path: '/repo/a.ts' }, 4),
+        message({ id: 't-next-res', role: 'tool_result', toolUseId: 't-next', content: 'ok', createdAt: at(5) }),
+        message({ id: 'a-late', role: 'assistant', content: '继续第二阶段。', createdAt: at(6) }),
+      ], { isSessionStreaming: true });
+      const summaryGroup = multiPhaseItems.find((item) => item.type === 'work_group');
+      expect(summaryGroup?.type).toBe('work_group');
+      if (summaryGroup?.type === 'work_group') {
+        expect(summaryGroup.hasRunningTools).toBe(true);
+        expect(projectRunningMobileToolActivities(summaryGroup.children).map((step) => step.key)).toEqual(['bg-long']);
+      }
     });
 
     it('scopes unsettled tools to the active tail so historical turns never spin (PR #495 review)', () => {
