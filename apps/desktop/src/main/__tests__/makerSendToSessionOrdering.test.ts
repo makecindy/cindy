@@ -48,6 +48,10 @@ const preloadSourcePath = resolve(__dirname, '..', '..', 'preload', 'preload.ts'
 const preloadSource = readFileSync(preloadSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const useOrcaWorkerSelectionSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts');
 const useOrcaWorkerSelectionSource = readFileSync(useOrcaWorkerSelectionSourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const workerArchiveSource = readFileSync(
+  resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'workerArchive.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
 describe('sendToSession ordering', () => {
   it('guards Cindy Make direct sends without reentering the session send lock', () => {
@@ -889,14 +893,16 @@ describe('sendToSession ordering', () => {
     expect(creation).toContain('linkBotToCollabSession: async (botId, sessionId, check) => Boolean(await linkBotToCollabSession(botId, sessionId, check))');
     const mcpCreateBlock = extractBetween(
       source,
-      'createWorker: async (params) => {',
-      'listWorkers: async ({ leadSessionId }) => {',
+      'createWorker: async ({ savedTeam, ...params }) => {',
+      'createWorkerFromTask: async (',
     );
 
     expect(desktopTeamBinding).toContain('createWorker: (params, check) => orcaLifecycleService.createWorker(params, check),');
     expect(desktopTeamBinding).toContain('assertLead: assertLeadCollabProjectEnabled,');
     expectOrder(ipcCreateBlock, 'await deps.assertLead(b.leadSessionId);', 'const result = await deps.createWorker({');
-    expect(mcpCreateBlock).toContain('return await orcaLifecycleService.createWorker(params);');
+    expectOrder(mcpCreateBlock, 'await assertLeadCollabProjectEnabled(params.leadSessionId);', 'if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });');
+    expectOrder(mcpCreateBlock, 'return await orcaLifecycleService.createWorker({\n', 'savedTeamId: savedTeam.teamId');
+    expect(mcpCreateBlock).toContain('}, savedTeam.assertCurrent);');
     expect(ipcCreateBlock).not.toContain('readCodexAuthMode()');
     expect(desktopTeamBinding).not.toContain('readCodexAuthMode()');
     expect(mcpCreateBlock).not.toContain('readCodexAuthMode()');
@@ -1060,7 +1066,8 @@ describe('sendToSession ordering', () => {
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:acknowledge-done', {");
     expect(workerAdapterBlock).toContain('archiveWorker: (leadSessionId: string, workerId: string)');
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:archive', { leadSessionId, workerId })");
-    expect(useOrcaWorkerSelectionSource).toMatch(
+    expect(useOrcaWorkerSelectionSource).toContain('archiveOrcaWorker(leadSessionId, workerId, refresh)');
+    expect(workerArchiveSource).toMatch(
       /orcaWorkflowsFor\(leadSessionId\)\s*\.archiveWorker\(leadSessionId, workerId\)/,
     );
   });

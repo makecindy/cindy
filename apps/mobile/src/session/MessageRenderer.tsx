@@ -161,6 +161,7 @@ import {
 } from '@legendapp/list/react-native';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
+import * as expandedBlockMemory from '@/session/expandedBlockMemory';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
@@ -456,6 +457,7 @@ import {
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  findMobileTurnQuestionLead,
   isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
@@ -468,6 +470,7 @@ import {
   mobileMessageListBottomPadding,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
+  shouldAnchorTurnToQuestion,
   shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
   shouldResetTurnTopOverride,
@@ -936,8 +939,10 @@ export function MessageRenderer({
     : 0;
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
+  const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
+    anchoredTurnTopTargetIndexRef.current = null;
   }
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
@@ -983,6 +988,7 @@ export function MessageRenderer({
   const tailFollowerRef = useRef<MobileTailFollower | null>(null);
   const inlineEditorCountRef = useRef(0);
   const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
+  const followingDisclosureKeyRef = useRef<string | null>(null);
   const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
     const listState = listRef.current?.getState();
     const trailingGapSpace = !conversationHeader && listState
@@ -998,7 +1004,22 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     setIsAwayFromBottom(true);
-  }, () => setProcessLeadingSpace(null));
+  }, () => {
+    followingDisclosureKeyRef.current = null;
+    setProcessLeadingSpace(null);
+  });
+  const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
+    const state = userMessageKey ? listRef.current?.getState() : null;
+    if (followingDisclosureKeyRef.current !== userMessageKey) followingDisclosureKeyRef.current = null;
+    if (userMessageKey && !conversationHeader && state && state.scrollLength > 0 && state.contentLength > 0
+      && nearBottomRef.current && !anchoredTurnTopKeyRef.current && !processViewport.inspecting.current
+      && !readingOlderRef.current && !focusedItemKeyRef.current && !inlineEditorCountRef.current
+      && !isDraggingRef.current && !isMomentumScrollingRef.current) {
+      followingDisclosureKeyRef.current = userMessageKey;
+      if (state.contentLength <= state.scrollLength + 1) return;
+    }
+    processViewport.inspect(shrinkingBy);
+  }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
   } | null>(null);
@@ -2220,6 +2241,32 @@ export function MessageRenderer({
       : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+    const unobscuredViewportHeight = Math.max(
+      0,
+      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+    );
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const readBlockExpanded =
+      typeof expandedBlockMemory !== 'undefined'
+      && 'isFoldableBlockExpanded' in expandedBlockMemory
+      && typeof expandedBlockMemory.isFoldableBlockExpanded === 'function'
+        ? expandedBlockMemory.isFoldableBlockExpanded
+        : undefined;
+    const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
+      isBlockExpanded: readBlockExpanded,
+      getMeasuredPositionAtIndex:
+        listState && typeof listState.positionAtIndex === 'function'
+          ? (idx) => listState.positionAtIndex(idx)
+          : undefined,
+    });
+    const useQuestionAnchor =
+      questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx,
+        readableViewportHeightPx: unobscuredViewportHeight,
+      });
+    const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
+    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
@@ -2229,10 +2276,17 @@ export function MessageRenderer({
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      leadHeightPx: anchorLeadHeightPx,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
+      anchorIndex: targetAnchorIndex,
+      anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
@@ -2242,6 +2296,9 @@ export function MessageRenderer({
 
     if (decision.action === 'anchor-reply-top') {
       anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = decision.targetIndex;
+      }
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
@@ -2256,6 +2313,21 @@ export function MessageRenderer({
     }
     if (decision.action === 'hold-reply-top') {
       return 'hold-reply-top';
+    }
+    if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
+      anchoredTurnTopKeyRef.current = null;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = null;
+      }
+      if (
+        (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
+        && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+        && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
+      ) {
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+      }
     }
     return 'follow-bottom';
   }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
@@ -2981,6 +3053,24 @@ export function MessageRenderer({
     setIsAwayFromBottom,
   ]);
 
+  const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    reconcileReopeningAnchor();
+    if (followingDisclosureKeyRef.current !== itemKey) return;
+    const state = listRef.current?.getState();
+    if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
+    if (state.contentLength > state.scrollLength + 1) {
+      if (nearBottomRef.current && !isDraggingRef.current) processViewport.inspect(0);
+      return;
+    }
+    followingDisclosureKeyRef.current = null;
+    if (processViewport.inspecting.current) {
+      processViewport.resume();
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+    }
+  }, [processViewport.inspect, processViewport.inspecting, processViewport.resume, reconcileReopeningAnchor, setIsAwayFromBottom]);
+
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
@@ -3395,7 +3485,7 @@ export function MessageRenderer({
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
-    <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
+    <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
@@ -3420,7 +3510,7 @@ export function MessageRenderer({
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={reconcileReopeningAnchor}
+        onItemSizeChanged={handleItemSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
@@ -4228,6 +4318,7 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
   const collapseResolved = collapseMeasureEnabled
@@ -4636,7 +4727,10 @@ function MessageBubble({
         <Text
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
-          onPress={() => setLongMessageExpanded((expanded) => !expanded)}
+          onPress={() => {
+            inspectViewport?.(0, item.key);
+            setLongMessageExpanded((expanded) => !expanded);
+          }}
           style={styles.collapseToggleText}
           suppressHighlighting
           testID="message.collapseToggle"
@@ -5812,14 +5906,16 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const onActivatePreview = useCallback(() => {
+    inspectViewport?.(0);
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
+  }, [detailExpanded, inspectViewport, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const foldedChildren = useMemo(
@@ -6041,6 +6137,11 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const handleToggle = useCallback(() => {
+    inspectViewport?.(0);
+    toggleExpanded();
+  }, [inspectViewport, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6050,7 +6151,7 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
       accessibilityRole="button"
       accessibilityState={{ expanded: canExpand ? expanded : undefined, selected: node?.live || undefined }}
       disabled={!canExpand}
-      onPress={canExpand ? toggleExpanded : undefined}
+      onPress={canExpand ? handleToggle : undefined}
       style={({ pressed }) => [
         styles.workThinkingRow,
         node && workStepLayout.header,
@@ -6241,13 +6342,15 @@ function FoldablePanel({
     () => setRecycledLocalExpanded((value) => !value),
     [setRecycledLocalExpanded],
   );
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
+    inspectViewport?.(0);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [rawToggleExpanded]);
+  }, [inspectViewport, rawToggleExpanded]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {

@@ -95,6 +95,9 @@ export interface MapNode {
   open?: () => void;
   openLabel?: string;
   candidate?: CandidateRef;
+  merged?: NonNullable<CandidateRef['merged']>;
+  referenceModelName?: string;
+  accountAliasKey?: string;
   left?: number | null;
   quotaParts?: ReadonlyMap<string, number>;
   poolMembers?: readonly QuotaPoolMemberInput[];
@@ -803,6 +806,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const label = (member.kind === 'local' ? providerName(member.providerId) : null) ?? member.providerName ?? member.label ?? member.providerId;
           return {
             name: label,
+            ...(only ? { accountAliasKey: `${member.providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
@@ -840,6 +844,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const only = first.kind === 'local' && pools.get(providerId)?.accounts.length === 1 ? pools.get(providerId)!.accounts[0] : undefined;
           const node = leaf(from, `${providerId}\u0000computer\u0000${device}`, () => ({
             name: where,
+            ...(only ? { accountAliasKey: `${providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
@@ -881,9 +886,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const child = owner.children.find((item) => (item.parent?.model ?? item.id) === candidate.merged.model);
         const { merged, ...member } = candidate;
         const activeSourceCount = (child ? child.candidates : owner.route.sources).filter((item) => !item.off).length;
+        const modelName = child?.name ?? namesOf(member).modelName;
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
-          name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
+          referenceModelName: modelName,
+          name: `${modelName} · ${owner.route.name}`,
           detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
@@ -1776,7 +1783,7 @@ const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 export function useRelationGraphData(
   config: ModelGroupsConfig,
   decisions: readonly ModelGroupDecision[] = NO_DECISIONS,
-  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false }: {
+  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false, quotaActive = true }: {
     enabled?: boolean;
     refreshKey?: unknown;
     onlyProviders?: readonly string[];
@@ -1784,6 +1791,7 @@ export function useRelationGraphData(
     sharedLive?: LiveSourceQuota;
     extraStandalone?: readonly StandaloneProvider[];
     passiveQuota?: boolean;
+    quotaActive?: boolean;
   } = {},
 ) {
   const userRoutes = useMemo(() => config.routes.filter((route) => !route.parent), [config]);
@@ -1833,7 +1841,7 @@ export function useRelationGraphData(
     }
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
-  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null);
+  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null, quotaActive);
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;
@@ -1860,14 +1868,14 @@ export function useRelationGraphData(
     }
     return out;
   }, [enabled, onlyKey, config, userRoutes, providerRoutes, namesOf, localUsable, providerGroups]);
-  const remotePools = useRemoteProviderAccountPools(remoteTargets);
+  const remotePools = useRemoteProviderAccountPools(remoteTargets, quotaActive);
   const shareIds = useMemo(() => (enabled ? [
     ...[...userRoutes, ...providerRoutes.flatMap((item) => item.children)]
       .flatMap((route) => route.candidates)
       .flatMap((candidate) => providerShareIdOfAgentDeviceId(candidate.agentDeviceId) ?? []),
     ...(extraStandalone ?? []).flatMap((item) => providerShareIdOfAgentDeviceId(item.agentDeviceId) ?? []),
   ] : []), [enabled, userRoutes, providerRoutes, extraStandalone]);
-  const shareQuota = useShareQuotaAccounts(shareIds);
+  const shareQuota = useShareQuotaAccounts(shareIds, quotaActive);
   const standalone = useMemo((): StandaloneProvider[] => {
     const inRoute = new Set((config.sourceRoutes ?? []).filter((route) => !route.hidden)
       .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));

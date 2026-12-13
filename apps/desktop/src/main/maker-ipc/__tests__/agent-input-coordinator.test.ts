@@ -3082,6 +3082,7 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 
 function createHarness(opts?: {
   now?: () => number;
+  onAutoResumeDispatchFailed?: AgentInputCoordinatorDeps['onAutoResumeDispatchFailed'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
@@ -3260,6 +3261,7 @@ function createHarness(opts?: {
     onOwnerMessage,
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
+    onAutoResumeDispatchFailed: opts?.onAutoResumeDispatchFailed,
     onRejectedUserTurn,
     onUndispatchedInputFailure,
     onQueueEmptied,
@@ -8424,6 +8426,9 @@ describe('AgentInputCoordinator send transaction', () => {
       'active-turn',
     );
     expect(h.onUndispatchedInputFailure).toHaveBeenCalledTimes(3);
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(persistedNotDispatchedSid)).toBe('persisted-1');
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(thrownQueueHeadSid)).toBe('thrown-qh-1');
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(thrownPersistedSid)).toBe('thrown-at-1');
   });
 
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
@@ -19565,6 +19570,35 @@ describe('Orca report durable recovery', () => {
     expect(h.coordinator.getProjection('lead').pendingQueue).toEqual([]);
   });
 
+  it('removes a cancelled follow-up and drains later input after persistence', async () => {
+    const write = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: () => write.promise });
+    const item = makeItem('follow-up', 'Follow-up event', {
+      durableDelivery: true,
+      origin: { kind: 'orca', senderLabel: 'System', followUpEvent: true },
+    });
+    let noticeIsCurrent = true;
+    const pending = h.coordinator.enqueueDurably('lead', item, () => true, undefined,
+      { inputIsCurrent: () => noticeIsCurrent });
+    const rejected = expect(pending).rejects.toThrow('Durable input was cancelled');
+    await flush();
+    expect(h.coordinator.getProjection('lead')).toMatchObject({
+      queueInteractionLocks: ['durable-input:follow-up'],
+      pendingQueue: [{ clientId: 'follow-up' }],
+    });
+
+    noticeIsCurrent = false;
+    h.coordinator.enqueue('lead', makeItem('later', 'Later message'));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    write.resolve();
+    await rejected;
+    await flush();
+
+    expect(h.coordinator.getProjection('lead')).toMatchObject({ queueInteractionLocks: [], pendingQueue: [] });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe('later');
+  });
+
   it('keeps ordinary Lead assignments accepted when best-effort snapshot persistence fails', async () => {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored('worker');
@@ -22036,6 +22070,33 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
   });
 
+  it.each(['runtime', 'before dispatch'] as const)(
+    'identifies quota receipt fallback when recovery is cancelled synchronously (%s)',
+    async (failureStage) => {
+      const h = createHarness();
+      const sid = 'child';
+      const fallback = vi.fn();
+      h.onUsageLimitedTurnError.mockImplementation((id, _signals, _item, token) => {
+        expect(h.coordinator.hasUsageLimitRecovery(id, token)).toBe(true);
+        h.coordinator.cancelUsageLimitWait(id, token);
+        fallback(h.coordinator.getRecoveryClientIdForFailureFallback(id));
+      });
+      if (failureStage === 'before dispatch') {
+        h.sendToAgent.mockRejectedValueOnce(new ProviderGroupUsageLimitError({ resetAtMs: 5_000_000 }));
+      }
+      h.coordinator.enqueue(sid, makeItem('input', 'work'));
+      await flush();
+      if (failureStage === 'runtime') {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', LIMIT_SIGNALS);
+      }
+      expect(fallback).toHaveBeenCalledExactlyOnceWith(failureStage === 'runtime' ? undefined : 'input');
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe(
+        failureStage === 'runtime' ? 'active-turn' : 'queue-head',
+      );
+    },
+  );
+
   it.each(
     (['active-turn', 'queue-head'] as const).flatMap(kind =>
       (['auto', 'manual', 'cancel'] as const).map(action => ({ kind, action }))),
@@ -22075,7 +22136,10 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(restarted.coordinator.armUsageLimitWait(sid, restored, 9_000_000)).toBe(true);
     if (action === 'auto') await restarted.coordinator.continueAfterUsageLimitReset(sid, restored, INFO);
     else {
-      if (action === 'cancel') restarted.coordinator.cancelUsageLimitWait(sid, restored);
+      if (action === 'cancel') {
+        restarted.coordinator.cancelUsageLimitWait(sid, restored);
+        expect(restarted.coordinator.getRecoveryClientIdForFailureFallback(sid)).toBe('input');
+      }
       await restarted.coordinator.retryLastError(sid);
     }
     await flush();
@@ -22820,8 +22884,8 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
   });
 
-  async function failWithLimit(sid: string, progress: boolean) {
-    const h = createHarness();
+  async function failWithLimit(sid: string, progress: boolean, opts?: Parameters<typeof createHarness>[0]) {
+    const h = createHarness(opts);
     h.setHasAssistantProgressAfter(async () => progress);
     h.coordinator.enqueue(sid, makeItem('q-first', 'original long task'));
     await flush();
@@ -22931,6 +22995,71 @@ describe('usage-limit wait (ordinary tasks)', () => {
     const sentClientId = sent.h.onUiRetry.mock.calls.at(-1)?.[1] as string;
     expect(sent.h.coordinator.restoreAutoResumeRecovery('usage-wait-dispatched', sentClientId, null)).toBe(false);
   });
+
+  it.each(['structured', 'legacy'] as const)(
+    'retains quota classification after restart and a rejected continuation (%s)',
+    async format => {
+      const sid = 'restored-quota-receipt';
+      const original = createHarness();
+      original.coordinator.enqueue(sid, makeItem('quota-input', 'work'));
+      await flush();
+      original.setRunning(false);
+      original.coordinator.onTurnEvent(sid, 'error', 'Provider rejected the turn', { codexErrorInfo: 'usageLimitExceeded' });
+      const token = original.onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
+      const snapshot = original.coordinator.snapshotUsageLimitRecovery(sid, token)!;
+      expect(snapshot.childTaskFailureKind).toBe('quota-exceeded');
+      const onAutoResumeDispatchFailed = vi.fn();
+      const restarted = createHarness({ onAutoResumeDispatchFailed });
+      const restored = restarted.coordinator.restoreUsageLimitRecovery(sid, {
+        ...snapshot, ...(format === 'legacy' ? { childTaskFailureKind: undefined } : {}),
+      }, 0)!;
+      expect(restarted.coordinator.armUsageLimitWait(sid, restored, 9_000_000)).toBe(true);
+      restarted.onDiscardedQueuedMessage.mockImplementation((id, item) => {
+        restarted.coordinator.restoreAutoResumeRecovery(id, item.clientId, null);
+      });
+      restarted.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[MODEL_SELECTION_UNAVAILABLE] No model'));
+      expect(await restarted.coordinator.continueAfterUsageLimitReset(sid, restored, INFO)).toBe('resumed');
+      await flush();
+      expect(onAutoResumeDispatchFailed).toHaveBeenCalledOnce();
+      expect(restarted.coordinator.getRecoveryClientIdForFailureFallback(sid)).toBe('quota-input');
+      expect(restarted.coordinator.getRecoveryFailureKind(sid)).toBe('quota-exceeded');
+    },
+  );
+
+  it.each(['before persistence', 'after persistence', 'accepted'] as const)(
+    'settles a quota continuation only after a definite send failure (%s)',
+    async outcome => {
+      const sid = 'quota-continuation-outcome';
+      const onAutoResumeDispatchFailed = vi.fn();
+      const { h, candidate } = await failWithLimit(sid, true, { onAutoResumeDispatchFailed });
+      const lease = h.coordinator.leaseUsageLimitRecovery(sid, candidate)!;
+      h.coordinator.onSessionClosed(sid, { preserveAutoResumeIntent: true });
+      expect(h.coordinator.armUsageLimitWait(sid, candidate, 9_000_000)).toBe(true);
+      h.onDiscardedQueuedMessage.mockImplementation((id, item) => {
+        h.coordinator.restoreAutoResumeRecovery(id, item.clientId, null);
+      });
+      onAutoResumeDispatchFailed.mockImplementation(id => {
+        expect(h.coordinator.hasUsageLimitRecovery(id)).toBe(false);
+        expect(h.coordinator.isRecoveryLeaseCurrent(id, lease)).toBe(true);
+      });
+      if (outcome !== 'accepted') {
+        h.sendToAgent.mockImplementationOnce(async (id, _message, _opts, sendOpts) => {
+          if (outcome === 'after persistence') await persistQueuedUserMessage(id, sendOpts);
+          return hostSendFailure('LAZY_CREATE_FAILED', '[MODEL_SELECTION_UNAVAILABLE] No model');
+        });
+      }
+      expect(await h.coordinator.continueAfterUsageLimitReset(sid, candidate, INFO)).toBe('resumed');
+      await flush();
+      if (outcome === 'accepted') {
+        expect(onAutoResumeDispatchFailed).not.toHaveBeenCalled();
+        expect(h.coordinator.isRecoveryLeaseCurrent(sid, lease)).toBe(false);
+      } else {
+        expect(onAutoResumeDispatchFailed).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({
+          autoResumeInfo: expect.objectContaining({ reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON }),
+        }));
+      }
+    },
+  );
 
   it('does not offer a retry when the continuation may already have reached the vendor', async () => {
     const sid = 'usage-wait-unconfirmed';
@@ -23321,7 +23450,7 @@ describe('provider group computer switch hold', () => {
       },
       isFailoverEligible: eligibility.providerGroup,
       leaseRecovery: (id: string, token: number) => h.coordinator.leaseUsageLimitRecovery(id, token),
-      isLeaseCurrent: (id: string, lease: object) => h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease),
+      isLeaseCurrent: (id: string, lease: object) => h.coordinator.isRecoveryLeaseCurrent(id, lease),
       rearmContinue: (id: string, lease: object, at: number | null) => h.coordinator.rearmUsageLimitWait(id, lease, at),
       cancelContinue: (id: string, token: number) => h.coordinator.cancelUsageLimitWait(id, token),
       continueSession: async (id: string, token: number, info: Parameters<AgentInputCoordinator['continueAfterProviderGroupRecovery']>[2]) => {
@@ -23528,7 +23657,7 @@ describe('provider group computer switch hold', () => {
       }),
       isFailoverEligible: eligibility.providerGroup,
       leaseRecovery: (id, token) => h.coordinator.leaseUsageLimitRecovery(id, token),
-      isLeaseCurrent: (id, lease) => h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease),
+      isLeaseCurrent: (id, lease) => h.coordinator.isRecoveryLeaseCurrent(id, lease),
       rearmContinue: (id, lease, at) => h.coordinator.rearmUsageLimitWait(id, lease, at),
       cancelContinue: (id, token) => h.coordinator.cancelUsageLimitWait(id, token),
       continueSession: async (id, token, info) => {

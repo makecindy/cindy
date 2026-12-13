@@ -8413,4 +8413,48 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('retired-mac-id');
     expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
   });
+
+  it('ignores unknown historical completed activity replays and coalesces burst terminal activity emits', () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const homeNotify = vi.fn();
+      const off = remoteSessionStore.subscribe(notify);
+      const offHome = remoteSessionStore.subscribeHomeStatus(homeNotify);
+      try {
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'unknown-historical-session',
+          phase: 'completed',
+          attention: false,
+        });
+        expect(notify).toHaveBeenCalledTimes(0);
+        expect(homeNotify).toHaveBeenCalledTimes(0);
+
+        for (let i = 0; i < 40; i += 1) {
+          remoteSessionStore.applySessionActivity('mac-1', {
+            sessionId: `burst-${i}`,
+            phase: 'completed',
+            attention: true,
+          });
+        }
+        expect(notify.mock.calls.length).toBeLessThanOrEqual(3);
+        expect(homeNotify.mock.calls.length).toBeLessThanOrEqual(3);
+
+        vi.advanceTimersByTime(120);
+        expect(remoteSessionStore.getSessionLiveActivity('burst-39')?.phase).toBe('completed');
+        const beforeNeedsInteraction = notify.mock.calls.length;
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'urgent-session',
+          phase: 'needs-interaction',
+          attention: true,
+        });
+        expect(notify.mock.calls.length).toBe(beforeNeedsInteraction + 1);
+      } finally {
+        off();
+        offHome();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

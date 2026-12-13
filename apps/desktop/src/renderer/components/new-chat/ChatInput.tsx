@@ -279,7 +279,7 @@ import {
   composerHistoryEntryToDocument,
   type ComposerHistoryEntry,
 } from '@/lib/composerQuoteDocument';
-import { deriveStableComposerHistory } from './composerHistoryProjection';
+import { projectComposerHistory, type ComposerHistoryProjection } from './composerHistoryProjection';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import {
   pastedSessionChipAttrs,
@@ -745,6 +745,7 @@ interface ChatInputProps {
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
   middleToolbarSlot?: ReactNode;
+  leadTeamEntry?: ReactNode;
   draftTeam?: { label: string; membersLabel: string; sendLabel: string; notice?: string; onEdit: () => void };
   compactMiddleToolbarSlot?: ReactNode;
   topSlot?: React.ReactNode;
@@ -1041,6 +1042,7 @@ export function ChatInput({
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
+  leadTeamEntry,
   draftTeam,
   compactMiddleToolbarSlot,
   topSlot,
@@ -1313,8 +1315,8 @@ export function ChatInput({
   const effectiveDenseToolbar = denseToolbar || autoDenseToolbar;
   const effectiveCompactToolbar = compactToolbar || autoCompactToolbar;
 
-  const userHistoryRef = useRef<ComposerHistoryEntry[]>([]);
-  userHistoryRef.current = deriveStableComposerHistory(messages, userHistoryRef.current);
+  const userHistoryRef = useRef<ComposerHistoryProjection>({ messages: undefined, entries: [] });
+  userHistoryRef.current = projectComposerHistory(messages, userHistoryRef.current);
   const historyIndexRef = useRef(-1);
   const draftRef = useRef<JSONContent | null>(null);
   const hydratedHistoryDocumentRef = useRef<ProseMirrorNode | null>(null);
@@ -2369,7 +2371,7 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current;
+          const history = userHistoryRef.current.entries;
           if (history.length === 0) return false;
 
           const editorInstance = view.state.doc;
@@ -9230,6 +9232,7 @@ export function ChatInput({
                   {modelSelector}
                 </div>
                 ) : null}
+                {leadTeamEntry}
                 {draftTeam && (
                   <Button size="xs" variant="secondary" className="px-2 text-12" onClick={draftTeam.onEdit}>
                     {draftTeam.label}
