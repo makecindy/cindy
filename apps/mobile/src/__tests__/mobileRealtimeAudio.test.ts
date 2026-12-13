@@ -1,8 +1,17 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 
-vi.mock('@/session/mobileVoiceDiagnostics', () => ({ logMobileVoice: vi.fn() }));
+vi.mock('@/session/mobileVoiceDiagnostics', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/mobileVoiceDiagnostics')>(),
+  logMobileVoice: vi.fn(),
+}));
+vi.mock('@/auth/secureStorage', () => ({
+  getSecureItem: vi.fn(async () => null),
+  setSecureItem: vi.fn(async () => undefined),
+  deleteSecureItem: vi.fn(async () => undefined),
+}));
 
 vi.mock('expo-modules-core', () => ({
   EventEmitter: class {
@@ -135,6 +144,129 @@ describe('mobileRealtimeAudio', () => {
       await stop();
     },
   );
+
+  it('keeps route capabilities and zero startup timings in the diagnostic export without port identifiers', async () => {
+    const native = {
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+      start: vi.fn(async () => ({
+        backend: 'ios-native',
+        inputPortTypes: ['BluetoothHFP'],
+        routeInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: false, isSpatialAudioEnabled: false, channelCount: 1,
+          portName: 'unnamed-in-log', uid: 'private-port-uid' }],
+        routeOutputs: [{ portType: 'BluetoothHFP' }],
+        availableInputPortTypes: ['BluetoothHFP', 'MicrophoneBuiltIn'],
+        beforeCategoryInputs: [],
+        beforeCategoryOutputs: [{ portType: 'BluetoothA2DP', isSpatialAudioEnabled: false }],
+        beforeActivationInputs: [{ portType: 'MicrophoneBuiltIn', channelCount: 1 }],
+        beforeActivationOutputs: [{ portType: 'BluetoothA2DP' }],
+        beforeActivationAvailableInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: true,
+          isSpatialAudioEnabled: false, channelCount: 1, uid: 'private-port-uid' }],
+        setCategoryMs: 0,
+        setActiveMs: 0,
+        captureStartMs: 1163,
+      })),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const stop = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    const [, message, fields] = vi.mocked(logMobileVoice).mock.lastCall!;
+    const serialized = serializeMobileDebugRecord('debug', 'voice', [message, fields]);
+    expect(JSON.parse(serialized).args).toEqual(['capture input', expect.objectContaining({
+      routeInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: false, isSpatialAudioEnabled: false, channelCount: 1 }],
+      routeOutputs: [{ portType: 'BluetoothHFP' }],
+      availableInputPortTypes: ['BluetoothHFP', 'MicrophoneBuiltIn'],
+      beforeCategoryInputs: [],
+      beforeCategoryOutputs: [{ portType: 'BluetoothA2DP', isSpatialAudioEnabled: false }],
+      beforeActivationInputs: [{ portType: 'MicrophoneBuiltIn', channelCount: 1 }],
+      beforeActivationOutputs: [{ portType: 'BluetoothA2DP' }],
+      beforeActivationAvailableInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: true,
+        isSpatialAudioEnabled: false, channelCount: 1 }],
+      setCategoryMs: 0,
+      setActiveMs: 0,
+      captureStartMs: 1163,
+    })]);
+    expect(serialized).not.toContain('private-port-uid');
+    expect(serialized).not.toContain('unnamed-in-log');
+    await stop();
+  });
+
+  it('keeps recording and produces a transcript when startup diagnostics are malformed', async () => {
+    let captureId = '';
+    let receiveChunk!: (event: unknown) => void;
+    const native = {
+      addListener: vi.fn((name: string, listener: (event: unknown) => void) => {
+        if (name === 'onAudioChunk') receiveChunk = listener;
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async (options: { captureId: string }) => {
+        captureId = options.captureId;
+        return { routeInputs: [null], routeOutputs: 'invalid' };
+      }),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { createMobileVoiceControllerSession } = await import('@/session/mobileVoiceController');
+    let emit!: Parameters<import('@cindy/voice-input-core').AsrProvider['onEvent']>[0];
+    const appendAudio = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: {
+        temporary: true, credentialVersion: 1, issuedAt: '', syncedAt: '', storageVersion: 1,
+        hostDeviceId: 'host', proxyBaseUrl: 'https://voice.example.test', proxyApiKey: '',
+        asr: { provider: 'litellm-volcengine-sauc-asr', model: 'test', auth: 'api-key',
+          mode: 'provider-native-websocket', pcmSampleRate: 16_000, protocolProfile: 'volcengine-sauc-duration' },
+        refiner: { provider: 'managed', model: 'test', auth: 'api-key', transport: 'litellm-chat-completions',
+          endpointPath: '/v1/chat/completions' },
+      },
+      asr: {
+        onEvent(listener) { emit = listener; },
+        async start() { emit({ type: 'connected', at: Date.now() }); },
+        appendAudio,
+        async flushAudio() { emit({ type: 'stable', text: '音频已送达', at: Date.now() }); },
+        async stop() {},
+      },
+      refiner: null,
+      initialDraft: '',
+      onDraftChanged: () => undefined,
+    });
+    await session.start();
+    receiveChunk({ captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: Date.now(),
+      sampleRate: 16_000, durationMs: 0.125 });
+    expect(appendAudio).toHaveBeenCalledOnce();
+    await expect(session.stop()).resolves.toBe('音频已送达');
+    expect(native.stop).toHaveBeenCalledOnce();
+  });
+
+  it('logs route changes for the current native capture without forwarding identifiers', async () => {
+    let captureId = '';
+    let receiveRouteChange!: (event: unknown) => void;
+    const removeRouteListener = vi.fn();
+    const native = {
+      supportsRouteDiagnostics: () => true,
+      addListener: vi.fn((name: string, listener: (event: unknown) => void) => {
+        if (name === 'onCaptureRouteChange') {
+          receiveRouteChange = listener;
+          return { remove: removeRouteListener };
+        }
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async (options: { captureId: string }) => { captureId = options.captureId; }),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const stop = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    const fields = {
+      reason: 4, previousInputPortTypes: ['MicrophoneBuiltIn'], previousOutputPortTypes: ['Speaker'],
+      routeInputPortTypes: ['BluetoothHFP'], routeOutputPortTypes: ['BluetoothHFP'], afterSessionActivationMs: 42,
+    };
+    receiveRouteChange({ ...fields, captureId: 'old-capture' });
+    receiveRouteChange({ ...fields, captureId, uid: 'private-port-uid' });
+    expect(vi.mocked(logMobileVoice).mock.calls.filter(([, event]) => event === 'capture route changed'))
+      .toEqual([['debug', 'capture route changed', fields]]);
+    await stop();
+    expect(removeRouteListener).toHaveBeenCalledOnce();
+  });
 
   it('waits for the previous singleton recorder to finish starting and stopping before reuse', async () => {
     let finishStart!: () => void;

@@ -85,6 +85,24 @@ function createLogger() {
   return logger;
 }
 
+describe('Maker session creation source', () => {
+  it('keeps the initial source when reopening a task', async () => {
+    const storage = createStorage();
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'thread' })) },
+      storage, logger: createLogger() });
+    const base = { agentKind: 'codex' as const, workingDir: '/repo', model: 'm' };
+    try {
+      for (const id of ['automatic', 'ordinary']) {
+        const automatic = id === 'automatic';
+        const session = await maker.createSession({ ...base, id, creationSource: automatic ? 'scheduler' : undefined });
+        await maker.closeSessionIfCurrent(session, 'runtime-refresh');
+        await maker.createSession({ ...base, id, creationSource: automatic ? undefined : 'scheduler' });
+        expect((await storage.get(id))?.creationSource).toBe(automatic ? 'scheduler' : undefined);
+      }
+    } finally { await maker.shutdown(); }
+  });
+});
+
 describe('Maker atomic idle close', () => {
   it('records runtime refresh only after an idle close is accepted', async () => {
     let busy = true;
