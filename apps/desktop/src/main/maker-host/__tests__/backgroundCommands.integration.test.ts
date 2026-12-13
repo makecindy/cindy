@@ -230,10 +230,17 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
 
 it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；崩溃窗口内重启补投真实结果', async () => {
   const capture = vi.fn();
+  let releaseFirstAttempt: (() => void) | undefined;
+  const firstAttemptGate = new Promise<void>((resolve) => {
+    releaseFirstAttempt = resolve;
+  });
   let calls = 0;
   capture.mockImplementation(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
-    if (calls <= 1) return { retry: true } as const;
+    if (calls <= 1) {
+      await firstAttemptGate;
+      return { retry: true } as const;
+    }
     queueMicrotask(() => request.onSnapshotPersisted?.());
     return { clientId: 'c1' };
   });
@@ -263,6 +270,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   expect(settled.report?.text).toContain('exit 7');
   expect(settled.report?.text).toContain('ledger-tail-line');
   expect(settled.report?.persistedContent).toContain('后台命令完成');
+  releaseFirstAttempt?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
   await service.dispose();
 
