@@ -41,6 +41,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   const cardBlock = (view: BotGroupLiveTaskView) => buildBotGroupLiveTaskCard(view, deps.labels());
   const warn = (message: string) => (error: unknown) => deps.log?.warn(message, { error: error instanceof Error ? error.message : String(error) });
   const messageIdOf = (key: string, card: ChatLiveTaskCardRecord) => card.messageId ?? key;
+  const resultMentionOf = (card: ChatLiveTaskCardRecord) =>
+    card.resultMentionOp === undefined ? card.answers?.[0] : card.resultMentionOp;
   const embeddedKey = (messageId: string, taskId: string) => `${messageId}:${taskId}`;
 
   function resolveKey(cards: Record<string, ChatLiveTaskCardRecord>, keyOrMessageId: string): string | null {
@@ -196,7 +198,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
       if (!fromThread && text) {
         const op = opOf('task-reply', key, turn);
-        if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !card.resultMentionOp && !card.answers?.length)
+        if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
         next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text }];
       }
@@ -226,7 +228,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       if (card.allowsTaskReturn === false) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
-        : { ...card, resultMentionOp: card.embedded ? card.resultMentionOp ?? card.answers?.[0] ?? op : undefined,
+        : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,
           answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
           outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
     });
@@ -254,7 +256,12 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const item = card?.outbox?.[0];
       if (!deps.current() || !card || !item || Date.now() < (item.retryAt ?? 0)) return;
       const messageId = messageIdOf(key, card);
-      const drop = (fresh: ChatLiveTaskCardRecord) => ({ ...fresh, outbox: fresh.outbox?.filter(other => other.op !== item.op) });
+      const drop = (fresh: ChatLiveTaskCardRecord, refused = false) => {
+        const outbox = fresh.outbox?.filter(other => other.op !== item.op);
+        if (refused && fresh.embedded && resultMentionOf(fresh) === item.op)
+          return { ...fresh, outbox, resultMentionOp: outbox?.find(other => other.kind === 'result')?.op ?? null };
+        return { ...fresh, outbox };
+      };
       const result = item.kind === 'result';
       const names = !!card.requesterId && (card.resultMentionOp ? item.op === card.resultMentionOp : result);
       let threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
@@ -298,7 +305,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         const attempts = (item.attempts ?? 0) + 1;
         const giveUp = attempts >= POST_ATTEMPTS || refusal.final;
         if (giveUp) warn('Group task message could not be posted')(error);
-        update(key, fresh => giveUp ? drop(fresh) : { ...fresh, outbox: fresh.outbox?.map(other => other.op !== item.op ? other
+        update(key, fresh => giveUp ? drop(fresh, refusal.final) : { ...fresh, outbox: fresh.outbox?.map(other => other.op !== item.op ? other
           : { ...other, attempts, retryAt: Math.max(Date.now() + 15_000 * 2 ** (attempts - 1), refusal.retryAt ?? 0) }) });
         if (!giveUp) return;
       }
