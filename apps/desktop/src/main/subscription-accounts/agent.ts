@@ -523,7 +523,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             if (kind === 'openai' && options.providerId && keys.length
               && !keys.some(key => readAccountBinding(key, kind))) {
               const migrated = ref?.apiKey ? legacyKey : legacyApiKeyPoolBinding(options.sessionId, options.providerId);
-              if (migrated) {
+              if (migrated && (options.resumeSessionId || ref?.apiKey || accountProviderId(kind, migrated) === provider)) {
                 await writeAccountBindings(keys, kind, migrated, options.providerId);
                 imported = migrated;
               }
