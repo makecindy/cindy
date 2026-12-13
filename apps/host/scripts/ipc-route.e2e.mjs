@@ -118,6 +118,7 @@ try {
     return fetch(url, init);
   };
   const sessionActionArgs = new Map([
+    ['maker:input:merge', ['e2e-session', ['e2e-first', 'e2e-second'], {}]],
     ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);

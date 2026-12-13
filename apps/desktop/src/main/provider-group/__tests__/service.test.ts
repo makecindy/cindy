@@ -44,6 +44,8 @@ function member(kind: ProviderGroupMember['kind'], agentDeviceId: string | null,
 }
 
 const LEASE = { recovery: 'lease' };
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
+
 const SWITCH_FAILURES = [
   { cause: 'usage-limit', signals: { sdkError: 'rate_limit' } },
   { cause: 'overload', signals: { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' } },
@@ -63,6 +65,7 @@ function harness(options: {
   codexUsage?: Record<string, ProviderGroupCodexUsageSnapshot>;
   cachedUnavailable?: { members: string[]; stale: boolean };
   stale?: string[];
+  readBoundQuotaBelowReserve?: ProviderGroupServiceDeps['readBoundQuotaBelowReserve'];
 } = {}) {
   let now = 1_000_000;
   const config: ProviderGroupConfig = {
@@ -118,6 +121,7 @@ function harness(options: {
   };
   const deps = {
     router,
+    readBoundQuotaBelowReserve: options.readBoundQuotaBelowReserve,
     directory,
     readGroup: (id: string) => (id === 'anthropic' ? config : null),
     readBinding: (id: string) => bindings.get(id) ?? null,
@@ -1227,6 +1231,40 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     h.router.markCooling('anthropic', 'local', 2_000_000);
     return h;
   }
+
+  it('does not send to an assigned group member at the bound smart route reserve', async () => {
+    const readReserve = vi.spyOn(modelGroupBindings, 'readModelGroupReservePolicyForDispatch').mockResolvedValue({ percent: 10, autoSwitch: false });
+    const h = harness({
+      members: [LOCAL, MINI],
+      row: { sdkSessionId: 'native', providerId: MINI.providerId, agentDeviceId: MINI.agentDeviceId },
+      usage: { [MINI.key]: { updatedAt: 1_000_000, fiveHour: { utilization: 90, resetsAt: 4000 }, sevenDay: null, scoped: [] } },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    try {
+      await expect(h.service.beforeSend('s1')).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      expect(readReserve).toHaveBeenCalledWith('s1', 'anthropic', MODEL, undefined);
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    } finally {
+      readReserve.mockRestore();
+    }
+  });
+
+  it('blocks a low bound account when the pool shows spare quota and selecting a peer fails', async () => {
+    const readReserve = vi.spyOn(modelGroupBindings, 'readModelGroupReservePolicyForDispatch')
+      .mockResolvedValue({ percent: 10, autoSwitch: true });
+    const boundQuota = vi.fn(async () => true);
+    const h = harness({ members: [LOCAL, MINI], row: { sdkSessionId: 'native' }, readBoundQuotaBelowReserve: boundQuota });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const pick = vi.spyOn(h.router, 'pick').mockRejectedValueOnce(new Error('[NOT_CONNECTED]'));
+    try {
+      await expect(h.service.beforeSend('s1')).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      expect(boundQuota).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'native' }), 10);
+      expect(pick).toHaveBeenCalled();
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    } finally {
+      readReserve.mockRestore();
+    }
+  });
 
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);

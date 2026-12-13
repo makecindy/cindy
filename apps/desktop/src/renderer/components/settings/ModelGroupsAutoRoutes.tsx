@@ -85,7 +85,7 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -717,7 +717,8 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
         t('modelGroups.sourceCount', { count: activeSources.length }),
         t('modelGroups.sources.models', { count: models }),
         t(`modelGroups.strategy.${route.strategy}.title`),
-      ].join(' · ')}
+        route.reservePercent ? t('modelGroups.settings.reservePercent.summary', { percent: route.reservePercent }) : '',
+      ].filter(Boolean).join(' · ')}
       className={route.hidden ? '[&>span:nth-child(-n+2)]:opacity-60' : undefined}
       chevron
       onClick={onOpen}
@@ -819,6 +820,16 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
       const { autoSwitch: _was, ...rest } = current;
       void _was;
       return on ? rest : { ...rest, autoSwitch: false as const };
+    }));
+  const setReservePercent = (reservePercent: number | undefined) => (route.auto
+    ? void save((latest) => {
+      const rest = Object.fromEntries(Object.entries(latest.autoReservePercent ?? {}).filter(([id]) => id !== route.id));
+      return { ...latest, autoReservePercent: reservePercent !== undefined ? { ...rest, [route.id]: reservePercent } : rest };
+    })
+    : patchOwn((current) => {
+      const { reservePercent: _was, ...rest } = current;
+      void _was;
+      return reservePercent !== undefined ? { ...rest, reservePercent } : rest;
     }));
   const setHidden = (hidden: boolean) => void save((latest) => {
     const rest = (latest.hiddenAuto ?? []).filter((id) => id !== route.id);
@@ -952,6 +963,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 wrap
                 trailing={<Switch data-settings-search-action="Turns automatic switching to the next source on or off for this route" checked={modelGroupAutoSwitchOn(route)} aria-label={t('modelGroups.settings.autoSwitch.title')} onCheckedChange={setAutoSwitch} />}
               />
+              <ReservePercentRow value={route.reservePercent} onChange={setReservePercent} />
             </SettingsCard>
           </SettingsSection>
           <SettingsSection
