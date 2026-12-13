@@ -65,6 +65,9 @@ import {
   useRemoteProjectSessions,
   requestRemoteSessionStatus,
 } from '@/features/device-link/remoteProjectsStore';
+import { useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
@@ -125,6 +128,10 @@ const PALETTE_STATUS_LABEL_KEYS: Record<PaletteStatusTab, string> = {
   all: 'ccAgent.sidebar.filterStatus.all',
 };
 
+function isPaletteArchived(session: Session, inboxMode: boolean): boolean {
+  return session.status === 'archived' || (inboxMode && isHandledImTask(session));
+}
+
 function directoryLeaf(workingDir?: string | null): string {
   if (!workingDir) return '';
   const trimmed = workingDir.replace(/[\\/]+$/, '');
@@ -179,6 +186,7 @@ function CommandPaletteContent({
   const { sessions: localSessions } = useCCSessions();
   const { sessions: localArchivedSessions } = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useRemoteProjectSessions();
+  const switcherDevices = useSwitcherDevices();
 
   const platform = getAppShortcutPlatform();
   const linuxX11 = getAppShortcutLinuxX11();
@@ -634,18 +642,21 @@ function CommandPaletteContent({
   }, [localSessions, localArchivedSessions, remoteSessions]);
 
   const paletteSessions = useMemo(
-    () => allSessions.filter((session) => session.status === 'active'),
-    [allSessions],
+    () => allSessions.filter((session) => !isPaletteArchived(session, taskListMode === 'inbox')),
+    [allSessions, taskListMode],
   );
 
   useEffect(() => {
     if (statusTab === 'active') return;
     const deviceIds = new Set<string>();
+    for (const device of searchDevicesFromSwitcher(switcherDevices)) {
+      if (device.connected) deviceIds.add(device.deviceId);
+    }
     for (const session of remoteSessions) {
       if (session.deviceLinkDeviceId) deviceIds.add(session.deviceLinkDeviceId);
     }
     for (const deviceId of deviceIds) requestRemoteSessionStatus(deviceId, 'archived');
-  }, [remoteSessions, statusTab]);
+  }, [remoteSessions, statusTab, switcherDevices]);
 
   const { aliases: projectAliases } = useProjectAliases();
   const { entries: recentWorkdirs } = useRecentWorkdirs();
@@ -730,7 +741,7 @@ function CommandPaletteContent({
       : allSessions;
     const unnamed = t('ccAgent.common.unnamedSession');
     return sessions.map((session) => {
-      const archived = session.status === 'archived';
+      const archived = isPaletteArchived(session, taskListMode === 'inbox');
       const title = getSessionDisplayTitle(session, unnamed, t)?.trim() || unnamed;
       const project = archived
         ? allProjectBySessionId.get(session.id)

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   platform: 'darwin' as NodeJS.Platform,
   taskListMode: 'tasks' as 'tasks' | 'inbox',
   remoteSessions: [] as unknown[],
+  switcherDevices: [] as { deviceId: string; name: string; status: string }[],
   requestRemoteSessionStatus: vi.fn(),
   sessions: [
     {
@@ -113,6 +114,11 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   requestRemoteSessionStatus: mocks.requestRemoteSessionStatus,
 }));
 
+vi.mock('@/features/device-link/useMachineSwitcher', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/useMachineSwitcher')>()),
+  useSwitcherDevices: () => mocks.switcherDevices,
+}));
+
 vi.mock('@/hooks/useTaskListMode', () => ({
   useTaskListMode: () => ({ mode: mocks.taskListMode, setMode: vi.fn() }),
 }));
@@ -186,6 +192,7 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     vi.clearAllMocks();
     mocks.taskListMode = 'tasks';
     mocks.remoteSessions = [];
+    mocks.switcherDevices = [];
     Element.prototype.scrollIntoView = vi.fn();
     setPlatform('darwin');
   });
@@ -679,6 +686,58 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(optionLabels()).toContain('Login cleanup notes');
     expect(optionIconClass('Login cleanup notes')).toContain('circle-check');
     expect(optionIconClass('Login cleanup notes')).not.toContain('archive');
+  });
+
+  it('files handled IM tasks under the inbox handled tab, as the inbox sidebar does', () => {
+    const handledIm = {
+      id: 'sess-im-handled',
+      title: 'Login IM handled thread',
+      status: 'active',
+      imInboxBound: true,
+      inboxHandledAt: '2026-12-01T12:00:00.000Z',
+      lastActivityAt: '2026-12-01T11:00:00.000Z',
+      _count: { messages: 2 },
+      workingDir: '/remote/proj-x',
+      updatedAt: '2026-12-01T11:00:00.000Z',
+      deviceLinkDeviceId: 'dev-remote-1',
+      deviceLinkDeviceName: 'Remote Mac',
+    };
+    const tree = () => (
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+    mocks.remoteSessions = [handledIm];
+    mocks.taskListMode = 'inbox';
+    const view = render(tree());
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'login' } });
+    expect(optionLabels()).not.toContain('Login IM handled thread');
+    fireEvent.click(statusTab(/inbox\.archived/));
+    expect(optionLabels()).toContain('Login IM handled thread');
+    expect(optionIconClass('Login IM handled thread')).toContain('circle-check');
+    view.unmount();
+
+    mocks.taskListMode = 'tasks';
+    render(tree());
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'login' } });
+    expect(optionLabels()).toContain('Login IM handled thread');
+    expect(optionIconClass('Login IM handled thread')).toContain('message-square');
+  });
+
+  it('asks every connected device for archived tasks, including ones with no active task listed', () => {
+    mocks.switcherDevices = [
+      { deviceId: 'dev-idle', name: 'Idle Mac', status: 'connected' },
+      { deviceId: 'dev-offline', name: 'Offline Mac', status: 'offline' },
+    ];
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(mocks.requestRemoteSessionStatus).not.toHaveBeenCalled();
+    fireEvent.click(statusTab(/filterStatus\.archived/));
+    expect(mocks.requestRemoteSessionStatus).toHaveBeenCalledWith('dev-idle', 'archived');
+    expect(mocks.requestRemoteSessionStatus).not.toHaveBeenCalledWith('dev-offline', 'archived');
   });
 
   it('renders ShortcutCheatSheetDialog groups and navigates to shortcut settings on customize click', () => {
