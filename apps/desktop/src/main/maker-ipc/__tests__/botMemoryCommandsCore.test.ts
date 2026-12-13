@@ -223,6 +223,36 @@ it('refreshes after the request ends while the account and lease stay unchanged'
   expect(refresh).toHaveBeenCalledTimes(1);
 });
 
+it('lists and reads a relocated profile and withholds a read if the profile is redirected before delivery', async () => {
+  const data = path.join(root, 'data');
+  const profile = path.join(root, 'profile');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await fs.mkdir(data);
+  await fs.symlink(data, profile, linkType);
+  const userDataDir = path.join(profile, 'owners', 'A');
+  await fs.mkdir(userDataDir, { recursive: true });
+  const relocated = new MakerMemoryManager({ basePath: userDataDir, agents: {}, logger, initialEnabled: true,
+    sqliteFactory: f => new Database(f), resolveStorageDir: () => path.join(userDataDir, 'memory') });
+  try {
+    const store = await relocated.getStore('bot:x');
+    await store.write({ type: 'user', name: 'note', title: 'Note', description: 'Original', body: 'Original' });
+    const service = createBotMemoryService({ readBot: async () => ({ canonicalSessionId: 's' }),
+      getStore: key => relocated.getStore(key), requestRefresh: refresh });
+    const api = createBotMemoryCommands(service, () => ({ userDataDir, assertCurrent() {} }));
+    expect((await api.list('x')).map(row => row.filename)).toContain(name);
+    expect((await api.read('x', name)).body).toBe('Original');
+    const read = store.read.bind(store);
+    vi.spyOn(store, 'read').mockImplementationOnce(async (...args) => {
+      const record = await read(...args);
+      await fs.rename(profile, path.join(root, 'previous'));
+      await fs.symlink(path.join(root, 'B'), profile, linkType);
+      return record;
+    });
+    await expect(api.read('x', name)).rejects.toThrow('Resource root changed');
+    expect(await fs.readdir(path.join(root, 'B'))).toEqual([]);
+  } finally { relocated.dispose(); }
+});
+
 it('keeps memory inside a moved companion workspace usable and refuses an unverified workspace link', async () => {
   const userDataDir = path.join(root, 'A');
   await fs.mkdir(botProfileDir(userDataDir, 'x'), { recursive: true });

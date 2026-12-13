@@ -1,17 +1,29 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
 export function captureBotResourceRoot(root: string) {
+  return captureRoot(root, false);
+}
+
+export function captureBotUserDataRoot(root: string) {
+  return captureRoot(root, true);
+}
+
+function captureRoot(root: string, allowRootLink: boolean) {
   if (!path.isAbsolute(root)) throwIpcError('PRECONDITION_FAILED', 'Invalid resource root');
   const physical = realpathSync.native(root);
   const initial = lstatSync(root, { bigint: true });
+  const linked = allowRootLink && initial.isSymbolicLink();
+  const directoryId = linked ? statSync(root, { bigint: true }) : initial;
   const directories = new Map<string, string>();
   return (target: string, file = false, lockRecord = false) => {
     const current = lstatSync(root, { bigint: true });
+    const resolved = linked ? statSync(root, { bigint: true }) : current;
     const relative = path.relative(root, target);
-    if (!initial.isDirectory() || !current.isDirectory() || initial.dev !== current.dev || initial.ino !== current.ino
+    if (linked !== current.isSymbolicLink() || initial.dev !== current.dev || initial.ino !== current.ino
+      || !directoryId.isDirectory() || !resolved.isDirectory() || directoryId.dev !== resolved.dev || directoryId.ino !== resolved.ino
       || realpathSync.native(root) !== physical || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
       throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
     let directory = root;

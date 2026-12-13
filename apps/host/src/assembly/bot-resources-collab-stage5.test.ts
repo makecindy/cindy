@@ -11,8 +11,17 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { createBotResourcesCollabBindings, type BotResourcesCollabPorts } from './bot-resources-collab-stage5.js';
 
-test('runs the seven sealed commands with the original account, window and database', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'host-bot-resources-'));
+test('runs the seven sealed commands with the original account, window and database', () => exerciseProfile(false));
+test('supports relocated profiles for memory and read state while keeping settings strict', () => exerciseProfile(true));
+
+async function exerciseProfile(linked: boolean) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'host-bot-resources-'));
+  const root = path.join(temp, 'profile');
+  if (linked) {
+    const data = path.join(temp, 'data');
+    await fs.mkdir(data);
+    await fs.symlink(data, root, process.platform === 'win32' ? 'junction' : 'dir');
+  }
   const owner = { dataOwnerId: 'A', ownerGeneration: 1 };
   let window: ReturnType<BotResourcesCollabPorts['trustedWindow']> = null;
   const pushes: Array<Parameters<BotResourcesCollabPorts['publish']>[0]> = [];
@@ -41,8 +50,6 @@ test('runs the seven sealed commands with the original account, window and datab
     window = 'secondary';
     await invoke('maker:bot-read-state', { action: 'merge', owner: readOwner, positions: [{ identity: { kind: 'bot', id: 'bot' }, ackAt: 5 }] });
     assert.deepEqual(pushes.map(p => [p.type, p.channel, p.ownerStamp]), [['plugin_push','maker:bot-read-state:changed',ctx.owner]]);
-    assert.equal((await invoke('maker:collaboration-settings:set', { key: 'workerIdleReleaseMinutes',value: 7 }) as { workerIdleReleaseMinutes: number }).workerIdleReleaseMinutes, 7);
-    await invoke('maker:collaboration-settings:reset');
     const store = await manager.getStore(buildBotMemoryScopeKey('bot'));
     await store.write({ type: 'user', name: 'subject', title: 'Before', description: 'Note', body: 'text' });
     const prefix = 'local-db:bots:memory:';
@@ -50,6 +57,18 @@ test('runs the seven sealed commands with the original account, window and datab
     const rows = await invoke(prefix + 'list','bot') as Array<{ filename: string }>;
     assert.equal(rows[0]?.filename, filename);
     const { updatedAt } = await invoke(prefix + 'read','bot',filename) as { updatedAt: string };
+    if (linked) {
+      const snapshot = await invoke('maker:bot-read-state', { action: 'snapshot', owner: readOwner });
+      assert.equal((snapshot as { positions: Array<{ ackAt: number }> }).positions[0]?.ackAt, 5);
+      await assert.rejects(invoke('maker:collaboration-settings:reset'), /Resource root changed/);
+      assert.ok(replies.every(check => check()));
+      await fs.rename(root, path.join(temp, 'old'));
+      await fs.mkdir(root);
+      assert.ok(replies.every(check => !check()));
+      return;
+    }
+    assert.equal((await invoke('maker:collaboration-settings:set', { key: 'workerIdleReleaseMinutes',value: 7 }) as { workerIdleReleaseMinutes: number }).workerIdleReleaseMinutes, 7);
+    await invoke('maker:collaboration-settings:reset');
     const [memory, state, setting] = await Promise.all([
       invoke(prefix + 'update', { botId: 'bot', filename, expectedUpdatedAt: updatedAt, title: 'New', body: 'Revised' }),
       invoke('maker:bot-read-state', { action: 'merge', owner: readOwner, positions: [{ identity: { kind: 'bot', id: 'bot' }, ackAt: 8 }] }),
@@ -69,9 +88,9 @@ test('runs the seven sealed commands with the original account, window and datab
     clearCurrentDbClient();
     manager.dispose();
     db.close();
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(temp, { recursive: true, force: true });
   }
-});
+}
 
 test('a new request accepts a rebuilt profile while earlier receipts remain bound to the old directory', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'rebuilt-bot-profile-'));

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
@@ -52,6 +52,96 @@ beforeEach(() => {
   handler = createBotReadStateIpc(access.assertSender, storage);
 });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
+
+const linkDirectory = (target: string, link: string) => symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+function linkedProfile() {
+  const data = path.join(root, 'data');
+  const profile = path.join(root, 'profile');
+  mkdirSync(data);
+  linkDirectory(data, profile);
+  roots.mockReturnValue(path.join(profile, 'owners', owner.dataOwnerId, 'bot-read-state'));
+  return { data, profile };
+}
+
+it('merges and reloads positions through a relocated userData directory', async () => {
+  linkedProfile();
+  await handler(event(main), request('merge'));
+  const reopened = createBotReadStateStorage({ currentOwner, boundaryPending: () => false, ownerRoot: roots });
+  const snapshot = await createBotReadStateIpc(access.assertSender, reopened)(event(secondary), request('snapshot'));
+  expect(snapshot.positions).toEqual([{ identity: { kind: 'group', id: 'room' }, ackAt: 100 }]);
+});
+
+it('pins a relocated profile before a queued merge starts and admits a fresh request after relocation', async () => {
+  const { profile } = linkedProfile();
+  const other = path.join(root, 'other');
+  mkdirSync(other);
+  const pending = handler(event(main), request('merge'));
+  renameSync(profile, path.join(root, 'previous'));
+  linkDirectory(other, profile);
+  await expect(pending).rejects.toThrow('Resource root changed');
+  expect(readdirSync(other)).toEqual([]);
+  await expect(handler(event(main), request('merge'))).resolves.toMatchObject({ revision: 1 });
+});
+
+it('rejects hard-linked acknowledgements below a relocated profile', async () => {
+  linkedProfile();
+  await handler(event(main), request('merge'));
+  const directory = roots();
+  linkSync(path.join(directory, readdirSync(directory)[0]!), path.join(root, 'alias'));
+  await expect(handler(event(main), request('snapshot'))).rejects.toThrow('Unsafe resource path');
+  await expect(handler(event(main), request('merge', 200))).rejects.toThrow('Unsafe resource path');
+});
+
+it('withholds a committed receipt if publishing redirects the profile', async () => {
+  const { data, profile } = linkedProfile();
+  const other = path.join(root, 'other');
+  mkdirSync(other);
+  const guarded = createBotReadStateStorage({ currentOwner, boundaryPending: () => false, ownerRoot: roots,
+    publish: () => {
+      renameSync(profile, path.join(root, 'previous'));
+      linkDirectory(other, profile);
+    } });
+  await expect(createBotReadStateIpc(access.assertSender, guarded)(event(main), request('merge'))).rejects.toThrow('Resource root changed');
+  expect(readdirSync(path.join(data, 'owners', owner.dataOwnerId, 'bot-read-state'))).toHaveLength(1);
+  expect(readdirSync(other)).toEqual([]);
+});
+
+it.each(['redirect', 'entry', 'target'])('rejects a userData %s change before committing a position', async change => {
+  const { data, profile } = linkedProfile();
+  const other = path.join(root, 'other');
+  mkdirSync(other);
+  const publish = vi.fn();
+  const guarded = createBotReadStateStorage({ currentOwner, boundaryPending: () => false, ownerRoot: roots, publish,
+    beforeWrite: async () => {
+      if (change === 'target') {
+        renameSync(data, path.join(root, 'previous'));
+        mkdirSync(data);
+      } else {
+        renameSync(profile, path.join(root, 'previous'));
+        linkDirectory(change === 'entry' ? data : other, profile);
+      }
+    } });
+  await expect(createBotReadStateIpc(access.assertSender, guarded)(event(main), request('merge'))).rejects.toThrow('Resource root changed');
+  expect(readdirSync(root)).toContain('previous');
+  expect(readdirSync(data)).toEqual([]);
+  expect(readdirSync(other)).toEqual([]);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it.each(['owners', 'account', 'state'])('refuses a linked %s below relocated userData', async level => {
+  const { profile } = linkedProfile();
+  const other = path.join(root, 'other');
+  mkdirSync(other);
+  const owners = path.join(profile, 'owners');
+  const account = path.join(owners, owner.dataOwnerId);
+  const link = level === 'owners' ? owners : level === 'account' ? account : path.join(account, 'bot-read-state');
+  mkdirSync(path.dirname(link), { recursive: true });
+  linkDirectory(other, link);
+  await expect(handler(event(main), request('snapshot'))).rejects.toThrow('Unsafe resource path');
+  await expect(handler(event(main), request('merge'))).rejects.toThrow('Unsafe resource path');
+  expect(readdirSync(other)).toEqual([]);
+});
 
 it('shares committed positions through real main/secondary IPC entries', async () => {
   await handler(event(main), request('merge'));

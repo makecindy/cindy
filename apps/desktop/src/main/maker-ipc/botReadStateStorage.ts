@@ -1,4 +1,4 @@
-import { captureBotResourceRoot } from './botReadStateCore.js';
+import { captureBotResourceRoot, captureBotUserDataRoot } from './botReadStateCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -169,12 +169,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     const { owner } = request;
     const partition = partitionFor(owner);
-    if (assertCurrent && !assertPath) {
-      let anchor = path.dirname(partition.root);
-      if (path.basename(path.dirname(anchor)) === 'owners') anchor = path.dirname(path.dirname(anchor));
-      while (!existsSync(anchor) && path.dirname(anchor) !== anchor) anchor = path.dirname(anchor);
-      assertPath = captureBotResourceRoot(anchor);
-    }
     const checkPath = (name?: string) => {
       assertPath?.(partition.root);
       if (name) {
@@ -256,7 +250,21 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
         return position ? effectiveBotReadAt(position) : undefined;
       });
     },
-    access(input: unknown, assertCurrent?: () => void, assertPath?: (target: string, file?: boolean) => void, assertDelivery?: () => void): Promise<BotReadStateResult> {
+    async access(input: unknown, assertCurrent?: () => void, assertPath?: (target: string, file?: boolean) => void, assertDelivery?: () => void): Promise<BotReadStateResult> {
+      if (assertCurrent && !assertPath) {
+        assertCurrent();
+        const root = deps.ownerRoot();
+        const ownerDir = path.dirname(root);
+        const parent = path.dirname(ownerDir);
+        const userData = path.basename(parent) === 'owners' ? path.dirname(parent) : undefined;
+        let anchor = userData ?? ownerDir;
+        while (!existsSync(anchor) && path.dirname(anchor) !== anchor) anchor = path.dirname(anchor);
+        const guard = anchor === userData ? captureBotUserDataRoot(anchor) : captureBotResourceRoot(anchor);
+        guard(root);
+        const result = await enqueue(() => run(input, assertCurrent, guard, assertDelivery));
+        guard(root);
+        return result;
+      }
       return enqueue(() => run(input, assertCurrent, assertPath, assertDelivery));
     },
   };

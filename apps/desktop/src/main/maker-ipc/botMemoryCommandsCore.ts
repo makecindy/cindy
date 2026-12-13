@@ -6,7 +6,7 @@ import { readText } from '../localDb/ipc/botProfileWriterCore.js';
 import { captureWorkspaceResources } from '../workspace-migration/service.js';
 import type { createBotMemoryService } from './botMemoryService.js';
 import { botProfileDir } from './botProfileFolder.js';
-import { captureBotResourceRoot } from './botReadStateCore.js';
+import { captureBotResourceRoot, captureBotUserDataRoot } from './botReadStateCore.js';
 
 type Memory = ReturnType<typeof createBotMemoryService>;
 type ResourceGuard = ReturnType<typeof captureBotResourceRoot>;
@@ -39,8 +39,8 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
   async function run<T>(write: boolean, botId: string, filename: unknown, operation: (check: () => void, retained: () => void) => Promise<T>) {
     const scope = capture(write);
     const parent = path.dirname(scope.userDataDir);
-    const anchor = path.basename(parent) === 'owners' ? path.dirname(parent) : scope.userDataDir;
-    const guard = captureBotResourceRoot(anchor);
+    const guard = path.basename(parent) === 'owners'
+      ? captureBotUserDataRoot(path.dirname(parent)) : captureBotResourceRoot(scope.userDataDir);
     guard(scope.userDataDir);
     const workspace = await captureMovedWorkspace(scope.userDataDir, botId);
     const checkWrite = () => {
@@ -49,12 +49,14 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
     };
     const check = () => {
       scope.assertCurrent();
+      guard(scope.userDataDir);
       if (write) checkWrite();
     };
     const retained = scope.assertRetained
       ? () => {
         if (passive?.()) throwIpcError('PRECONDITION_FAILED', 'Profile is read only');
         scope.assertRetained!();
+        guard(scope.userDataDir);
       }
       : check;
     const placement = (directory: string): [string, ResourceGuard] => {
@@ -89,7 +91,8 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
     return MakerMemoryManager.withRequestAdmission(checkStore, async () => {
       const result = await operation(check, retained);
       if (write) (scope.assertDelivery ?? scope.assertCurrent)();
-      else check();
+      else scope.assertCurrent();
+      guard(scope.userDataDir);
       return result;
     });
   }

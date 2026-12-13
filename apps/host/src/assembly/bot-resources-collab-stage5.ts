@@ -8,7 +8,7 @@ import { createBotMemoryCommands } from '../../../desktop/src/main/maker-ipc/bot
 import { createBotMemoryService } from '../../../desktop/src/main/maker-ipc/botMemoryService.js';
 import { readBotMemoryOwner } from '../../../desktop/src/main/maker-ipc/botMemoryOwnerCore.js';
 import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
-import { captureBotResourceRoot, runBotReadState } from '../../../desktop/src/main/maker-ipc/botReadStateCore.js';
+import { captureBotResourceRoot, captureBotUserDataRoot, runBotReadState } from '../../../desktop/src/main/maker-ipc/botReadStateCore.js';
 import { createBotReadStateStorage } from '../../../desktop/src/main/maker-ipc/botReadStateStorage.js';
 import { createCollaborationSettingsCommands } from '../../../desktop/src/main/maker-ipc/collaborationSettingsCore.js';
 import { captureWorkspaceResources } from '../../../desktop/src/main/workspace-migration/service.js';
@@ -29,11 +29,11 @@ export interface BotResourcesCollabPorts extends HostTaskWriteAdmissionDeps {
 
 export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts): Record<string, HostIpcBinding> {
   const settings = createCollaborationSettingsCommands(ports.profileDir, ports.log);
-  function capture(ctx: HostIpcHandlerContext, write: boolean, windowOnly: boolean, committedReceipt = write) {
+  function capture(ctx: HostIpcHandlerContext, write: boolean, resource: 'memory' | 'read-state' | 'settings', committedReceipt = write) {
     const stamp = { ...ctx.owner };
     const owner = stamp.dataOwnerId;
     if (!owner) throwIpcError('OWNER_CHANGED', 'Active account required');
-    const checkPath = captureBotResourceRoot(ports.profileDir);
+    const checkPath = resource === 'settings' ? captureBotResourceRoot(ports.profileDir) : captureBotUserDataRoot(ports.profileDir);
     const database = getCurrentDbClientSnapshot();
     const userDataDir = ownerScopedPath(ports.profileDir, owner);
     const generation = ports.profileHoldGeneration();
@@ -41,7 +41,7 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     const assertSender = () => {
       ctx.signal.throwIfAborted();
       const window = ports.trustedWindow(ctx);
-      if (!window || (windowOnly && window !== 'main' && window !== 'secondary'))
+      if (!window || (resource === 'read-state' && window !== 'main' && window !== 'secondary'))
         throwIpcError('PERMISSION_DENIED', 'Trusted application window required');
       ctx.assertCallerAuthorized?.();
     };
@@ -116,18 +116,18 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
   });
   const bindings: Record<string, HostIpcBinding> = {};
   for (const key of ['list', 'read', 'update', 'delete'] as const) {
-    bindings['local-db:bots:memory:' + key] = (args, ctx) => scopes.run(capture(ctx, true, false, key === 'update' || key === 'delete'),
+    bindings['local-db:bots:memory:' + key] = (args, ctx) => scopes.run(capture(ctx, true, 'memory', key === 'update' || key === 'delete'),
       () => key === 'list' ? memory.list(args[0], args[1]) : key === 'read' ? memory.read(args[0], args[1])
         : key === 'update' ? memory.update(args[0]) : memory.delete(args[0]));
   }
   bindings['maker:bot-read-state'] = ([input], ctx) => {
     const write = !!input && typeof input === 'object' && 'action' in input && input.action === 'merge';
-    const s = capture(ctx, write, true);
+    const s = capture(ctx, write, 'read-state');
     return scopes.run(s, () => runBotReadState(state, input, s.assertSender, s.assertCurrent, s.checkPath, s.assertDelivery));
   };
   for (const key of ['set', 'reset'] as const) {
     bindings['maker:collaboration-settings:' + key] = (args, ctx) => {
-      const s = capture(ctx, true, false);
+      const s = capture(ctx, true, 'settings');
       return settings(key, args, s.assertSender, s.assertCurrent, s.assertDelivery);
     };
   }
