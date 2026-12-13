@@ -391,6 +391,8 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
+import { MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { collectConversationShareMessages } from "@/session/conversationShareMessages";
 import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import {
@@ -1604,6 +1606,83 @@ it('opens cross-device source labels while redacted sources remain inert', () =>
   act(() => labels.forEach(label => label.dispatchEvent(new MouseEvent('click', { bubbles: true }))));
   expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::task-1');
   act(() => root.unmount());
+});
+
+it('frees queued Android thumbnails when buffered rows leave and loads a tall row below the item threshold', async () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const items = ['a', 'b', 'c', 'd', 'e'].map(key => ({
+    type: 'tool_media', key, tools: [{ media: [{ kind: 'image', url: `cindy-media://blobs/${key}.png`, previewable: false }] }],
+  }));
+  const starts: string[] = [];
+  const finish: Array<() => void> = [];
+  const queue = createRemoteMediaResolveQueue({
+    resolve: ({ url }) => new Promise(done => {
+      starts.push(url);
+      finish.push(() => done({ url: `file:///${url.split('/').at(-1)}`, previewable: true, mimeType: 'image/png',
+        ossKey: '', size: 1024, expiresAt: '2999-01-01T00:00:00Z' }));
+    }),
+  });
+  const mounted = mount([], { items, onResolveRemoteMedia: queue.request });
+  const list = viewportHarness.list;
+  const coverage = list.viewabilityConfigCallbackPairs.find((pair: any) => pair.viewabilityConfig.viewAreaCoveragePercentThreshold > 0);
+  const scroll = (keys: string[], tall = false) => act(async () => {
+    const viewableItems = keys.map(key => ({ key, isViewable: true }));
+    coverage.onViewableItemsChanged({ viewableItems });
+    list.onViewableItemsChanged({ viewableItems: tall ? [] : viewableItems });
+  });
+  const complete = () => act(async () => { for (const done of finish.splice(0)) done(); });
+  try {
+    const nodes = [...mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]')];
+    expect(nodes).toHaveLength(5);
+    expect(queue.stats()).toEqual({ inFlight: 2, queued: 3 });
+    await scroll(['a', 'b', 'c', 'd']);
+    expect(queue.stats().queued).toBe(2);
+    const shared = queue.request({ kind: 'image', url: 'cindy-media://blobs/a.png', thumbnail: true });
+    await scroll(['e'], true);
+    expect(nodes.every(node => mounted.host.contains(node))).toBe(true);
+    expect(queue.stats()).toEqual({ inFlight: 2, queued: 1 });
+    await complete();
+    await expect(shared).resolves.toMatchObject({ url: 'file:///a.png' });
+    expect(starts).toEqual(['a', 'b', 'e'].map(id => `cindy-media://blobs/${id}.png`));
+    await complete();
+    await scroll(['a', 'b', 'c', 'd']);
+    await complete();
+    expect(starts).toEqual(['a', 'b', 'e', 'c', 'd'].map(id => `cindy-media://blobs/${id}.png`));
+    expect(queue.stats()).toEqual({ inFlight: 0, queued: 0 });
+  } finally {
+    mounted.unmount();
+    Platform.OS = previous;
+  }
+});
+
+it('holds automatic thumbnails in a retained Android history until foreground positioning resumes', async () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const items = buildMobileMessageRenderItems([msg('photo', 'Photo', null)]).map(item => item.type === 'message'
+    ? { ...item, message: { ...item.message, attachments: [{ kind: 'image' as const, name: 'a.png', uri: 'cindy-media://blobs/a.png', previewable: false }] } }
+    : item);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const resolve = vi.fn(async () => ({ url: 'file:///a.png', previewable: true, mimeType: 'image/png',
+    ossKey: '', size: 1024, expiresAt: '2999-01-01T00:00:00Z' }));
+  const root = createRoot(document.createElement('div'));
+  const show = (foreground: boolean) => act(async () => root.render(
+    <MessageHistoryPositioning.Provider value={foreground}>
+      <MessageRenderer items={items} onResolveRemoteMedia={resolve} />
+    </MessageHistoryPositioning.Provider>,
+  ));
+  try {
+    await show(false);
+    expect(resolve).not.toHaveBeenCalled();
+    await show(true);
+    expect(resolve).toHaveBeenCalledOnce();
+    await show(false);
+    await show(true);
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+    Platform.OS = previous;
+  }
 });
 
 it('opens managed audio on tap and reflects the viewer states on the message card', async () => {
