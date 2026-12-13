@@ -505,6 +505,37 @@ test('Claude scoped blockers retain their target across choices and reuse the gl
   assert.deepEqual([...new Set(Object.values(common).map(blocker => blocker.ref))], [common[haiku].ref]);
 });
 
+test('Claude numeric windows use provider scope IDs before display labels across catalog readings', () => {
+  const provider = { id: 'anthropic', auth: { method: 'oauth' }, routing: {} };
+  const opus = 'claude-opus-4-8';
+  const sonnet = 'claude-sonnet-4-6';
+  const reset = now + 86_400_000;
+  const usage = { claude: { updatedAt: now, sevenDay: { utilization: 10, resetsAt: reset / 1000 },
+    scoped: [
+      { modelId: opus, modelDisplayName: 'Other', utilization: 95, resetsAt: reset / 1000 },
+      { modelId: sonnet, modelDisplayName: 'Opus', utilization: 70, resetsAt: reset / 1000 },
+      { modelDisplayName: 'Haiku', utilization: 50, resetsAt: reset / 1000 },
+    ] } };
+  const account = { id: 'default', paused: false, status: 'ready', usage };
+  const cached = claudeSource(provider, usage.claude, now);
+  const accounts = subscriptionPoolRoutingAccounts(provider, { providerId: provider.id, kind: 'anthropic', accounts: [account] }, now);
+  const expected = [[opus, 'Opus', 5], [opus + '[1m]', 'Opus', 5], [sonnet, 'Sonnet', 30], ['claude-haiku', 'Haiku', 50]];
+  for (const [device, standalone] of [['local', false], ['remote', false], ['local', true], ['remote', true]]) {
+    const read = catalogQuota([], { now, accounts: () => standalone ? null : [{ ...account, state: account.status }],
+      subscription: () => cached,
+      remote: source => standalone ? [catalogStandaloneAccount(cached, source.model, now)] : catalogPoolAccounts({ accounts }, source.model, now),
+    });
+    const refs = expected.map(([model, label, remaining]) => {
+      const rows = [...read({ device, provider: provider.id, agent: 'claude-code', model, label }).pools];
+      assert.deepEqual(rows.map(([, window]) => [window.remaining, window.reset_at]), [[90, reset], [remaining, reset]]);
+      return rows[1][0];
+    });
+    assert.equal(refs[0], refs[1]);
+    assert.equal(new Set(refs).size, 3);
+  }
+  assert.deepEqual(cached.windows.filter(window => window.kind === 'scoped').map(window => window.label), ['Other', 'Opus', 'Haiku']);
+});
+
 test('projected account cooldowns follow model scope and leave numeric windows intact', () => {
   const provider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth' }, routing: {} };
   const model = 'gpt-6.3-astra';

@@ -638,20 +638,26 @@ export function subscriptionAccountUsageWindows(
       .sort((a, b) => a.windowMinutes - b.windowMinutes);
   }
   const snapshot = usage.claude ?? null;
+  const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
+  return claudeUsageWindows(snapshot, nowMs, rejected);
+}
+
+function claudeUsageWindows(snapshot: ClaudeSubscriptionUsageSnapshot | null, nowMs: number, rejected?: string | null): MenubarWindowInput[] {
   const windows: MenubarWindowInput[] = [];
-  const add = (windowKind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
+  const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown,
+    label?: string, modelId?: string | null) => {
     if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
     const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
     if (resetsAtMs === undefined) return;
-    windows.push({ kind: windowKind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
+    windows.push({ kind, label: label ?? null, ...(modelId ? { claudeScopeId: modelId } : {}),
+      usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
   };
-  const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
   const fiveHour = snapshot?.fiveHour;
   const sevenDay = snapshot?.sevenDay;
   if (fiveHour) add('session', FIVE_HOUR_MINUTES, rejected === 'five_hour' ? 100 : fiveHour.utilization, fiveHour.resetsAt);
   if (sevenDay) add('week', WEEK_MINUTES, rejected === 'seven_day' ? 100 : sevenDay.utilization, sevenDay.resetsAt);
   for (const scoped of snapshot?.scoped ?? []) {
-    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
+    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName, scoped.modelId);
   }
   return windows;
 }
@@ -748,18 +754,7 @@ export function claudeSource(
   nowMs: number,
 ): MenubarSubscriptionInput {
   const limit = claudeAccountUsageLimit(snapshot, undefined, nowMs);
-  const windows: MenubarWindowInput[] = [];
-  const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
-    if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
-    const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
-    if (resetsAtMs === undefined) return;
-    windows.push({ kind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
-  };
-  add('session', FIVE_HOUR_MINUTES, snapshot?.fiveHour?.utilization, snapshot?.fiveHour?.resetsAt);
-  add('week', WEEK_MINUTES, snapshot?.sevenDay?.utilization, snapshot?.sevenDay?.resetsAt);
-  for (const scoped of snapshot?.scoped ?? []) {
-    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
-  }
+  const windows = claudeUsageWindows(snapshot, nowMs);
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',

@@ -194,19 +194,19 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       const legacyAntigravity = shared && s.agent === 'acp' && isAntigravityProviderId(s.provider, sourceName);
       for (const w of rows) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
-        const labeledScope = s.agent === 'acp' ? legacyAntigravity && labelHasModelScope(w.label)
-          : w.kind === 'scoped' && Boolean(w.label);
+        const scoped = s.agent === 'acp' ? legacyAntigravity && labelHasModelScope(w.label)
+          : w.kind === 'scoped' && Boolean(w.label || w.claudeScopeId);
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
             windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
           { providerId: s.provider, sourceName, model: s.model, modelName: s.label }, now).length) continue;
-        } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
+        } else if (scoped && !scopedWindowApplies(w.label ?? '', s.model, s.label, w.claudeScopeId)) continue;
         const unit = w.allowance?.unit ?? 'percent';
         const key = w.bucketRef === undefined
-          ? [modelBucket, w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
+          ? [modelBucket, w.kind, w.claudeScopeId ?? w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
           : [plan?.family, w.bucketRef];
         const remaining = w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent);
-        const accountSummary = shared && !w.models && !labeledScope;
+        const accountSummary = shared && !w.models && !scoped;
         add(ref, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
           ...(accountSummary ? { remaining: null, account_remaining: remaining, reason: 'model_applicability_unknown' } : { remaining }),
           limit: w.allowance?.total ?? 100,

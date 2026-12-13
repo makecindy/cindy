@@ -83,6 +83,7 @@ export interface MenubarWindowInput {
   label?: string | null;
   displayLabel?: string | null;
   models?: readonly string[];
+  claudeScopeId?: string;
   usedPercent: number;
   resetsAtMs: number | null;
   expiresAtMs?: number;
