@@ -165,7 +165,7 @@ it('returns the appropriate next step for failed card operations', async () => {
       ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
       ['CARD_PERMISSION_MISSING_ORG_APP', '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。'],
       ['CARD_PERMISSION_MISSING_PERSONAL_APP', '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。'],
-      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''],
+      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''], ['CARD_SCHEDULE_TOPIC_UNAVAILABLE', ''],
     ] as const) {
       interactiveCard.mockRejectedValueOnce(new Error(errorCode));
       const result = await client.callTool({ name: 'interactive_card', arguments: {
@@ -176,6 +176,9 @@ it('returns the appropriate next step for failed card operations', async () => {
         ok: false, errorCode,
         ...(errorCode === 'CARD_SCOPE_UNAVAILABLE' && { message: '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。' }),
         ...(errorCode === 'CARD_SCHEDULE_UNSUPPORTED' && { message: '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。' }),
+        ...(errorCode === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE' && {
+          message: expect.stringMatching(/没有发出.*不要发到群主流.*重新 @ 机器人.*绑定/),
+        }),
         ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }

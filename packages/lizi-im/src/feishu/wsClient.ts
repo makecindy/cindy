@@ -10,7 +10,7 @@ import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
-import { encodeLaneUserId } from './codec.js';
+import { encodeLaneUserId, isFeishuTopicId } from './codec.js';
 import {
   coordinateDualDelivery,
   resetDualDeliveryForTest,
@@ -751,7 +751,7 @@ async function processClaimedMessage(
 ): Promise<void> {
   const log = getLog();
   const { messageId, chatId, isGroup, senderOpenId } = base;
-  const incomingThreadId = isGroup ? data.message?.thread_id : undefined;
+  let incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
   let commitUnpairedFlat: (() => boolean) | undefined;
@@ -778,6 +778,17 @@ async function processClaimedMessage(
       return;
     }
 
+    if (!incomingThreadId && (data.message?.root_id || data.message?.parent_id)) {
+      const threadId = await outbound.readGroupTopicThreadId(chatId, messageId).catch(() => undefined);
+      if (!isActiveConnection(generation, botAppId)) {
+        if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+          abandonInboundTurn(botAppId, messageId);
+        }
+        return;
+      }
+      incomingThreadId = threadId;
+    }
+
     const createTime = data.message?.create_time ?? '';
     if (createTime) {
       const paired = await coordinateDualDelivery({
@@ -788,7 +799,7 @@ async function processClaimedMessage(
         messageType: msgType,
         rawContent,
         messageId,
-        threadId: data.message?.thread_id ?? '',
+        threadId: incomingThreadId ?? '',
       });
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');

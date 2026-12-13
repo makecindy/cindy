@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn(async () => ({ code: 0 }));
+  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[] } }>>(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean;
     msg_type?: string; body?: { content: string };
@@ -1040,6 +1040,90 @@ describe('feishu card lane registry', () => {
     });
     outbound.unbindClient();
     expect(outbound.resolveCardLane('om_replied', 'oc_group1')).toBeNull();
+  });
+});
+
+describe('verified group topic anchors', () => {
+  const lane = 'g/oc_group/omt_topic';
+  const anchor = { message_id: 'om_anchor', chat_id: 'oc_group', thread_id: 'omt_topic' };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rebindFresh();
+  });
+
+  it.each([
+    { ...anchor, message_id: 'om_other' },
+    { ...anchor, chat_id: 'oc_other' },
+    { ...anchor, thread_id: 'om_root' },
+    { ...anchor, thread_id: undefined, root_id: 'om_root', parent_id: 'om_root' },
+    { ...anchor, deleted: true },
+  ])('does not derive a topic when the current message lacks matching proof (%j)', async item => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item] } });
+    await expect(outbound.readGroupTopicThreadId('oc_group', 'om_anchor')).resolves.toBeUndefined();
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', timeout: 750,
+    });
+    expect(larkMocks.list).not.toHaveBeenCalled();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  it('reuses and verifies an inbound anchor without needing history permission', async () => {
+    outbound.pushReplyAnchor(lane, anchor.message_id);
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [anchor] } });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(anchor.message_id);
+    expect(larkMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('revalidates after losing the in-memory anchor and rejects deleted and cross-chat replies', async () => {
+    outbound.pushReplyAnchor(lane, anchor.message_id);
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, deleted: true }] } });
+    larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
+      { ...anchor, deleted: true }, { ...anchor, chat_id: 'oc_wrong' }, { ...anchor, thread_id: 'omt_wrong' },
+    ] } });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    rebindFresh();
+    larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, message_id: 'om_recovered' }] } });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe('om_recovered');
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a binding change before trying the history fallback', async () => {
+    outbound.pushReplyAnchor(lane, anchor.message_id);
+    let current = true;
+    larkMocks.request.mockImplementationOnce(async () => {
+      current = false;
+      return { code: 0, data: { items: [anchor] } };
+    });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane, () => {
+      if (!current) throw new Error('CARD_ROUTE_CHANGED');
+    })).rejects.toThrow('CARD_ROUTE_CHANGED');
+    expect(larkMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('keeps scheduled text in the verified topic and never opens a group write for a missing anchor', async () => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      larkMocks.list.mockRejectedValueOnce(new Error('history permission denied'));
+      await expect(start(lane, 'scheduled text', { verifyGroupTopic: () => {} })).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+
+      outbound.pushReplyAnchor(lane, anchor.message_id);
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [anchor] } });
+      larkMocks.reply.mockResolvedValueOnce({ data: { ...anchor, message_id: 'om_answer' } });
+      const handle = await start(lane, 'scheduled text', { verifyGroupTopic: () => {} });
+      expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+        path: { message_id: anchor.message_id },
+        data: expect.objectContaining({ msg_type: 'interactive', reply_in_thread: true }),
+      });
+      expect(larkMocks.create).not.toHaveBeenCalled();
+      handle.close();
+    });
   });
 });
 

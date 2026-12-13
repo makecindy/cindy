@@ -32,6 +32,7 @@ export interface RunDelivery {
 export function reasonOf(err: unknown): DeliveryReason {
   const code = err instanceof Error ? err.message : '';
   if (isReason(code)) return code;
+  if (code === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE') return 'BOUND_SCOPE_UNAVAILABLE';
   if (err instanceof Error && err.name === 'FeishuApiError') {
     const apiCode = (err as Error & { code?: number }).code;
     return typeof apiCode === 'number' && Number.isSafeInteger(apiCode) ? `FEISHU_${apiCode}` : 'UNKNOWN';

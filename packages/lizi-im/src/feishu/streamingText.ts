@@ -8,7 +8,9 @@ import {
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  resolveGroupTopicReplyAnchor,
 } from './outbound.js';
+import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
@@ -542,13 +544,16 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 
 function personalDeps(
   openId: string,
-  opts: { threadTs?: string } | undefined,
+  opts: { threadTs?: string; assertCurrent?: () => void } | undefined,
   claimedOpener: boolean,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
-  const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
+  const isCurrent = (): boolean => {
+    if (getAccountEpoch() !== accountEpoch) return false;
+    try { opts?.assertCurrent?.(); return true; } catch { return false; }
+  };
   const stay = { ...opts, advanceRound: false };
   return {
     isCurrent,
@@ -594,14 +599,24 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; verifyGroupTopic?: () => void },
 ): Promise<StreamingTextHandle> {
-  const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
-  if (claimed) {
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
+  const assertCurrent = opts?.verifyGroupTopic;
+  const lane = assertCurrent ? decodeLaneUserId(openId) : null;
+  let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
+  if (lane?.threadId) {
+    const accountEpoch = getAccountEpoch();
+    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent);
+    if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
   }
-  const deps = personalDeps(openId, opts, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
+  const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
+  if (claimed) {
+    return new FeishuStreamingTextHandle(personalDeps(openId, target, true), claimed, initial);
+  }
+  const deps = personalDeps(openId, target, false);
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 

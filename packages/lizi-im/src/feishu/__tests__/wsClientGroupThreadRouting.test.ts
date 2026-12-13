@@ -35,6 +35,7 @@ const mocks = {
   recallOwnMessage: vi.fn(async () => true),
   evictOpenThreadOutcome: vi.fn(),
   pushReplyAnchor: vi.fn(),
+  readGroupTopicThreadId: vi.fn<() => Promise<string | undefined>>(),
   pushPatchableOpener: vi.fn(),
   resolveCardLane: vi.fn<(messageId: string, chatId: string) => string | null>(
     () => null,
@@ -92,6 +93,7 @@ vi.doMock('../outbound.js', () => ({
   recallOwnMessage: mocks.recallOwnMessage,
   evictOpenThreadOutcome: mocks.evictOpenThreadOutcome,
   pushReplyAnchor: mocks.pushReplyAnchor,
+  readGroupTopicThreadId: mocks.readGroupTopicThreadId,
   pushPatchableOpener: mocks.pushPatchableOpener,
   resolveCardLane: mocks.resolveCardLane,
 }));
@@ -172,6 +174,7 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.readGroupTopicThreadId.mockReset().mockResolvedValue(undefined);
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
@@ -246,7 +249,7 @@ describe('feishu group thread routing', () => {
     expect(events[0].groupContextLane).toBeUndefined();
   });
 
-  it('勾选同时发送到群聊: 不同 message_id 的话题/群副本只派一个话题 turn', async () => {
+  it.each([true, false])('双投递只派一次话题 turn（原生字段=%s）', async native => {
     const events = collectMessages();
     await connect();
     const topic = groupTopicMessage('同步回答', 'omt_existing') as {
@@ -254,6 +257,12 @@ describe('feishu group thread routing', () => {
     };
     topic.message.create_time = '1788000000000';
     topic.message.message_id = 'om_topic_copy';
+    if (!native) {
+      delete topic.message.thread_id;
+      topic.message.root_id = 'om_existing_root';
+      topic.message.parent_id = 'om_existing_root';
+      mocks.readGroupTopicThreadId.mockResolvedValueOnce('omt_existing');
+    }
     const flat = groupMainFlowMessage('同步回答', 'om_flat_copy') as {
       message: Record<string, unknown>;
     };

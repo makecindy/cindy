@@ -26,6 +26,8 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
       return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
+    case 'CARD_SCHEDULE_TOPIC_UNAVAILABLE':
+      return '本次卡片没有发出，因为无法确认原飞书话题的回复位置。请不要发到群主流。请告诉用户在目标话题里重新 @ 机器人，并将计划绑定到该话题对应的任务。';
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':
