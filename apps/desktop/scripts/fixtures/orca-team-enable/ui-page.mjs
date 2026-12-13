@@ -285,14 +285,25 @@ export default {
       return;
     }
 
+    const assertCreatingDevice = async (device) => {
+      const status = await ui.t('orca.teamProgress.status.creating');
+      const creationStatus = device.locator('span.sr-only').filter({ hasText: status });
+      await creationStatus.waitFor({ state: 'attached' });
+      assert.equal(await creationStatus.textContent(), status);
+      const deviceStatus = creationStatus.locator('..');
+      await deviceStatus.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).waitFor();
+      await deviceStatus.locator(':scope > .worker-team-creation-spinner').waitFor();
+    };
     if (ui.case === 'single-progress') {
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       const canvas = page.getByTestId('worker-team-canvas');
-      const grid = canvas.getByTestId('worker-team-local-grid');
-      const local = await ui.t('orca.createWorker.thisComputer');
+      const device = canvas.locator('.worker-team-device-grid > .worker-team-device');
+      const grid = device.locator('.worker-team-device-members');
       await grid.waitFor();
-      assert.equal(await canvas.locator('.worker-team-device').count(), 0);
-      await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
+      assert.equal(await device.count(), 1);
+      assert.equal(await device.getAttribute('data-creating'), 'true');
+      await device.getByRole('heading', { name: 'MacBook Pro', exact: true }).waitFor();
+      await assertCreatingDevice(device);
       const particle = canvas.locator('.worker-team-creation-particle');
       await particle.waitFor({ state: 'attached' });
       assert.equal(await particle.count(), 1);
@@ -426,14 +437,7 @@ export default {
         return { visible: element.matches(':focus-visible'), active: active?.getAttribute('aria-label'), tag: active?.tagName };
       });
       assert.equal(pointerFocus.visible, false, JSON.stringify(pointerFocus));
-      const status = await ui.t('orca.teamProgress.status.creating');
-      const device = dialog.locator('.worker-team-device[data-creating="true"]');
-      const creationStatus = device.locator('span.sr-only').filter({ hasText: status });
-      await creationStatus.waitFor({ state: 'attached' });
-      assert.equal(await creationStatus.textContent(), status);
-      const deviceStatus = creationStatus.locator('..');
-      await deviceStatus.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).waitFor();
-      await deviceStatus.locator(':scope > .worker-team-creation-spinner').waitFor();
+      await assertCreatingDevice(dialog.locator('.worker-team-device[data-creating="true"]'));
       const group = dialog.getByRole('radiogroup', { name: await ui.t('orca.teamMode.label'), exact: true });
       const team = group.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
       const single = group.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });
@@ -533,7 +537,9 @@ export default {
       assert.equal(await instruction.inputValue(), task);
       await ui.capture('new-task-restored-planner');
       await instruction.fill('');
-      await canvas.getByTestId('worker-team-local-grid').waitFor();
+      const device = canvas.locator('.worker-team-device-grid > .worker-team-device');
+      assert.equal(await device.count(), 1);
+      assert.equal(await device.locator('.worker-team-device-members button[aria-pressed]').count(), 2);
       await planner.getByRole('button', { name: await ui.t('orca.newTaskTeam.writeToLead'), exact: true }).click();
       await planner.waitFor({ state: 'hidden' });
       await teamChip.waitFor();

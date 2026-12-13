@@ -24168,7 +24168,7 @@
       "appendMembers_other": "{{count}}명 추가",
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
-      "anotherComputerHint": "컴퓨터를 선택하여 멤버 추가",
+      "anotherComputerHint": "컴퓨터를 선택해 구성원 추가",
       "onlyThisComputer": "사용할 수 있는 컴퓨터가 한 대뿐입니다. 모든 멤버가 같은 컴퓨터에서 실행됩니다.",
       "emptyTeam": "아직 멤버가 없습니다",
       "taskDirectory": "작업 디렉터리",
