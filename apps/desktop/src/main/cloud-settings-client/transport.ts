@@ -38,7 +38,7 @@ export interface CloudClientHttp {
     method: 'GET' | 'POST' | 'DELETE' | 'PATCH',
     body: unknown,
     signal: AbortSignal,
-    assertCurrent: () => void,
+    assertCurrent: (() => void) & { beforeDispatch?: () => void },
   ): Promise<unknown>;
 }
 
@@ -82,6 +82,7 @@ export function createCloudClientHttp(transport: typeof fetch | { guardedFetch: 
       if (!response.ok) throw new CloudClientError('CLOUD_SETTINGS_UNAVAILABLE');
     },
     async request(identity, path, method, body, signal, assertCurrent) {
+      const { beforeDispatch } = assertCurrent;
       assertCurrent();
       let base: URL;
       try {
@@ -104,6 +105,7 @@ export function createCloudClientHttp(transport: typeof fetch | { guardedFetch: 
       let response: Response;
       try {
         const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+        beforeDispatch?.();
         response = await fetcher(url, {
           method,
           headers: {
@@ -119,6 +121,7 @@ export function createCloudClientHttp(transport: typeof fetch | { guardedFetch: 
         }, () => {
           requestSignal.throwIfAborted();
           assertCurrent();
+          beforeDispatch?.();
         });
         assertCurrent();
         if (!response.ok) {
