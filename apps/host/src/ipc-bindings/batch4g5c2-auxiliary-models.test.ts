@@ -743,7 +743,9 @@ test('Desktop Host forwarding keeps the selected alignment activity and expiry w
   const forward = (action: 'plan' | 'apply', request: object) => {
     const channel = HOST_CONTRACT_CHANNELS.find(item => item.desktopChannel === `model-groups:alignment-${action}`);
     assert.ok(channel?.body);
-    return service(channel.hostPath, channel.body([request]));
+    const body = channel.body([request]);
+    assert.ok(body && typeof body === 'object');
+    return service(channel.hostPath, body);
   };
   const request = { routeId: ROUTE_ID };
   type Plan = Awaited<ReturnType<typeof h.groups.handlers.alignmentPlan>>;
