@@ -20,6 +20,7 @@ import { createHostOrca } from './agent/orca.js';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createEventHub } from './events.mjs';
+import { resolveHostRegion } from './profile-path.mjs';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
 const choice = { kind: 'remember', role: 'author', permission: 'auto', modelGroup: 'group', choice: { agent: 'pi', modelGroup: 'group' } };
@@ -36,7 +37,13 @@ async function until(condition: () => boolean) {
 type Phone = { client: DeviceLinkClient; linked(): Promise<void> };
 
 async function setup(t: TestContext) {
-  const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'e1-delivery-')));
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'e1-delivery-')));
+  const profileDir = path.join(base, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(base, 'retired');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.mkdirSync(importSource);
+  const appData = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = base;
   configureAppDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId: 'A' });
   const ownerDir = ownerScopedUserDataPath();
@@ -50,7 +57,7 @@ async function setup(t: TestContext) {
   const input = createInputQueue({ getMaker: () => undefined, getOwner: getCurrentDbClientSnapshot, hub } as never);
   const held = () => input.isHeldForDesktop();
   const occupancy = await admitHostProfile(profileDir, path.join(profileDir, 'migrations'), {
-    target: profileDir, assertCurrent() {},
+    target: profileDir, importSource, assertCurrent() {},
     verifyRetirement: async (profile: string) => ({ profile, inventory: 'complete', writerPids: [], telegram: 'closed', discord: 'unused', feishu: 'closed' }),
   } as never, held);
   const admission = occupancy.admission!;
@@ -93,7 +100,11 @@ async function setup(t: TestContext) {
     clearCurrentDbClient(db);
     sql.close();
     commitVolatileAppSession('signed-out', null, true);
-    fs.rmSync(profileDir, { recursive: true, force: true });
+    if (process.platform === 'linux') {
+      if (appData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = appData;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
   });
   await orca.initialize();
   await host.setEnabled(true);
