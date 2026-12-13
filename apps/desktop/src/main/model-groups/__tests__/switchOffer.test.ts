@@ -769,7 +769,7 @@ describe('model group session bindings', () => {
   it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
     const sessionId = 'route-write';
     const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
-    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high' };
+    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high', confirmBinding: true };
     const cancelDeferredRouteChoice = vi.fn(async () => true);
     const markPendingModelGroupPick = vi.fn();
     const pinLocalSource = vi.fn();
@@ -797,7 +797,10 @@ describe('model group session bindings', () => {
     expect(markPendingModelGroupPick).not.toHaveBeenCalled();
     expect(pinLocalSource).not.toHaveBeenCalled();
 
-    await handlers.bindSession(request);
+    await expect(handlers.bindSession(request)).resolves.toEqual({
+      deferred: false, sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(route),
+      taskEffort: true, taskEffortLevel: 'high',
+    });
     expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
       selection: request.selection, taskEffort: true, taskEffortLevel: 'high',
     });
@@ -805,6 +808,74 @@ describe('model group session bindings', () => {
     expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
+
+  it('returns the saved candidate when switching accounts within a route without a display account', async () => {
+    const sessionId = 'same-group';
+    const selection = { type: 'route' as const, id: 'r1' };
+    const target = { ...CANDIDATES[0]!, accountId: 'second' };
+    const previous = modelGroupCandidateKey({ ...target, accountId: 'first' });
+    expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readTaskAccount: () => undefined, routeNotePorts: {} as never, readSessionTarget: async () => ROW,
+    });
+    await expect(handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true })).resolves.toEqual({
+      deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey(target),
+    });
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(target));
+  });
+
+  it('withholds the receipt when a same-route deferred choice survives the immediate pick', async () => {
+    const sessionId = 'not-canceled';
+    const selection = { type: 'route' as const, id: 'r1' };
+    const target = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
+    const store = testModelChoiceStore(() => 'owner-1');
+    await store.write(sessionId, { kind: 'route', selection, options: {} });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readTaskAccount: () => undefined, routeNotePorts: {} as never,
+      readSessionTarget: async () => ({ status: 'active', ...target }),
+      readSessionModelChoice: store.read, cancelDeferredRouteChoice: async () => false,
+    });
+    await expect(handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true })).resolves.toBeUndefined();
+    expect((await store.read(sessionId))?.choice.kind).toBe('route');
+  });
+
+  it.each(['match', 'other-device', 'other-model', 'deferred-route', 'unmarked'])(
+    'confirms only the persisted and marked pending remote candidate (%s)', async (mode) => {
+      const sessionId = 'pending-recovery';
+      const selection = { type: 'route' as const, id: 'r1' };
+      const target = { ...CANDIDATES[0]!, agentDeviceId: 'worker' };
+      const store = testModelChoiceStore(() => 'owner-1');
+      const registry = createPendingAgentSwitchRegistry(store);
+      const intent = {
+        targetAgentKind: 'codex' as const, providerId: target.providerId, model: target.model,
+        targetAgentDeviceId: target.agentDeviceId, rememberRemoteSelection: true as const,
+      };
+      await registry.set(sessionId, intent);
+      if (mode === 'other-device') await store.write(sessionId, { kind: 'manual', intent: { ...intent, targetAgentDeviceId: 'other' } });
+      if (mode === 'other-model') await store.write(sessionId, { kind: 'manual', intent: { ...intent, model: 'other' } });
+      if (mode === 'deferred-route') await store.write(sessionId, { kind: 'route', selection, options: {} });
+      const handlers = createModelGroupHandlers({
+        isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+        runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn() }) as never,
+        readTaskAccount: () => undefined, routeNotePorts: {} as never,
+        readSessionTarget: async () => ROW, readSessionModelChoice: store.read,
+        readPendingSessionTarget: id => projectPendingModelGroupTarget(registry.get(id)),
+        markPendingModelGroupPick: mode === 'unmarked' ? undefined : registry.markModelGroupPick,
+      });
+      const receipt = await handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true });
+      if (mode !== 'match') {
+        expect(receipt).toBeUndefined();
+        return;
+      }
+      expect(receipt).toEqual({ deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey(target) });
+      expect(registry.get(sessionId)?.modelGroupPickedKey).toBe(readModelGroupSessionBinding(sessionId)?.pickedKey);
+      expect(await handlers.getSessionBinding({ sessionId })).toBeNull();
+    },
+  );
 
   it('rejects a failed detach even when a pending route was canceled', async () => {
     const id = 'failed-detach';

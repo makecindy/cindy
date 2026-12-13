@@ -1,6 +1,7 @@
+import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import type {
   ModelGroupBindSessionResult, ModelGroupResolveResult, ModelGroupSelection,
-  ModelGroupSessionBindingView, ModelGroupSwitchOffer,
+  ModelGroupBindSessionRequest, ModelGroupSwitchOffer,
 } from '../../../shared/modelGroups';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
@@ -12,28 +13,25 @@ export async function confirmSessionRoute(
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Route | null,
   options: Options,
-  write: (request: { sessionId: string; selection: ModelGroupSelection; route: Route } & Options) => Promise<ModelGroupBindSessionResult>,
-  read: () => Promise<ModelGroupSessionBindingView | null>,
+  write: (request: ModelGroupBindSessionRequest) => Promise<ModelGroupBindSessionResult>,
 ): Promise<boolean> {
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
   if (!route) return false;
   const owner = getDataOwnerGeneration();
+  const candidate = {
+    agentKind: route.agentKind, providerId: route.providerId, model: route.model,
+    ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+    ...(route.accountId ? { accountId: route.accountId } : {}),
+  };
   const receipt = await write({
-    sessionId, selection,
-    route: {
-      agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-      ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-      ...(route.accountId ? { accountId: route.accountId } : {}),
-    },
+    sessionId, selection, route: candidate, confirmBinding: true,
     ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
     ...(options.taskEffort && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
   });
-  if (receipt?.deferred || !isDataOwnerGenerationCurrent(owner)) return false;
-  const binding = await read();
-  return isDataOwnerGenerationCurrent(owner) && !!binding
-    && binding.selection?.type === selection.type && binding.selection.id === selection.id
-    && (binding.selection.deviceId ?? null) === (selection.deviceId ?? null)
-    && (!route.accountId || !binding.currentAccountId || binding.currentAccountId === route.accountId)
-    && (options.taskEffort === undefined || !!binding.taskEffort === options.taskEffort)
-    && (!options.taskEffort || !options.taskEffortLevel || binding.taskEffortLevel === options.taskEffortLevel);
+  return isDataOwnerGenerationCurrent(owner) && receipt?.deferred === false
+    && receipt.sessionId === sessionId && receipt.pickedKey === modelGroupCandidateKey(candidate)
+    && receipt.selection?.type === selection.type && receipt.selection.id === selection.id
+    && (receipt.selection.deviceId ?? null) === (selection.deviceId ?? null)
+    && (options.taskEffort === undefined || !!receipt.taskEffort === options.taskEffort)
+    && (!options.taskEffort || !options.taskEffortLevel || receipt.taskEffortLevel === options.taskEffortLevel);
 }

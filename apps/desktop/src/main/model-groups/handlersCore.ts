@@ -32,6 +32,7 @@ import {
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   sanitizeModelGroupDeferredChoice,
+  targetMatchesPickedKey,
   unbindModelGroupSession,
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
@@ -294,19 +295,51 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : undefined;
-        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
+        const confirm = value.confirmBinding === true;
+        const current = confirm || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
+        if (confirm && (!current || current.status === 'deleted')) return;
+        const cancelDeferred = current?.status === 'active' && current.model === model &&
+          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
+        const saved = confirm ? (await ports.readSessionModelChoice?.(sessionId))?.choice : undefined;
+        assertCurrent();
+        const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
+        if (confirm) {
+          const target = pending ? {
+            ...pending, agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
+          } : current;
+          if (!targetMatchesPickedKey(pickedKey, target)) return;
+          if (saved?.kind === 'manual') {
+            const intent = saved.intent;
+            if (!pending || !targetMatchesPickedKey(pickedKey, {
+              agentKind: intent.targetAgentKind, providerId: intent.providerId,
+              model: intent.model, agentDeviceId: intent.targetAgentDeviceId,
+            })) return;
+          } else if (saved && !cancelDeferred) return;
+        }
         persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
-        if (current?.status === 'active' && current.model === model &&
-            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
-          await ports.cancelDeferredRouteChoice?.(sessionId);
+        if (cancelDeferred) {
+          const canceled = await cancelDeferred(sessionId);
           assertCurrent();
+          if (saved && saved.kind !== 'manual' && !canceled) return;
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
         }
+        if (!confirm) return;
+        assertCurrent();
+        if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
+        const entry = readModelGroupSessionBinding(sessionId, { repair: false });
+        if (!entry || entry.pickedKey !== pickedKey) return;
+        const pinned = accountId && ports.readTaskAccount(sessionId, providerId);
+        if (pinned && pinned !== accountId) return;
+        return {
+          deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
+          ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),
+          ...(entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
+        };
       });
     },
 

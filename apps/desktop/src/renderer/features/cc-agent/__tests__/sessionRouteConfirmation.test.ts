@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
+import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
 import * as local from '@/features/model-groups/modelGroupsClient';
@@ -21,13 +22,15 @@ afterEach(() => {
 
 function setup(device: string | null) {
   const binding = { selection, currentAccountId: 'first', routeName: 'Group', autoSwitch: true };
-  const bind = vi.fn(async (): Promise<unknown> => undefined);
+  const bind = vi.fn(async (request: ModelGroupBindSessionRequest): Promise<unknown> => ({
+    deferred: false, sessionId: request.sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(request.route!),
+  }));
   const unbind = vi.fn(async () => ({ ok: true, unbound: true }));
   const read = vi.fn(async (): Promise<unknown> => binding);
   const commit = vi.fn(async () => {});
   const recheck = vi.fn(async (): Promise<unknown> => offer);
-  const invoke = vi.fn(async (_: string, channel: string) => {
-    if (channel === 'model-groups:bind-session') return bind();
+  const invoke = vi.fn(async (_: string, channel: string, args: [ModelGroupBindSessionRequest]) => {
+    if (channel === 'model-groups:bind-session') return bind(args[0]);
     if (channel === 'model-groups:unbind-session') return unbind();
     if (channel === 'model-groups:get-session-binding') return read();
     if (channel === 'model-groups:commit') return commit();
@@ -56,22 +59,33 @@ function setup(device: string | null) {
 }
 
 for (const device of [null, 'remote']) {
-  it.each(['ok', 'rejected', 'deferred', 'stale', 'account', 'effort', 'absent', 'offline'])(
+  it.each(['ok', 'rejected', 'deferred', 'stale', 'account', 'effort', 'absent', 'offline',
+    'candidate', 'oldPeer', 'oldPeerPending', 'task', 'missingState'])(
     'confirms a route before committing a decision on ' + (device ?? 'local') + ' (%s)',
     async (mode) => {
       const { ctx, pick, bind, binding, read, commit } = setup(device);
       if (mode === 'rejected') bind.mockRejectedValueOnce(new Error('disk'));
       if (mode === 'deferred') bind.mockResolvedValueOnce({ deferred: true });
-      if (mode === 'stale') read.mockResolvedValueOnce({ ...binding, selection: { type: 'route', id: 'old' } });
-      if (mode === 'account') read.mockResolvedValueOnce({ ...binding, currentAccountId: 'second' });
-      if (mode === 'effort') read.mockResolvedValueOnce({ ...binding, taskEffort: true, taskEffortLevel: 'low' });
-      if (mode === 'absent') read.mockResolvedValueOnce(null);
-      if (mode === 'offline') read.mockRejectedValueOnce(new Error('offline'));
+      const route = { ...session, agentKind: 'acp' as const, model: 'B', accountId: 'first' };
+      const receipt = { sessionId: 'target', selection, pickedKey: modelGroupCandidateKey(route), deferred: false };
+      if (mode === 'stale') bind.mockResolvedValueOnce({ ...receipt, selection: { type: 'route', id: 'old' } });
+      if (mode === 'task') bind.mockResolvedValueOnce({ ...receipt, sessionId: 'other' });
+      if (mode === 'account') bind.mockResolvedValueOnce({ ...receipt, pickedKey: modelGroupCandidateKey({ ...route, accountId: 'second' }) });
+      if (mode === 'candidate') bind.mockResolvedValueOnce({ ...receipt, pickedKey: modelGroupCandidateKey({ ...route, model: 'A' }) });
+      if (mode === 'effort') bind.mockResolvedValueOnce({ ...receipt, taskEffort: true, taskEffortLevel: 'low' });
+      if (mode === 'absent') bind.mockResolvedValueOnce(null);
+      if (mode === 'missingState') bind.mockResolvedValueOnce({ ...receipt, deferred: undefined });
+      if (mode === 'offline') bind.mockRejectedValueOnce(new Error('offline'));
+      if (mode === 'oldPeer' || mode === 'oldPeerPending') {
+        bind.mockResolvedValueOnce(undefined);
+        read.mockResolvedValueOnce({ ...binding, currentAccountId: undefined, pendingSwitch: mode === 'oldPeerPending' });
+      }
       const pending = pick(selection, mode === 'effort' ? { taskEffort: true, effort: 'high' } : undefined);
       expect(coordinator.tryBeginAgentSendDispatch('target')).toBeNull();
       expect(await pending).toBe(mode === 'ok');
       expect(bind).toHaveBeenCalledOnce();
-      expect(read).toHaveBeenCalledTimes(Number(mode !== 'rejected' && mode !== 'deferred'));
+      expect(bind).toHaveBeenCalledWith(expect.objectContaining({ confirmBinding: true }));
+      expect(read).not.toHaveBeenCalled();
       expect(commit).toHaveBeenCalledTimes(Number(mode === 'ok'));
       expect(ctx.toast.success).toHaveBeenCalledTimes(Number(mode === 'ok'));
       expect(ctx.toast.warning).toHaveBeenCalledTimes(Number(mode !== 'ok'));
@@ -93,8 +107,10 @@ for (const device of [null, 'remote']) {
   );
 }
 
-it.each(['ok', 'account', 'effort', 'fast', 'task', 'device', 'failed'])('rechecks remote retry identity (%s)', async (mode) => {
-  const { ctx, bind, recheck } = setup('remote');
+it.each(['ok', 'account', 'effort', 'fast', 'task', 'device', 'failed', 'remoteTarget'])('rechecks remote retry identity (%s)', async (mode) => {
+  const { ctx, bind, recheck, read } = setup('remote');
+  if (mode === 'remoteTarget') read.mockResolvedValueOnce(null);
+  const target = mode === 'remoteTarget' ? { ...offer, agentDeviceId: 'worker', accountId: undefined } : offer;
   const checked = Promise.withResolvers<unknown>();
   recheck.mockReturnValueOnce(checked.promise);
   if (mode === 'failed') bind.mockRejectedValueOnce(new Error('offline'));
@@ -103,7 +119,7 @@ it.each(['ok', 'account', 'effort', 'fast', 'task', 'device', 'failed'])('rechec
   const sessionModelPickRef = { current: original };
   const getStickySessionDeviceId = vi.fn(() => 'remote');
   const choice = callback('modelGroupSwitch', {
-    ...ctx, getStickySessionDeviceId, sessionModelPickRef, modelGroupSwitchOffer: offer, session: { agentKind: 'codex', providerId: 'openai', model: 'A' },
+    ...ctx, getStickySessionDeviceId, sessionModelPickRef, modelGroupSwitchOffer: target, session: { agentKind: 'codex', providerId: 'openai', model: 'A' },
     isSafetyRefusalOffer: false, providerGroupExhausted: false, modelGroupSwitchLocationName: vi.fn(),
     modelGroupSwitchOfferModelLabel: () => 'offer', disarmSafetyRefusalAutoRetry: vi.fn(), updateSafetyRefusalEpisode: vi.fn(),
     dbToMakerAgentKind: (key: string) => key,
@@ -118,13 +134,14 @@ it.each(['ok', 'account', 'effort', 'fast', 'task', 'device', 'failed'])('rechec
     sessionModelPickRef.current = other;
   }
   checked.resolve({
-    ...offer, ...(mode === 'account' ? { accountId: 'second' } : {}),
+    ...target, ...(mode === 'account' ? { accountId: 'second' } : {}),
     ...(mode === 'effort' ? { effort: 'high' } : {}), ...(mode === 'fast' ? { fastMode: true } : {}),
   });
-  expect(await result).toBe(mode === 'ok');
-  expect(original).toHaveBeenCalledTimes(Number(mode === 'ok' || mode === 'failed'));
+  const accepted = mode === 'ok' || mode === 'remoteTarget';
+  expect(await result).toBe(accepted);
+  expect(original).toHaveBeenCalledTimes(Number(accepted || mode === 'failed'));
   expect(other).not.toHaveBeenCalled();
   expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
   if (mode === 'task' || mode === 'device') expect(ctx.toast.warning).not.toHaveBeenCalled();
-  expect(bind).toHaveBeenCalledTimes(Number(mode === 'ok' || mode === 'failed'));
+  expect(bind).toHaveBeenCalledTimes(Number(accepted || mode === 'failed'));
 });

@@ -366,7 +366,6 @@ export async function bindModelGroupSession(
     const confirmed = await confirmSessionRoute(
       sessionId, selection, result, options,
       request => window.electronAPI.modelGroups.bindSession(request),
-      () => getModelGroupSessionBinding(sessionId),
     );
     if (confirmed && result && 'outcome' in result) commitModelGroupDecision(result);
     return confirmed;

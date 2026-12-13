@@ -463,7 +463,6 @@ export async function bindDeviceModelGroupSession(
     const confirmed = await confirmSessionRoute(
       sessionId, modelGroupSelectionForOwner(selection), result, options,
       request => invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [request]),
-      () => getDeviceModelGroupSessionBinding(deviceId, sessionId),
     );
     if (confirmed && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
     return confirmed;
