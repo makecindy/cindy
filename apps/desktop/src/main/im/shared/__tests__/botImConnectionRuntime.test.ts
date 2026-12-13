@@ -596,6 +596,19 @@ describe('bot im connection runtime', () => {
     expect(() => handler({}, { id: feishu.id, enabled: 'yes' })).toThrow(/INVALID_PARAMS/);
   });
 
+  it('rejects the Feishu result-only toggle while the Host manages IM in client mode', async () => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-result-only')!;
+    setHostClientMode(true);
+    try {
+      await expect(handler({}, { id: feishu.id, enabled: true })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(connectionStore.readBotImConnection(feishu.id)?.feishuResultOnly).toBeUndefined();
+    } finally {
+      setHostClientMode(false);
+    }
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     laneTesting.setStore(null);

@@ -710,6 +710,7 @@ export async function setBotImDiscordChannelAccess(
 }
 
 export async function setBotImFeishuResultOnly(id: string, enabled: boolean): Promise<BotImConnectionListPayload> {
+  assertDesktopImWritable(readBotImConnection(id)?.channel);
   const updated = await setBotImConnectionFeishuResultOnly(id, enabled);
   if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
   const live = instances.get(id);

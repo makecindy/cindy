@@ -508,7 +508,8 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
 
 export type ReplyPin =
   | { messageId: string; replyInThread: boolean }
-  | { chatId: string };
+  | { chatId: string }
+  | { topicBefore: number };
 
 type SendTarget =
   | { kind: 'open_id'; id: string }
@@ -549,6 +550,7 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
   }
   if (!lane) return { kind: 'open_id', id: userId };
   if (opts?.replyTo) {
+    if ('topicBefore' in opts.replyTo) return null;
     return 'chatId' in opts.replyTo
       ? { kind: 'chat_id', id: opts.replyTo.chatId }
       : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
@@ -592,7 +594,7 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
   S().laneAnchors.set(userId, state);
   if (state.queue.length === 0) {
     if (lane.threadId) {
-      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : null;
+      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : { topicBefore: Date.now() };
     }
     if (state.held && !state.quotedHeld) {
       state.quotedHeld = true;
@@ -786,9 +788,15 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
     if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
     ensureClient();
     if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
+    const pin = opts?.replyTo;
     const anchor = res.data?.items?.find((item) =>
       !item.deleted && item.message_id?.startsWith('om_') &&
-      item.thread_id === lane.threadId && item.chat_id === lane.chatId);
+      item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
+      (!pin || !('topicBefore' in pin) || Number(item.create_time) <= pin.topicBefore));
+    if (pin && 'topicBefore' in pin) {
+      if (!anchor?.message_id) throw new Error(`[feishu/outbound] no reply anchor for topic lane ...${userId.slice(-8)} — message dropped`);
+      return replyTarget(anchor.message_id, false);
+    }
     target = resolveSendTarget(userId, opts);
     if (!target && anchor?.message_id) {
       pushReplyAnchor(userId, anchor.message_id);
