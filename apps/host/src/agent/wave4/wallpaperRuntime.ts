@@ -23,7 +23,7 @@ type Check = () => void;
 type Settings = ReturnType<typeof createWallpaperSettingsOwner>;
 type Progress = (value: WallpaperDownloadProgress) => void;
 type Kind = 'image' | 'video';
-type Request = { check: Check; deliver: Check; progress: Progress; signal: AbortSignal };
+type Request = { scope: string; check: Check; deliver: Check; progress: Progress; signal: AbortSignal };
 type Writer = Settings & {
   ensure(id: unknown, kind: Kind, request: Request): Promise<string | null>;
 };
@@ -188,10 +188,10 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
     request.check();
     const target = assetTarget(id, kind);
     if (!target) return null;
-    const { key } = target;
+    const transferKey = `${request.scope}\0${target.key}`;
     const participant: Participant = { id: target.id, request };
-    let transfer = transfers.get(key);
-    if (transfer) {
+    let transfer = transfers.get(transferKey);
+    if (transfer && !transfer.abort.signal.aborted) {
       transfer.participants.add(participant);
       if (transfer.last) {
         try {
@@ -202,7 +202,7 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
         } catch {}
       }
     } else {
-      transfer = startTransfer(key, participant, kind);
+      transfer = startTransfer(transferKey, participant, kind);
     }
     let settled = false;
     let earlyReject: ((error: unknown) => void) | undefined;
@@ -226,6 +226,7 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
         transfer.participants.delete(participant);
         earlyReject?.(request.signal.reason ?? new Error('Aborted'));
       } else {
+        if (transfers.get(transferKey) === transfer) transfers.delete(transferKey);
         transfer.abort.abort(request.signal.reason);
       }
     };
@@ -241,7 +242,10 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
       settled = true;
       request.signal.removeEventListener('abort', onAbort);
       transfer.participants.delete(participant);
-      if (transfer.participants.size === 0) transfer.abort.abort();
+      if (transfer.participants.size === 0) {
+        if (transfers.get(transferKey) === transfer) transfers.delete(transferKey);
+        transfer.abort.abort();
+      }
     }
   }
   return { ...settings, ensure };
@@ -265,7 +269,9 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
     const { callerDocument, signal, assertCallerAuthorized } = ctx;
     const owner = { ...ctx.owner };
     if (ctx.caller !== 'local' || !callerDocument || !assertCallerAuthorized || !owner.dataOwnerId) changed();
+    const holdGeneration = ports.authority.profileHoldGeneration();
     const write = captureHostTaskWriteAdmission(ports.authority, { owner, signal });
+    const scope = `${owner.dataOwnerId}\0${owner.ownerGeneration}\0${holdGeneration}`;
     const deliver = () => {
       signal.throwIfAborted();
       assertCallerAuthorized();
@@ -307,7 +313,7 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
       },
       async ensure(id: unknown, kind: Kind) {
         check();
-        const result = await writer.ensure(id, kind, { check, deliver, progress, signal });
+        const result = await writer.ensure(id, kind, { scope, check, deliver, progress, signal });
         deliver();
         return result;
       },

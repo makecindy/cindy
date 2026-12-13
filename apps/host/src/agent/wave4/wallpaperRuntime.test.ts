@@ -38,7 +38,8 @@ async function fixture(t: TestContext, legacy = false) {
   await fs.mkdir(temp);
   const state = {
     held: false, generation: 0, owner: 'A', epoch: 1, authorized: true, writer: true, boundary: false,
-    cutover: true, check() {}, transfer: (): void | Promise<void> => undefined, corrupt: false, requests: 0,
+    cutover: true, cdn: cdn as string | null, check() {}, transfer: (): void | Promise<void> => undefined,
+    corrupt: false, requests: 0,
   };
   const occupied = await admitHostProfile(profile, root, {
     target: profile, importSource,
@@ -77,7 +78,7 @@ async function fixture(t: TestContext, legacy = false) {
     assertWriterCurrent: () => assert.ok(state.writer),
     progress: (document, event) => events.push({ document, loaded: event.loaded }),
     source: {
-      mode: 'host', appearance, temp, cdn: () => cdn,
+      mode: 'host', appearance, temp, cdn: () => state.cdn,
       async guardedFetch(url, init, before, approval, gate) {
         await before();
         state.requests++;
@@ -369,5 +370,59 @@ test('revoking all overlapping windows prevents cache publication and cleans sta
   await assert.rejects(second);
   assert.equal(f.state.requests, 1);
   assert.equal(existsSync(f.image), false);
+  assert.deepEqual(await fs.readdir(f.temp), []);
+});
+
+test('switching account or hold generation never shares or rescues an in-flight download', async t => {
+  for (const mode of ['account-switch', 'hold-generation'] as const) {
+    const f = await fixture(t);
+    const started = deferred();
+    const release = deferred();
+    f.state.transfer = async () => { started.resolve(); await release.promise; };
+    const a = windowContext(f, 'document-A');
+    const first = f.runtime.capture(a.context).ensure(scene, 'image');
+    await started.promise;
+    if (mode === 'account-switch') {
+      f.state.owner = 'B';
+      f.state.epoch = 2;
+      f.state.generation = 2;
+    } else {
+      f.state.generation = 1;
+    }
+    f.state.cdn = null;
+    const b = windowContext(f, 'document-B');
+    const second = f.runtime.capture(b.context).ensure(scene, 'image');
+    release.resolve();
+    assert.equal(await second, null, mode);
+    await assert.rejects(first);
+    assert.equal(f.state.requests, 1, mode);
+    assert.equal(existsSync(f.image), false, mode);
+    assert.deepEqual(await fs.readdir(f.temp), []);
+  }
+});
+
+test('a new request immediately after sole-participant abort starts a fresh download', async t => {
+  const f = await fixture(t);
+  const started = deferred();
+  const release = deferred();
+  let calls = 0;
+  f.state.transfer = async () => {
+    calls++;
+    if (calls === 1) {
+      started.resolve();
+      await release.promise;
+    }
+  };
+  const a = windowContext(f, 'document-A');
+  const first = f.runtime.capture(a.context).ensure(scene, 'image');
+  await started.promise;
+  a.abort.abort(new Error('Window A closed'));
+  const b = windowContext(f, 'document-B');
+  const second = f.runtime.capture(b.context).ensure(scene, 'image');
+  release.resolve();
+  await assert.rejects(first);
+  assert.equal(await second, f.cache.blobUrl(studio.image.sha256, '.webp', 'client-wallpaper'));
+  assert.equal(f.state.requests, 2);
+  assert.equal(existsSync(f.image), true);
   assert.deepEqual(await fs.readdir(f.temp), []);
 });
