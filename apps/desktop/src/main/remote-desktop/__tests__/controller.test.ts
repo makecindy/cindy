@@ -2950,4 +2950,79 @@ describe('multi-device takeover and input recovery races', () => {
     expect(next.display).toMatchObject({ width: 1920, height: 1080 });
     expect(h.controller.hasLease(next.lease)).toBe(true);
   });
+  it.each(['capture-stop', 'capture-exited', 'disabled', 'display-changed', 'input-failed'] as const)(
+    'cancels a pending takeover on any global stop reason (%s)',
+    async (reason) => {
+      const h = harness();
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      let resolveCaps!: (value: Awaited<ReturnType<typeof h.deps.capabilities>>) => void;
+      const originalCaps = h.deps.capabilities;
+      const baseCaps = await originalCaps();
+      h.deps.capabilities = vi.fn(
+        () =>
+          new Promise<typeof baseCaps>((resolve) => {
+            resolveCaps = resolve;
+          }),
+      );
+      const takeover = h.controller.request('other', {
+        op: 'start',
+        displayId: '1',
+        takeover: true,
+        control: true,
+      });
+      await Promise.resolve();
+      await h.controller.stop(undefined, false, reason);
+      expect(h.controller.state).toBeNull();
+      h.deps.capabilities = originalCaps;
+      resolveCaps(baseCaps);
+      await expect(takeover).rejects.toThrow('DESKTOP_DISABLED');
+      expect(h.controller.state).toBeNull();
+      expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['rotated', 'removed'] as const)(
+    'revalidates display geometry after takeover cleanup when the physical monitor is %s',
+    async (change) => {
+      const h = harness();
+      let displays = [{ id: '1', name: 'Main', width: 1920, height: 1080 }];
+      const baseCaps = await h.deps.capabilities();
+      h.deps.capabilities = vi.fn(async () => ({ ...baseCaps, displays }));
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      let finishMuteRestore!: () => void;
+      h.deps.stopHostMute = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishMuteRestore = resolve;
+          }),
+      );
+      const takeover = h.controller.request('other', {
+        op: 'start',
+        displayId: '1',
+        takeover: true,
+        control: true,
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
+      expect(h.controller.state).toBeNull();
+      displays =
+        change === 'rotated' ? [{ id: '1', name: 'Main', width: 900, height: 1600 }] : [];
+      finishMuteRestore();
+      if (change === 'rotated') {
+        const next = (await takeover) as {
+          lease: string;
+          controlling: boolean;
+          display: { width: number; height: number };
+        };
+        expect(next.display).toMatchObject({ width: 900, height: 1600 });
+        expect(next.controlling).toBe(true);
+        expect(h.controller.hasLease(next.lease)).toBe(true);
+      } else {
+        await expect(takeover).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
+        expect(h.controller.state).toBeNull();
+        expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 });
