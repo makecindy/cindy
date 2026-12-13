@@ -2,6 +2,7 @@ import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayloa
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { applyAlternateDraftModel, setAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
+import { subscribeProjectImportCompletion } from './lib/projectImportStore';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ResolvedProjectIcon } from './sidebar/ResolvedProjectIcon';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
@@ -3908,6 +3909,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
 
+  const pendingImportRef = useRef<{ id: string; deviceId: string | null } | null>(null);
+
   useLayoutEffect(() => {
     rebaseDraftFromStorage();
   }, [dataOwnerId]);
@@ -3949,6 +3952,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       }
       patchCollab({ enabled: false });
+      pendingImportRef.current = null;
       applyDraftTarget({
         deviceId: dialogueTargetRequest.deviceId,
         deviceName: dialogueTargetRequest.deviceName,
@@ -3997,6 +4001,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       }
       patchCollab({ enabled: false });
+      pendingImportRef.current = null;
       applyDraftTarget({
         deviceId: workspaceTargetRequest.deviceId,
         deviceName: workspaceTargetRequest.deviceName,
@@ -4916,6 +4921,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [projectSettingsMode, setProjectSettingsMode] = useState<'create' | 'edit' | null>(null);
   const handleWorkingDirChange = useCallback(
     (dir: string | null) => {
+      pendingImportRef.current = null;
       rememberDeviceTaskWorkspace(dataOwnerId, draft.deviceLinkDeviceId ?? null, {
         remoteHostId: null,
         workingDir: dir,
@@ -4929,6 +4935,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [applyDraftTarget, dataOwnerId, draft.deviceLinkDeviceId, draft.deviceLinkDeviceName],
   );
+  useEffect(() => {
+    pendingImportRef.current = null;
+  }, [
+    effectiveDeviceLinkDeviceId,
+    effectiveRemoteHostId,
+    draft.workingDir,
+    draft.explicitNoProject,
+  ]);
+
+  useEffect(() => {
+    return subscribeProjectImportCompletion((event) => {
+      const pending = pendingImportRef.current;
+      if (!pending || pending.id !== event.job.id || pending.deviceId !== event.deviceId) return;
+      if ((effectiveDeviceLinkDeviceId ?? null) !== event.deviceId) return;
+      pendingImportRef.current = null;
+      handleWorkingDirChange(event.createdDirectory);
+    });
+  }, [effectiveDeviceLinkDeviceId, handleWorkingDirChange]);
 
   useEffect(() => {
     if (getDraft().extraDirs.length > 0 || getDraft().writableDirs.length > 0) {
@@ -9524,6 +9548,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     }}
                     onClose={() => setProjectSettingsMode(null)}
                     onCreated={handleWorkingDirChange}
+                    onImportStarted={(job) => {
+                      pendingImportRef.current = {
+                        id: job.id,
+                        deviceId: effectiveDeviceLinkDeviceId ?? null,
+                      };
+                    }}
                   />
                 )}
                 <FolderPickerPopover
