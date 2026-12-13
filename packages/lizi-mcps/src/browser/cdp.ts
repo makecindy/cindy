@@ -1,4 +1,5 @@
 import type { BrowserControlRequest, BrowserControlRuntime } from '@cindy/browser-control-runtime';
+import { parseStrictNumberString } from '../shared/coerceSchemaArgs.js';
 
 const RAW_METHODS = new Set([
   'DOM.getDocument',
@@ -97,7 +98,8 @@ function bounded(value: unknown, maxChars = 8000): unknown {
 }
 
 function nodeId(params: Record<string, unknown> | undefined): number {
-  const id = params?.node ?? params?.backendNodeId;
+  const raw = params?.node ?? params?.backendNodeId;
+  const id = typeof raw === 'string' ? parseStrictNumberString(raw) : raw;
   if (typeof id !== 'number' || !Number.isInteger(id)) throw new Error('需要 params.node(nodes 返回的方括号里的数字)');
   return id;
 }
@@ -173,9 +175,15 @@ export async function runCdpCommands(
         let result: unknown;
         if (method === 'nodes') {
           const tree = await send('Accessibility.getFullAXTree', {});
+          const rawMaxChars = params?.maxChars;
+          const maxChars = typeof rawMaxChars === 'number'
+            ? rawMaxChars
+            : typeof rawMaxChars === 'string'
+              ? parseStrictNumberString(rawMaxChars)
+              : undefined;
           result = compactAxTree(tree.nodes, {
             filter: typeof params?.filter === 'string' ? params.filter : undefined,
-            maxChars: typeof params?.maxChars === 'number' ? params.maxChars : options.maxChars,
+            maxChars: maxChars ?? options.maxChars,
           });
         } else if (method === 'click') {
           const backendNodeId = nodeId(params);

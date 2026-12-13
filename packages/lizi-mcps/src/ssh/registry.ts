@@ -1,5 +1,6 @@
 import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from '../shared/coerceSchemaArgs.js';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type SshToolCategory = 'ssh';
@@ -97,7 +98,7 @@ export class SshToolRegistry {
       objSchema = z.strictObject(def.inputShape);
       this.compiledSchemas.set(def.name, objSchema);
     }
-    const parsed = objSchema.safeParse(rawArgs ?? {});
+    const parsed = objSchema.safeParse(coerceArgsForZodSchema(rawArgs ?? {}, objSchema));
     if (!parsed.success) {
       return {
         content: [

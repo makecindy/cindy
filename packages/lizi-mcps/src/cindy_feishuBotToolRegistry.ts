@@ -1,5 +1,6 @@
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from './shared/coerceSchemaArgs.js';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type FeishuBotToolCategory = 'bot';
@@ -114,7 +115,7 @@ export class FeishuBotToolRegistry {
 
     ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
-    const parsed = objSchema.safeParse(rawArgs ?? {});
+    const parsed = objSchema.safeParse(coerceArgsForZodSchema(rawArgs ?? {}, objSchema));
     if (!parsed.success) {
       return {
         content: [

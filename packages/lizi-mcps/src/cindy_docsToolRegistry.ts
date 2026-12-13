@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from './shared/coerceSchemaArgs.js';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type DocsToolCategory = 'author' | 'convert' | 'read';
@@ -98,7 +99,7 @@ export class DocsToolRegistry {
       objSchema = z.strictObject(def.inputShape);
       this.compiledSchemas.set(def.name, objSchema);
     }
-    const parsed = objSchema.safeParse(rawArgs ?? {});
+    const parsed = objSchema.safeParse(coerceArgsForZodSchema(rawArgs ?? {}, objSchema));
     if (!parsed.success) {
       let jsonSchema: unknown;
       try {
