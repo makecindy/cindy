@@ -552,6 +552,11 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
+const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
+
+export interface CodexAgentOptions {
+  idleHostTtlMs?: number;
+}
 
 function localControlPlaneHostKey(credentialMode: AgentCredentialMode): string {
   return `${LOCAL_CONTROL_PLANE_HOST_PREFIX}${credentialMode}`;
@@ -1802,45 +1807,65 @@ export class CodexAgent extends BaseAgent {
     }
     opts.assertCurrent();
     let target: { key: string; host: AppServerHost } | undefined;
-    for (const [key, host] of this.hosts) {
-      if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
-      if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
-      let cursor: string | null = null;
-      do {
-        const page: { data: string[]; nextCursor?: string | null } = await host.request(
-          'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+    let releaseTargetLease: (() => void) | null = null;
+    try {
+      for (const [key, host] of [...this.hosts]) {
+        if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
+        if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
+        if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+        const releaseDiscoveryLease = key.startsWith('local')
+          ? this.acquireHostSessionBindingLease(key)
+          : null;
+        let matched = false;
+        try {
+          if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+          let cursor: string | null = null;
+          do {
+            const page: { data: string[]; nextCursor?: string | null } = await host.request(
+              'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+            );
+            opts.assertCurrent();
+            if (page.data.includes(opts.threadId)) {
+              target = { key, host };
+              releaseTargetLease = releaseDiscoveryLease;
+              matched = true;
+              break;
+            }
+            cursor = page.nextCursor ?? null;
+          } while (cursor);
+        } finally {
+          if (!matched) releaseDiscoveryLease?.();
+        }
+        if (target) break;
+      }
+      const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
+        : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
+      await this.withHostOperation(async () => {
+        opts.assertCurrent();
+        if (target && this.hosts.get(target.key) === target.host) return target;
+        if (!opts.remoteHostId) this.archiveHostKeys.add(key);
+        const host = await this.getHost(opts.remoteHostId, undefined, {
+          keyOverride: key, hostPurpose: 'control-plane',
+          ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
+          ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        });
+        return { key, host };
+      }, async (host) => {
+        const init = await host.ensureStarted();
+        opts.assertCurrent();
+        const rollout = await syncCodexArchiveState(
+          (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
+          opts.threadId, opts.archived, opts.assertCurrent,
         );
         opts.assertCurrent();
-        if (page.data.includes(opts.threadId)) { target = { key, host }; break; }
-        cursor = page.nextCursor ?? null;
-      } while (cursor);
-      if (target) break;
-    }
-    const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
-      : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
-    await this.withHostOperation(async () => {
-      opts.assertCurrent();
-      if (target && this.hosts.get(target.key) === target.host) return target;
-      if (!opts.remoteHostId) this.archiveHostKeys.add(key);
-      const host = await this.getHost(opts.remoteHostId, undefined, {
-        keyOverride: key, hostPurpose: 'control-plane',
-        ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
-        ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        if (!opts.remoteHostId) {
+          const home = storage?.sqliteHome ?? init.codexHome;
+          if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
+        }
       });
-      return { key, host };
-    }, async (host) => {
-      const init = await host.ensureStarted();
-      opts.assertCurrent();
-      const rollout = await syncCodexArchiveState(
-        (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
-        opts.threadId, opts.archived, opts.assertCurrent,
-      );
-      opts.assertCurrent();
-      if (!opts.remoteHostId) {
-        const home = storage?.sqliteHome ?? init.codexHome;
-        if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
-      }
-    });
+    } finally {
+      releaseTargetLease?.();
+    }
   }
 
   async releaseArchiveHosts(): Promise<void> {
@@ -1869,8 +1894,7 @@ export class CodexAgent extends BaseAgent {
 
   private createHostSeqByKey = new Map<string, number>();
 
-  private readonly idleOperationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private hostSessionBindingLeases = new Map<string, { count: number }>();
+  private hostSessionBindingLeases = new Map<string, { tokens: Set<symbol>; count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -1885,9 +1909,12 @@ export class CodexAgent extends BaseAgent {
 
   private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
   private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
-  constructor(deps: AgentDeps) {
+  private readonly idleHostTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly idleHostTtlMs: number;
+  constructor(deps: AgentDeps, options?: CodexAgentOptions) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
+    this.idleHostTtlMs = options?.idleHostTtlMs ?? DEFAULT_IDLE_HOST_TTL_MS;
   }
 
   override listAgentCommands(): AgentBuiltinCommand[] {
@@ -2165,44 +2192,80 @@ export class CodexAgent extends BaseAgent {
     return next;
   }
 
-  private cancelIdleOperationRetirement(key: string): void {
-    const timer = this.idleOperationTimers.get(key);
-    if (timer) clearTimeout(timer);
-    this.idleOperationTimers.delete(key);
+  private cancelIdleHostRetirement(key: string): void {
+    const timer = this.idleHostTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.idleHostTimers.delete(key);
   }
 
-  private scheduleIdleOperationRetirement(key: string, host: AppServerHost): void {
-    if (key !== hostKey() && !isLocalControlPlaneHostKey(key)
-      && !/^local-account:.*:(?:control-plane|models)(?::external-auth)?$/.test(key)
-      && !this.archiveHostKeys.has(key)) return;
-    if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)) return;
-    this.cancelIdleOperationRetirement(key);
+  private clearAllIdleHostRetirements(): void {
+    for (const timer of this.idleHostTimers.values()) clearTimeout(timer);
+    this.idleHostTimers.clear();
+  }
+
+  private scheduleIdleHostRetirement(key: string, host?: AppServerHost): void {
+    if (key.startsWith('remote:')) return;
+    const currentHost = host ?? this.hosts.get(key);
+    if (!currentHost || this.hosts.get(key) !== currentHost) return;
+    if (this.retiringHosts.has(key)) return;
+    if (this.hostActiveUseCount(key, currentHost) > 0) return;
+    const ttlMs = this.idleHostTtlMs;
+    if (ttlMs <= 0) return;
+    this.cancelIdleHostRetirement(key);
     const generation = this.hostGenerations.get(key) ?? 0;
     const timer = setTimeout(() => {
-      if (this.idleOperationTimers.get(key) !== timer) return;
-      this.idleOperationTimers.delete(key);
-      if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)
-        || this.hostPromises.has(key) || this.retiringHosts.has(key)
-        || this.hostCredentialModeSwitches.has(key) || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return;
-      void this.retireHostKey(key, 'idle auxiliary host', {
-        expectedHost: host, expectedGeneration: generation, failIfActive: true, rejectBeforeMutation: true,
-        logPrefix: 'codex auxiliary idle release', throwOnShutdownFailure: true,
-      }).catch(error => this.deps.logger.warn('Codex auxiliary host retirement failed', { error: String(error) }));
-    }, 5 * 60_000);
+      if (this.idleHostTimers.get(key) === timer) this.idleHostTimers.delete(key);
+      if (this.hosts.get(key) !== currentHost) return;
+      if ((this.hostGenerations.get(key) ?? 0) !== generation) return;
+      if (this.retiringHosts.has(key)) return;
+      if (
+        this.hostPromises.has(key)
+        || this.hostCredentialModeSwitches.has(key)
+        || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)
+        || (currentHost.activeRequests ?? 0) > 0
+      ) {
+        this.scheduleIdleHostRetirement(key, currentHost);
+        return;
+      }
+      if (this.hostActiveUseCount(key, currentHost) > 0) return;
+      void this.retireHostKey(key, 'Codex app-server idle timeout', {
+        failIfActive: true,
+        rejectBeforeMutation: true,
+        logPrefix: 'codex idle host cleanup',
+        expectedHost: currentHost,
+        expectedGeneration: generation,
+      }).catch(() => undefined);
+    }, ttlMs);
     timer.unref?.();
-    this.idleOperationTimers.set(key, timer);
+    this.idleHostTimers.set(key, timer);
+  }
+
+  private hostSessionBindingLeaseCount(key: string): number {
+    return this.hostSessionBindingLeases.get(key)?.tokens.size ?? 0;
   }
 
   private acquireHostSessionBindingLease(key: string): () => void {
-    this.cancelIdleOperationRetirement(key);
-    const leases = this.hostSessionBindingLeases.get(key) ?? { count: 0 };
-    leases.count++;
-    this.hostSessionBindingLeases.set(key, leases);
+    this.cancelIdleHostRetirement(key);
+    let bucket = this.hostSessionBindingLeases.get(key);
+    if (!bucket) {
+      bucket = { tokens: new Set<symbol>(), count: 0 };
+      this.hostSessionBindingLeases.set(key, bucket);
+    }
+    const token = Symbol('codex-host-binding-lease');
+    bucket.tokens.add(token);
+    bucket.count = bucket.tokens.size;
     let released = false;
     return () => {
-      if (released || this.hostSessionBindingLeases.get(key) !== leases) return;
+      if (released) return;
       released = true;
-      if (--leases.count === 0) this.hostSessionBindingLeases.delete(key);
+      if (this.hostSessionBindingLeases.get(key) !== bucket) return;
+      if (!bucket.tokens.delete(token)) return;
+      bucket.count = bucket.tokens.size;
+      if (bucket.tokens.size === 0) {
+        this.hostSessionBindingLeases.delete(key);
+        this.scheduleIdleHostRetirement(key);
+      }
     };
   }
 
@@ -2213,7 +2276,7 @@ export class CodexAgent extends BaseAgent {
   ): number {
     const bindingLeases = Math.max(
       0,
-      (this.hostSessionBindingLeases.get(key)?.count ?? 0) - (opts.ignoreBindingLeases ?? 0),
+      this.hostSessionBindingLeaseCount(key) - (opts.ignoreBindingLeases ?? 0),
     );
     return host.activeSubscriptions + bindingLeases;
   }
@@ -2316,7 +2379,7 @@ export class CodexAgent extends BaseAgent {
       const host = this.hosts.get(candidate);
       return count + (host
         ? this.hostActiveUseCount(candidate, host)
-        : (this.hostSessionBindingLeases.get(candidate)?.count ?? 0))
+        : this.hostSessionBindingLeaseCount(candidate))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
     const retire = async (assertWritable?: () => void): Promise<void> => {
@@ -2415,6 +2478,7 @@ export class CodexAgent extends BaseAgent {
       toMode: toMode ?? 'fallback',
       forcedBySubagentRoutingProfile: opts.forceRestart === true,
     });
+    this.cancelIdleHostRetirement(key);
     const retirement = this.beginHostRetirement(key, host, 'CodexAgent credential mode changed');
     this.hosts.delete(key);
     this.hostCredentialModes.delete(key);
@@ -2549,7 +2613,10 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
-        if (opts.reuseExistingUtilityHost) return existing;
+        if (opts.reuseExistingUtilityHost) {
+          this.scheduleIdleHostRetirement(key, existing);
+          return existing;
+        }
         const currentMode = this.hostCredentialModes.get(key);
         const currentEffective = this.hostEffectiveCredentialModes.get(key);
         const binaryPathCompatible = hasCompatibleControlPlaneBinary(existing);
@@ -2567,6 +2634,7 @@ export class CodexAgent extends BaseAgent {
           if (this.hosts.get(key) !== existing || this.retiringHosts.has(key)
             || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
+          this.scheduleIdleHostRetirement(key, existing);
           return existing;
         }
         await this.shutdownHostForCredentialModeChange(
@@ -2625,6 +2693,7 @@ assertRouteCurrent();
             if (this.hosts.get(key) !== inflightHost || this.retiringHosts.has(key)
               || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) continue;
 assertRouteCurrent();
+            this.scheduleIdleHostRetirement(key, inflightHost);
             return inflightHost;
           }
           continue;
@@ -2714,6 +2783,7 @@ assertRouteCurrent();
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)
         || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
+      this.scheduleIdleHostRetirement(key, host);
       return host;
     }
   }
@@ -2734,9 +2804,7 @@ assertRouteCurrent();
       const generation = this.hostGenerations.get(key);
       const release = this.acquireHostSessionBindingLease(key);
       return { key, host, release: () => {
-        release();
-        if (this.hostGenerations.get(key) !== generation) return;
-        this.scheduleIdleOperationRetirement(key, host);
+        if (this.hostGenerations.get(key) === generation) release();
       } };
     }
   }
@@ -2764,11 +2832,15 @@ assertRouteCurrent();
         continue;
       }
       const existing = this.hosts.get(key);
-      if (existing) return { key, host: existing };
+      if (existing) {
+        this.scheduleIdleHostRetirement(key, existing);
+        return { key, host: existing };
+      }
       const inflight = this.hostPromises.get(key);
       if (!inflight) return { key, host: await this.getHost(undefined, undefined, { reuseExistingUtilityHost: true }) };
       const host = await inflight.promise;
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+      this.scheduleIdleHostRetirement(key, host);
       return { key, host };
     }
   }
@@ -5088,6 +5160,9 @@ assertRouteCurrent();
         });
       });
     };
+    const scheduleSessionHostIdleRetirement = (): void => {
+      this.scheduleIdleHostRetirement(currentHostKey, host);
+    };
     if (usesCustomContextHost || accountSessionHost || guestCodexHome) {
       registerFailedCustomContextStartupCleanup(async () => {
         releaseHostBindingLeaseIfNeeded();
@@ -5326,14 +5401,15 @@ assertRouteCurrent();
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
       assertCurrentSkillDiscoveryHost();
-      const releaseDiscovery = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
+      const releaseSkillDiscoveryLease = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
       try {
         const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
         assertCurrentSkillDiscoveryHost();
         return catalog;
       } finally {
-        releaseDiscovery();
-        this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
+        if ((this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration) {
+          releaseSkillDiscoveryLease();
+        }
       }
     };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
@@ -12853,9 +12929,13 @@ assertRouteCurrent();
       opts: { retireHostOnCleanupFailure?: boolean } = {},
     ): Promise<void> {
       if (closed) {
-        if (subscription && !await releaseCurrentThreadSubscription('retry failed task cleanup', {
-          retireHostOnFailure: false, closeHandleOnFailure: false,
-        })) throw new Error('Codex task cleanup remains unconfirmed');
+        if (subscription) {
+          const released = await releaseCurrentThreadSubscription('retry failed task cleanup', {
+            retireHostOnFailure: false, closeHandleOnFailure: false,
+          });
+          scheduleSessionHostIdleRetirement();
+          if (!released) throw new Error('Codex task cleanup remains unconfirmed');
+        }
         return;
       }
       closed = true;
@@ -12894,6 +12974,7 @@ assertRouteCurrent();
         retireHostOnFailure: opts.retireHostOnCleanupFailure ?? true,
         closeHandleOnFailure: false,
       });
+      scheduleSessionHostIdleRetirement();
       flushUnsettledTurnUsageReceipt(currentTurnId ?? undefined);
       try { eventQueue.end(); } catch (e) { log.warn('eventQueue.end threw', { error: String(e) }); }
       if (!released) throw new Error('Codex task cleanup remains unconfirmed');
@@ -14981,6 +15062,8 @@ assertRouteCurrent();
   }
 
   async dispose(): Promise<void> {
+    this.clearAllIdleHostRetirements();
+    this.deliveredTeammateInstructions.clear();
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
     const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
@@ -15024,12 +15107,12 @@ assertRouteCurrent();
     for (const key of this.hosts.keys()) {
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
-    for (const key of this.idleOperationTimers.keys()) this.cancelIdleOperationRetirement(key);
     this.hosts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
     this.hostEffectiveCredentialModes.clear();
     this.hostSessionBindingLeases.clear();
+    this.clearAllIdleHostRetirements();
     this.hostCredentialModeSwitches.clear();
     this.memoryOverridePushedByHost.clear();
     this.codexHome = null;
@@ -15110,7 +15193,7 @@ assertRouteCurrent();
   }
 
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
-    this.cancelIdleOperationRetirement(key);
+    this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
     if (existing?.host === host && existing.promise) return existing.promise;
     const entry = existing?.host === host ? existing : {
@@ -15175,7 +15258,7 @@ assertRouteCurrent();
       const host = this.hosts.get(key);
       const activeUseCount = (host
         ? this.hostActiveUseCount(key, host)
-        : (this.hostSessionBindingLeases.get(key)?.count ?? 0))
+        : this.hostSessionBindingLeaseCount(key))
         + (this.hostPromises.has(key) ? 1 : 0);
       if (activeUseCount > 0) {
         throw new Error(
@@ -15212,7 +15295,7 @@ assertRouteCurrent();
     const host = this.hosts.get(key);
     const activeUseCount = host
       ? this.hostActiveUseCount(key, host)
-      : (this.hostSessionBindingLeases.get(key)?.count ?? 0);
+      : this.hostSessionBindingLeaseCount(key);
     if (opts.failIfActive && activeUseCount > 0) {
       throw new Error(
         `Cannot restart local Codex host while ${activeUseCount} active Codex session(s) are attached`,
@@ -15226,6 +15309,7 @@ assertRouteCurrent();
       host?.notifySubscribersOfForcedRetire(reason);
     }
 
+    this.cancelIdleHostRetirement(key);
     const retirement = host ? this.beginHostRetirement(key, host, reason) : undefined;
     this.hosts.delete(key);
     this.hostPromises.delete(key);
@@ -15336,10 +15420,7 @@ assertRouteCurrent();
           }
           return key;
         } finally {
-          release();
-          if (this.hostGenerations.get(key) === generation) {
-            this.scheduleIdleOperationRetirement(key, host);
-          }
+          if (this.hostGenerations.get(key) === generation) release();
         }
       }));
       log.info('setMemory ◀ pushed to app-server, hot-reloaded all live threads');
