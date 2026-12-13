@@ -35,6 +35,7 @@ function FeishuReplyRows({ id }: { id: string }) {
       hint={hint}
       trailing={
         <Switch
+          data-settings-search-action="Change a reply preference for the currently selected Feishu connection"
           aria-label={title}
           checked={pending?.setting === setting ? pending.enabled : reply?.[setting] !== false}
           disabled={pending !== null || !payload || (!personal && !connection)}
@@ -76,7 +77,11 @@ export function FeishuConnectionDialog({ id, title, companion, onOpenBot, childr
       <Dialog.Trigger asChild>{children}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content aria-describedby={undefined} className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(420px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none">
+        <Dialog.Content
+          aria-describedby={undefined}
+          onPointerDownOutside={(event) => event.preventDefault()}
+          className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(420px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
+        >
           <div className="flex items-center justify-between gap-3">
             <Dialog.Title className="min-w-0 break-words text-16 font-medium text-[var(--confirm-title)]">{title}</Dialog.Title>
             <Dialog.Close aria-label={t('bots.close')} className="-my-1 -mr-1 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">

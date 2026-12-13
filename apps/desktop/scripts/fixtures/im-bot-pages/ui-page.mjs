@@ -135,6 +135,8 @@ export default {
       if (ui.data.feishuPersonal && ui.data.companionConnections) {
         await dedicated.click();
         await check(true, true);
+        await page.mouse.click(8, 8);
+        await toggle.waitFor({ state: 'visible' });
         await toggle.click();
         await check(true, false);
         await ui.capture('dedicated');

@@ -787,8 +787,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return downloadAttachments(c, messageId, refs, { history: true });
   }
 
+  allowsAutomaticReactions(): boolean {
+    return this.reactionsEnabled?.() !== false;
+  }
+
   reactToMessage(messageId: string, emojiType: string): Promise<string | null> {
-    if (this.reactionsEnabled?.() === false) return Promise.resolve(null);
     return outbound.addReaction(messageId, processingReaction(emojiType));
   }
 
