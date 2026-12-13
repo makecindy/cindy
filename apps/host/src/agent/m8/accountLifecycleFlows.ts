@@ -113,7 +113,7 @@ function activeVault(store: AuthVaultStore, account: Account) {
   return vault;
 }
 
-function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: Account, deletionPendingElsewhere: () => boolean) {
+function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: Account, reserved: Set<string>) {
   const { realm, passportId, epoch } = account;
   const store = guardedStore(ports.store);
   let contactGeneration = 0;
@@ -224,6 +224,17 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
     return challenge;
   }
 
+  function release(item: { receipt: string; dispatched: boolean }) {
+    item.dispatched = false;
+    reserved.delete(item.receipt);
+  }
+
+  function reservedReceipt() {
+    const saved = parseAccountDeletionReceiptRecord(store.read(ACCOUNT_DELETION_RECEIPT_KEY));
+    return saved?.version === 2 && saved.realm === realm && saved.authIdentity === passportId &&
+      reserved.has(saved.receiptToken) ? saved.receiptToken : undefined;
+  }
+
   async function confirm(input: { challengeId: string; code: string }) {
     const item = receiptFor(input.challengeId);
     if (item.confirmed) return item.confirmed;
@@ -234,11 +245,12 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
       const access = token();
       assertLifecycleWriteCurrent();
       item.dispatched = true;
+      reserved.add(item.receipt);
       try {
         result = await auth.confirmAccountDeletion(access, { ...input, acknowledged: true, receiptToken: item.receipt });
       } catch (error) {
         if (!ambiguous(error)) {
-          if (refused(error)) item.dispatched = false;
+          if (refused(error)) release(item);
           throw error;
         }
       }
@@ -248,7 +260,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
       result = await auth.getAccountDeletionStatus(item.receipt);
     }
     if (result.status === 'cancelled') {
-      item.dispatched = false;
+      release(item);
       item.cancelled = true;
     }
     deliver();
@@ -344,11 +356,16 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
     },
     deletion: {
       async requestChallenge() {
-        if (challenge?.dispatched || deletionPendingElsewhere()) reject('ACCOUNT_DELETION_PENDING');
+        const held = reservedReceipt();
+        if (held) {
+          const observed = await client().getAccountDeletionStatus(held).catch(() => null);
+          if (observed?.status !== 'cancelled') reject('ACCOUNT_DELETION_PENDING');
+          reserved.delete(held);
+        }
         const issued = await client().requestAccountDeletionChallenge(token());
         return ports.withVaultLock(async () => {
           assertLifecycleWriteCurrent();
-          if (challenge?.dispatched || deletionPendingElsewhere()) reject('ACCOUNT_DELETION_PENDING');
+          if (reservedReceipt()) reject('ACCOUNT_DELETION_PENDING');
           activeVault(store, account);
           store.write(ACCOUNT_DELETION_RECEIPT_KEY, serializeAccountDeletionReceiptRecord(realm, issued.receiptToken, passportId));
           challenge = { id: issued.challengeId, receipt: issued.receiptToken, dispatched: false };
@@ -370,10 +387,6 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
 
   return {
     generation: () => contactGeneration,
-    deletionPending() {
-      if (!challenge?.dispatched) return false;
-      return parseAccountDeletionReceiptRecord(store.read(ACCOUNT_DELETION_RECEIPT_KEY))?.receiptToken === challenge.receipt;
-    },
     async invoke(channel: Channel, args: readonly unknown[]) {
       if (channel === 'auth:contact-change:cancel') {
         operation().write();
@@ -395,6 +408,7 @@ interface Slot {
 
 export function createAccountLifecycleFlows(ports: LifecycleFlowPorts) {
   const connections = new Map<object, Map<string, Slot>>();
+  const reservedReceipts = new Set<string>();
   let closed = false;
   let deletion: { slot: Slot; channel: Channel; count: number } | undefined;
 
@@ -417,10 +431,8 @@ export function createAccountLifecycleFlows(ports: LifecycleFlowPorts) {
       }
       controller.abort();
     }
-    const pendingElsewhere = () => [...connections.values()].some(slots =>
-      [...slots.values()].some(other => other !== slot && other.flows.deletionPending()));
     const slot: Slot = {
-      document, retired: controller.signal, account, flows: createDocumentFlows(ports, registered, account, pendingElsewhere), retire,
+      document, retired: controller.signal, account, flows: createDocumentFlows(ports, registered, account, reservedReceipts), retire,
     };
     records.set(name, slot);
     connections.set(connection, records);
