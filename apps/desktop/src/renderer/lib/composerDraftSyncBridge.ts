@@ -4,6 +4,7 @@ import {
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   createComposerDraftUnsupportedPeers,
+  isScopedPeer,
   isValidComposerDraftBlobUrl,
   isValidComposerDraftSessionKey,
   parseComposerDraftChangedEvent,
@@ -33,6 +34,7 @@ import {
   removePersistedRemoteComposerDraft,
   writePersistedLocalComposerDraftReplay,
   writePersistedRemoteComposerDraft,
+  type PersistedRemoteComposerDraftEntry,
 } from '@/lib/composerDraftPersistence';
 import {
   composerDocumentToPlainText,
@@ -68,6 +70,10 @@ function invokeLocalDraftMutation(
 }
 
 export const IME_COMMIT_SETTLE_MS = 50;
+
+function isDraftSyncPeer(deviceId: string | null | undefined): deviceId is string {
+  return typeof deviceId === 'string' && deviceId.length > 0 && !isScopedPeer(deviceId);
+}
 
 export type DraftSyncTarget =
   | { kind: 'local'; sessionKey: string }
@@ -530,6 +536,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     });
   }
 
+  function remoteSessionDeviceFor(localKey: string, key: string): string | null {
+    const deviceId = adapter.resolveRemoteSessionDeviceId?.(localKey) ?? knownRemoteDeviceByKey.get(key);
+    return isDraftSyncPeer(deviceId) ? deviceId : null;
+  }
+
   function resolveTarget(localKey: string, rememberRemote = true): DraftSyncTarget | null {
     if (!adapter.getActiveOwnerId()) return null;
     if (localKey === NEW_MAKER_DRAFT_KEY) {
@@ -545,8 +556,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     if (!isPersistableComposerDraftSessionId(localKey)) return null;
     const key = scopedKey(localKey);
-    const remoteDeviceId =
-      adapter.resolveRemoteSessionDeviceId?.(localKey) ?? knownRemoteDeviceByKey.get(key) ?? null;
+    const remoteDeviceId = remoteSessionDeviceFor(localKey, key);
     if (remoteDeviceId) {
       if (rememberRemote) knownRemoteDeviceByKey.set(key, remoteDeviceId);
       return { kind: 'remote', deviceId: remoteDeviceId, sessionKey: localKey };
@@ -1170,8 +1180,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const generation = ownerGeneration;
     const localOwner = captureLocalDraftOwner(ownerId);
 
-    const remoteSnapshots = readPersistedRemoteComposerDrafts(prefix);
-    for (const { localKey, snapshot } of remoteSnapshots) {
+    const scopedPeerSnapshots: PersistedRemoteComposerDraftEntry[] = [];
+    for (const { localKey, snapshot } of readPersistedRemoteComposerDrafts(prefix)) {
+      if (!isDraftSyncPeer(snapshot.deviceId)) {
+        scopedPeerSnapshots.push({ localKey, snapshot });
+        continue;
+      }
       const key = `${prefix}${localKey}`;
       const revKey = hostRevisionKey(key, snapshot.deviceId);
       knownRemoteDeviceByKey.set(key, snapshot.deviceId);
@@ -1237,11 +1251,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const remoteNewDevice = parseRemoteNewMakerDraftKey(localKey);
           const remoteDeviceId =
             remoteNewDevice ??
-            (localKey === NEW_MAKER_DRAFT_KEY
-              ? null
-              : (adapter.resolveRemoteSessionDeviceId?.(localKey) ??
-                knownRemoteDeviceByKey.get(key) ??
-                null));
+            (localKey === NEW_MAKER_DRAFT_KEY ? null : remoteSessionDeviceFor(localKey, key));
           if (remoteDeviceId) {
             const remoteSessionKey = remoteNewDevice ? COMPOSER_DRAFT_NEW_SESSION_KEY : localKey;
             knownRemoteDeviceByKey.set(key, remoteDeviceId);
@@ -1307,7 +1317,53 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       log.warn('legacy composer draft migration failed', err);
     }
 
+    if (scopedPeerSnapshots.length > 0) {
+      await adoptScopedPeerSnapshots(api, prefix, scopedPeerSnapshots, ownerId, generation, localOwner);
+    }
     await refreshLocalProjection(ownerId, prefix, generation);
+  }
+
+  async function adoptScopedPeerSnapshots(
+    api: NonNullable<NonNullable<Window['electronAPI']>['composerDraft']>,
+    prefix: string,
+    snapshots: readonly PersistedRemoteComposerDraftEntry[],
+    ownerId: string,
+    generation: number,
+    localOwner: DataOwnerGeneration | undefined,
+  ): Promise<void> {
+    if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+    const unsent = snapshots.flatMap(({ localKey, snapshot }) =>
+      snapshot.text && (!snapshot.pendingClear || snapshot.dirtyText) && isValidComposerDraftSessionKey(localKey)
+        ? [{ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt }]
+        : []);
+    const showUnadopted = () => {
+      if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
+      for (const { localKey, text } of unsent) {
+        if (!adapter.getDraftSnapshot(localKey).text) adapter.applySyncedState(localKey, { op: 'hydrate', text });
+      }
+    };
+    try {
+      if (unsent.length > 0) {
+        const result = await invokeLocalDraftMutation(api, {
+          op: 'importLegacy',
+          entries: unsent.map(({ localKey, text, updatedAt }) => ({
+            sessionKey: localKey,
+            text: composerDocumentToPlainText(text),
+            richDoc: text as Record<string, unknown>,
+            updatedAt,
+          })),
+        }, localOwner);
+        if (!result) {
+          showUnadopted();
+          return;
+        }
+        if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
+      }
+      for (const { localKey } of snapshots) removePersistedRemoteComposerDraft(`${prefix}${localKey}`);
+    } catch (err) {
+      log.warn('scoped peer composer draft adoption failed', err);
+      showUnadopted();
+    }
   }
 
   async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<'ok' | 'stale' | 'failed'> {
@@ -1324,7 +1380,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isCurrent()) return 'stale';
       const local = (sessionKey: string) => {
         const key = fromHostDraftSessionKey(sessionKey);
-        return key === NEW_MAKER_DRAFT_KEY || !(adapter.resolveRemoteSessionDeviceId?.(key) || knownRemoteDeviceByKey.has(prefix + key));
+        return key === NEW_MAKER_DRAFT_KEY || !remoteSessionDeviceFor(key, prefix + key);
       };
       const listedDraftSessionKeys = new Set(listed.drafts.map((draft) => draft.sessionKey));
       for (const draft of listed.drafts) {
@@ -2154,6 +2210,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function watchRemoteDraft(deviceId: string, sessionKey: string): () => void {
+    if (!isDraftSyncPeer(deviceId)) return () => {};
     const draft = { deviceId, sessionKey };
     watchedRemoteDrafts.add(draft);
     void syncRemoteDraft(deviceId, sessionKey);
