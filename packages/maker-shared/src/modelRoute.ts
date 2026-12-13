@@ -99,6 +99,8 @@ export interface TurnModelChange {
   toModel: string;
   fromProviderId?: string | null;
   toProviderId?: string | null;
+  fromProviderDeviceId?: string;
+  toProviderDeviceId?: string;
   modelOnly: true;
 }
 
@@ -108,12 +110,13 @@ export interface TurnModelProvider {
   removed?: boolean;
 }
 
-export function formatTurnModelChange(data: Record<string, unknown>, providers?: readonly TurnModelProvider[]): string {
-  function label(provider: unknown, model: unknown): string {
+export function formatTurnModelChange(data: Record<string, unknown>, providers?: readonly TurnModelProvider[], catalogDeviceId?: string | null): string {
+  function label(provider: unknown, model: unknown, deviceId: unknown): string {
     const modelName = typeof model === 'string' ? model : '';
     if (typeof provider !== 'string' || !provider) return modelName;
-    const source = providers?.find(entry => entry.id === provider && !entry.removed);
+    const source = catalogDeviceId && deviceId === catalogDeviceId
+      ? providers?.find(entry => entry.id === provider && !entry.removed) : undefined;
     return `${source?.name?.trim() || provider} · ${modelName}`;
   }
-  return `${label(data.fromProviderId, data.fromModel)} → ${label(data.toProviderId, data.toModel)}`;
+  return `${label(data.fromProviderId, data.fromModel, data.fromProviderDeviceId)} → ${label(data.toProviderId, data.toModel, data.toProviderDeviceId)}`;
 }

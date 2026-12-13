@@ -6,6 +6,7 @@ export interface TurnModelIdentity {
   agentKind: EngineKind;
   model: string;
   providerId: string | null;
+  providerDeviceId?: string;
 }
 
 export async function recordTurnModelChange(
@@ -27,5 +28,7 @@ export async function recordTurnModelChange(
   await deps.publish({
     fromModel: previous.model, toModel: current.model, modelOnly: true,
     fromProviderId: previous.providerId, toProviderId: current.providerId,
+    ...(previous.providerDeviceId && { fromProviderDeviceId: previous.providerDeviceId }),
+    ...(current.providerDeviceId && { toProviderDeviceId: current.providerDeviceId }),
   });
 }

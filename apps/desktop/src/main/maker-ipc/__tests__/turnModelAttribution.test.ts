@@ -33,6 +33,7 @@ describe('turn model attribution', () => {
     const attribute = createTurnModelAttribution({
       maker: { getSession: () => live },
       captureModelChoice: (model, harness) => async (automatic = false) => { choices.push({ model, harness, automatic }); },
+      getLocalDeviceId: () => 'local-device',
       getSessionProvider: () => live.providerId,
       captureDataOwnerBroadcastScope: () => 'owner',
       isDataOwnerBroadcastScopeCurrent: () => current,
@@ -53,10 +54,10 @@ describe('turn model attribution', () => {
     f.attribute('s1', 'second');
     await f.settle();
     expect(f.choices).toEqual([{ model: 'gpt-b', harness: 'codex', automatic: false }]);
-    expect(f.patches).toEqual([{ clientId: 'second', executionModel: { agentKind: 'codex', model: 'gpt-b', providerId: 'p' } }]);
+    expect(f.patches).toEqual([{ clientId: 'second', executionModel: { providerDeviceId: 'local-device', agentKind: 'codex', model: 'gpt-b', providerId: 'p' } }]);
     expect(f.cards).toEqual([expect.objectContaining({
       clientId: 'model-change:second', role: 'assistant', agentKind: 'codex',
-      agentMeta: { modelChange: { fromModel: 'gpt-a', toModel: 'gpt-b', fromProviderId: 'previous-provider', toProviderId: 'p', modelOnly: true } },
+      agentMeta: { modelChange: { fromModel: 'gpt-a', toModel: 'gpt-b', fromProviderId: 'previous-provider', toProviderId: 'p', toProviderDeviceId: 'local-device', modelOnly: true } },
     })]);
   });
 
@@ -72,11 +73,11 @@ describe('turn model attribution', () => {
         f.insert.run(clientId, clientId, 's1', 'user', 'hello', null, turn);
         f.attribute('s1', clientId);
         await f.settle();
-        expect(f.patches[turn]).toEqual({ clientId, executionModel: { ...live } });
+        expect(f.patches[turn]).toEqual({ clientId, executionModel: { ...live, providerDeviceId: 'local-device' } });
       }
       expect(f.cards).toEqual([expect.objectContaining({
         clientId: 'model-change:1', agentKind: 'acp',
-        agentMeta: { modelChange: { fromModel: 'A', toModel: 'B', fromProviderId: 'plugin-one', toProviderId: 'plugin-one', modelOnly: true } },
+        agentMeta: { modelChange: { fromModel: 'A', toModel: 'B', fromProviderId: 'plugin-one', toProviderId: 'plugin-one', fromProviderDeviceId: 'local-device', toProviderDeviceId: 'local-device', modelOnly: true } },
       })]);
       expect(f.choices).toEqual(['A', 'B', 'B', 'C'].map(model => ({
         model, harness: 'plugin:other', automatic: false,
@@ -89,12 +90,20 @@ describe('turn model attribution', () => {
   it.each([
     [{ remoteHostId: 'ssh-host' }, [{ model: 'gpt-b', harness: 'codex', automatic: false }]],
     [{ agentDeviceId: 'peer-device' }, []],
+    [{ agentDeviceId: 'share:borrowed' }, []],
   ] as const)('reports SSH model choices and excludes peer-device choices (%j)', async (location, choices) => {
     const f = fixture({ agentKind: 'codex', model: 'gpt-b', providerId: 'p', ...location });
     try {
       f.attribute('s1', 'second');
       await f.settle();
       expect(f.choices).toEqual(choices);
+      const deviceId = 'agentDeviceId' in location && location.agentDeviceId === 'peer-device' ? location.agentDeviceId : undefined;
+      expect(f.cards).toEqual([expect.objectContaining({
+        agentMeta: { modelChange: {
+          fromModel: 'gpt-a', toModel: 'gpt-b', fromProviderId: 'previous-provider', toProviderId: 'p', modelOnly: true,
+          ...(deviceId && { toProviderDeviceId: deviceId }),
+        } },
+      })]);
     } finally {
       f.sqlite.close();
     }

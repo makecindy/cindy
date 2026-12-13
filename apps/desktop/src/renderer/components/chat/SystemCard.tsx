@@ -71,6 +71,7 @@ import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { OrcaTeamEnableChatCard } from '@/features/cc-agent/OrcaTeamEnableChatCard';
 
 interface SystemCardProps {
+  catalogDeviceId?: string | null;
   providers?: readonly TurnModelProvider[];
   cardType:
     | 'plugin-model-route'
@@ -1186,7 +1187,7 @@ function handoffCoverageKey(data: Record<string, unknown> | undefined) {
   return null;
 }
 
-function AgentSwitchCard({ data, sessionId, providers }: Pick<SystemCardProps, 'data' | 'sessionId' | 'providers'>) {
+function AgentSwitchCard({ data, sessionId, providers, catalogDeviceId }: Pick<SystemCardProps, 'data' | 'sessionId' | 'providers' | 'catalogDeviceId'>) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const engineLabel = (kind: unknown, name: unknown): string =>
@@ -1212,7 +1213,7 @@ function AgentSwitchCard({ data, sessionId, providers }: Pick<SystemCardProps, '
       ? t('chat.systemCard.agentSwitch.handoffTitleEnglishSource')
       : t('chat.systemCard.agentSwitch.handoffTitle');
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? formatTurnModelChange(data, providers) :
+  const label = modelOnly ? formatTurnModelChange(data, providers, catalogDeviceId) :
     agentRelocationLabel(data, sessionId, t) ??
     t('chat.systemCard.agentSwitch.label', { from: fromLabel, to: toLabel });
 
@@ -1570,6 +1571,7 @@ function ReviewCard({ data, workingDir }: { data?: Record<string, unknown>; work
 }
 
 export function SystemCard({
+  catalogDeviceId,
   providers,
   cardType,
   data,
@@ -1623,7 +1625,7 @@ export function SystemCard({
     case 'auto-resume-pending':
       return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} onDiagnose={onDiagnoseError} />;
     case 'agent-switch':
-      return <AgentSwitchCard data={data} sessionId={sessionId} providers={providers} />;
+      return <AgentSwitchCard data={data} sessionId={sessionId} providers={providers} catalogDeviceId={catalogDeviceId} />;
     case 'context-rebuild':
       return <ContextRebuildCard data={data} />;
     case 'session-import':
