@@ -190,7 +190,7 @@ export async function createProjectFromTask(
       const { workingDir } = unwrap(await deps.validateProjectDirectory(target));
       check();
       if (sourceIdentity) {
-        lstatSync(sourceIdentity.physical);
+        lstatSync(sourceIdentity.physical, { bigint: true });
         taskPin = pinDirectory(sourceIdentity.physical, sourceIdentity.physical, { allowChildChanges: true });
         projectPin = pinDirectory(pinned.physical, child.physical, { allowChildChanges: true });
         check();
