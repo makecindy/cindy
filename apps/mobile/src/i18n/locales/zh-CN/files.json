@@ -106,6 +106,8 @@
     "fetchingPdf": "正在从电脑取回 PDF…",
     "androidPdfHint": "安卓暂不支持在 Cindy 内预览 PDF。点下方「导出 / 分享」，选择 PDF 阅读器打开。",
     "unsupportedType": "此类型暂不支持在手机上预览",
+    "unsupportedVideoFormat": "iOS 暂不支持直接播放此视频格式。更新电脑端 Cindy 后可自动转码，或点下方导出原文件。",
+    "playbackFailed": "无法播放此媒体，可重试或导出原文件。",
     "oversize": "文件超过预览上限（{{size}}），可下载原文件查看",
     "oversizeUnknown": "过大",
     "binaryFile": "二进制文件，无法以文本预览",
