@@ -26386,6 +26386,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (steerLead) {
           orcaWorkerDelivery = await deliverRemoteWorkerSteer({
             sessionId: sid, leadSessionId: steerLead, item: inputForQueue, caller: pluginLink,
+            signal: inputCoordinator.getInputAbortSignal(sid, inputGeneration),
             coordinator: inputCoordinator, getLiveSession: () => getMakerIfReady()?.getSession(sid),
             readSession: async () => {
               const row = await getInputSessionRow(sid);

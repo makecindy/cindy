@@ -87,7 +87,7 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
+import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -1048,6 +1048,36 @@ describe('MCP App queued message grants', () => {
 });
 
 describe('remote Worker control input', () => {
+  it('stops a remote Worker steer while it is waiting for the send lock', async () => {
+    const h = createHarness();
+    const sid = 'worker-waiting-steer';
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: 'lead-computer',
+      getInputSessionRow: async () => ({
+        clearedAt: null, status: 'active', orcaRemoteLead: JSON.stringify({
+          leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+        }),
+      }),
+    });
+    const release = await acquireSendToSessionLock(sid);
+    const holder = sendToSessionLocks.get(sid);
+    const pending = Promise.allSettled([enqueue({}, sid, makeOrcaBatchItem('correction', 'adjust', { durableDelivery: true }),
+      { orcaWorkerSteer: { leadSessionId: 'lead-task' } })]);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sendToSessionLocks.get(sid)).not.toBe(holder);
+      h.coordinator.stop(sid);
+      const result = await Promise.race([pending, new Promise<void>(resolve => setImmediate(resolve))]);
+      expect(result).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    } finally {
+      release();
+      await pending;
+    }
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it.each(['live', 'held', 'generation', 'unsupported', 'uncertain', 'blocked', 'released', 'wrong-peer'] as const)(
     'handles %s once at the execution boundary', async boundary => {
       const h = createHarness();

@@ -45,6 +45,7 @@ export function remoteWorkerSteerLead(options: unknown): string | undefined {
 export async function deliverRemoteWorkerSteer(params: {
   sessionId: string;
   leadSessionId: string;
+  signal: AbortSignal;
   item: AgentInputQueuedMessage;
   caller: Controller;
   readSession: () => Promise<{ status: string; orcaRemoteLead?: unknown } | null>;
@@ -94,5 +95,5 @@ export async function deliverRemoteWorkerSteer(params: {
       params.enqueue();
     }
     return { clientId, mode: 'queued', steerFallbackReason: outcome.steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY' };
-  });
+  }, undefined, params.signal);
 }

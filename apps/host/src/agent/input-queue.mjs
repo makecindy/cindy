@@ -1740,6 +1740,7 @@ export function createInputQueue(deps) {
             if (steerLead) {
               orcaWorkerDelivery = await deliverRemoteWorkerSteer({
                 sessionId: id, leadSessionId: steerLead, item: inputForQueue, caller, coordinator,
+                signal: routeSignal ?? inputRouteSignal(id, generation),
                 readSession: async () => {
                   const latest = await deps.readSession(id, readOptions);
                   if (assertCompanionInput) checkCompanion(latest);
