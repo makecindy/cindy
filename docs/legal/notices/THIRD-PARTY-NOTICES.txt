@@ -7232,8 +7232,8 @@ SECTION 2: npm packages (1469 packages)
 - mimic-fn@3.1.0 — MIT — https://github.com/sindresorhus/mimic-fn
 - mimic-response@3.1.0 — MIT — https://github.com/sindresorhus/mimic-response
 - minimalistic-assert@1.0.1 — ISC — https://github.com/calvinmetcalf/minimalistic-assert
-- minimatch@10.2.5 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@11.0.12 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
+- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@3.1.5 — ISC — https://github.com/isaacs/minimatch
 - minimatch@5.1.9 — ISC — https://github.com/isaacs/minimatch
 - minimist@1.2.8 — MIT — https://github.com/minimistjs/minimist
@@ -44485,7 +44485,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[507] Applies to: npm:minimatch@10.2.5, npm:minimatch@11.0.12
+[507] Applies to: npm:minimatch@11.0.12, npm:minimatch@11.0.13
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
