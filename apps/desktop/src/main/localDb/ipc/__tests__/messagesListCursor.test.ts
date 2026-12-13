@@ -5,6 +5,8 @@ import type { BrowserWindow } from 'electron';
 
 import { buildHandoffText, buildUserReplayHandoff } from '../../../maker-ipc/agentHandoff';
 import { performMessageDeletion, type MessageDeleteHandlerDeps } from '../../../maker-ipc/messageDeleteHandler';
+import { createContextOverflowRollover, planContextOverflowRollover } from '../../../maker-ipc/contextOverflowRollover';
+import { findLatestUserMessageForRebuild } from '../../contextRebuildQueries';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -552,6 +554,57 @@ describe('local-db:messages:list cursor', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('retains the real current input across a tool-heavy replay with an older refusal anchor', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('old', 'old', 's1', 'user', 'Old refused request.', 1);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'old' }), 1);
+      add.run('current', 'current', 's1', 'user', 'Current request must survive.', 1);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current progress"', 1);
+      const read = async () => (await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' })).messages;
+      expect((await read()).filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['old']);
+      const commitRebuild = vi.fn();
+      const replayUserMessage = vi.fn(async () => ({ accepted: true }));
+      const recovery = createContextOverflowRollover({
+        getSessionRow: async () => ({ status: 'active', source: 'desktop', agentKind: 'codex', remoteHostId: null, clearedAt: null }),
+        listMessages: read, listReplayMessages: read,
+        findLatestUser: findLatestUserMessageForRebuild,
+        findLatestRebuildMeta: async () => null,
+        getLiveSession: () => null,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitRebuild, replayUserMessage,
+        setPendingHandoff: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined, warn: () => undefined },
+      });
+      recovery.claim('s1');
+      expect(await recovery.tryRecover('s1', { reason: 'codex_history_oversized' })).toBe(true);
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request must survive.'),
+        expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current progress'),
+        expect.any(Object), expect.any(AbortSignal));
+      expect(replayUserMessage).toHaveBeenCalledWith('s1', expect.any(String), undefined,
+        expect.objectContaining({ sourceUserContent: 'Current request must survive.', sourceUserClientId: 'current',
+          sourceCapabilitySelectionText: 'Current request must survive.' }));
+    } finally { sqlite.close(); }
+  });
+
+  it('does not count a replayed relocation switch as overflow side effects', async () => {
+    const sqlite = createDb();
+    try {
+      insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch', 'switch', 's1', 'agent_switch', '{}', 2), ('error', 'error', 's1', 'error', '{}', 3)").run();
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      expect(page.messages.map(row => row.role)).toEqual(['user', 'agent_switch', 'error']);
+      expect(planContextOverflowRollover(page.messages)).toMatchObject({ action: 'rebuild', sourceUserClientId: 'user' });
+      expect(planContextOverflowRollover([...page.messages, {
+        clientId: 'output', role: 'assistant', content: 'Actual output', createdAt: 4,
+      }])).toEqual({ action: 'stop', reason: 'has-side-effects' });
+    } finally { sqlite.close(); }
   });
 
   it.each([2000, null])('preserves a supplemental plan while deleting a refused user and rebuilding again (window %s)', async limit => {
