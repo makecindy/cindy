@@ -12,12 +12,12 @@ import type { AgentKind, CatalogModel } from '../types.js';
 import type { ProviderView } from '../registry.js';
 
 describe('EFFORT_VALUES / effortRank / lowestEffort', () => {
-  it('七档强弱序单一来源', () => {
-    expect(EFFORT_VALUES).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  it('八档强弱序单一来源', () => {
+    expect(EFFORT_VALUES).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   });
   it('未知档排最高之上(保守不上调,与 clamp 的历史行为一致)', () => {
     expect(effortRank('nonsense')).toBe(EFFORT_VALUES.length);
-    expect(effortRank('ultra')).toBeLessThan(effortRank('nonsense'));
+    expect(effortRank('persistent')).toBeLessThan(effortRank('nonsense'));
   });
   it('lowestEffort: 最低档;空 → null(title-one-shot 语义)', () => {
     expect(lowestEffort(['high', 'low', 'max'])).toBe('low');

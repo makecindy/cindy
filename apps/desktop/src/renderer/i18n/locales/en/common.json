@@ -4855,6 +4855,7 @@
           "menu": "Edit API Price Estimate",
           "title": "{{model}} API Price Estimate",
           "description": "Used only to estimate usage on your own API or subscription route. This does not change the provider’s bill.",
+          "subscriptionEstimateHint": "Subscription · estimated from official API pricing",
           "currency": "Currency",
           "input": "Input",
           "output": "Output",
@@ -15809,6 +15810,7 @@
     }
   },
   "common": {
+    "save": "Save",
     "dismiss": "Dismiss"
   },
   "commonUi": {
@@ -17621,6 +17623,13 @@
       "editCancelAria": "Cancel edit (Esc)",
       "syntheticContinueLabel": "Continue the unfinished session (system instruction)",
       "syntheticTriggerLabel": "System instruction",
+      "mergePrevious": "Merge into previous message",
+      "mergedMentionEdit": "Send file or folder mentions in a separate message. Your edit is still open.",
+      "confirmAttachmentEdit": "Review attachment placement",
+      "checkAttachmentGroups": "Save with these attachments next to the indicated text?",
+      "attachToWholeEdit": "The original attachment groups cannot be identified in this edit. Save with the remaining attachments applying to the entire edited message? Cancel to keep editing.",
+      "mergePreviousGroup": "Merge {{count}} consecutive messages",
+      "mergeUnavailable": "These messages can no longer be merged.",
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
@@ -20142,7 +20151,10 @@
       "waitingWorkflowProgress": "Waiting for Workflow · {{done}}/{{total}} agents",
       "turnStart": "{{status}}",
       "issueTip": "{{name}}, try /issue to send us feedback or suggestions",
-      "runningTool": "{{tool}} running…"
+      "runningTool": "{{tool}} running…",
+      "waitingBackgroundTool": "Waiting for background tool: {{tool}}",
+      "waitingBackgroundTools": "Waiting for {{count}} background tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Waiting for background tool…"
     },
     "remoteSession": {
       "reconnecting": "Connection to the remote device was lost — reconnecting…",
@@ -21671,7 +21683,8 @@
     "high": "High",
     "xhigh": "Extra High",
     "max": "Maximum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistent"
   },
   "scheduler": {
     "feishuConfirm": "Confirm sending future results to {{name}}",
@@ -24236,37 +24249,37 @@
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
       "favorites": {
-        "title": "Favorites",
-        "navigation": "Favorites and templates",
-        "new": "New favorite",
-        "saveNew": "Save as a new favorite",
-        "empty": "No favorites yet.",
-        "unavailable": "This computer can’t save team favorites.",
+        "title": "Saved teams",
+        "navigation": "Saved teams and templates",
+        "new": "New saved team",
+        "saveNew": "Save as a new team",
+        "empty": "No saved teams yet.",
+        "unavailable": "This computer can’t save teams.",
         "customized": "Customized",
-        "save": "Save team as a favorite",
-        "saved": "Saved to favorites",
-        "remove": "Remove team from favorites",
-        "removeNamed": "Remove {{name}} from favorites",
+        "save": "Save team",
+        "saved": "Team saved",
+        "remove": "Remove from saved teams",
+        "removeNamed": "Remove {{name}} from saved teams",
         "rename": "Rename",
         "renameNamed": "Rename {{name}}",
-        "name": "Favorite name",
-        "limit": "You can save up to 50 favorites. Remove one to save another.",
+        "name": "Saved team name",
+        "limit": "You can save up to 50 teams. Remove one to save another.",
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
-        "writeFailed": "Could not save favorite changes.",
+        "writeFailed": "Could not save the team changes.",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",
           "model": "Check the model and permissions.",
           "project": "Choose an available project directory.",
-          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
         "blank": "Blank setup",
-        "modified": "Modified",
-        "saveChanges": "Save changes",
-        "restore": "Restore saved version",
-        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "modified": "Unsaved",
+        "saveChanges": "Save team changes",
+        "restore": "Restore saved team",
+        "removeModifiedWarning": "This team has unsaved changes. Removing it from saved teams will discard those changes.",
         "keepFavorite": "Keep it"
       },
       "templates": "Templates",
@@ -27474,6 +27487,8 @@
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",
+      "belowReserve": "Reached the minimum quota reserve",
+      "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",
@@ -27504,6 +27519,14 @@
       "autoSwitch": {
         "title": "Switch sources automatically when one fails",
         "hint": "When the source this route is using fails, switch to the next usable one and note it under that turn. When off, a switch is only offered on the error."
+      },
+      "reservePercent": {
+        "title": "Minimum quota reserve",
+        "hint": "Pay-as-you-go sources are not affected",
+        "off": "No reserve (0%)",
+        "option": "Reserve {{percent}}%",
+        "optionRecommended": "Reserve {{percent}}% (Recommended)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "New route",
       "newRouteName": "New route",

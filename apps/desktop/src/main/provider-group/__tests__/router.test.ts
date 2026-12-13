@@ -64,6 +64,21 @@ describe('subscription pools within a group', () => {
       .toMatchObject({ kind: 'member', member: { key: remote.key } });
   });
 
+  it('skips a member at the route reserve in preview and dispatch', async () => {
+    const router = harness({}, {}, [], { ...config, strategy: 'order' }, {
+      readPoolScheduling: async m => ({
+        ...summary(1, 0),
+        minWindowLeft: m.kind === 'local' ? 10 : 75,
+      }),
+    });
+    const request = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, localTask: true } as const;
+    expect(await router.pick({ ...request, preview: true })).toMatchObject({ kind: 'member', member: { key: LOCAL.key } });
+    expect(await router.pick({ ...request, reservePercent: 10, preview: true })).toMatchObject({
+      kind: 'member', member: { key: remote.key },
+    });
+    expect(await router.pick({ ...request, reservePercent: 10 })).toMatchObject({ kind: 'member', member: { key: remote.key } });
+  });
+
   it('picks by the remaining quota of each computer\'s next account, and treats an old summary as unknown', async () => {
     const withHeadroom = (headroom: number | undefined) => ({ ...summary(1, 0), ...(headroom === undefined ? {} : { headroom }) });
     const pick = (local: number | undefined, other: number | undefined) => harness({}, {}, [], { ...config, strategy: 'headroom' }, {
@@ -197,6 +212,30 @@ function harness(
     ...overrides,
   });
 }
+
+it('reports the model reserve even when its display quota uses a different window', async () => {
+  const router = harness({}, {}, [], { strategy: 'order', autoSwitch: false, members: [LOCAL] }, {
+    directory: {
+      resolveMembers: async () => [{
+        member: LOCAL, label: 'Local', state: 'ok', view: view('anthropic'),
+        claudeUsage: {
+          updatedAt: 1_000,
+          fiveHour: { utilization: 95, resetsAt: 18_001 },
+          sevenDay: { utilization: 40, resetsAt: 604_801 },
+        },
+      }],
+      listCandidates: async () => [],
+      readDeviceCatalog: async () => [],
+      probe: async () => 'ok',
+      memberLabel: m => m.key,
+      invalidate() {},
+    },
+  });
+  const opts = { model: MODEL, agentKind: 'claude-code' as const };
+  expect((await router.view('anthropic', { ...opts, reservePercent: 10 })).members[0])
+    .toMatchObject({ quota: { usedPercent: 40 }, belowReserve: true });
+  expect((await router.view('anthropic', opts)).members[0]).not.toHaveProperty('belowReserve');
+});
 
 it('waits for migration before routing the same group for local and remote callers', async () => {
   const providerId = 'anthropic';
