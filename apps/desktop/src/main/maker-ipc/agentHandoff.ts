@@ -26,6 +26,7 @@ import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
 export interface HandoffSourceMessage {
+  replaySupplement?: true;
   clientId?: string;
   role: string;
   content: unknown;
@@ -788,7 +789,8 @@ function refusedTurnFragmentSet(
     }
   }
   const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
-  for (const row of messages) {
+  const firstTurnBoundary = messages.findIndex(isRefusalTurnBoundary);
+  for (const [index, row] of messages.entries()) {
     if (row.role !== 'agent_switch') continue;
     const content = asRecord(parseJsonObjectString(row.content));
     const boundaryRefusedId = typeof content?.refusedTurnClientId === 'string'
@@ -796,6 +798,11 @@ function refusedTurnFragmentSet(
       : '';
     if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
       explicitIds.push(boundaryRefusedId);
+    }
+    if (boundaryRefusedId && index === firstTurnBoundary) {
+      for (let j = 0; j < index; j++) {
+        if (!messages[j]!.replaySupplement) dropped.add(messages[j]!);
+      }
     }
   }
   for (const targetClientId of explicitIds) {

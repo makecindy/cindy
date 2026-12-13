@@ -2018,6 +2018,35 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(built.handoff).not.toContain('Partial refused continuation.');
   });
 
+  it.each(['full', 'delta', 'user-replay'] as const)('strips an orphan refused prefix before a switch without removing the next request (%s)', mode => {
+    const supplement = { ...msg('plan_review', { status: 'approved', plan: 'Retain the earlier approved plan.' }, 0), replaySupplement: true as const };
+    const partial = msg('assistant', 'Suppressed truncated output.', 2);
+    const switchRow = msg('agent_switch', JSON.stringify({ refusedTurnClientId: 'omitted-user' }), 3);
+    const retry = { ...msg('user', 'Continue the original request.', 4), clientId: 'retry' };
+    const answer = msg('assistant', 'Completed response.', 5);
+    const history = [supplement, partial, switchRow, retry, answer];
+    const opts = { fromLabel: 'A', toLabel: 'B', workStateMessages: history };
+    const text = mode === 'user-replay'
+      ? buildUserReplayHandoff(history, opts, 'retry')?.text
+      : buildHandoffText(mode === 'delta' ? [supplement, partial, answer] : history,
+        { ...opts, mode: mode === 'delta' ? 'delta' : 'full', deltaWatermarkCreatedAt: -1 });
+    expect(text).not.toContain('Suppressed truncated output.');
+    expect(text).toContain('Retain the earlier approved plan.');
+    expect(text).toContain('Completed response.');
+    expect(stripRefusedTurnFragments(history)).toEqual([supplement, switchRow, retry, answer]);
+  });
+
+  it('retains ordinary prefixes and turns when a switch has no matching refused user', () => {
+    const partial = msg('assistant', 'Keep this partial progress.', 1);
+    const user = { ...msg('user', 'A normal new request.', 2), clientId: 'normal' };
+    const answer = msg('assistant', 'Keep this completed answer.', 3);
+    const unrelated = msg('agent_switch', { refusedTurnClientId: 'absent-older-user' }, 4);
+    const ordinary = msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex' }, 2);
+    for (const history of [[partial, ordinary], [partial, user, answer, unrelated]]) {
+      expect(stripRefusedTurnFragments(history)).toEqual(history);
+    }
+  });
+
   it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {
     const history: HandoffSourceMessage[] = [
       { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },

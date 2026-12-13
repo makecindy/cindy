@@ -28,6 +28,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 }
 
 export interface AgentHandoffHistoryRow {
+  replaySupplement?: true;
   rowid?: number;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
@@ -169,6 +170,7 @@ async function readHistoryPage(
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
+  const replaySupplementRowids = new Set<number>();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
@@ -187,6 +189,7 @@ async function readHistoryPage(
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
     if (earlierDecisions.length > 0) {
+      for (const row of earlierDecisions) replaySupplementRowids.add(row.rowid);
       orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
     }
   }
@@ -232,6 +235,7 @@ async function readHistoryPage(
         }
       }
       return {
+        ...(replaySupplementRowids.has(r.rowid) ? { replaySupplement: true as const } : {}),
         rowid: r.rowid,
         clientId: r.clientId,
         role: r.role,

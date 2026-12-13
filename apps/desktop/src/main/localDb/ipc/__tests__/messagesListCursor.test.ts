@@ -459,7 +459,7 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
-  it.each([8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
+  it.each([7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
@@ -467,6 +467,7 @@ describe('local-db:messages:list cursor', () => {
         add.run(id, id, sessionId, role, typeof content === 'string' ? content : JSON.stringify(content), at);
       put('normal-user', 'user', 'Keep the completed diagnosis.', 1);
       put('normal-answer', 'assistant', 'Completed diagnosis.', 2);
+      put('normal-plan', 'plan_review', { status: 'approved', plan: 'Keep the approved normal plan.' }, 2);
       put('a', 'user', 'Original request.', 3);
       put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
       put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
@@ -479,10 +480,11 @@ describe('local-db:messages:list cursor', () => {
       put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
       const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
       const page = await read();
-      expect(page.complete).toBe(limit !== 8);
+      expect(page.complete).toBe(limit === null || limit >= 11);
       const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
       if (page.complete) expect(text).toContain('Completed diagnosis.');
-      expect(text).toContain('Original request.');
+      expect(text).toContain('Keep the approved normal plan.');
+      if (limit !== 7) expect(text).toContain('Original request.');
       expect(text).toContain('Retry original request.');
       expect(text).toContain('Continue the request.');
       expect(text).toContain('Successful C response.');
