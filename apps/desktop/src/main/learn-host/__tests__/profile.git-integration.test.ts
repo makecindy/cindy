@@ -83,6 +83,28 @@ it('does not read a colliding legacy scope that belongs to a different project p
   expect(profile.block).not.toContain('foreign colliding convention');
 });
 
+it('does not read another project through a linked canonical scope directory', async () => {
+  const canonical = await writeProject(repo, 'foreign linked convention');
+  const foreign = await writeProject(path.join(fixture, 'other-repo'), 'foreign linked convention');
+  await fs.rm(canonical, { recursive: true, force: true });
+  await fs.symlink(foreign, canonical, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const profile = await collectLearnProfile(repo, () => owner);
+
+  expect(profile.used).toBe(false);
+  expect(profile.block).not.toContain('foreign linked convention');
+});
+
+it('does not read project memories through a linked memory root', async () => {
+  const foreign = await writeProject(repo, 'foreign linked root convention', path.join(owner, 'other'));
+  await fs.symlink(path.dirname(foreign), path.join(owner, 'maker-memory'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const profile = await collectLearnProfile(repo, () => owner);
+
+  expect(profile.used).toBe(false);
+  expect(profile.block).not.toContain('foreign linked root convention');
+});
+
 it('keeps root and account memories while excluding merged, neighboring, other-account and local SSH sources', async () => {
   await writeProject(repo, 'canonical root convention');
   const legacy = await writeProject(sub, 'legacy source convention');

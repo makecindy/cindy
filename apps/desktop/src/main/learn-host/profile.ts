@@ -43,6 +43,29 @@ function isContainedWithin(candidate: string, root: string): boolean {
   );
 }
 
+async function resolveScopedMemoryDirectory(root: string, name: string): Promise<string | null> {
+  const memoryRoot = path.join(root, 'maker-memory');
+  try {
+    const memoryRootStat = await fs.lstat(memoryRoot);
+    if (!memoryRootStat.isDirectory() || memoryRootStat.isSymbolicLink()) return null;
+    const realMemoryRoot = await fs.realpath(memoryRoot);
+    if (!isContainedWithin(realMemoryRoot, root)) return null;
+
+    const scopedDir = path.join(realMemoryRoot, name);
+    const scopedDirStat = await fs.lstat(scopedDir);
+    if (!scopedDirStat.isDirectory() || scopedDirStat.isSymbolicLink()) return null;
+    const realScopedDir = await fs.realpath(scopedDir);
+    const actualParent = path.dirname(realScopedDir);
+    const actualName = path.basename(realScopedDir);
+    const matchesScopedDir = process.platform === 'win32'
+      ? actualParent.toLowerCase() === realMemoryRoot.toLowerCase() && actualName.toLowerCase() === name.toLowerCase()
+      : actualParent === realMemoryRoot && actualName === name;
+    return matchesScopedDir ? realScopedDir : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readShard(filePath: string, type: string, sourceLabel: string): Promise<ProfileShard | null> {
   try {
     const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024, { nonBlocking: true, containWithin: path.resolve(path.dirname(filePath)) });
@@ -90,11 +113,11 @@ async function listShardFiles(dir: string, prefixes: string[]): Promise<Array<{ 
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-async function matchesStoredScopePath(dir: string, root: string, expectedPath: string): Promise<boolean> {
+async function matchesStoredScopePath(dir: string, expectedPath: string): Promise<boolean> {
   try {
     const bytes = await readBoundedFileNoFollow(path.join(dir, 'meta.json'), 16 * 1024, {
       nonBlocking: true,
-      containWithin: root,
+      containWithin: dir,
     });
     if (!bytes) return false;
     const meta: unknown = JSON.parse(bytes.toString('utf8'));
@@ -157,14 +180,13 @@ export async function collectLearnProfile(
       const scopeDirs = [{ name: canonicalDir, isLegacy: false }];
       if (legacyDir !== canonicalDir) scopeDirs.push({ name: legacyDir, isLegacy: true });
       for (const { name, isLegacy } of scopeDirs) {
-        const scopedDir = path.join(root, 'maker-memory', name);
-        if (isLegacy && !(await matchesStoredScopePath(scopedDir, root, originWorkdir))) continue;
-        const realScopedDir = await fs.realpath(scopedDir).catch(() => null);
-        if (!realScopedDir || !isContainedWithin(realScopedDir, root)) continue;
-        const isActive = await fs.lstat(path.join(realScopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
+        const scopedDir = await resolveScopedMemoryDirectory(root, name);
+        if (!scopedDir) continue;
+        if (isLegacy && !(await matchesStoredScopePath(scopedDir, originWorkdir))) continue;
+        const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
           () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
         );
-        if (isActive) scopedFiles.push(...(await listShardFiles(realScopedDir, ['user', 'feedback', 'project'])));
+        if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
       }
     }
 
