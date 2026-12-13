@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { access as fileAccess } from 'node:fs/promises';
 import path from 'node:path';
 import type { createIntegrationCache } from '../cindy-media/integrationCacheCore.js';
@@ -27,13 +27,22 @@ interface MediaPorts {
   fetchFromDevice(device: string, url: string, check: Check): Promise<Bytes>;
 }
 
+function pinPhysicalProfile(logical: string, physical: string) {
+  const guard = captureBotResourceRoot(physical);
+  return (target: string, file = false) => guard(path.join(physical, path.relative(logical, target)), file);
+}
+
 export function captureAvatarMedia(ports: MediaPorts, scope: AvatarCapture, device?: string | null, ticket?: AvatarAccess) {
   scope.assertDeliveryCurrent();
   const { profile, db } = scope;
-  const statProfile = () => lstatSync(profile, { bigint: true, throwIfNoEntry: false });
-  const physical = statProfile();
+  const resolveProfile = () => {
+    if (!lstatSync(profile, { bigint: true, throwIfNoEntry: false })) return undefined;
+    return realpathSync.native(profile);
+  };
+  const root = resolveProfile();
+  const physical = root === undefined ? undefined : lstatSync(root, { bigint: true });
   if (physical && (!physical.isDirectory() || !physical.ino)) throw Error('AVATAR_DIRECTORY_UNVERIFIED');
-  const pin = physical ? captureBotResourceRoot(profile) : undefined;
+  const pin = root === undefined ? undefined : pinPhysicalProfile(profile, root);
   function requireDirectory() {
     if (!pin) throw Error('AVATAR_DIRECTORY_UNVERIFIED');
     return pin;
@@ -43,10 +52,10 @@ export function captureAvatarMedia(ports: MediaPorts, scope: AvatarCapture, devi
     ticket?.assertCurrent();
     scope.assertDeliveryCurrent();
     if (pin) {
-      if (path.resolve(ports.getBlobsRoot()) !== blobs) throw Error('AVATAR_DIRECTORY_CHANGED');
+      if (path.resolve(ports.getBlobsRoot()) !== blobs || resolveProfile() !== root) throw Error('AVATAR_DIRECTORY_CHANGED');
       pin(blobs);
     }
-    else if (statProfile()) throw Error('AVATAR_DIRECTORY_CHANGED');
+    else if (resolveProfile() !== undefined) throw Error('AVATAR_DIRECTORY_CHANGED');
   }
   function admit() { delivery(); scope.assertWritable(); }
   delivery();

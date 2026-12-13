@@ -11,6 +11,22 @@ import { createMediaRefCompensationJournal } from '../../cindy-media/refCompensa
 import { createIntegrationCache } from '../../cindy-media/integrationCacheCore.js';
 import { captureAvatarMedia, createAvatarCacheHost } from '../avatarCacheHostCore.js';
 
+const buffer = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+
+async function openMediaCache(writer: Database.Database, storageProfile: () => string, journalProfile: string) {
+  writer.exec(fs.readFileSync(path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql'), 'utf8'));
+  const { default: mediaLabels } = await import('../../../../drizzle/scripts/0071_bright_ultron') as {
+    default: { run(db: Database.Database): void };
+  };
+  mediaLabels.run(writer);
+  const db = drizzle(writer, { schema });
+  const store = createBlobStore({ getUserDataDir: storageProfile });
+  const journal = createMediaRefCompensationJournal({ getUserDataDir: () => journalProfile,
+    activeOwnerScopeKey: () => 'owner', getActiveAppSession: () => ({ dataOwnerId: 'owner' }), isAppSessionBoundaryPending: () => false });
+  const ingest = createMediaIngest({ blobStore: store, withMediaRefCompensation: journal.withMediaRefCompensation });
+  return { db, store, cache: createIntegrationCache({ blobStore: store, ingestMedia: ingest.ingestMedia }) };
+}
+
 it('checks directory, ticket and owner before publishing and checks delivery separately from hold', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-writer-')));
   const profile = path.join(root, 'profile');
@@ -19,19 +35,8 @@ it('checks directory, ticket and owner before publishing and checks delivery sep
   const writer = new Database(file);
   const observer = new Database(file);
   try {
-    writer.exec(fs.readFileSync(path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql'), 'utf8'));
-    const { default: mediaLabels } = await import('../../../../drizzle/scripts/0071_bright_ultron') as {
-      default: { run(db: Database.Database): void };
-    };
-    mediaLabels.run(writer);
-    const db = drizzle(writer, { schema });
     let storageProfile = profile;
-    const store = createBlobStore({ getUserDataDir: () => storageProfile });
-    const journal = createMediaRefCompensationJournal({ getUserDataDir: () => profile,
-      activeOwnerScopeKey: () => 'owner', getActiveAppSession: () => ({ dataOwnerId: 'owner' }), isAppSessionBoundaryPending: () => false });
-    const ingest = createMediaIngest({ blobStore: store, withMediaRefCompensation: journal.withMediaRefCompensation });
-    const cache = createIntegrationCache({ blobStore: store, ingestMedia: ingest.ingestMedia });
-    const buffer = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+    const { db, store, cache } = await openMediaCache(writer, () => storageProfile, profile);
     const num = (key: string) => (observer.prepare('SELECT count(*) n FROM media_refs WHERE ref_id=?').get(key) as { n: number }).n;
     let held = false, authorized = true, leased = true, owner = 'owner', grant = true;
     let duringCheck = () => {};
@@ -93,5 +98,34 @@ it('checks directory, ticket and owner before publishing and checks delivery sep
     }
   } finally {
     observer.close(); writer.close(); fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('serves avatars from a linked profile directory and rejects a retargeted link', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-linked-')));
+  const target = path.join(root, 'profile-target');
+  const other = path.join(root, 'profile-other');
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(target);
+  fs.mkdirSync(other);
+  fs.symlinkSync(target, profile, process.platform === 'win32' ? 'junction' : 'dir');
+  const writer = new Database(path.join(root, 'owner.db'));
+  try {
+    const { db, store, cache } = await openMediaCache(writer, () => profile, profile);
+    let afterDownload = () => {};
+    const download = async () => { afterDownload(); return { buffer }; };
+    const scope = { profile, key: 'owner:1', db, assertDeliveryCurrent() {}, assertWritable() {} };
+    const run = createAvatarCacheHost({ cache, getBlobsRoot: store.getBlobsRoot, resolveSafe: store.resolveSafe,
+      fetchPublic: download, fetchFromDevice: download, capture: () => scope });
+    const request = { avatar: 'https://avatar.example.test/linked.png', deviceId: null, fetch: true };
+    const url = await run.resolve(request);
+    expect(url).toMatch(/^cindy-media:\/\/blobs\//);
+    expect(fs.existsSync(path.join(target, 'cindy-media', 'blobs'))).toBe(true);
+    expect(await run.resolve({ ...request, fetch: false })).toBe(url);
+    afterDownload = () => { fs.rmSync(profile); fs.symlinkSync(other, profile, process.platform === 'win32' ? 'junction' : 'dir'); };
+    await expect(run.resolve({ ...request, avatar: 'https://avatar.example.test/retarget.png' })).rejects.toThrow('AVATAR_DIRECTORY_CHANGED');
+    expect(fs.readdirSync(other)).toEqual([]);
+  } finally {
+    writer.close(); fs.rmSync(root, { recursive: true, force: true });
   }
 });
