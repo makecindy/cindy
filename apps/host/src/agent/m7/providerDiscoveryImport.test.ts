@@ -17,11 +17,13 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/sr
 import { cancelProviderImport, createProviderImportDraftsFromFile } from '../../../../desktop/src/main/provider-import/providerImport.js';
 import { PROVIDER_IMPORT_EXAMPLE_JSON } from '../../../../desktop/src/shared/providerImportExample.js';
 import { createHostProviderConfig } from '../provider-config.js';
+import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { createProviderDiscoveryImport } from './providerDiscoveryImport.js';
 
 test('original documents import files and local configurations with the captured account and configuration', async t => {
+  const cleanup = lifoCleanup(t);
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'provider-import-')));
-  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  cleanup.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const source = path.join(profile, 'cli');
   fs.mkdirSync(source);
   const env: Record<string, string | undefined> = {};
@@ -29,7 +31,7 @@ test('original documents import files and local configurations with the captured
     env[name] = process.env[name];
     process.env[name] = source;
   }
-  t.after(() => { for (const [name, value] of Object.entries(env)) {
+  cleanup.after(() => { for (const [name, value] of Object.entries(env)) {
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
   } });
   const owner = 'import-owner';
@@ -37,18 +39,18 @@ test('original documents import files and local configurations with the captured
   configureHostOwner({ userDataDir: profile, ownerId: owner });
   const occupancy = await acquireHostAdmission(profile, { async verifyRetirement(p) { assert.equal(p, profile); },
     async fenceDatabases(p) { assert.equal(fs.existsSync(path.join(p, 'cindy-import-owner.db')), false); } }, true);
-  t.after(occupancy.release);
+  cleanup.after(occupancy.release);
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: owner, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const client = createDbClientForHandle(opened);
   setCurrentDbClient(client, owner);
-  t.after(() => { clearCurrentDbClient(client); opened.db.close(); });
+  cleanup.after(() => { clearCurrentDbClient(client); opened.db.close(); });
   const config = createHostProviderConfig({ profileDir: profile, ownerId: owner,
     credentials: { read: () => null, decrypt: () => assert.fail(), write: () => assert.fail(), remove: () => assert.fail() },
     openExternal: async () => assert.fail(), getClaudeBinary: () => null, getCodexBinary: () => null });
-  t.after(() => config.close());
+  cleanup.after(() => config.close());
   const file = path.join(profile, 'pick.json');
   fs.writeFileSync(file, PROVIDER_IMPORT_EXAMPLE_JSON);
   const stat = fs.statSync(file, { bigint: true });
@@ -75,7 +77,7 @@ test('original documents import files and local configurations with the captured
       profileHoldGeneration: () => held, assertWritable() { assert.ok(!lost); } },
     admission: () => lost ? null : occupancy.admission, pick: async () => pick,
   });
-  t.after(() => service.close());
+  cleanup.after(() => service.close());
   const one = call('one'), two = call('two');
   assert.equal(await service.file(one), null);
   pick = { ...selected, document: 'two', file: path.join(profile, 'nonexistent') };
