@@ -7,8 +7,7 @@ import { workingDirComparisonKey } from '../../../shared/workingDir';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
 import type { WorkerTeamAppend } from './workerTeamDraft';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
-import { BUILTIN_WORKER_ROLES } from './workerTemplates';
-import { createWorkerLabel } from './workerLabel';
+import { formatWorkerTeamName } from './workerLabel';
 
 export function snapshotWorkerTeamAppend(
   id: string,
@@ -25,9 +24,6 @@ export function snapshotWorkerTeamAppend(
   return {
     id,
     existingMembers: activeWorkers.map(worker => {
-      const role = BUILTIN_WORKER_ROLES.includes(worker.role) ? t(`orca.createWorker.templates.${worker.role}.name`) : worker.role;
-      const baseLabel = createWorkerLabel(worker.role, []);
-      const serial = worker.label?.startsWith(`${baseLabel}-`) ? worker.label.slice(baseLabel.length + 1) : null;
       const execution = worker.executionDevice;
       const remoteSession = execution && remoteSessions.find(session => session.id === execution.remoteSessionId
         && session.deviceLinkDeviceId === execution.deviceId && session.orcaRemoteLead
@@ -47,7 +43,7 @@ export function snapshotWorkerTeamAppend(
         ?? (usesTaskDirectory ? workingDir : session?.projectDir ?? workingDir) ?? undefined;
       return {
         id: worker.workerId,
-        name: worker.bot?.name || (serial && /^\d+$/.test(serial) ? `${role} ${serial}` : role),
+        name: formatWorkerTeamName(worker, t),
         agent: worker.agent,
         agentDeviceId: worker.agentDeviceId,
         providerId: worker.providerId,

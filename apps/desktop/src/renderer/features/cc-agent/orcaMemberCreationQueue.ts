@@ -64,6 +64,7 @@ export type OrcaMemberCreationQueueInput = {
   leadSessionId: string;
   leadDeviceId?: string;
   members: readonly OrcaQueuedMember[];
+  single?: true;
   readActiveTeamState?: (leadSessionId: string) => Promise<OrcaActiveTeamCreationState | null>;
   readRoster?: (leadSessionId: string) => Promise<OrcaActiveTeamRoster | null>;
   append: RequestMember;
@@ -325,7 +326,8 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       skipPending('state-unavailable');
       return;
     }
-    if (enableFirst ? state.teamId !== null : teamId === null || teamId !== state.teamId) {
+    const canRecoverEmptyTeam = input.single && state.workers.length === 0;
+    if (enableFirst ? state.teamId !== null && !canRecoverEmptyTeam : teamId === null || teamId !== state.teamId) {
       stop('team-changed');
       return;
     }
@@ -429,9 +431,9 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
   }
 
   function canRetryMember(progress: OrcaQueuedMemberProgress['progress'], index: number) {
-    return progress.status === 'not-created'
-      || (progress.status === 'not-started' && progress.reason === 'device-unavailable'
-        && blockedBeforeWriteByRevocation.has(index) && !hasRevokedMemberDevice(index));
+    return progress.status === 'not-created' || (progress.status === 'not-started'
+      && ((input.single && (progress.reason === 'state-unavailable' || progress.reason === 'capacity'))
+        || (progress.reason === 'device-unavailable' && blockedBeforeWriteByRevocation.has(index) && !hasRevokedMemberDevice(index))));
   }
 
   return {

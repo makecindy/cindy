@@ -27602,6 +27602,8 @@
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} source",
+      "sourceCount_other": "{{name}} · {{count}} sources",
       "routeDecides": "The route “{{name}}” decides which source this session uses",
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
