@@ -124,8 +124,11 @@ vi.mock("react-native", async () => {
     View: view,
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
-    ScrollView: view,
-    Modal: () => null,
+    ScrollView: ({ children, onScroll, ref, ...props }: any) => viewportHarness.mediaLayouts
+      ? React.createElement('div', { ref, onScroll, 'data-scroll': true }, children)
+      : view({ ...props, ref, children }),
+    Modal: ({ children, visible, presentationStyle }: any) => viewportHarness.mediaLayouts && visible && presentationStyle === 'pageSheet'
+      ? React.createElement('dialog', {}, children) : null,
     Image: Object.assign(view, { getSize() {} }),
     ActivityIndicator: view,
     Animated: {
@@ -237,6 +240,7 @@ vi.mock("lucide-react-native", () => ({
   File: () => null,
   Ghost: () => null,
   Layers: () => null,
+  Maximize2: () => null,
   MessageSquare: () => null,
   Monitor: () => null,
   Smartphone: () => null,
@@ -753,6 +757,70 @@ it('lets only the tapped video play in an Android reply below the row threshold'
     viewportHarness.mediaLayouts = null;
     Platform.OS = platform;
   }
+});
+
+it.each([true, false])('tracks the expanded Android answer video within the sheet when row viewability is %s', async viewable => {
+  const platform = Platform.OS;
+  Platform.OS = 'android';
+  const layouts = new Set<LayoutHandler>();
+  viewportHarness.mediaLayouts = layouts;
+  const text = ['```cindy-ui',
+    JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'group', kind: 'stack', props: { expand: true } }),
+    JSON.stringify({ seq: 2, op: 'create', id: 'before', parent: 'group', kind: 'text', props: { text: 'line\n'.repeat(50) } }),
+    JSON.stringify({ seq: 3, op: 'create', id: 'clip', parent: 'group', kind: 'video', props: { src: `cindy-media://blobs/${'c'.repeat(64)}.mp4` } }),
+    JSON.stringify({ seq: 4, op: 'create', id: 'after', parent: 'group', kind: 'text', props: { text: 'line\n'.repeat(50) } }),
+    '```'].join('\n');
+  const release = vi.fn();
+  const resolve = vi.fn(async () => ({ url: 'file:///clip.mp4', mimeType: 'video/mp4', previewable: true, protectLocalFile: () => release }));
+  const mounted = mount([{ ...msg('sheet', text, null), role: 'assistant' }], { onResolveRemoteMedia: resolve });
+  const list = viewportHarness.list;
+  let videoTop = 900;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('dialog [data-scroll]')) return new DOMRect(0, 120, 320, 600);
+    return new DOMRect(0, this.closest('dialog') ? videoTop : 900, 320, 180);
+  });
+  try {
+    const row = { viewableItems: [{ key: list.data[0].key, isViewable: true }] };
+    act(() => {
+      list.viewabilityConfigCallbackPairs[0].onViewableItemsChanged(row);
+      list.onViewableItemsChanged(viewable ? row : { viewableItems: [] });
+    });
+    act(() => mounted.host.querySelector<HTMLElement>(`[aria-label="${i18n.t('message.richAnswer.expand')}"]`)!.click());
+    await act(async () => {
+      for (const layout of layouts) layout({ nativeEvent: { layout: { width: 320, height: 180 } } });
+    });
+    const sheet = mounted.host.querySelector<HTMLElement>('dialog [data-scroll]')!;
+    const scroll = async (top: number) => {
+      videoTop = top;
+      await act(async () => { sheet.dispatchEvent(new Event('scroll')); });
+    };
+    const play = sheet.querySelector<HTMLElement>('[data-testid="message.inlineVideoPlay"]')!;
+    expect(play).not.toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    await scroll(730);
+    expect(resolve).not.toHaveBeenCalled();
+    await scroll(300);
+    expect(resolve).toHaveBeenCalledTimes(viewable ? 1 : 0);
+    if (viewable) expect(sheet.querySelector('video')!.dataset.started).toBe('false');
+    await act(async () => play.click());
+    const player = sheet.querySelector('video')!;
+    const download = sheet.querySelector('[data-testid="message.videoDownload"]')!;
+    expect(player.dataset.started).toBe('true');
+    expect(download.hasAttribute('aria-disabled')).toBe(false);
+    await scroll(-80);
+    expect(player.dataset.visible).toBe('false');
+    expect(download.getAttribute('aria-disabled')).toBe('true');
+    await scroll(300);
+    expect(player.dataset.visible).toBe('true');
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(mounted.host.querySelectorAll('video')).toHaveLength(1);
+  } finally {
+    bounds.mockRestore();
+    mounted.unmount();
+    viewportHarness.mediaLayouts = null;
+    Platform.OS = platform;
+  }
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('publishes viewport geometry on native scroll, list layout and content resize', () => {

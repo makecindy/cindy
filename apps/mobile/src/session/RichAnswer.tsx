@@ -27,6 +27,7 @@ import {
   createElement,
   isValidElement,
   type ReactElement,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -37,11 +38,13 @@ import {
 import {
   View,
   AppState,
+  Platform,
   Pressable,
   Switch,
   StyleSheet,
   Linking,
   ScrollView,
+  type ScrollViewInstance,
   type GestureResponderEvent,
   type ViewStyle,
   type TextStyle,
@@ -125,6 +128,7 @@ import {
 
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
+import { MessageListVisibility, MessageListVisibilityContext } from './messageListVisibility';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
 
 export const richPalette = (colors: ThemeColors): RichPalette => ({
@@ -869,14 +873,32 @@ function RichDocumentView({
               <Text style={styles.buttonText}>{t("message.richAnswer.close")}</Text>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.sheetBody}>
+          <ExpandedAnswerScrollView contentContainerStyle={styles.sheetBody}>
             <View onLayout={(e) => setSheetWidth(e.nativeEvent.layout.width)}>
               {renderContent(expanded.id, {}, true, richWithWidth({ ...rootValues, ...expanded.scope }, sheetWidth), expanded.path)}
             </View>
-          </ScrollView>
+          </ExpandedAnswerScrollView>
         </View>
       </NativePreviewModal> : null}
     </View>
+  );
+}
+function ExpandedAnswerScrollView({ children, contentContainerStyle }: {
+  children: ReactNode;
+  contentContainerStyle: StyleProp<ViewStyle>;
+}) {
+  const parent = useContext(MessageListVisibilityContext);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const sheet = useMemo(() => parent?.viewport && Platform.OS === "android"
+    ? new MessageListVisibility(() => scroll.current?.getBoundingClientRect?.())
+    : null, [parent]);
+  if (!sheet) return <ScrollView contentContainerStyle={contentContainerStyle}>{children}</ScrollView>;
+  const notify = () => sheet.viewportChanged();
+  return (
+    <ScrollView ref={scroll} contentContainerStyle={contentContainerStyle} scrollEventThrottle={16}
+      onScroll={notify} onLayout={notify} onContentSizeChange={notify}>
+      <MessageListVisibilityContext.Provider value={sheet}>{children}</MessageListVisibilityContext.Provider>
+    </ScrollView>
   );
 }
 export function AnswerVector({
