@@ -1,19 +1,18 @@
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
-const PARTICLE_STARTS = ['0s', '0.4s', '0.8s'] as const;
-const PARTICLE_DURATION = '1.2s';
+const PARTICLE_DELAY_STEPS = [0, 2, 4] as const;
 
 export function WorkerTeamCreationParticles({ path }: { path: string }) {
   if (useReducedMotion()) return null;
 
   return (
     <g className="worker-team-creation-particles">
-      {PARTICLE_STARTS.map(begin => (
-        <circle key={begin} r={2.8} opacity={0} className="worker-team-creation-particle">
-          <animateMotion path={path} begin={begin} dur={PARTICLE_DURATION} repeatCount="indefinite" />
-          <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.16;0.82;1"
-            begin={begin} dur={PARTICLE_DURATION} repeatCount="indefinite" />
-        </circle>
+      {PARTICLE_DELAY_STEPS.map(step => (
+        <g key={step} className="worker-team-creation-particle"
+          style={{ offsetPath: `path("${path}")`, animationDelay: `calc(var(--motion-base) * ${step})` }}>
+          <circle r={5} className="worker-team-creation-particle-halo" />
+          <circle r={2.8} className="worker-team-creation-particle-core" />
+        </g>
       ))}
     </g>
   );

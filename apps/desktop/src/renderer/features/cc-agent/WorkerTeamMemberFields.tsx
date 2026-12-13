@@ -65,7 +65,7 @@ export function WorkerTeamMemberFields({
         {suggestedTask && normalizedSuggestion && !taskVoice.displayText.trim().includes(normalizedSuggestion) && (
           <button
             type="button"
-            className="mt-1.5 block max-w-full truncate rounded-sm text-left text-12 text-[var(--text-secondary)] enabled:hover:underline focus-visible:outline focus-visible:outline-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+            className="mt-1.5 block max-w-full truncate rounded-sm text-left text-12 text-[var(--text-secondary)] outline-none enabled:hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
             disabled={taskVoice.isBusy || settlingVoice}
             title={suggestionLabel}
             onClick={() => {

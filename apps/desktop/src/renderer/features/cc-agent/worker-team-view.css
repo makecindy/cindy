@@ -84,13 +84,26 @@
 }
 
 .worker-team-creation-particle {
-  fill: var(--text-primary-on-dark);
+  opacity: 0;
+  transform-box: fill-box;
+  offset-anchor: center;
+  offset-rotate: 0deg;
   stroke: none;
-  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--status-info) 85%, transparent));
 }
 
-.dark .worker-team-creation-particle {
-  filter: none;
+.worker-team-creation-particle-halo {
+  fill: var(--status-info);
+  fill-opacity: 0.35;
+}
+
+.worker-team-creation-particle-core {
+  fill: var(--text-primary-on-dark);
+}
+
+@keyframes worker-team-particle-travel {
+  from { offset-distance: 0%; opacity: 0; }
+  16%, 82% { opacity: 1; }
+  to { offset-distance: 100%; opacity: 0; }
 }
 
 .worker-team-device[data-creating='true'] {
@@ -125,6 +138,13 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-creation-particle {
+    animation-name: worker-team-particle-travel;
+    animation-duration: calc(var(--motion-base) * 6);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+
   :root:not([data-cindy-reduced-motion='true']) .worker-team-device[data-creating='true'] {
     animation: worker-team-device-breathe calc(var(--motion-base) * 9) ease-in-out infinite;
   }

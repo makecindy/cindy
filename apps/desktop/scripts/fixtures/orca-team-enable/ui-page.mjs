@@ -35,9 +35,25 @@ export default {
       await grid.waitFor();
       assert.equal(await canvas.locator('.worker-team-device').count(), 0);
       await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
-      assert.deepEqual(await canvas.locator('.worker-team-creation-particle animateMotion').evaluateAll(nodes =>
-        nodes.map(node => [node.getAttribute('path'), node.getAttribute('begin'), node.getAttribute('dur')])),
-      [['M1 0v40', '0s', '1.2s'], ['M1 0v40', '0.4s', '1.2s'], ['M1 0v40', '0.8s', '1.2s']]);
+      const particles = canvas.locator('.worker-team-creation-particle');
+      assert.deepEqual(await particles.evaluateAll(nodes => nodes.map(node => {
+        const { animationDelay, animationDuration } = getComputedStyle(node);
+        return [animationDelay, animationDuration, Array.from(node.children, circle => circle.getAttribute('r'))];
+      })), ['0s', '0.4s', '0.8s'].map(delay => [delay, '1.2s', ['5', '2.8']]));
+      assert.equal(await particles.first().evaluate(particle => {
+        const animation = particle.getAnimations()[0];
+        const core = particle.lastElementChild;
+        const wire = particle.closest('svg').querySelector('path').getBoundingClientRect();
+        animation.pause();
+        animation.currentTime = 300;
+        const first = core.getBoundingClientRect();
+        animation.currentTime = 900;
+        const last = core.getBoundingClientRect();
+        animation.play();
+        return Math.abs(first.x + first.width / 2 - wire.x) < 1
+          && Math.abs(first.y + first.height / 2 - wire.y - 10) < 1
+          && Math.abs(last.y - first.y - 20) < 1;
+      }), true);
       assert.equal(await grid.getByRole('button').count(), 3);
 
       const panel = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title') });
@@ -85,12 +101,10 @@ export default {
             glow: devices.filter(device => getStyle(device, 'boxShadow') !== 'none').length,
             breath: creating.map(device => getStyle(device, 'animationDuration')),
             blueOutline: creating.every(device => getStyle(device, 'borderTopColor') === getStyle(wire, 'stroke')),
-            particles: Array.from(wire.querySelectorAll('.worker-team-creation-particles animateMotion'), particle => ({
-              duration: particle.getAttribute('dur'),
-              path: particle.getAttribute('path'),
-              opacity: particle.parentElement.querySelector('animate[attributeName="opacity"]').getAttribute('values'),
+            particles: Array.from(wire.querySelectorAll('.worker-team-creation-particle'), particle => ({
+              duration: getStyle(particle, 'animationDuration'),
+              animation: getStyle(particle, 'animationName'),
             })),
-            connector: wire.querySelector('path').getAttribute('d'),
             wire: getStyle(wire, 'animationDuration'),
             dashed: getStyle(wire, 'strokeDasharray') !== 'none',
             spinners: [...document.querySelectorAll('.worker-team-creation-spinner')].map(spinner => getStyle(spinner, 'animationDuration')),
@@ -108,7 +122,7 @@ export default {
       for (const step of steps) {
         assert.equal(step.devices, 2);
         assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 3)
-          .fill({ duration: '1.2s', path: step.connector, opacity: '0;1;1;0' }));
+          .fill({ duration: '1.2s', animation: 'worker-team-particle-travel' }));
         assert.equal(step.dashed, false);
         assert.equal(step.wire, '0s');
         assert.equal(step.glow, reduced ? 0 : step.creating);
@@ -289,6 +303,11 @@ export default {
       await review.click();
       await suggestion.waitFor();
       assert.equal(await initialTask.inputValue(), '');
+      await initialTask.focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      assert.equal(await suggestion.evaluate(node => node === document.activeElement
+        && node.matches(':focus-visible') && getComputedStyle(node).boxShadow !== 'none'), true);
       assert.equal(await review.getAttribute('title'), null);
       assert.equal(await development.getAttribute('title'), null);
       const before = await development.boundingBox();

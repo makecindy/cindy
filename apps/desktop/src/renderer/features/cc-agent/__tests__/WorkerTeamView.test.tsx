@@ -628,20 +628,18 @@ describe('team planner device layout', () => {
     expect(screen.getByRole('region', { name: 'Other' }).hasAttribute('data-creating')).toBe(false);
     expect(line?.getAttribute('height')).toBe('40');
     const stream = line?.querySelector('.worker-team-creation-particles');
-    const particles = Array.from(stream?.querySelectorAll('circle') ?? []);
-    expect(particles.map(particle => {
-      const motion = particle.querySelector('animateMotion');
-      const fade = particle.querySelector('animate');
-      return [motion?.getAttribute('path'), motion?.getAttribute('begin'), motion?.getAttribute('dur'),
-        motion?.getAttribute('repeatCount'), fade?.getAttribute('values')];
-    })).toEqual(['0s', '0.4s', '0.8s'].map(begin => [
-      line?.querySelector('path')?.getAttribute('d'), begin, '1.2s', 'indefinite', '0;1;1;0',
+    const particles = Array.from(stream?.querySelectorAll<SVGGElement>('.worker-team-creation-particle') ?? []);
+    expect(particles.map(particle => [
+      particle.style.offsetPath, particle.style.animationDelay,
+      Array.from(particle.children, circle => circle.getAttribute('r')),
+    ])).toEqual([0, 2, 4].map(step => [
+      `path("${line?.querySelector('path')?.getAttribute('d')}")`, `calc(var(--motion-base) * ${step})`, ['5', '2.8'],
     ]));
 
     view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     view.rerender(planner(new Set(['Studio'])));
     expect(line?.querySelector('.worker-team-creation-particles')).toBe(stream);
-    expect(Array.from(stream?.querySelectorAll('circle') ?? [])).toEqual(particles);
+    expect(Array.from(stream?.querySelectorAll('.worker-team-creation-particle') ?? [])).toEqual(particles);
 
     view.rerender(planner(new Set()));
     expect(canvas.querySelector('.worker-team-creation-particles')).toBeNull();
