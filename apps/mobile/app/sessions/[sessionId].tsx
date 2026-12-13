@@ -13643,7 +13643,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ReplyReadAloudContext.Provider value={replyReadAloud}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                  <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
+                  <SessionMessageHistory sessionId={sessionId} modelProviders={currentAgentCatalog.providers}
+                    modelCatalogDeviceId={currentAgentDeviceId ?? deviceId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}

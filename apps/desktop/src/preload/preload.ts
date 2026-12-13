@@ -3728,7 +3728,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }> =>
+    }): Promise<import('../shared/chatFileStat').ChatFileStatResult> =>
       ipcRenderer.invoke('maker:chat-file:stat', params),
     chatResolveHome: (params: {
       origin: { kind: 'ssh'; remoteHostId: string };
