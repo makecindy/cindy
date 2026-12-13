@@ -3,6 +3,14 @@ import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
 import {
+  isModelDisabled,
+  isModelSelectableForNewRoute,
+  isProviderDisabled,
+  unifiedModelEntries,
+  type ModelDisableOverrides,
+  type ProviderView,
+} from '@cindy/model-providers';
+import {
   isAntigravityEngine,
   pluginEngineDefaultProviderName,
   pluginEngineProviderIconDataUrl,
@@ -24,9 +32,15 @@ import {
   PLUGIN_ENGINE_NAME_MAX,
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
+  isHostModelXaiSubscription,
   isPureHostRoutedPluginEngine,
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineHostRoutedProviderId,
   pluginEngineProviderId,
   isPluginEngineEffort,
+  resolveHostRoutedPluginHarnessEfforts,
+  resolveHostRoutedPluginHarnessModelId,
+  supportsPluginEngineHostModel,
   type PluginEnginePermissionMode,
   type PluginEnginePrefsInput,
   type PluginEngineView,
@@ -312,14 +326,173 @@ export function remotePluginEngineViews(views: readonly PluginEngineView[], incl
   });
 }
 
-export function pluginEngineDescriptors(views: readonly PluginEngineView[] = listPluginEngineViews()): Array<{
+export interface PluginEngineDescriptor {
   providerId: string;
   name: string;
   available: boolean;
   message?: string;
   models: Array<{ id: string; label: string; efforts?: string[] }>;
-}> {
-  return views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
+}
+
+export interface PluginEngineHostModelCatalog {
+  providers: readonly ProviderView[];
+  hostModelAccess?: ModelDisableOverrides;
+}
+
+export interface PluginEngineDescriptorsOptions {
+  hostModelCatalog?: PluginEngineHostModelCatalog;
+}
+
+function normalizeHostProviderForMatch(provider: ProviderView): ProviderView {
+  return provider.id === 'xai' && provider.source === 'builtin' && !provider.auth?.native
+    ? { ...provider, auth: { ...provider.auth, native: 'xai' as const } }
+    : provider;
+}
+
+function isHostRoutedModelDisabled(
+  hostProviderId: string,
+  modelId: string,
+  hostModelAccess?: ModelDisableOverrides,
+  provider?: Pick<ProviderView, 'auth'> | null,
+): boolean {
+  if (!hostModelAccess) return false;
+  if (isProviderDisabled(hostModelAccess, hostProviderId)) return true;
+  const modelIds = [modelId];
+  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
+    modelIds.push(modelId.slice('xai/'.length));
+  } else if (
+    !modelId.includes('/')
+    && (
+      hostProviderId === 'xai'
+      || hostProviderId.startsWith('xai-')
+      || hostProviderId.startsWith('xai~')
+      || provider?.auth?.native === 'xai'
+    )
+  ) {
+    modelIds.push(`xai/${modelId}`);
+  }
+  return modelIds.some((mid) => isModelDisabled(hostModelAccess, hostProviderId, mid));
+}
+
+function hostRoutedPluginEngineDescriptors(
+  views: readonly PluginEngineView[],
+  hostModelCatalog: PluginEngineHostModelCatalog,
+): PluginEngineDescriptor[] {
+  const candidates = views.flatMap((view) => {
+    if (view.accountProviderOf || view.key.includes('~')) return [];
+    if (!view.hostModelRouting?.protocols.length) return [];
+    if (view.availability.state === 'unavailable') return [];
+    const pure = isPureHostRoutedPluginEngine(view);
+    if (!pure && view.suspended) return [];
+    return [pure ? { ...view, suspended: undefined, hidden: undefined } : { ...view, hidden: undefined }];
+  });
+  if (candidates.length === 0) return [];
+
+  const { providers, hostModelAccess } = hostModelCatalog;
+  const activeProviders = providers
+    .filter((provider) =>
+      provider.connected
+      && provider.suspended !== true
+      && !isProviderDisabled(hostModelAccess, provider.id),
+    )
+    .map(normalizeHostProviderForMatch);
+  if (activeProviders.length === 0) return [];
+
+  const providerById = new Map(activeProviders.map((provider) => [provider.id, provider]));
+  const entries = unifiedModelEntries({
+    providers: activeProviders,
+    includeHiddenProviders: true,
+    scope: 'draft',
+  });
+
+  const grouped = new Map<
+    string,
+    {
+      view: PluginEngineView;
+      provider: ProviderView;
+      models: Array<{ id: string; label: string; efforts?: string[] }>;
+      seenModelIds: Set<string>;
+    }
+  >();
+  const addModel = (
+    view: PluginEngineView,
+    provider: ProviderView,
+    model: { id: string; label: string; efforts?: string[] },
+  ) => {
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    let bucket = grouped.get(routedProviderId);
+    if (!bucket) {
+      bucket = { view, provider, models: [], seenModelIds: new Set() };
+      grouped.set(routedProviderId, bucket);
+    }
+    if (bucket.seenModelIds.has(model.id)) return;
+    bucket.seenModelIds.add(model.id);
+    bucket.models.push(model);
+  };
+
+  for (const entry of entries) {
+    const provider = providerById.get(entry.providerId);
+    if (!provider) continue;
+    const isXaiSub = (id: string) => isHostModelXaiSubscription(id, provider);
+    for (const view of matchingHostRoutedPluginHarnesses(candidates, entry, null, provider)) {
+      const routedModelId = resolveHostRoutedPluginHarnessModelId(
+        view,
+        entry,
+        entry.recommended,
+        entry.capabilities[entry.recommended]?.wireModelId ?? entry.modelId,
+      );
+      if (!routedModelId || routedModelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
+      if (!supportsPluginEngineHostModel(view, provider.id, routedModelId, isXaiSub)) continue;
+      if (isHostRoutedModelDisabled(provider.id, routedModelId, hostModelAccess, provider)) continue;
+      const { efforts } = resolveHostRoutedPluginHarnessEfforts(view, entry, entry.recommended);
+      addModel(view, provider, {
+        id: routedModelId,
+        label: entry.displayName,
+        ...(efforts.length ? { efforts } : {}),
+      });
+    }
+  }
+
+  for (const provider of activeProviders) {
+    if (provider.source !== 'organization' || !provider.byokPluginModels?.length) continue;
+    for (const model of provider.byokPluginModels) {
+      if (!isModelSelectableForNewRoute(model)) continue;
+      if (isHostRoutedModelDisabled(provider.id, model.id, hostModelAccess, provider)) continue;
+      const syntheticEntry = { providerId: provider.id, modelId: model.id, capabilities: {} };
+      for (const view of matchingHostRoutedPluginHarnesses(candidates, syntheticEntry, null, provider)) {
+        if (!model.id || model.id === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
+        const efforts = (model.efforts ?? []).filter(isPluginEngineEffort);
+        addModel(view, provider, {
+          id: model.id,
+          label: model.name || model.id,
+          ...(efforts.length ? { efforts } : {}),
+        });
+      }
+    }
+  }
+
+  const descriptors: PluginEngineDescriptor[] = [];
+  for (const view of candidates) {
+    for (const provider of activeProviders) {
+      const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+      const bucket = grouped.get(routedProviderId);
+      if (!bucket || bucket.models.length === 0) continue;
+      descriptors.push({
+        providerId: routedProviderId,
+        name: provider.name && provider.name !== view.name ? `${view.name} · ${provider.name}` : view.name,
+        available: true,
+        models: bucket.models,
+      });
+    }
+  }
+  return descriptors;
+}
+
+export function pluginEngineDescriptors(
+  views: readonly PluginEngineView[] = listPluginEngineViews(),
+  options?: PluginEngineDescriptorsOptions,
+): PluginEngineDescriptor[] {
+  const standalone: PluginEngineDescriptor[] = views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
     name: view.name,
     available: view.availability.state !== 'unavailable'
@@ -336,6 +509,8 @@ export function pluginEngineDescriptors(views: readonly PluginEngineView[] = lis
       })),
     ],
   }));
+  if (!options?.hostModelCatalog) return standalone;
+  return [...standalone, ...hostRoutedPluginEngineDescriptors(views, options.hostModelCatalog)];
 }
 
 export interface RegisterPluginEnginesIpcOpts {

@@ -1,5 +1,6 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { BUNDLED_CATALOG, buildRegistry, type ModelDisableOverrides, type ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
@@ -984,6 +985,261 @@ describe('resolveSendToSessionCreateRoute', () => {
         agentDeviceId: null,
         locationChanged: false,
       })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    });
+
+    describe('host-routed plugin harnesses', () => {
+      const GROK_KEY = 'grok-acp:grok';
+      const GROK_XAI_PROVIDER = `acp-plugin:${GROK_KEY}@xai`;
+      const grokEngine = (patch: Partial<PluginEngineView> = {}): PluginEngineView => ({
+        key: GROK_KEY,
+        providerId: `acp-plugin:${GROK_KEY}`,
+        ghostId: 'grok-acp',
+        harnessId: 'grok',
+        name: 'Grok Harness',
+        availability: { state: 'available' },
+        models: [],
+        permissionModes: [
+          { id: 'ask', displayName: 'Ask' },
+          { id: 'bypassPermissions', displayName: 'Full access' },
+        ],
+        defaultPermissionMode: 'ask',
+        hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+        hostModelRoutingDeclared: true,
+        ...patch,
+      });
+      const customOpenAiProvider = (connected = true): ProviderView => ({
+        id: 'custom-openai',
+        name: 'Custom OpenAI',
+        source: 'user',
+        connected,
+        agents: ['pi'],
+        auth: { method: 'apiKey' },
+        routing: {
+          pi: { upstream: 'https://custom.invalid/v1', wireProtocol: 'openai-chat', authStrategy: 'api-key-header' },
+        },
+        models: {
+          pi: [
+            {
+              id: 'org/my-model',
+              name: 'My Model',
+              piApi: 'openai-completions',
+              contextWindow: 128_000,
+              efforts: ['low', 'high'],
+              defaultEffort: 'low',
+              status: 'active',
+            },
+          ],
+        },
+      });
+      const hostCatalog = (
+        connected: Record<string, boolean> = { xai: true, openai: true, xd: true },
+        hostModelAccess: ModelDisableOverrides = {},
+        extraProviders: ProviderView[] = [],
+      ) => ({
+        providers: [...buildRegistry(BUNDLED_CATALOG, connected, {}, hostModelAccess), ...extraProviders],
+        hostModelAccess,
+      });
+
+      it('resolves pure host-routed Grok Harness with concrete xAI model and effort, ignoring stale suspended flag', async () => {
+        const deps = {
+          ...pluginDeps({ local: [grokEngine({ suspended: true }), agyEngine()] }),
+          readLocalHostModelCatalog: vi.fn(async () => hostCatalog()),
+        };
+        const result = await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            effort: 'high',
+          },
+        }, deps);
+        expect(result).toEqual({
+          ok: true,
+          agentDeviceId: null,
+          config: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            effort: 'high',
+            fastMode: false,
+          },
+        });
+        expect(deps.readLocalHostModelCatalog).toHaveBeenCalledTimes(1);
+
+        const prefixed = await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'xai/grok-4.7',
+          },
+        }, deps);
+        expect(prefixed).toMatchObject({
+          ok: true,
+          config: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'xai/grok-4.7',
+            effort: 'high',
+            fastMode: false,
+          },
+        });
+
+        const inherited = await resolveSendToSessionCreateRoute({
+          source: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            effort: 'medium',
+            fastMode: false,
+          },
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+        }, deps);
+        expect(inherited).toMatchObject({
+          ok: true,
+          config: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            effort: 'medium',
+            fastMode: false,
+          },
+        });
+      });
+
+      it('rejects default model and bare provider_id for pure host-routed harnesses', async () => {
+        const deps = {
+          ...pluginDeps({ local: [grokEngine()] }),
+          readLocalHostModelCatalog: vi.fn(async () => hostCatalog()),
+        };
+        for (const overrides of [
+          { agentKind: 'acp' as const, providerId: GROK_XAI_PROVIDER, model: 'default' },
+          { agentKind: 'acp' as const, providerId: GROK_XAI_PROVIDER },
+          { agentKind: 'acp' as const, providerId: `acp-plugin:${GROK_KEY}`, model: 'default' },
+          { agentKind: 'acp' as const, providerId: `acp-plugin:${GROK_KEY}`, model: 'grok-4.7' },
+        ]) {
+          expect(await resolveSendToSessionCreateRoute({
+            source: fableSource(),
+            sourceAgentDeviceId: null,
+            sourceIsSsh: false,
+            overrides,
+          }, deps)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+        }
+      });
+
+      it('rejects disabled, disconnected, or incompatible host providers, disabled models, and remote host-routed requests', async () => {
+        const cases = [
+          {
+            name: 'disabled host provider',
+            catalog: hostCatalog({ xai: true }, { disabledProviders: { xai: true } }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'disconnected host provider',
+            catalog: hostCatalog({ xai: false }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'disabled host model via xai/ prefix override',
+            catalog: hostCatalog({ xai: true }, { disabledModels: { 'xai:xai/grok-4.7': true } }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'disabled host model via unprefixed override',
+            catalog: hostCatalog({ xai: true }, { disabledModels: { 'xai:grok-4.7': true } }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'xai/grok-4.7',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'incompatible builtin provider openai',
+            catalog: hostCatalog({ xai: true, openai: true }),
+            providerId: `acp-plugin:${GROK_KEY}@openai`,
+            model: 'gpt-5.6-sol',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'user custom provider outside xai allowlist',
+            catalog: hostCatalog({ xai: true }, {}, [customOpenAiProvider(true)]),
+            providerId: `acp-plugin:${GROK_KEY}@custom-openai`,
+            model: 'org/my-model',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+          {
+            name: 'unknown concrete model on compatible xai provider',
+            catalog: hostCatalog({ xai: true }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-does-not-exist',
+            errorCode: 'INVALID_ARGS' as const,
+          },
+          {
+            name: 'unsupported effort on compatible xai model',
+            catalog: hostCatalog({ xai: true }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            effort: 'ultra' as const,
+            errorCode: 'INVALID_ARGS' as const,
+          },
+          {
+            name: 'host-routed provider on remote computer',
+            catalog: hostCatalog({ xai: true }),
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.7',
+            requestedAgentDeviceId: 'device-b',
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' as const,
+          },
+        ];
+
+        for (const item of cases) {
+          const deps = {
+            ...pluginDeps({ local: [grokEngine()], remote: async () => [grokEngine()] }),
+            readLocalHostModelCatalog: vi.fn(async () => item.catalog),
+          };
+          expect(await resolveSendToSessionCreateRoute({
+            source: fableSource(),
+            sourceAgentDeviceId: null,
+            sourceIsSsh: false,
+            ...(item.requestedAgentDeviceId ? { requestedAgentDeviceId: item.requestedAgentDeviceId } : {}),
+            overrides: {
+              agentKind: 'acp',
+              providerId: item.providerId,
+              model: item.model,
+              ...(item.effort ? { effort: item.effort } : {}),
+            },
+          }, deps), item.name).toMatchObject({ ok: false, errorCode: item.errorCode });
+        }
+      });
+
+      it('does not read local host model catalog for standalone ACP plugin engines', async () => {
+        const readLocalHostModelCatalog = vi.fn(async () => hostCatalog());
+        const deps = {
+          ...pluginDeps({ local: [agyEngine(), grokEngine()] }),
+          readLocalHostModelCatalog,
+        };
+        const result = await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'default' },
+        }, deps);
+        expect(result).toMatchObject({
+          ok: true,
+          config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'default', fastMode: false },
+        });
+        expect(readLocalHostModelCatalog).not.toHaveBeenCalled();
+      });
     });
   });
 });

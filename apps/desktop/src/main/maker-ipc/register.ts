@@ -14848,6 +14848,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 };
               },
               readLocalPluginEngines: () => listPluginEngineViews(),
+              readLocalHostModelCatalog: async () => ({
+                providers: await getDesktopProviderService({ allowSideEffects: false }).listProviders({
+                  allowSideEffects: false,
+                  snapshotOnly: true,
+                  includeAccountPresentation: false,
+                  includeMediaReadiness: false,
+                }),
+                hostModelAccess: readModelDisableOverrides(),
+              }),
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
             if (!route.ok) {
@@ -22596,7 +22605,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
         }
         if (agent === 'acp') {
-          const pluginEngines = sshLead ? [] : pluginEngineDescriptors();
+          const localHostProviders = sshLead
+            ? []
+            : await getDesktopProviderService({ allowSideEffects: false })
+                .listProviders({
+                  allowSideEffects: false,
+                  snapshotOnly: true,
+                  includeAccountPresentation: false,
+                  includeMediaReadiness: false,
+                })
+                .catch(() => []);
+          const pluginEngines = sshLead
+            ? []
+            : pluginEngineDescriptors(listPluginEngineViews(), {
+                hostModelCatalog: {
+                  providers: localHostProviders,
+                  hostModelAccess: readModelDisableOverrides(),
+                },
+              });
           const localRoutes = await readLocalRouteDiscovery();
           return {
             ok: true,
@@ -22627,7 +22653,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             a,
           );
         }
-        const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors() : [];
+        const localHostProviders = wantPluginEngines && !sshLead
+          ? await getDesktopProviderService({ allowSideEffects: false })
+              .listProviders({
+                allowSideEffects: false,
+                snapshotOnly: true,
+                includeAccountPresentation: false,
+                includeMediaReadiness: false,
+              })
+              .catch(() => [])
+          : [];
+        const pluginEngines = wantPluginEngines && !sshLead
+          ? pluginEngineDescriptors(listPluginEngineViews(), {
+              hostModelCatalog: {
+                providers: localHostProviders,
+                hostModelAccess: readModelDisableOverrides(),
+              },
+            })
+          : [];
         const localRoutes = await readLocalRouteDiscovery();
         return {
           ok: true, agentDeviceId: null, ...(locations ? { locations } : {}), ...result,

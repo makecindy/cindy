@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GOOGLE_GEMINI_MARK_DATA_URL, GOOGLE_GEMINI_PROVIDER_NAME } from '@cindy/maker-shared/branding';
+import { BUNDLED_CATALOG, buildRegistry, type ProviderView } from '@cindy/model-providers';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -281,6 +282,108 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(grokView).not.toHaveProperty('hidden');
     expect(grokView).not.toHaveProperty('suspended');
     expect(pluginEngineDescriptors().map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
+  });
+
+  it('appends concrete host-routed descriptors only when local hostModelCatalog is opted in', async () => {
+    const grok: PluginHarness = {
+      key: 'grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+      hostModelRoutingDeclared: true,
+    };
+    const openHarness: PluginHarness = {
+      key: 'open-acp:open',
+      ghostId: 'open-acp',
+      harnessId: 'open',
+      name: 'Open Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-chat'] },
+      hostModelRoutingDeclared: true,
+    };
+    const ipc = register([dsh(), grok, openHarness]);
+    await ipc.set({ key: 'grok-acp:grok', suspended: true, hidden: true });
+
+    const bundledProviders = buildRegistry(BUNDLED_CATALOG, { xai: true, openai: true, xd: true });
+    const customOpenAi: ProviderView = {
+      id: 'custom-openai',
+      name: 'Custom Relay',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      auth: { method: 'apiKey' },
+      routing: {
+        pi: { upstream: 'https://custom.invalid/v1', wireProtocol: 'openai-chat', authStrategy: 'api-key-header' },
+      },
+      models: {
+        pi: [
+          {
+            id: 'org/my-model',
+            name: 'My Custom Model',
+            piApi: 'openai-completions',
+            contextWindow: 128_000,
+            efforts: ['low', 'high'],
+            defaultEffort: 'low',
+            status: 'active',
+          },
+        ],
+      },
+    };
+    const secondaryXai: ProviderView = {
+      ...bundledProviders.find((item) => item.id === 'xai')!,
+      id: 'xai-work',
+      name: 'xAI Work',
+      source: 'user',
+      auth: { method: 'oauth', native: 'xai' },
+    };
+
+    expect(pluginEngineDescriptors().map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
+
+    const discovered = pluginEngineDescriptors(listPluginEngineViews(), {
+      hostModelCatalog: {
+        providers: [...bundledProviders, secondaryXai, customOpenAi],
+        hostModelAccess: {
+          disabledModels: { 'xai:xai/grok-4.6': true },
+        },
+      },
+    });
+    expect(discovered.map((item) => item.providerId)).toEqual([
+      `acp-plugin:${KEY}`,
+      'acp-plugin:grok-acp:grok@xai',
+      'acp-plugin:grok-acp:grok@xai-work',
+      'acp-plugin:open-acp:open@custom-openai',
+    ]);
+    const grokXai = discovered.find((item) => item.providerId === 'acp-plugin:grok-acp:grok@xai')!;
+    expect(grokXai.available).toBe(true);
+    expect(grokXai.name).toContain('Grok Harness');
+    expect(grokXai.models.some((model) => model.id === 'default')).toBe(false);
+    expect(grokXai.models.some((model) => model.id === 'grok-4.7')).toBe(true);
+    expect(grokXai.models.some((model) => model.id === 'grok-4.6' || model.id === 'xai/grok-4.6')).toBe(false);
+    expect(grokXai.models.find((model) => model.id === 'grok-4.7')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+
+    const openCustom = discovered.find((item) => item.providerId === 'acp-plugin:open-acp:open@custom-openai')!;
+    expect(openCustom.models).toEqual([
+      { id: 'org/my-model', label: 'My Custom Model', efforts: ['low', 'high'] },
+    ]);
+
+    const whenXaiDisabled = pluginEngineDescriptors(listPluginEngineViews(), {
+      hostModelCatalog: {
+        providers: buildRegistry(BUNDLED_CATALOG, { xai: true, openai: true }, {}, { disabledProviders: { xai: true } }),
+        hostModelAccess: { disabledProviders: { xai: true } },
+      },
+    });
+    expect(whenXaiDisabled.map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
+
+    const whenXaiDisconnected = pluginEngineDescriptors(listPluginEngineViews(), {
+      hostModelCatalog: {
+        providers: buildRegistry(BUNDLED_CATALOG, { xai: false, openai: true }),
+      },
+    });
+    expect(whenXaiDisconnected.map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
   });
 
   it('keeps the default unavailable when all listed models are turned off', async () => {
