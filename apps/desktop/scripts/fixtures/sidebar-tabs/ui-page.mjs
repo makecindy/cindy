@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'sidebar-tabs',
+  entry: './fixture.tsx',
+  viewport: { width: 560, height: 280 },
+  real: 'TabStrip, tab context menu, sorting, wheel handling and local pin storage',
+  notCovered: 'Task IPC, application shortcuts and individual tab contents',
+  cases: { default: { about: 'Pin a tab and navigate an overflowing strip' } },
+  async check(page, ui) {
+    const strip = page.getByTestId('right-sidebar-tab-strip');
+    const file = strip.locator('[data-tab-pill="file-browser"]');
+    const browser = strip.locator('[data-tab-pill="web-browser"]');
+    const right = strip.getByRole('button', { name: await ui.t('rightSidebar.tabs.scrollRight') });
+    const left = strip.getByRole('button', { name: await ui.t('rightSidebar.tabs.scrollLeft') });
+    await file.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: await ui.t('rightSidebar.tabs.pin') }).click();
+    const fixed = page.getByTestId('right-sidebar-fixed-tabs');
+    await fixed.waitFor();
+    await file.click({ button: 'middle' });
+    assert.equal(await fixed.locator('[data-tab-pill]').count(), 1);
+    const origin = (await file.boundingBox()).x;
+    const start = (await browser.boundingBox()).x;
+    await browser.hover();
+    await page.mouse.wheel(0, 120);
+    await page.waitForFunction((x) =>
+      document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x < x - 10, start);
+    assert.equal((await file.boundingBox()).x, origin);
+    await left.click();
+    await page.waitForFunction((x) =>
+      document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x >= x - 1, start);
+    await right.click();
+    await page.waitForFunction((x) =>
+      document.querySelector('[data-tab-pill="web-browser"]').getBoundingClientRect().x < x - 50, start);
+    assert.equal((await file.boundingBox()).x, origin);
+    await page.mouse.move(8, 8);
+    await ui.capture('pinned-scroll');
+    await fixed.getByRole('button', { name: await ui.t('rightSidebar.tabs.unpin') }).click();
+    await fixed.waitFor({ state: 'detached' });
+    assert.equal(await file.count(), 1);
+  },
+};
