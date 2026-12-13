@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -6,6 +7,7 @@ import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
 import { resolveAttachmentPreviewSource } from './messagePayload';
+import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
   PreviewFooter,
@@ -134,7 +136,6 @@ import {
   Animated,
   Easing,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -440,6 +441,8 @@ import {
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
+  collectDeferredRunningMobileToolLines,
+  projectRunningMobileToolActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -5771,12 +5774,14 @@ function WorkGroupCard({
     ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
     ? { ...actions, companionAvatar: undefined } : actions, [actions]);
+  const hasRunningTools = item.hasRunningTools === true;
+  const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
     () =>
       expanded
-      ? projectMobileWorkActivities(item.children, isStreaming)
+      ? projectMobileWorkActivities(item.children, showRunningInDetails)
       : null,
-    [expanded, isStreaming, item.children],
+    [expanded, showRunningInDetails, item.children],
   );
   const toolActions = useMemo((): ListedToolDetailActions & Pick<MessageActions, 'isSessionStreaming'> => ({
     onLoadToolInput: actions.onLoadToolInput,
@@ -5817,9 +5822,19 @@ function WorkGroupCard({
   }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
-  const previewSteps = lines ?? liveActivities;
+  const foldedChildren = useMemo(
+    () => (tailCount > 0 ? item.children.slice(0, item.children.length - tailCount) : item.children),
+    [item.children, tailCount],
+  );
+  const runningToolSteps = useMemo(() => {
+    if (expanded || liveHeadless || !hasRunningTools || lines?.length || liveActivities.length) return [];
+    const projected = projectRunningMobileToolActivities(foldedChildren);
+    if (projected.length > 0) return projected;
+    return collectDeferredRunningMobileToolLines(foldedChildren, summary ? undefined : item.deferred);
+  }, [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren, summary, item.deferred]);
+  const previewSteps = lines?.length ? lines : (liveActivities.length ? liveActivities : runningToolSteps);
   const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
   const lineRows = (!expanded || holdLines) && previewSteps.length ? (
     <View style={styles.workActivityStack}>
       {previewSteps.map(step => {
@@ -5848,6 +5863,12 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
+  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+    <>
+      {lineRows}
+      {tailRows}
+    </>
+  ) : (tailRows ?? lineRows);
   return (
     <>
       {pluginHeader}
@@ -5855,7 +5876,7 @@ function WorkGroupCard({
         chevronPosition={header.chevronPosition}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
-        collapsedBody={tailRows ?? lineRows}
+        collapsedBody={collapsedBody}
         onControlledToggle={onToggle}
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
@@ -8606,6 +8627,16 @@ export function MessagePayloadModal({
     ((payload.kind === "file" && payload.sourcePath) ||
       (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
   ) {
+    const platform = Platform?.OS ?? '';
+    const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
+    const isWebmMime =
+      payload.kind === "media" &&
+      typeof payload.media.mimeType === "string" &&
+      /^video\/webm(?:\s*;|$)/i.test(payload.media.mimeType.trim());
+    const videoCompat =
+      (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
+      videoCompatForPlatform(source, platform) ??
+      videoCompatForPlatform(payload.title, platform);
     return (
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
@@ -8613,15 +8644,36 @@ export function MessagePayloadModal({
         mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
-        resolve={(signal, forceRefresh) => payload.preparedAudioSource && !forceRefresh
-          ? Promise.resolve(payload.preparedAudioSource)
-          : resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal, forceRefresh)}
+        resolve={(signal, forceRefresh) => {
+          if (payload.preparedAudioSource && !forceRefresh) {
+            return Promise.resolve(payload.preparedAudioSource);
+          }
+          return resolveAttachmentPreviewSource(
+            payload,
+            onResolveRemoteMedia,
+            signal,
+            forceRefresh,
+            videoCompat,
+          );
+        }}
+        resolveForShare={
+          videoCompat
+            ? (signal) =>
+                resolveAttachmentPreviewSource(
+                  payload,
+                  onResolveRemoteMedia,
+                  signal,
+                  false,
+                  undefined,
+                )
+            : undefined
+        }
       />
     );
   }
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="slide"
       onRequestClose={onClose}
       presentationStyle="fullScreen"
@@ -8737,7 +8789,7 @@ export function MessagePayloadModal({
           <PreviewFooter />
         </View>
       )}
-    </Modal>
+    </NativePreviewModal>
   );
 }
 

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/291a5e7d4838d6620565ea6b35be0287e260d750420a242dab8add14bd46dc6e",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/6924e0f63f2476542e5bfe8404618b06e1558464ede2053af904a98ad99517bf",
   "creationInfo": {
-    "created": "2026-12-11T22:37:00Z",
+    "created": "2026-12-12T06:34:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -2942,8 +2942,8 @@
     },
     {
       "name": "@xmldom/xmldom",
-      "SPDXID": "SPDXRef-Package-0cdd2c0670a6483a",
-      "versionInfo": "0.8.13",
+      "SPDXID": "SPDXRef-Package-37bdd6f2911be735",
+      "versionInfo": "0.8.15",
       "downloadLocation": "https://github.com/xmldom/xmldom",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2953,7 +2953,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.8.13"
+          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.8.15"
         }
       ]
     },
@@ -4200,8 +4200,8 @@
     },
     {
       "name": "css-what",
-      "SPDXID": "SPDXRef-Package-cfb45ce258bc47bb",
-      "versionInfo": "6.2.2",
+      "SPDXID": "SPDXRef-Package-e3c1e27f2949f00f",
+      "versionInfo": "8.1.0",
       "downloadLocation": "https://github.com/fb55/css-what",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -4211,7 +4211,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/css-what@6.2.2"
+          "referenceLocator": "pkg:npm/css-what@8.1.0"
         }
       ]
     },
@@ -11237,7 +11237,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0cdd2c0670a6483a"
+      "relatedSpdxElement": "SPDXRef-Package-37bdd6f2911be735"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11607,7 +11607,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-cfb45ce258bc47bb"
+      "relatedSpdxElement": "SPDXRef-Package-e3c1e27f2949f00f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
