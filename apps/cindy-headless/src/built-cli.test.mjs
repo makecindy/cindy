@@ -66,6 +66,21 @@ describe('standalone CommonJS CLI artifacts', () => {
     expect(paired.cells.map((cell) => cell.armIndex)).toEqual([0, 1]);
   }, 20_000);
 
+  it.each(['cli.cjs', 'eval-cli.cjs'])('%s accepts exactly one leading UTF-8 BOM and preserves it inside strings', async (cli) => {
+    const cwd = await mkdtemp(path.join(output, 'summary-'));
+    const benchmark = 'sample\uFEFFname';
+    const results = JSON.stringify([{ variantId: 'raw', modelId: 'model', taskId: 'task', repetition: 1, reward: 1, benchmark }]);
+    const summarize = async (text) => {
+      await writeFile(path.join(cwd, 'results.json'), text);
+      return execFileAsync(process.execPath, [path.join(output, cli), 'paired-summary', '--results', 'results.json'], { cwd, timeout: 15_000 });
+    };
+
+    const { stdout } = await summarize(`\uFEFF${results}`);
+    expect(JSON.parse(stdout).byBenchmark[benchmark]).toMatchObject({ trials: 1, passed: 1 });
+    await expect(summarize(`\uFEFF\uFEFF${results}`)).rejects.toMatchObject({ code: 1 });
+    await expect(summarize('\uFEFF[')).rejects.toMatchObject({ code: 1 });
+  }, 20_000);
+
   it('runs the bundled evaluation CLI on local results', async () => {
     const results = path.join(output, 'results.json');
     await writeFile(results, '[]');

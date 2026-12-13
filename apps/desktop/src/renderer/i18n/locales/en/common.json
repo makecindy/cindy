@@ -15389,6 +15389,13 @@
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
       "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "feishuReply": {
+        "reactions": "Emoji reactions",
+        "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "progressCard": "Progress card",
+        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "saveFailed": "Couldn’t save. Try again."
+      },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
       "sharedMemoryNote": "{{name}} uses information from here and from other conversations together. To keep memories separate, use another buddy.",
       "groups": {
@@ -16040,6 +16047,7 @@
             },
             "preparingImage": "🎨 Developing your image, one moment~",
             "preparingFile": "📦 Packing up your file, on its way~",
+            "answerBelow": "Reply below 👇",
             "fileSentOne": "🎉 Your file is here!",
             "filesSent_other": "🎉 All {{count}} files delivered~",
             "filesSent_one": "🎉 {{count}} file delivered~",
@@ -24196,7 +24204,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Collaboration mode",
+      "label": "Member creation mode",
       "single": "Single",
       "team": "Team",
       "newHint": "New: plan multiple members across computers",
@@ -24216,7 +24224,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
-      "configurationUnavailable": "The selected model or collaboration settings are unavailable.",
+      "configurationUnavailable": "The model or member settings are no longer available. Choose them again.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24239,8 +24247,8 @@
       "status": {
         "pending": "Queued",
         "creating": "Creating",
-        "created": "Created",
-        "not-created": "Not created",
+        "created": "Ready",
+        "not-created": "Creation failed",
         "uncertain": "Uncertain",
         "not-started": "Not started"
       },
@@ -24261,10 +24269,10 @@
       "partial": "Part of the team is ready",
       "incomplete": "Team creation incomplete",
       "count": "{{ready}} / {{total}} ready",
-      "readyWaiting": "Ready · Standing by",
-      "readyWorking": "Ready · Work started",
+      "readyWaiting": "Ready · Waiting for an assignment",
+      "readyWorking": "Ready · First assignment sent",
       "readyQueued": "Ready · First instruction queued",
-      "failed": "Not created: {{reason}}",
+      "failed": "Creation failed: {{reason}}",
       "unconfirmed": "Unconfirmed: {{reason}}",
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
@@ -24272,7 +24280,13 @@
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
       "retryFailed": "Retry failed members",
-      "taskComputer": "Computer running this session"
+      "taskComputer": "Computer running this session",
+      "append": {
+        "creating": "Adding members",
+        "finished": "Members added",
+        "partial": "Some members were added",
+        "incomplete": "Adding members did not finish"
+      }
     },
     "teamView": {
       "appendTitle": "Add team members",
@@ -24286,11 +24300,7 @@
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
       "anotherComputerHint": "Choose a computer for another member",
-      "onlyThisComputer": "Only this computer is available. All members run here.",
-      "alreadyOnTeam": "Already on team",
-      "appendTitle": "Add team members",
-      "appendMembers_one": "Add {{count}} member",
-      "appendMembers_other": "Add {{count}} members",
+      "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
       "followLeadProject": "Follow Lead",
@@ -24307,7 +24317,7 @@
         "new": "New saved team",
         "saveNew": "Save as a new team",
         "empty": "No saved teams yet.",
-        "unavailable": "This computer can’t save teams.",
+        "unavailable": "Teams can’t be saved on the computer running this session.",
         "customized": "Customized",
         "save": "Save team",
         "saved": "Team saved",
@@ -24328,7 +24338,7 @@
           "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
-        "blank": "Blank setup",
+        "blank": "Blank team",
         "modified": "Unsaved",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
@@ -24356,7 +24366,6 @@
       "removeComputer": "Remove computer {{name}}",
       "anotherComputer": "Use another computer",
       "memberSettings": "Member settings",
-      "planner": "Team setup",
       "engineAndModel": "Engine and model",
       "permission": "Permissions",
       "memberPermissionLabel": "Permission: {{mode}}",
@@ -24374,7 +24383,7 @@
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",
-      "close": "Close team planner"
+      "close": "Close team window"
     },
     "createWorker": {
       "title": "Create new worker",
@@ -24426,7 +24435,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
-      "leadComputer": "Lead's computer",
+      "leadComputer": "Computer running this session",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -24465,7 +24474,7 @@
       "copyIdentifier": "Copy Worker ID",
       "identifierCopied": "Worker ID copied",
       "identifierCopyFailed": "Couldn’t copy the Worker ID.",
-      "deviceLabel": "Execution device",
+      "deviceLabel": "Runs on",
       "modelLabel": "Model",
       "statusAwaiting": "Needs action",
       "status": {

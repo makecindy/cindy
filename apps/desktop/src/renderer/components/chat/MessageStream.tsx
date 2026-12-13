@@ -371,12 +371,12 @@ import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
 import { MessageNavRail } from './MessageNavRail';
 import {
+  collectPrevUserMessageTargets,
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
   shouldBackfillForNavRail,
 } from './messageNavRailModel';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
-import { resolveUserDisplayText } from './userMessageDisplayText';
 import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
@@ -4766,6 +4766,10 @@ export function MessageStream({
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
+    if (contentRef.current?.style.minHeight) {
+      contentRef.current.style.minHeight = '';
+      if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
+    }
     if (isNearBottomRef.current) return;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
@@ -4776,7 +4780,6 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
@@ -6235,17 +6238,10 @@ export function MessageStream({
     clearChipJumpSuppression,
   ]);
 
-  const { userMessageIds, previewById } = useMemo(() => {
-    const ids: string[] = [];
-    const map = new Map<string, string>();
-    for (const it of visibleMetadataItems) {
-      if (it.type !== 'message' || it.message.role !== 'user') continue;
-      if (it.message.isSyntheticTrigger) continue;
-      ids.push(it.message.clientId);
-      map.set(it.message.clientId, resolveUserDisplayText(it.message));
-    }
-    return { userMessageIds: ids, previewById: map };
-  }, [visibleMetadataItems]);
+  const { userMessageIds, previewById } = useMemo(
+    () => collectPrevUserMessageTargets(visibleMetadataItems),
+    [visibleMetadataItems],
+  );
 
   const { displayId: prevUserMsgId, suppressAfterClick } = usePrevUserMessageInView({
     scrollRef,

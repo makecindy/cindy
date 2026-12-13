@@ -393,6 +393,7 @@ import {
   readSubscriptionAccountBlocked,
   disconnectSubscriptionPool,
   readSubscriptionPoolUsage,
+  readSubscriptionPoolResetAt,
   readSubscriptionPoolModelAvailability,
   readSubscriptionPoolScheduling,
   readSubscriptionAccountCreditsAvailable,
@@ -892,7 +893,7 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     isMigratedLocalAccountGroup: () => scenario === 'migrated-binding',
     readSessionRow: async () => row, resolveImplicitProvider: async () => 'openai', persistRoute: async () => {}, hasAssistantHistory: async () => true,
     isFailoverEligible: eligibility.providerGroup, leaseRecovery: (...args) => coordinator.leaseUsageLimitRecovery(...args),
-    isLeaseCurrent: (...args) => coordinator.isUsageLimitRecoveryLeaseCurrent(...args), rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
+    isLeaseCurrent: (...args) => coordinator.isRecoveryLeaseCurrent(...args), rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
     cancelContinue: (...args) => coordinator.cancelUsageLimitWait(...args), isTurnRunning: () => live?.isTurnRunning() ?? false,
     continueSession: async (id, token, info, localMixedAccountSwitch) => {
       expect(localMixedAccountSwitch).toBe(true);
@@ -1389,7 +1390,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
     readSessionRow: async () => row(), resolveImplicitProvider: async () => providerId,
     persistRoute: async () => {}, hasAssistantHistory: async () => replies.length > 0, isFailoverEligible: async () => authorized,
     leaseRecovery: (...args) => coordinator.leaseUsageLimitRecovery(...args),
-    isLeaseCurrent: (...args) => coordinator.isUsageLimitRecoveryLeaseCurrent(...args),
+    isLeaseCurrent: (...args) => coordinator.isRecoveryLeaseCurrent(...args),
     rearmContinue: (...args) => coordinator.rearmUsageLimitWait(...args),
     cancelContinue: (...args) => coordinator.cancelUsageLimitWait(...args),
     isTurnRunning: () => live?.isTurnRunning() ?? false, hasLiveSession: () => !!live,
@@ -7149,6 +7150,97 @@ describe('native account assignment on the executing computer', () => {
     }));
     const quota = await readSubscriptionPoolUsage('anthropic');
     expect(quota?.claudeUsage?.scoped?.[0]?.utilization).toBe(20);
+  });
+  it('publishes and resolves the earliest reset across an exhausted Claude pool', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const soonSec = Math.round(now / 1000) + 2220;
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: dir.endsWith('default')
+        ? {
+            updatedAt: now,
+            fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 30, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 100, resetsAt: laterSec },
+            ],
+          }
+        : {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: soonSec },
+            sevenDay: { utilization: 25, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 40, resetsAt: laterSec },
+            ],
+          },
+    }));
+    const quota = await readSubscriptionPoolUsage('anthropic');
+    expect(quota?.claudeUsage?.scoped?.[0]).toMatchObject({
+      modelId: 'claude-fable',
+      utilization: 100,
+      resetsAt: soonSec,
+    });
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBe(soonSec * 1000);
+  });
+  it('returns null from readSubscriptionPoolResetAt when another account in the pool is still available', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+        scoped: [
+          {
+            modelId: 'claude-fable',
+            modelDisplayName: 'Fable',
+            utilization: dir.endsWith('default') ? 100 : 15,
+            resetsAt: laterSec,
+          },
+        ],
+      },
+    }));
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBeNull();
+  });
+  it('resolves the earliest OpenAI pool reset from native Codex buckets for Pi sessions too', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const nowSec = Math.round(Date.now() / 1000);
+    const soonSec = nowSec + 2220;
+    const laterSec = nowSec + 259200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            limitName: 'codex',
+            updatedAt: Date.now(),
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: dir.endsWith('default') ? laterSec : soonSec },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    }));
+    for (const agentKind of ['codex', 'pi']) {
+      const resetAt = await readSubscriptionPoolResetAt('openai', {
+        providerId: 'openai',
+        agentKind,
+        modelId: 'chatgpt/gpt-6-astra',
+      });
+      expect(resetAt).toBe(soonSec * 1000);
+    }
   });
   it('uses native Codex quota for ChatGPT bridge models and aggregates each model bucket separately', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };

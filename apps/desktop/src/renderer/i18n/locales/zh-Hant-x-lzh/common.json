@@ -15329,6 +15329,13 @@
       "remove": "除",
       "removeAria": "除 {{platform}}",
       "empty": "增君已有之機器人，或於下方接個人微信，{{name}} 即於彼處回覆。",
+      "feishuReply": {
+        "reactions": "表情回應",
+        "reactionsHint": "收訊即以表情應之。",
+        "progressCard": "工作進度卡",
+        "progressCardHint": "關之則不示進度，事畢另發新訊以告其果。",
+        "saveFailed": "未能存之，請再試。"
+      },
       "externalNote": "Telegram 與飛書/Lark 既綁定，私訊惟受已繫使用者。群訊依各平台參與之設，工具循 {{name}} 之權柄。差事雖分，資料與記憶共用。",
       "sharedMemoryNote": "{{name}} 將合用此處與他處言談之資訊。欲隔記憶，請換一同伴。",
       "groups": {
@@ -15962,6 +15969,7 @@
             },
             "preparingImage": "🎨 方沖其圖，少待~",
             "preparingFile": "📦 方封其卷，旋即送達~",
+            "answerBelow": "答在其下 👇",
             "fileSentOne": "🎉 卷已送達，請查收！",
             "filesSent_other": "🎉 {{count}} 卷皆已送達~",
             "emptyReply": "_(未有所答)_",
@@ -24060,7 +24068,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "協同之式",
+      "label": "建員之法",
       "single": "單人",
       "team": "團隊",
       "newHint": "新用：一舉布眾員於數機",
@@ -24079,7 +24087,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "configurationUnavailable": "所選模型或協同設定已不可用。",
+      "configurationUnavailable": "模型或成員之設已不可用，請另擇。",
       "title": "建立進度",
       "summary": "{{created}} / {{total}} 已就緒",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24124,8 +24132,8 @@
       "partial": "團隊已置數員",
       "incomplete": "團隊未置畢",
       "count": "{{ready}} / {{total}} 員已置",
-      "readyWaiting": "已置 · 候命",
-      "readyWorking": "已置 · 已任事",
+      "readyWaiting": "已置 · 待授事",
+      "readyWorking": "已置 · 首務已發",
       "readyQueued": "已置 · 首務已列次",
       "failed": "未置：{{reason}}",
       "unconfirmed": "待核：{{reason}}",
@@ -24135,7 +24143,13 @@
       "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
       "viewProgress": "觀進度",
       "retryFailed": "再試未置之員",
-      "taskComputer": "任務所在之機"
+      "taskComputer": "任務所在之機",
+      "append": {
+        "creating": "方增員",
+        "finished": "員已增",
+        "partial": "部分員已增",
+        "incomplete": "增員未畢"
+      }
     },
     "teamView": {
       "appendTitle": "為團隊增員",
@@ -24146,10 +24160,7 @@
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "擇一機以增員",
-      "onlyThisComputer": "今惟此機可用，諸員皆在此運行",
-      "alreadyOnTeam": "已在團隊",
-      "appendTitle": "為團隊增員",
-      "appendMembers_other": "增 {{count}} 人",
+      "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",
       "followLeadProject": "從 Lead",
@@ -24162,11 +24173,11 @@
       "addMemberHint": "擇一職即增其員，細目於右改之。",
       "favorites": {
         "title": "常用團隊",
-        "navigation": "常用團隊與通用範式",
+        "navigation": "常用團隊與範式",
         "new": "新常用團隊",
         "saveNew": "另存為新常用團隊",
         "empty": "尚無常用團隊。",
-        "unavailable": "此任事之機暫不可存常用團隊。",
+        "unavailable": "差事所在之機暫不可存常用團隊。",
         "customized": "已自定",
         "save": "存為常用團隊",
         "saved": "已存為常用團隊",
@@ -24187,7 +24198,7 @@
           "directoryUnchecked": "此目錄尚未核驗。電腦連線後，請再用此常用團隊。",
           "worktree": "請選擇可用之 worktree 分支。"
         },
-        "blank": "空白編排",
+        "blank": "空白團隊",
         "modified": "有改未存",
         "restore": "復所存團隊之舊",
         "removeConfirmTitle": "移常用團隊乎？",
@@ -24199,7 +24210,7 @@
         "saveOptions": "存錄選項",
         "saveAsNew": "另存為新常用團隊"
       },
-      "templates": "通用範式",
+      "templates": "範式",
       "modifiedTemplate": "已改",
       "developmentReview": "營造與審閱",
       "developmentTest": "營造與試驗",
@@ -24215,7 +24226,6 @@
       "removeComputer": "撤機 {{name}}",
       "anotherComputer": "另擇一機",
       "memberSettings": "成員之設",
-      "planner": "團隊編排",
       "engineAndModel": "引擎與模型",
       "permission": "權限",
       "memberPermissionLabel": "權限：{{mode}}",
@@ -24233,7 +24243,7 @@
       "changeRole": "更 {{name}} 之職",
       "start_one": "啟協作 · {{count}} 員",
       "start_other": "啟協作 · {{count}} 員",
-      "close": "閉團隊編排"
+      "close": "閉團隊之窗"
     },
     "createWorker": {
       "title": "立新 Worker",
@@ -24285,7 +24295,7 @@
       "moreSettings": "其餘規制",
       "executionDeviceLabel": "行於何機",
       "thisComputer": "此機",
-      "leadComputer": "Lead 所在之機",
+      "leadComputer": "差事所在之機",
       "deviceOnline": "在線",
       "deviceNeedsUpdate": "版舊須更",
       "executionDeviceHint": "唯列同名籍、在線且已啟遠端控制之機。",
@@ -24324,7 +24334,7 @@
       "copyIdentifier": "錄 Worker 識別碼",
       "identifierCopied": "已錄 Worker 識別碼",
       "identifierCopyFailed": "未能錄 Worker 識別碼。",
-      "deviceLabel": "執行之裝置",
+      "deviceLabel": "運行之機",
       "modelLabel": "模型",
       "statusAwaiting": "待處置",
       "status": {

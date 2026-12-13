@@ -9756,8 +9756,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     draftTeam={effectiveCollab.enabled && effectiveCollab.team && collabPolicyEligible ? {
                       label: t('orca.newTaskTeam.teamCount', { count: effectiveCollab.team.members.length }),
                       membersLabel: t('orca.newTaskTeam.members', {
-                        names: effectiveCollab.team.members.map(({ form }) => BUILTIN_WORKER_ROLES.includes(form.role)
-                          ? t(`orca.createWorker.templates.${form.role}.name`) : form.role).join(' · '),
+                        names: new Intl.ListFormat(i18n.language, { style: 'short', type: 'conjunction' })
+                          .format(effectiveCollab.team.members.map(({ form }) => BUILTIN_WORKER_ROLES.includes(form.role)
+                            ? t(`orca.createWorker.templates.${form.role}.name`) : form.role)),
                       }),
                       sendLabel: t('orca.newTaskTeam.sendAndEnable'),
                       notice: teamNeedsReview ? t('orca.newTaskTeam.recheckTeam') : undefined,
