@@ -19,7 +19,7 @@ verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
 
-- If Codex shows “This request exceeds the available budget.”, shorten the request or choose a model with a larger available budget before retrying.
+- If Codex says the available budget is exhausted, wait for it to be adjusted or reset, or choose another model connection with available budget.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)

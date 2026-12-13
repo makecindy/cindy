@@ -37,6 +37,7 @@ import {
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
   PROVIDER_SAFETY_REFUSAL_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
@@ -454,7 +455,7 @@ export function ErrorBanner({
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch;
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || errorReason === REQUEST_BUDGET_EXCEEDED_REASON;
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;

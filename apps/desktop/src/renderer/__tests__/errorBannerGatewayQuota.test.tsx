@@ -27,6 +27,7 @@ vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
 }));
 
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
 
 const QUOTA_ERROR = 'litellm.BadRequestError: insufficient_quota for this key';
 
@@ -40,6 +41,26 @@ afterEach(() => {
 });
 
 describe('ErrorBanner — Cindy AI 余额不足导流', () => {
+  it('shows the resolved budget failure without offering a retry on the same route', () => {
+    translateMock.mockImplementation((key) =>
+      key === 'chat.errorBanner.requestBudgetExceeded' ? zhCN.chat.errorBanner.requestBudgetExceeded : key);
+    try {
+      render(createElement(ErrorBanner, {
+        error: 'This request exceeds the available budget.',
+        errorReason: 'request_budget_exceeded',
+        agentKind: 'codex',
+        providerId: 'custom-litellm',
+        onRetry: vi.fn(),
+        retryText: 'original input',
+      }));
+      expect(screen.getByText('额度已用完。现在重试也会失败，请等额度调整或清零后再试。')).toBeTruthy();
+      expect(screen.queryByText(/rateLimitRetrying/)).toBeNull();
+      expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+    } finally {
+      translateMock.mockImplementation((key) => key);
+    }
+  });
+
   it.each(['cc', 'codex', 'pi'] as const)('explains the reported LiteLLM balance error for %s without a Cindy billing action', agentKind => {
     const error = '402: {"message":"litellm.BadRequestError: OpenAIException - Insufficient Balance", "type":"insufficient_balance_error","code":"402"}';
     const onRetry = vi.fn();
