@@ -313,3 +313,38 @@ it('reconnects a strictly started WeCom SDK socket after an established connecti
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+it('keeps backing off after a strictly started DingTalk connection drops and its first retry fails', async () => {
+  vi.useFakeTimers();
+  try {
+    const streams = [new Stream(), new Stream(), new Stream()];
+    for (const stream of streams) { stream.handshake.resolve(); stream.closed.resolve(); }
+    vi.spyOn(streams[1]!, 'connect').mockRejectedValue(Error('network unavailable'));
+    const create = vi.fn(() => streams[create.mock.calls.length - 1]!);
+    const im = new DingTalkIM(fixture().host, { clientFactory: create, fetcher });
+    await expect(im.init(true)).resolves.toBeUndefined();
+    streams[0]!.connected = false;
+    for (let elapsed = 0; elapsed < 30_000 && create.mock.calls.length < 3; elapsed += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(create).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(im.getStatus()).toMatchObject({ kind: 'connected' }));
+    await im.dispose(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('does not retry a failed strict DingTalk startup in the background', async () => {
+  vi.useFakeTimers();
+  try {
+    const stream = new Stream();
+    stream.handshake.resolve();
+    stream.closed.resolve();
+    vi.spyOn(stream, 'connect').mockRejectedValue(Error('network unavailable'));
+    const create = vi.fn(() => stream);
+    const im = new DingTalkIM(fixture().host, { clientFactory: create, fetcher });
+    await expect(im.init(true)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(create).toHaveBeenCalledTimes(1);
+    await im.dispose(true);
+  } finally { vi.useRealTimers(); }
+});

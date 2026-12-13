@@ -145,7 +145,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       return;
     }
     try {
-      await this.connect(credentials);
+      await this.connect(credentials, false, undefined, strict);
     } catch (error) {
       if (strict) throw error;
     }
@@ -525,7 +525,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  private async connect(credentials: Credentials, retrying = false, lease = this.options.captureOwnership?.(credentials.appKey)): Promise<void> {
+  private async connect(credentials: Credentials, retrying = false, lease = this.options.captureOwnership?.(credentials.appKey), strictStartup = false): Promise<void> {
     this.drain.assertActive();
     lease?.assertCurrent();
     const accountToken = this.host.accountScope?.capture();
@@ -559,7 +559,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       const reason = safeConnectionError(error);
       this.setStatus({ kind: "error", reason });
       const saved = this.readCredentials();
-      if (!this.drain.strict && reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
+      if (!strictStartup && reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
         && saved?.appSecret === credentials.appSecret) {
         this.scheduleReconnect(credentials, version, accountToken, lease);
       }
