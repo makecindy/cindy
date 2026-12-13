@@ -61,7 +61,7 @@ export function usePluginModelPickerEngines({
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,
     isReceived: isReceivedProviderShare,
-  } = useProviderShareAgentDevices(rememberedDeviceIds, hostDeviceId);
+  } = useProviderShareAgentDevices(rememberedDeviceIds, enabled ? hostDeviceId : undefined);
   const hostLocations = useControlledModelLocations(
     enabled && allowRemote && hostDeviceId ? hostDeviceId : undefined,
     selfDeviceId,

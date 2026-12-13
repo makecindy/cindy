@@ -60,6 +60,11 @@ export default {
       await models.getByText(name, { exact: true }).click();
       await models.waitFor({ state: 'hidden' });
     };
+    const modelWithEffort = async (name, effort) => name + ' · ' + await ui.t('effortLevels.' + effort);
+    const pickHighEffort = async () => {
+      await settings.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true }).click();
+      await page.getByRole('option', { name: await ui.t('effortLevels.high'), exact: true }).click();
+    };
     const readSubmitted = async () => {
       await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
       return page.evaluate(() => window.orcaTeamView.submitted());
@@ -81,7 +86,7 @@ export default {
       assert.equal(await task.count(), 1);
       assert.equal(await task.inputValue(), '');
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Fast · ' + await ui.t('effortLevels.low'), { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Fast', 'low'), { exact: true }).waitFor();
       await selectMember('developer');
       assert.equal(await task.inputValue(), 'Review the package changes.');
       await canvas.click({ position: { x: 2, y: 2 } });
@@ -327,6 +332,7 @@ export default {
     if (ui.case === 'role-reselect') {
       await selectMember('reviewer');
       await pickModel('Fixture Model');
+      await pickHighEffort();
       await task.fill('Keep the manually edited draft.');
       const roleLabel = await ui.t('orca.createWorker.roleLabel');
       await settings.getByRole('button', {
@@ -335,10 +341,11 @@ export default {
       await page.getByRole('dialog', { name: roleLabel, exact: true })
         .getByRole('radio', { name: await role('reviewer'), exact: true }).click();
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Model', { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Model', 'high'), { exact: true }).waitFor();
       await (await start(1)).click();
       const [member] = await readSubmitted();
       assert.equal(member.values.model, 'fixture-model');
+      assert.equal(member.values.effort, 'high');
       assert.equal(member.values.initialTask, 'Keep the manually edited draft.');
       return;
     }
@@ -346,20 +353,24 @@ export default {
     if (ui.case === 'buddy-model') {
       const buddy = '日程助手';
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Fast', { exact: true }).waitFor();
+        .getByText(await modelWithEffort('Fixture Fast', 'low'), { exact: true }).waitFor();
       await add.click();
       const picker = page.getByRole('dialog', { name: addLabel, exact: true });
       await picker.getByRole('radio', { name: buddy, exact: true }).click();
-      await group.getByRole('button', { name: buddy, exact: true }).getByText('Fixture Buddy', { exact: true }).waitFor();
+      const buddyCard = group.getByRole('button', { name: buddy, exact: true });
+      await buddyCard.getByText(await modelWithEffort('Fixture Buddy', 'low'), { exact: true }).waitFor();
       assert.match(await modelTrigger.getAttribute('aria-label'), /Fixture Buddy/);
       await ui.capture('buddy-own-model');
       await (await start(2)).click();
       const defaults = await page.evaluate(() => window.orcaTeamView.requests());
       assert.deepEqual(defaults.map(({ botId, model }) => [botId, model]), [[undefined, 'fixture-fast'], ['planner', 'fixture-buddy']]);
       await pickModel('Fixture Model');
+      await pickHighEffort();
+      await buddyCard.getByText(await modelWithEffort('Fixture Model', 'high'), { exact: true }).waitFor();
       await (await start(2)).click();
       const override = await page.evaluate(() => window.orcaTeamView.requests().find(({ botId }) => botId === 'planner'));
       assert.equal(override.model, 'fixture-model');
+      assert.equal(override.effort, 'high');
       assert.equal(override.providerId, 'fixture-codex');
       await ui.capture('buddy-model-override');
       return;

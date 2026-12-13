@@ -1127,11 +1127,14 @@ export function ModelEffortChip({
     },
     [disabled, discovery, hostDeviceId, readPluginEngineCatalogue],
   );
+  const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
   const catalogDeviceId = modelCatalogKey(agentDeviceId || hostDeviceId || undefined, hostDeviceId ?? undefined);
-  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId);
-  const caps = useAgentCapabilities(agentKind, catalogDeviceId);
+  const skipClosedRemoteCatalog = !open && !!catalogDeviceId && followsSessionModel;
+  const skipClosedRemoteProviders = skipClosedRemoteCatalog && (!!followModel?.active || !providerId.trim());
+  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId, open);
+  const caps = useAgentCapabilities(skipClosedRemoteCatalog ? null : agentKind, catalogDeviceId);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const remoteProviders = useDeviceProviders(skipClosedRemoteProviders ? undefined : catalogDeviceId);
   const { providers } = catalogDeviceId ? remoteProviders : localProviders;
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: hostOnly ? undefined : hostDeviceId ?? null,
@@ -1155,7 +1158,6 @@ export function ModelEffortChip({
     providerId,
     effort: effortValue,
   });
-  const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
   const effectiveId = followsSessionModel ? '' : modelValue;
   const effectiveProviderId = providerId || null;
   const current = models.find((m) => m.id === effectiveId);

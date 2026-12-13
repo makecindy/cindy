@@ -183,6 +183,30 @@ it('flushes sampling metadata behind only its own session and unattributed durab
   }
 });
 
+it('keeps unsettled metadata for an authorized retry when the flush loses admission in the queue', async () => {
+  const id = 'guarded-sampling';
+  const file = ownerScopeState.scope.ownerScopeKey + '/guarded';
+  settlements.entries.set(file, { file, sessionId: id, persistId: 'one', patch: { samplingAttemptPending: false } });
+  const list = await import('../assistantSamplingSettlement.js');
+  let current = true;
+  const guard = () => { if (!current) throw new Error('lease revoked'); };
+  const original = list.assistantSamplingSettlements.list;
+  const spy = vi.spyOn(list.assistantSamplingSettlements, 'list').mockImplementationOnce(sessionId => {
+    const entries = original(sessionId);
+    queueMicrotask(() => { current = false; });
+    return entries;
+  });
+  try {
+    await expect(flushAssistantSamplingMetadata(id, guard)).rejects.toThrow('lease revoked');
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls.filter(([key]) => key === id)).toHaveLength(0);
+    expect(settlements.entries.has(file)).toBe(true);
+    current = true;
+    expect(await flushAssistantSamplingMetadata(id, guard)).toBe(true);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(id, 'one', { samplingAttemptPending: false }, guard);
+    expect(settlements.entries.has(file)).toBe(false);
+  } finally { spy.mockRestore(); settlements.entries.delete(file); }
+});
+
 it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retires its native runtime on close', async outcome => {
   const sessionId = `sampling-retry-${outcome}`;
   clearSessionPersistState(sessionId);
@@ -5310,4 +5334,35 @@ it('persists empty ask_user closes as cancelled and saves skippedKeys and answer
     displayName: 'Fico',
     memberId: 'm2',
   });
+});
+
+const { withAccountMessageEditAdmission } = await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
+
+it('rejects attachment edits before submitting the account write and accepts plain text', async () => {
+  const submit = vi.fn(async () => 'saved');
+  const edit = withAccountMessageEditAdmission(submit);
+  expect(() => edit('s', 'm', { image: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }))
+    .toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+  expect(submit).not.toHaveBeenCalled();
+  await expect(edit('s', 'm', 'plain')).resolves.toBe('saved');
+});
+
+it('rechecks the writing lease after a restored image waits for the session media lock', async () => {
+  const { getDbClient } = await import('../localDb/client/current.js');
+  const { withSessionMediaRefLock } = await import('../cindy-media/ledger.js');
+  const { createTaskImageDelivery } = await import('../cindy-media/taskImageDeliveryCore.js');
+  const client = getDbClient();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const holding = withSessionMediaRefLock(client.drizzle, 's', () => wait);
+  const unused = vi.fn(() => { throw Error('unexpected media access'); });
+  const images = createTaskImageDelivery({ ingestMedia: unused, captureMediaRefCompensationScope: unused, withMediaRefCompensation: unused });
+  let admitted = true;
+  const row = { id: 'm', sessionId: 's', content: '![pic](/tmp/fixture.png)', role: 'assistant' as const, rewindAt: null, createdAt: 1 };
+  const pending = images.restoreTaskImageRows(client, [row], () => { if (!admitted) throw Error('retired image lease'); });
+  admitted = false;
+  release();
+  await holding;
+  await expect(pending).rejects.toThrow('retired image lease');
+  expect(unused).not.toHaveBeenCalled();
 });
