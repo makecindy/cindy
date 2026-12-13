@@ -1298,14 +1298,6 @@ export class GoalController {
     }
   }
 
-  /**
-   * 该会话进入 waiting 的时刻;非等待为 null。
-   *
-   * waiting 是 controller 内存态(不落库),库里的 goal 行看不到它。凡是要把
-   * "库里状态" 变成对外 payload 的读取方 —— 本类的 getStatus / emit,以及别的宿主
-   * (Host 的 getStatus 走自己的库客户端)——都必须经这里取等待标记,否则同样一个
-   * 目标在不同读取路径上会显示成两种状态。
-   */
   waitingSince(sessionId: string): number | null {
     return this.waitingSessions.get(sessionId)?.sinceMs ?? null;
   }
