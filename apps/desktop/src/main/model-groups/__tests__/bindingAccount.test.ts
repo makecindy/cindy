@@ -48,75 +48,46 @@ for (const [agentKind, providerId, pin] of [
   ['codex', 'openai', task.subscription],
   ['acp', 'acp-plugin:test:engine', task.plugin],
 ] as const) {
-  it.each(['refused', 'threw', 'stale', 'saved'])(
-    'publishes the ' + agentKind + ' dispatch account and pending pick only after verification (%s)', async mode => {
-      const sessionId = 'switch-account';
-      const selection = { type: 'route' as const, id: 'r' };
-      const target = { agentKind, providerId, model: 'gpt' };
-      task.target = target;
-      task.account = 'previous';
-      const route = { ...target, accountId: 'next' };
-      const previous = modelGroupCandidateKey({ ...target, accountId: 'previous' });
-      expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
-      let pickedKey = previous;
-      const mark = vi.fn((_id: string, key: string) => { pickedKey = key; });
-      registerModelGroupPendingSelection({
-        readPendingSessionTarget: () => ({ ...target, pickedKey }),
-        markPendingModelGroupPick: mark,
-      });
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      pin.mockImplementation(async () => {
-        started.resolve();
-        await release.promise;
-        if (mode === 'threw') throw new Error('storage unavailable');
-        if (mode === 'saved') task.account = 'next';
-        return mode !== 'refused';
-      });
-      const result = desktopModelGroupHandlers.bindSession({ sessionId, selection, route, confirmBinding: true });
-      await started.promise;
-      const during = await readModelGroupRoutedAccount(sessionId, providerId);
-      const pendingDuring = pickedKey;
-      release.resolve();
-      const receipt = await result;
-      const saved = mode === 'saved';
-      const expected = saved ? modelGroupCandidateKey(route) : previous;
-      expect(receipt?.deferred === false).toBe(saved);
-      expect(await readModelGroupRoutedAccount(sessionId, providerId)).toBe(saved ? 'next' : 'previous');
-      expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(expected);
-      expect(pickedKey).toBe(expected);
-      expect(mark).toHaveBeenCalledTimes(Number(saved));
-      expect(during).toBe('previous');
-      expect(pendingDuring).toBe(previous);
-    },
-  );
-
-  it.each(['refused', 'refusedSame', 'threw', 'missing', 'stale', 'saved', 'replaced', 'legacy'])(
-    'checks the task account through the ' + agentKind + ' adapter (%s)', async mode => {
-      const target = { agentKind, providerId, model: 'gpt' };
-      task.target = target;
-      const sessionId = 'task';
-      const selection = { type: 'route' as const, id: 'r' };
-      const route = { ...target, accountId: 'next' };
-      if (mode === 'refusedSame') task.account = 'next';
-      if (mode === 'replaced' || mode === 'stale' || mode === 'legacy') task.account = 'previous';
-      pin.mockImplementation(async (_sessionId, _providerId, id, options) => {
-        if (mode === 'threw') throw new Error('storage unavailable');
-        if (mode === 'refused' || mode === 'refusedSame' || (task.account && !options?.replace)) return false;
-        if (mode !== 'missing' && mode !== 'stale') task.account = id;
-        return true;
-      });
-      const receipt = await desktopModelGroupHandlers.bindSession({
-        sessionId, selection, route, ...(mode !== 'legacy' ? { confirmBinding: true } : {}),
-      });
-      expect(pin).toHaveBeenCalledOnce();
-      if (mode === 'saved' || mode === 'replaced') {
-        expect(task.account).toBe('next');
-        expect(receipt).toEqual({ sessionId, selection, deferred: false, pickedKey: modelGroupCandidateKey(route) });
-      } else {
-        expect(receipt).toBeUndefined();
-        if (mode === 'legacy') expect(task.account).toBe('previous');
-      }
-    },
-  );
+  it.each([
+    ['refused', undefined], ['threw', undefined], ['missing', undefined], ['saved', undefined],
+    ['refused', 'previous'], ['threw', 'previous'], ['stale', 'previous'], ['saved', 'previous'],
+    ['refused', 'next'], ['immediate', 'previous'], ['legacy', 'previous'],
+  ] as const)('checks %s for ' + agentKind + ' before replacing account %s', async (mode, initial) => {
+    const sessionId = 'switch-account';
+    const selection = { type: 'route' as const, id: 'r' };
+    const target = { agentKind, providerId, model: 'gpt' };
+    const route = { ...target, accountId: 'next' };
+    task.target = target;
+    task.account = initial;
+    const previous = initial && modelGroupCandidateKey({ ...target, accountId: initial });
+    if (previous) expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
+    let pending = previous;
+    const mark = vi.fn((_id: string, key: string) => { pending = key; });
+    registerModelGroupPendingSelection({
+      readPendingSessionTarget: () => previous && mode !== 'immediate' ? { ...target, pickedKey: pending } : null,
+      markPendingModelGroupPick: mark,
+    });
+    const saved = mode === 'saved' || mode === 'immediate';
+    const during = vi.fn();
+    pin.mockImplementation(async (_sessionId, _providerId, id, options) => {
+      during(await readModelGroupRoutedAccount(sessionId, providerId), pending);
+      if (mode === 'threw') throw new Error('storage unavailable');
+      if (mode === 'refused' || (initial && !options?.replace)) return false;
+      if (saved || mode === 'legacy') task.account = id;
+      return true;
+    });
+    const receipt = await desktopModelGroupHandlers.bindSession({
+      sessionId, selection, route, ...(mode !== 'legacy' ? { confirmBinding: true } : {}),
+    });
+    expect(pin).toHaveBeenCalledOnce();
+    const next = modelGroupCandidateKey(route);
+    expect(receipt).toEqual(saved ? { sessionId, selection, deferred: false, pickedKey: next } : undefined);
+    expect(task.account).toBe(saved ? 'next' : initial);
+    if (mode === 'legacy') return;
+    expect(during).toHaveBeenCalledExactlyOnceWith(initial, previous);
+    expect(await readModelGroupRoutedAccount(sessionId, providerId)).toBe(saved ? 'next' : initial);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(saved ? next : previous);
+    expect(pending).toBe(saved ? next : previous);
+    expect(mark).toHaveBeenCalledTimes(Number(saved));
+  });
 }

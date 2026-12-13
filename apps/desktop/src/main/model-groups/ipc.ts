@@ -68,8 +68,8 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     if (!pendingSelectionPorts.saveDeferredRouteChoice) throw new Error('Model selection is unavailable');
     await pendingSelectionPorts.saveDeferredRouteChoice(...args);
   },
-  cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
-    if (pendingSelectionPorts.cancelDeferredRouteChoice) return pendingSelectionPorts.cancelDeferredRouteChoice(sessionId, beforeMutation);
+  cancelDeferredRouteChoice: async (sessionId, beforeMutation, replacement) => {
+    if (pendingSelectionPorts.cancelDeferredRouteChoice) return pendingSelectionPorts.cancelDeferredRouteChoice(sessionId, beforeMutation, replacement);
     await beforeMutation?.();
     return false;
   },

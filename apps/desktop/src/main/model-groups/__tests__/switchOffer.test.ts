@@ -766,10 +766,10 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
+  it.each([true, false])('rejects a failed route write before canceling or pinning without a stored choice (confirm=%s)', async confirmBinding => {
     const sessionId = 'route-write';
     const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
-    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high', confirmBinding: true };
+    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high', confirmBinding };
     const cancelDeferredRouteChoice = vi.fn(async () => true);
     const markPendingModelGroupPick = vi.fn();
     const pinLocalSource = vi.fn();
@@ -797,56 +797,16 @@ describe('model group session bindings', () => {
     expect(markPendingModelGroupPick).not.toHaveBeenCalled();
     expect(pinLocalSource).not.toHaveBeenCalled();
 
-    await expect(handlers.bindSession(request)).resolves.toEqual({
+    await expect(handlers.bindSession(request)).resolves.toEqual(confirmBinding ? {
       deferred: false, sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(route),
       taskEffort: true, taskEffortLevel: 'high',
-    });
+    } : undefined);
     expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
       selection: request.selection, taskEffort: true, taskEffortLevel: 'high',
     });
-    expect(cancelDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
     expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
-  });
-
-  it('returns the saved candidate after replacing the actual task account within a route', async () => {
-    const sessionId = 'same-group';
-    const selection = { type: 'route' as const, id: 'r1' };
-    const target = { ...CANDIDATES[0]!, accountId: 'second' };
-    const previous = modelGroupCandidateKey({ ...target, accountId: 'first' });
-    expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
-    let pinned = 'first';
-    const handlers = createModelGroupHandlers({
-      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
-      runtime: () => { throw new Error('Unexpected runtime lookup'); },
-      readTaskAccount: () => pinned, routeNotePorts: {} as never, readSessionTarget: async () => ROW,
-      pinLocalSource: (_id, request) => {
-        if (!request.replace || !request.accountId) return false;
-        pinned = request.accountId;
-        return true;
-      },
-    });
-    await expect(handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true })).resolves.toEqual({
-      deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey(target),
-    });
-    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(target));
-  });
-
-  it('withholds the receipt when a same-route deferred choice survives the immediate pick', async () => {
-    const sessionId = 'not-canceled';
-    const selection = { type: 'route' as const, id: 'r1' };
-    const target = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
-    const store = testModelChoiceStore(() => 'owner-1');
-    await store.write(sessionId, { kind: 'route', selection, options: {} });
-    const handlers = createModelGroupHandlers({
-      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
-      runtime: () => { throw new Error('Unexpected runtime lookup'); },
-      readTaskAccount: () => undefined, routeNotePorts: {} as never,
-      readSessionTarget: async () => ({ status: 'active', ...target }),
-      readSessionModelChoice: store.read, cancelDeferredRouteChoice: async () => false,
-    });
-    await expect(handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true })).resolves.toBeUndefined();
-    expect((await store.read(sessionId))?.choice.kind).toBe('route');
   });
 
   it.each(['match', 'other-device', 'other-model', 'deferred-route', 'unmarked'])(

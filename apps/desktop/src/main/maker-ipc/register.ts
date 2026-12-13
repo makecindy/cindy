@@ -13358,7 +13358,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
       }
     },
-    cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
+    cancelDeferredRouteChoice: async (sessionId, beforeMutation, replacement) => {
+      if (replacement) return modelChoiceStore.clear(sessionId, replacement.expected, replacement.publish);
       const owner = captureSessionRuntimeControlOwnerEpoch();
       const saved = await modelChoiceStore.read(sessionId);
       await beforeMutation?.();

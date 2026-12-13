@@ -2922,7 +2922,8 @@ it.each([
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
       readSessionTarget: readRow,
       readSessionModelChoice: store.read,
-      cancelDeferredRouteChoice: async id => { const saved = await store.read(id); return !!saved && saved.choice.kind !== 'manual' && await store.clear(id, saved.raw); },
+      cancelDeferredRouteChoice: async (id, _guard, replacement) =>
+        replacement ? store.clear(id, replacement.expected, replacement.publish) : false,
       saveDeferredRouteChoice: async (id, selection, options) => { await store.write(id, { kind: 'route', selection, options }); },
     });
     const configStore = await import('../../model-groups/store.js');

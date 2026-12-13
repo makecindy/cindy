@@ -10,12 +10,14 @@ import {
   createSessionModelChoiceStore,
   finalizeAppliedSessionModelChoice,
 } from '../../localDb/sessionModelChoice';
+import { createModelGroupHandlers } from '../handlersCore';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting';
 import { evaluateModelGroupBeforeSend } from '../turnRouting';
 import {
   persistAppliedModelGroupBinding,
   bindModelGroupSession,
   readModelGroupBindingForDispatch,
+  readModelGroupRoutedAccount,
   unbindModelGroupSession,
 } from '../sessionBindings';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups';
@@ -99,6 +101,63 @@ afterEach(() => {
   if (db.open) db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'route-error', 'saved'])(
+  'replaces a deferred ACP choice together with the task account and dispatch route (%s)', async mode => {
+    const { store } = open();
+    const acp = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'same' };
+    const route = mode === 'no-account' ? acp : { ...acp, accountId: 'next' };
+    const raw = await store.write(sid, { kind: 'route', selection, options: { fastMode: true } });
+    let account = 'previous';
+    let pending = modelGroupCandidateKey({ ...acp, accountId: account });
+    expect(bindModelGroupSession(sid, selection, pending)).toBe(true);
+    const prior = readDisk();
+    if (mode === 'route-error') vi.spyOn(atomic, 'atomicWriteFileSync').mockImplementationOnce(() => { throw Error('disk'); });
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw Error('Unexpected runtime lookup'); },
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined, routeNotePorts: {} as never,
+      readSessionTarget: async () => ({ ...acp, status: 'active' }),
+      readSessionModelChoice: store.read,
+      readTaskAccount: () => account,
+      pinLocalSource: (_id, request) => {
+        const saved = account;
+        if (mode !== 'account-mismatch') account = request.accountId!;
+        request.onReplaced?.(async () => { account = saved; });
+        return true;
+      },
+      readPendingSessionTarget: () => ({ ...acp, pickedKey: pending }),
+      markPendingModelGroupPick: (_id, next) => { pending = next; },
+      cancelDeferredRouteChoice: async (id, _guard, replacement) => {
+        expect(replacement?.expected).toBe(raw);
+        if (mode === 'clear-error') throw Error('clear failed');
+        if (mode === 'no-account') return false;
+        return store.clear(id, mode === 'clear-refused' ? 'stale' : raw, replacement?.publish);
+      },
+    });
+    const result = handlers.bindSession({ sessionId: sid, selection, route, confirmBinding: true });
+    if (mode === 'clear-error') await expect(result).rejects.toThrow('clear failed');
+    else if (mode === 'route-error') await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    else expect((await result)?.deferred === false).toBe(mode === 'saved');
+    const expected = mode === 'saved' ? 'next' : 'previous';
+    expect(account).toBe(expected);
+    expect(await readModelGroupRoutedAccount(sid, acp.providerId)).toBe(expected);
+    expect(pending).toBe(modelGroupCandidateKey({ ...acp, accountId: expected }));
+    if (mode !== 'saved') expect(readDisk()).toEqual(prior);
+    expect((await store.read(sid))?.raw).toBe(mode === 'saved' ? undefined : raw);
+  },
+);
+
+it('does not restore an old choice over a newer one when publishing fails', async () => {
+  const { store } = open();
+  const raw = await store.write(sid, { kind: 'route', selection, options: {} });
+  const next = await store.write(sid, { kind: 'route', selection, options: { effort: 'high' } });
+  expect(await store.clear(sid, raw, () => { throw Error('stale choice'); })).toBe(false);
+  expect(await store.clear(sid, next, () => {
+    db.prepare('UPDATE sessions SET pending_model_choice = ? WHERE id = ?').run(raw, sid);
+    return false;
+  })).toBe(false);
+  expect((await store.read(sid))?.raw).toBe(raw);
+});
+
 it('persists outstanding Worker providers with the route change', async () => {
   open();
   db.prepare("UPDATE sessions SET agent_device_id='A', orca_remote_lead=? WHERE id=?")

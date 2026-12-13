@@ -59,7 +59,8 @@ export interface ModelGroupHandlersPorts {
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
-  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
+  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>,
+    replacement?: { expected: string; publish: () => boolean }): Promise<boolean>;
   pinLocalSource?(sessionId: string, route: {
     providerId: string; accountId?: string; replace?: true;
     onReplaced?: OnTaskAccountReplaced;
@@ -306,7 +307,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         if (confirm && (!current || current.status === 'deleted')) return;
         const cancelDeferred = current?.status === 'active' && current.model === model &&
           isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
-        const saved = confirm ? (await ports.readSessionModelChoice?.(sessionId))?.choice : undefined;
+        const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
         assertCurrent();
         const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
         if (confirm) {
@@ -314,35 +315,38 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
             ...pending, agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
           } : current;
           if (!targetMatchesPickedKey(pickedKey, target)) return;
-          if (saved?.kind === 'manual') {
-            const intent = saved.intent;
+          if (record?.choice.kind === 'manual') {
+            const intent = record.choice.intent;
             if (!pending || !targetMatchesPickedKey(pickedKey, {
               agentKind: intent.targetAgentKind, providerId: intent.providerId,
               model: intent.model, agentDeviceId: intent.targetAgentDeviceId,
             })) return;
-          } else if (saved && !cancelDeferred) return;
+          } else if (record && !cancelDeferred) return;
         }
         const verifyAccount = confirm && !!accountId;
         let restoreAccount: (() => Promise<void>) | undefined;
+        const publish = () => {
+          assertCurrent();
+          if (verifyAccount && ports.readTaskAccount(sessionId, providerId) !== accountId) return false;
+          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+          restoreAccount = undefined;
+          return true;
+        };
         try {
           if (verifyAccount) {
             const pinned = await ports.pinLocalSource?.(sessionId, {
               providerId, accountId, replace: true, onReplaced: restore => { restoreAccount = restore; },
             });
             assertCurrent();
-            if (pinned !== true || ports.readTaskAccount(sessionId, providerId) !== accountId) return;
+            if (pinned !== true) return;
           }
-          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
-          restoreAccount = undefined;
+          if (cancelDeferred && record && record.choice.kind !== 'manual') {
+            if (!await cancelDeferred(sessionId, undefined, { expected: record.raw, publish })) return;
+            assertCurrent();
+          } else if (!publish()) return;
         } finally {
           if (restoreAccount) await restoreAccount();
         }
-        if (cancelDeferred) {
-          const canceled = await cancelDeferred(sessionId);
-          assertCurrent();
-          if (saved && saved.kind !== 'manual' && !canceled) return;
-        }
-        if (verifyAccount && cancelDeferred && ports.readTaskAccount(sessionId, providerId) !== accountId) return;
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && !verifyAccount && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
