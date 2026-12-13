@@ -441,11 +441,15 @@ it.each([
   if (transport === 'relay') localStorage.setItem(storageKey, 'invalid');
   fullscreen.value = isFullscreen;
   await i18n.changeLanguage('zh-CN');
+  let changeLocale!: (locale: string) => void;
   Object.assign(window, {
     electronAPI: {
       remoteDesktopViewer: {
         onActive: () => () => {},
-        onLocale: () => () => {},
+        onLocale: (listener: typeof changeLocale) => {
+          changeLocale = listener;
+          return () => {};
+        },
         onCloseRequested: () => () => {},
         state: async () => ({ generation: 1 }),
         rendererReady: async () => {},
@@ -515,6 +519,18 @@ it.each([
   expect(toggle.getAttribute('aria-checked')).toBe('true');
   expect(localStorage.getItem(storageKey)).toBe('true');
   checkConnectionText(overlay());
+  if (transport === 'direct') {
+    for (const [locale, name, roundTrip, previousLabel] of [
+      ['en', 'Display & Sound', 'Round trip 12 ms', '网络往返'],
+      ['zh-CN', '影音', '网络往返 12 ms', 'Round trip'],
+    ] as const) {
+      await act(async () => changeLocale(locale));
+      for (const surface of [screen.getByRole('dialog', { name }), overlay()!]) {
+        expect(within(surface).getByText(`· ${roundTrip}`)).toBeDefined();
+        expect(surface.textContent).not.toContain(previousLabel);
+      }
+    }
+  }
   fireEvent.keyDown(panel, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: '影音' })).toBeNull();
   checkConnectionText(overlay());
