@@ -2153,6 +2153,51 @@ describe('AcpSession stop and failure', () => {
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
   });
 
+  it('ignores an update for a cancelled tool until a later prompt declares that ID', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Tool A', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reordered-a', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reordered-a', title: 'Reordered A tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'finishing', title: 'Finishing', status: 'in_progress' });
+      await session.abort();
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'finishing', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+      expect(events).toContainEqual({ type: 'tool_result', data: { summary: 'done', toolUseIds: ['finishing'] } });
+      expect(events).toContainEqual({ type: 'tool_result', data: { summary: 'failed', toolUseIds: ['a'] } });
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', rawOutput: 'late A' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reordered-a', status: 'completed', rawOutput: 'late reordered A' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'unknown', status: 'completed', rawOutput: 'out of order' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'new', title: 'New B tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'new', status: 'completed', rawOutput: 'new B result' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Reused B tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', rawOutput: 'reused B result' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+      const bEvents = events.slice(beforeB);
+      expect(bEvents.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+        { toolUseId: 'unknown', toolName: 'tool' },
+        { toolUseId: 'new', toolName: 'New B tool' },
+        { toolUseId: 'a', toolName: 'Reused B tool' },
+      ]);
+      expect(bEvents.filter(event => event.type === 'tool_result_full').map(event => event.data)).toMatchObject([
+        { toolUseId: 'unknown', fullText: 'out of order' },
+        { toolUseId: 'new', fullText: 'new B result' },
+        { toolUseId: 'a', fullText: 'reused B result' },
+      ]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('retires the endpoint when the agent ignores a cancel past the grace period', async () => {
     vi.useFakeTimers();
     const agent = createFakeAgent();

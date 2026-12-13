@@ -680,6 +680,8 @@ interface QueuedPrompt {
 
 interface ActiveTurn {
   pendingAutoDenial?: string;
+  carriedToolCallIds?: Set<string>;
+  startedToolCallIds?: Set<string>;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
@@ -889,6 +891,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly cancelledToolCallIds = new Set<string>();
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
@@ -1897,13 +1900,15 @@ export class AcpSession {
   handleNotification(method: string, params: AcpRecord, replay = false): void {
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    const isToolCall = update.sessionUpdate === 'tool_call';
+    const isToolUpdate = isToolCall || update.sessionUpdate === 'tool_call_update';
     if (this.hostToolsOnly) {
       if (this.closing || this.ended) return;
       if (update.sessionUpdate === 'subagent_update') {
         if (!replay) this.stopForHostToolsOnlyViolation();
         return;
       }
-      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+      if (isToolUpdate) {
         if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
           this.stopForHostToolsOnlyViolation();
         }
@@ -1915,6 +1920,8 @@ export class AcpSession {
       return;
     }
     if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+    if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -1951,11 +1958,15 @@ export class AcpSession {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update';
-        const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
         const wasTrackedToolBeforeUpdate = Boolean(
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
+        if (this.turn && !replay && isToolCall && updatedToolCallId) {
+          this.cancelledToolCallIds.delete(updatedToolCallId);
+          if (!this.turn.carriedToolCallIds?.has(updatedToolCallId)) {
+            (this.turn.startedToolCallIds ??= new Set()).add(updatedToolCallId);
+          }
+        }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
         if (this.turn) {
@@ -2326,7 +2337,10 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
+    delete turn.startedToolCallIds;
     this.translator.beginPrompt();
+    const openTools = this.translator.openTools();
+    turn.carriedToolCallIds = openTools.length ? new Set(openTools.map(tool => tool.toolCallId)) : undefined;
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2358,6 +2372,11 @@ export class AcpSession {
           }
         }
         const stopReason = normalizeStopReason(result);
+        if (stopReason === 'cancelled' && turn.cancelTimer && turn.startedToolCallIds) {
+          for (const { toolCallId } of this.translator.openTools()) {
+            if (turn.startedToolCallIds.has(toolCallId)) this.cancelledToolCallIds.add(toolCallId);
+          }
+        }
         if (!turn.cancelTimer && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
             this.generationTiming.observeIntermediatePromptUsage(
