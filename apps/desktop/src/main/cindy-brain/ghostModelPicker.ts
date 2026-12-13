@@ -479,8 +479,9 @@ export class GhostModelPicker {
     senderId: string | number,
     requestId: string,
     route: unknown,
-    options?: { cleared?: boolean; decisionChoice?: unknown },
+    options?: { cleared?: boolean; decisionChoice?: unknown; replyCurrent?: () => boolean },
   ): Promise<{ handled: boolean; accepted: boolean }> {
+    if (options?.replyCurrent?.() === false) return { handled: false, accepted: false };
     const pending = this.pending;
     if (!pending || pending.request.requestId !== requestId || pending.target.id !== senderId)
       return { handled: false, accepted: false };
@@ -533,7 +534,7 @@ export class GhostModelPicker {
           } catch {
             liveRemote = [];
           }
-          if (this.pending !== pending) return { handled: false, accepted: false };
+          if (this.pending !== pending || options?.replyCurrent?.() === false) return { handled: false, accepted: false };
           if (!pending.current()) {
             pending.finish({
               ok: false,
@@ -589,7 +590,7 @@ export class GhostModelPicker {
       available = await this.deps.available(selection);
     } catch {
     }
-    if (this.pending !== pending) return { handled: false, accepted: false };
+    if (this.pending !== pending || options?.replyCurrent?.() === false) return { handled: false, accepted: false };
     if (!pending.current()) {
       pending.finish({
         ok: false,

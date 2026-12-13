@@ -85,6 +85,13 @@ const bufferFile = (event: { preventDefault(): void }, file: string) => {
   if (bufferedFiles.length < 16) bufferedFiles.push(file);
 };
 
+export function bufferCindyVersionOpenEvents(): void {
+  app.removeListener('open-url', bufferUrl);
+  app.removeListener('open-file', bufferFile);
+  app.on('open-url', bufferUrl);
+  app.on('open-file', bufferFile);
+}
+
 export function deliverCindyVersionOpenEvents(): void {
   app.removeListener('open-url', bufferUrl);
   app.removeListener('open-file', bufferFile);
@@ -306,8 +313,7 @@ export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => vo
       } else if (!bufferedUrls.includes(arg)) bufferedUrls.push(arg);
     }
   }
-  app.on('open-url', bufferUrl);
-  app.on('open-file', bufferFile);
+  bufferCindyVersionOpenEvents();
   process.argv = process.argv.filter(
     (arg) => !Object.values(FLAGS).some((prefix) => arg.startsWith(prefix)),
   );

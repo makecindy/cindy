@@ -71,6 +71,10 @@ import {
   createImagePreviewCache,
   THUMB_RENDER_TIMEOUT_MS,
 } from '../chatThumbnail';
+import {
+  __videoCompatTesting,
+  setDesktopWebmTranscoder,
+} from '../videoCompatCacheCore';
 
 async function createPatternedPng(width: number, height: number): Promise<Buffer> {
   const sharp = getSharp();
@@ -478,5 +482,61 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(cache.size()).toBe(0);
     expect(cache.bytes()).toBe(0);
     cache.clear();
+  });
+
+  it('serves videoCompat mp4 chunks and ranges over filePeer even when transcoded MP4 is larger than original WebM maxBytes', async () => {
+    const webmPath = path.join(dir, 'drizzle-cross.webm');
+    const rawWebm = Buffer.from('tiny-webm-source');
+    const mp4Payload = Buffer.alloc(FILE_PEER_CHUNK_BYTES + 512, 0x42);
+    await writeFile(webmPath, rawWebm);
+
+    __videoCompatTesting.reset();
+    __videoCompatTesting.setFfmpegBinary(null);
+    setDesktopWebmTranscoder(async (_input, output) => {
+      await writeFile(output, mp4Payload);
+    });
+    mock.resolve.mockResolvedValue({
+      absPath: webmPath,
+      mimeType: 'video/webm',
+      uploadExtHint: '.webm',
+      maxBytes: rawWebm.byteLength,
+    });
+
+    try {
+      const { connection } = (await requestFilePeer('mobile-1', {
+        action: 'offer',
+        sdp: 'v=0',
+      })) as { connection: string };
+
+      const opened = (await requestFilePeer('mobile-1', {
+        action: 'open',
+        connection,
+        url: `xdt-file://local/?path=${encodeURIComponent(webmPath)}`,
+        videoCompat: 'mp4',
+      })) as { ticket: string; size: number; mimeType: string; version: string };
+      expect(opened.mimeType).toBe('video/mp4');
+      expect(opened.size).toBe(mp4Payload.byteLength);
+      expect(opened.version).toMatch(/^[a-f0-9]{64}$/);
+
+      const fullReceived = await drainAllChunks(connection, opened.ticket);
+      expect(fullReceived.equals(mp4Payload)).toBe(true);
+      expect(__filePeerTesting.openSourceCount()).toBe(0);
+
+      const ranged = (await requestFilePeer('mobile-1', {
+        action: 'open',
+        connection,
+        url: `xdt-file://local/?path=${encodeURIComponent(webmPath)}`,
+        videoCompat: 'mp4',
+        range: { start: 100, end: 199, version: opened.version },
+      })) as { ticket: string; size: number; mimeType: string; version: string };
+      expect(ranged.size).toBe(100);
+      expect(ranged.version).toBe(opened.version);
+      const rangeReceived = await drainAllChunks(connection, ranged.ticket);
+      expect(rangeReceived.equals(mp4Payload.subarray(100, 200))).toBe(true);
+      expect(__filePeerTesting.openSourceCount()).toBe(0);
+    } finally {
+      __videoCompatTesting.reset();
+      setDesktopWebmTranscoder(null);
+    }
   });
 });

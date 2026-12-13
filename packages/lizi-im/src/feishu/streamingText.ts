@@ -5,9 +5,11 @@ import {
   sendFile,
   sendText,
   claimPatchableOpener,
+  advanceRoundAnchor,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  type ReplyPin,
 } from './outbound.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
@@ -19,6 +21,7 @@ import {
 import { resolveFeishuMediaUrl } from './mediaCache.js';
 import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
 import type {
   StreamingFinalizeOptions,
   StreamingPlanSnapshot,
@@ -224,6 +227,7 @@ export interface FeishuStreamingDeps {
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  resultOnly?: boolean;
 }
 
 export interface FeishuTurnCarrier {
@@ -242,12 +246,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private flushed: string;
   private plan: StreamingPlanSnapshot | null = null;
   private flushedPlanKey = '';
-  private pending: NodeJS.Timeout | null = null;
-  private inFlight: Promise<void> | null = null;
   private finalized = false;
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
   private finalPlan: StreamingPlanSnapshot | undefined;
+  private readonly flusher: SingleFlightFlusher;
 
   constructor(
     private readonly deps: FeishuStreamingDeps,
@@ -259,31 +262,30 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     this.buffer = '';
     this.flushed = initial;
     if (deps.bind) {
-      this.flushIntermediate = deps.bind(this.flushIntermediate.bind(this));
       this.doFinalize = deps.bind(this.doFinalize.bind(this));
     }
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: PATCH_THROTTLE_MS,
+      unrefTimer: true,
+      bind: deps.bind,
+      isActive: () => !this.finalized && this.deps.isCurrent(),
+      hasChanges: () =>
+        this.buffer !== this.flushed || planSnapshotKey(this.plan) !== this.flushedPlanKey,
+      run: () => this.flushIntermediate(),
+    });
   }
 
   append(delta: string): void {
-    if (this.finalized) return;
+    if (this.finalized || this.deps.resultOnly) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   replace(fullText: string, options?: StreamingReplaceOptions): void {
-    if (this.finalized) return;
+    if (this.finalized || this.deps.resultOnly) return;
     this.buffer = fullText;
     this.plan = options?.plan ?? null;
-    this.scheduleFlush();
-  }
-
-  private scheduleFlush(): void {
-    if (this.pending) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, PATCH_THROTTLE_MS);
-    this.pending.unref?.();
+    this.flusher.markDirty();
   }
 
   async finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void> {
@@ -293,28 +295,19 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   async finalizeDelivered(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean> {
     if (this.finalized) return false;
     this.finalized = true;
-    this.process = options?.process;
-    this.finalPlan = options?.plan;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
+    if (!this.deps.resultOnly) {
+      this.process = options?.process;
+      this.finalPlan = options?.plan;
     }
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
     this.buffer = finalText;
     return this.doFinalize();
   }
 
   close(): void {
     this.finalized = true;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
-    }
+    this.flusher.cancel();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -325,21 +318,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
     const planSnapshot = this.plan;
     const planKey = planSnapshotKey(planSnapshot);
-    if (
-      this.finalized ||
-      !this.deps.isCurrent() ||
-      (this.buffer === this.flushed && planKey === this.flushedPlanKey)
-    ) {
-      return;
-    }
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
@@ -350,23 +330,18 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       text = this.initialPlaceholder;
     }
     const snapshot = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
-        if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
-        else await this.deps.updateCard(this.messageIdValue, card);
-        this.flushed = snapshot;
-        this.flushedPlanKey = planKey;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.deps.log.warn(
-          `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
-        );
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
+    try {
+      const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
+      if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
+      else await this.deps.updateCard(this.messageIdValue, card);
+      this.flushed = snapshot;
+      this.flushedPlanKey = planKey;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.deps.log.warn(
+        `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
+      );
+    }
   }
 
   private async doFinalize(): Promise<boolean> {
@@ -544,17 +519,40 @@ function personalDeps(
   openId: string,
   opts: { threadTs?: string } | undefined,
   claimedOpener: boolean,
+  resultOnly = false,
+  pin: ReplyPin | null = null,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
   const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
   const stay = { ...opts, advanceRound: false };
+  const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
   return {
+    resultOnly,
     isCurrent,
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
+      if (resultOnly) {
+        let sentId: string;
+        try {
+          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
+        } catch (err) {
+          if (messageId === null || !isCurrent()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn(`[feishu/streamingText] result-only send failed, answering on the opener: ${msg}`);
+          await patchCardRaw(messageId, card);
+          return messageId;
+        }
+        if (messageId !== null && isCurrent()) {
+          await patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/streamingText] result-only opener wrap-up failed: ${msg}`);
+          });
+        }
+        return sentId;
+      }
       if (messageId !== null) {
         try {
           await patchCardRaw(messageId, card);
@@ -568,14 +566,14 @@ function personalDeps(
       return (await sendCardRaw(openId, card, stay)).messageId;
     },
     async sendFinalPart(_index, card) {
-      await sendCardRaw(openId, card, stay);
+      await sendCardRaw(openId, card, answerAt);
     },
     async recallEmpty(messageId) {
       await recallMessage(messageId);
       if (claimedOpener && isCurrent()) rearmAnchorToTrigger(openId, messageId);
     },
     async sendNotice(text) {
-      await sendText(openId, text, opts);
+      await sendText(openId, text, resultOnly ? answerAt : opts);
     },
     media: {
       resolveImagePath: (url) =>
@@ -583,7 +581,7 @@ function personalDeps(
         resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
       uploadImage: (absPath) => uploadImage(absPath),
       async sendFile(absPath, name) {
-        await sendFile(openId, absPath, name, opts);
+        await sendFile(openId, absPath, name, resultOnly ? answerAt : opts);
       },
     },
     log,
@@ -595,10 +593,17 @@ export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
   opts?: { threadTs?: string },
+  delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
+  const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
+    const openerDeps = personalDeps(openId, opts, true, resultOnly, { messageId: claimed, replyInThread: false });
+    return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
+  }
+  if (resultOnly) {
+    const pin = advanceRoundAnchor(openId) ?? null;
+    return new FeishuStreamingTextHandle(personalDeps(openId, opts, false, true, pin), null, '');
   }
   const deps = personalDeps(openId, opts, false);
   const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);

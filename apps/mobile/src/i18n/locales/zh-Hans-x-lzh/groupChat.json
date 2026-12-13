@@ -378,6 +378,8 @@
       "saving": "方存…",
       "saveFailed": "告知之设未能存，请再试。"
     },
+    "botReplyInThread": "机器人于话题中答",
+    "botReplyInThreadHint": "启之，群中 Cindy 与同伴皆于原言下作答。已有话题如故。",
     "topicModeSection": "话题之制",
     "topicMode": "话题之制",
     "topicModeHint": "既启，群首以新题陈列，诸议各归其题，不复同步至群首。",
@@ -557,6 +559,7 @@
   "mask": {
     "toolAccess": "工具之权柄",
     "catchup": {
+      "mentionedYou": "提及君",
       "title": "@ 吾之讯",
       "me": "吾",
       "markAll": "尽标已读",
