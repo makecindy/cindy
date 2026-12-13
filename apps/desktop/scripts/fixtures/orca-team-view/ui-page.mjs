@@ -467,8 +467,17 @@ export default {
 
     if (ui.case === 'v5-canvas') {
       await selectMember('developer');
-      await canvas.getByText(await ui.t('settings.remoteControl.v2.protocol.agentNet'), { exact: false }).waitFor();
-      await canvas.getByText(await ui.t('settings.remoteControl.v2.protocol.deviceLink'), { exact: false }).waitFor();
+      for (const [name, protocol] of [['Mac mini', 'agentNet'], ['Mac Studio', 'deviceLink']]) {
+        const label = await ui.t(`settings.remoteControl.v2.protocol.${protocol}`);
+        assert.equal(await canvas.getByText(label, { exact: false }).count(), 0);
+        const status = group.getByRole('region', { name, exact: true })
+          .getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true });
+        await status.hover();
+        const tooltip = page.getByRole('tooltip', { name: label, exact: true });
+        await tooltip.waitFor();
+        await canvas.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer') }).hover();
+        await tooltip.waitFor({ state: 'hidden' });
+      }
       assert.equal(await group.locator('.worker-team-device').count(), 3);
       assert.equal(await group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer') }).count(), 1);
       assert.equal(await canvas.getByText(/\b\d+\s*ms\b/).count(), 0);
@@ -487,7 +496,7 @@ export default {
       assert.equal(new Set(bounds.map(({ x }) => x)).size, 3);
       assert.equal(await local.count(), 0);
       await canvas.getByText(await ui.t('orca.teamView.onlyThisComputer'), { exact: true }).waitFor();
-      assert.equal(await group.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).count(), 0);
+      assert.equal(await group.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).count(), 1);
       assert.equal(await group.getByText(await ui.t('orca.teamView.anotherComputer'), { exact: true }).count(), 0);
       assert.equal(await (await start(3)).isEnabled(), true);
       return;
