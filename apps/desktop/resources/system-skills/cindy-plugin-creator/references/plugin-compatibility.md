@@ -36,6 +36,7 @@
   inject.hosts 不是 hosts 声明条目的子集、
   secret.source 不是 "user"/"login-email"/"oauth"/"gh-cli"/"oidc-token"、
   source:"login-email" 或 source:"oidc-token" 声明了 url 或 exchange、
+  公共插件声明 source:"oidc-token" 却同时声明了 source:"login-email" 或使用共享托管子域作接收域名(personal 范围始终禁止 oidc-token)、
   source:"gh-cli" 注入形态不是 api.github.com 的
   Authorization Bearer、或声明了 exchange、
   声明了 user 凭证但没声明 settingsHtml、遗留 input 字段值不是 "ghost")

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 
 import { createHostAssemblyContext } from './context.ts';
@@ -68,6 +69,7 @@ test('building the assembly context reads no source; each port forwards when cal
 
 test('the test assembly context refuses writes through ports a test did not pass', () => {
   const ctx = testAssemblyContext();
+  assert.throws(() => ctx.admission, { code: 'HANDOVER_UNVERIFIED' });
   assert.throws(() => fs.mkdirSync(ctx.profileDir, { recursive: true }), { code: 'ENOTDIR' });
   const profileFile = path.join(ctx.profileDir, 'x.json');
   assert.throws(() => fs.writeFileSync(profileFile, '{}'), {
@@ -82,6 +84,19 @@ test('the test assembly context refuses writes through ports a test did not pass
   passed.assertWritable();
   held = true;
   assert.throws(() => passed.assertWritable(), /held/);
+});
+
+test('a valid lease for another directory grants no assembly write access', t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'writer-admission-context-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profileDir = path.join(root, 'primary');
+  const other = path.join(root, 'secondary');
+  fs.mkdirSync(profileDir);
+  fs.mkdirSync(other);
+  const ctx = testAssemblyContext({ profileDir, admission: { profile: fs.realpathSync(other), assertCurrent() {} },
+    assertWritable() {}, localDbAdmission: { assertWritable() {} } });
+  for (const access of [() => ctx.admission, ctx.assertWritable, ctx.localDbAdmission.assertWritable])
+    assert.throws(access, { code: 'HANDOVER_UNVERIFIED' });
 });
 
 function capturedServices() {
@@ -131,6 +146,8 @@ test('domain wiring preserves captured services and reads replaceable runtimes a
   assert.equal(sources.auxiliaryModels, services.hostAuxiliaryModels.ipc);
   assert.equal(ctx.applySessionModelPreference, services.applySessionModelPreference);
   assert.equal(sources.learn.inputQueue, services.inputQueue);
+  const lease = { profile: '/profile', assertCurrent() {} };
+  assert.equal(hostAssemblySources({ ...capturedServices(), admission: lease }).admission, lease);
 
   for (const owner of ['first', 'second']) {
     services.runtime.owner = owner;

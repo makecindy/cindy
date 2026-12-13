@@ -19,6 +19,7 @@ import {
   getGitAvailableEpoch,
   recordGitProcessObserved,
 } from './gitAvailabilityState';
+import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 
 export { getGitAvailableEpoch };
 
@@ -122,6 +123,18 @@ interface Win32ProcRow {
 async function queryWin32ProcessTable(
   timeoutMs: number = WIN32_PS_QUERY_TIMEOUT_MS,
 ): Promise<Win32ProcRow[] | null> {
+  const nativeRows = listWin32ProcessesNative({
+    includeMemory: false,
+    includeCommandLine: false,
+    includeExecutablePath: false,
+  });
+  if (nativeRows !== null) {
+    return nativeRows.map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      created: row.creationTimeTicks ?? '',
+    }));
+  }
   try {
     const { stdout } = await execFileWithDiagnostics({
       source: 'worktree.git.process-table',
@@ -241,7 +254,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const diagnostic = beginExecFileDiagnostic('worktree.git');
+    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -368,7 +382,7 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+        if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
           } catch {

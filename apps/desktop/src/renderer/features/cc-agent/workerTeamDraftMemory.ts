@@ -1,5 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import {
+  getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
@@ -22,8 +23,9 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
   members: readonly WorkerMemberDraft[];
 }
 
-interface WorkerTeamDraftMemory {
+export interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
+  confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
   favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
   selection?: ({ favoriteId: string } & FavoriteDraftBaseline) | { favoriteId: null; signature: string };
@@ -50,6 +52,32 @@ subscribeDataOwnerGeneration(() => {
 export function workerTeamDraftScope(owner: DataOwnerGeneration, leadId: string | undefined): WorkerTeamDraftScope | null {
   if (!leadId || owner.dataOwnerId === null) return null;
   return { key: JSON.stringify([owner.dataOwnerId, owner.generation, leadId]), owner };
+}
+
+function newTaskDraftKeyPrefix(owner: DataOwnerGeneration, draftKey: string): string {
+  return JSON.stringify([owner.dataOwnerId, owner.generation, 'new-task', draftKey]) + ':';
+}
+
+export function newTaskWorkerTeamDraftScope(
+  owner: DataOwnerGeneration,
+  draftKey: string | undefined,
+  hostDeviceId?: string | null,
+): WorkerTeamDraftScope | null {
+  if (!draftKey || owner.dataOwnerId === null) return null;
+  return { key: newTaskDraftKeyPrefix(owner, draftKey) + JSON.stringify(hostDeviceId ?? null), owner };
+}
+
+export function clearNewTaskWorkerTeamDraftMemory(draftKey: string): void {
+  const owner = getDataOwnerGeneration();
+  if (!draftKey || owner.dataOwnerId === null || !entries.size) return;
+  const prefix = newTaskDraftKeyPrefix(owner, draftKey);
+  let changed = false;
+  for (const key of entries.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    entries.delete(key);
+    changed = true;
+  }
+  if (changed) notify();
 }
 
 export function readWorkerTeamDraftMemory(scope: WorkerTeamDraftScope): WorkerTeamDraftMemory {

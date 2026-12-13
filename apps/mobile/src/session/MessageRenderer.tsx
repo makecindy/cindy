@@ -6415,6 +6415,9 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
   const coverageKey = handoffCoverageKey(data);
   const resumed = data?.resumed === true;
+  const [details, setDetails] = useRecyclingState(false);
+  const total = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
   const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
@@ -6422,7 +6425,10 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
     : '';
-  const accessibilityLabel = [label, modelLabel, historyLabel].filter(Boolean).join(' · ');
+  const detailTitle = coverageKey ? t('message.renderer.handoffContentTitle') : isEnglishSourceHandoff(handoff)
+    ? t('message.renderer.handoffContentDescEnglishSource')
+    : t('message.renderer.handoffContentDesc');
+  const accessibilityLabel = [label, modelLabel, historyLabel, coverageKey ? t(coverageKey) : ''].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.agentSwitchWrap} testID="message.systemCard.agent-switch">
@@ -6466,14 +6472,25 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
       {coverageKey ? <Text style={styles.agentSwitchCoverage}>{t(coverageKey)}</Text> : null}
       {expanded && handoff ? (
         <View style={styles.agentSwitchHandoffPanel}>
-          <Text style={styles.agentSwitchHandoffTitle}>
-            {t(
-              coverageKey ? 'message.renderer.handoffContentTitle' : isEnglishSourceHandoff(handoff)
-                ? 'message.renderer.handoffContentDescEnglishSource'
-                : 'message.renderer.handoffContentDesc',
-            )}
-          </Text>
-          <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text>
+          {showWorkLog ? (
+            <Text style={styles.agentSwitchCoverage}>{t('message.renderer.workLogSize', { total })}</Text>
+          ) : null}
+          {showWorkLog ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={detailTitle}
+              accessibilityState={{ expanded: details }}
+              onPress={() => setDetails(value => !value)}
+              hitSlop={spacing.xs}
+              style={styles.agentSwitchDetailsButton}
+            >
+              {details
+                ? <ChevronDown color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                : <ChevronRight color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
+              <Text style={styles.agentSwitchDetailsLabel}>{detailTitle}</Text>
+            </Pressable>
+          ) : <Text style={styles.agentSwitchHandoffTitle}>{detailTitle}</Text>}
+          {!showWorkLog || details ? <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text> : null}
         </View>
       ) : null}
     </View>
@@ -6846,9 +6863,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6898,11 +6912,17 @@ function MarkdownBodyBase({
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
   const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
     && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
@@ -10233,6 +10253,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.sm,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsLabel: {
+    flexShrink: 1,
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   agentSwitchHandoffTitle: {
     color: colors.textTertiary,

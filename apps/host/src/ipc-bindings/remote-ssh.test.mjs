@@ -1,3 +1,7 @@
+import { closedSshManagementBindings } from './remote-ssh-management.ts';
+import { CLOSED_REMOTE_SSH_MANAGEMENT_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/closedRemoteSshManagement.ts';
+import { PROTOCOL_VERSION as PI_PROTOCOL } from '@cindy/maker-pi-manager';
+import { PROTOCOL_VERSION as CC_PROTOCOL } from '@cindy/maker-cc-manager/protocol';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,7 +17,7 @@ import ssh2 from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
 import { CodexAppServerClient } from '@cindy/maker-core';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
-import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION, REMOTE_SERVER_SCHEMA_VERSION } from '@cindy/maker-remote-ssh';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
 import { createHostClient, registerHostDelegatedIpc } from '../../../desktop/src/main/host-delegation.ts';
@@ -74,7 +78,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, managementFixture, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -169,7 +173,7 @@ async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec,
     requestWindow: bridge.requestSshWindow,
     configFiles: { user: config, managed: managedConfig },
     logger: { debug: log, info: log, warn: log, error: log },
-  });
+  }, managementFixture?.(profileDir, root));
   const { pool, codex: sshCodex } = sshRuntime;
   const logs = [];
   let runtimeRequests = 0;
@@ -259,7 +263,7 @@ async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec,
     }),
   });
   return {
-    clients, connects, pool, logs, port, taskOptions, queue,
+    clients, connects, pool, sshRuntime, logs, port, taskOptions, queue,
     legacyProxy: createHostClient({ baseUrl: 'http://' + url, token: TOKEN, instanceId: INSTANCE }),
     fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
@@ -2431,4 +2435,104 @@ test('Host SSH create/send: local send still forwards while SSH runtime is unava
   assert.deepEqual(await f.send(local.id, { text: 'local fixture' }), { accepted: true });
   assert.deepEqual(calls, [{ id: local.id, item: { text: 'local fixture', clientId: 'fixture-input' } }]);
   assert.equal(f.connects.length, 0);
+});
+
+test('SSH owner handoff uses the connected pool, real manager producers and the native bindings', { timeout: 20_000 }, async t => {
+  const events = [];
+  const banners = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const draining = Promise.withResolvers();
+  const drained = Promise.withResolvers();
+  const active = { remoteHostId: 'fixture', agentKind: 'pi', id: 'live-pi-fixture', isTurnRunning: () => false };
+  let admitted = true;
+  let blockProbe = false;
+  let commands = 0;
+  const f = await fixture(t, {
+    managementFixture: (profileDir, homeDir) => ({
+      homeDir, profileDir, deviceRecord: path.join(profileDir, 'devices.json'),
+      controlDisabled: () => false, gateway: () => null, busy: () => false,
+      maker: () => ({ listActiveSessions: () => [active], async closeSessionIfCurrent(session) {
+        assert.equal(session, active); draining.resolve(); await drained.promise;
+      } }),
+      publish(channel, event) {
+        if (channel.endsWith('upgrade-available') && event.available) {
+          events.push(event);
+          if (events.length === 2) banners.resolve();
+        }
+      },
+      bundle: { cc: import.meta.filename, pi: import.meta.filename }, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    }),
+    onRemoteExec(channel, command) {
+      commands++;
+      const send = stdout => { channel.exit(0); channel.end(stdout); };
+      if (command.includes('bash -l -s')) {
+        let script = '';
+        channel.on('data', data => { script += data; });
+        channel.on('end', async () => {
+          const pi = script.includes('pi-manager.mjs');
+          if (script.includes('MGR_READY')) {
+            const version = { managerVersion: 'old-fixture', protocolVersion: pi ? PI_PROTOCOL : CC_PROTOCOL };
+            send('NODE_READY 22\nMGR_READY ' + JSON.stringify(version) + '\n');
+          } else {
+            if (blockProbe) { waiting.resolve(); await resume.promise; }
+            if (!channel.destroyed) send('INSTALL_DIR /fixture\nREADY 1\n');
+          }
+        });
+      } else send(command.includes("bash -c 'cat") ? '' : 'ALIVE\n');
+    },
+  });
+  const bindings = closedSshManagementBindings({ getSshRuntime: () => f.sshRuntime });
+  const retired = new AbortController();
+  const checks = [];
+  const ctx = { caller: 'local', owner: OWNER, signal: new AbortController().signal, registerReplyCheck: check => checks.push(check) };
+  const invoke = (key, ...args) => bindings['maker:remote-ssh:' + key](args, ctx);
+  assert.deepEqual(Object.keys(bindings).sort(), CLOSED_REMOTE_SSH_MANAGEMENT_IPC.map(e => e.channel).sort());
+  for (const e of CLOSED_REMOTE_SSH_MANAGEMENT_IPC) {
+    assert.ok(e.nativeOnly && !REMOTE_SSH_IPC.some(published => published.channel === e.channel));
+    await assert.rejects(async () => bindings[e.channel]([{ id: 'fixture', hostId: 'fixture', agentKind: 'pi', prompt: 'test' }], ctx), /admitted/);
+  }
+  await f.pinHost();
+  await f.pool.connect('fixture');
+  f.sshRuntime.takeOwnership({ profile: await fs.realpath(f.profileDir), assertCurrent() { if (!admitted) throw Error('fixture lease retired'); retired.signal.throwIfAborted(); } }, retired.signal);
+  const original = f.pool.get('fixture');
+  const list = await invoke('list');
+  assert.equal(checkHostIpcValue(CLOSED_REMOTE_SSH_MANAGEMENT_IPC[0].result, list), null);
+  assert.equal(list.hosts[0].status, 'ready');
+  assert.equal((await invoke('reload-config')).hosts[0].config.id, 'fixture');
+  assert.equal(f.pool.get('fixture'), original);
+  await banners.promise;
+  assert.deepEqual(invoke('cc-mgr-list-pending-upgrades').pending.map(x => x.agent).sort(), ['cc', 'pi']);
+  invoke('cc-mgr-dismiss-pending-upgrade', { hostId: 'fixture', agent: 'pi' });
+  assert.deepEqual(invoke('cc-mgr-list-pending-upgrades').pending.map(x => x.agent), ['cc']);
+  const probed = await invoke('probe-agent', { id: 'fixture', agentKind: 'codex' });
+  assert.equal(checkHostIpcValue(CLOSED_REMOTE_SSH_MANAGEMENT_IPC[2].result, probed), null);
+  const response = await invoke('run-agent-one-shot', { id: 'fixture', agentKind: 'codex', prompt: 'fixture' });
+  assert.equal(response.result.stdout.trim(), 'ALIVE');
+  assert.equal(checkHostIpcValue(CLOSED_REMOTE_SSH_MANAGEMENT_IPC[3].result, response), null);
+  assert.deepEqual(await invoke('uninstall-agent', { id: 'fixture', agentKind: 'codex' }), { ok: true });
+  blockProbe = true;
+  const controller = new AbortController();
+  const pending = bindings['maker:remote-ssh:probe-agent']([{ id: 'fixture', agentKind: 'codex' }], { ...ctx, signal: controller.signal });
+  await waiting.promise;
+  controller.abort();
+  resume.resolve();
+  await assert.rejects(pending);
+  const upgrade = invoke('cc-mgr-force-upgrade', { hostId: 'fixture', agent: 'pi' });
+  await draining.promise;
+  try {
+    await assert.rejects(async () => invoke('uninstall-agent', { id: 'fixture', agentKind: 'codex' }), /already in progress/);
+    admitted = false;
+    assert.throws(() => invoke('cc-mgr-list-pending-upgrades'), /fixture lease retired/);
+    const beforeRetire = commands;
+    drained.resolve();
+    await assert.rejects(upgrade, /fixture lease retired/);
+    assert.equal(commands, beforeRetire);
+  } finally {
+    retired.abort();
+    drained.resolve();
+    await upgrade.catch(() => {});
+  }
+  assert.ok(checks.length && checks.every(check => !check()));
+  assert.throws(() => invoke('cc-mgr-list-pending-upgrades'));
 });

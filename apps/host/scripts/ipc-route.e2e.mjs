@@ -175,7 +175,7 @@ try {
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
-    'maker:schedule:list-runs', 'maker:schedule:update',
+    'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
   ]);
   const upgradedStdioMcpChannels = new Set([
     'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',

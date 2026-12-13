@@ -270,6 +270,9 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     expect(sessionViewSource).toMatch(
       /useCCAgentChat\(confirmedSessionId, handleTitleUpdate, \{\s*chatRealtime,/,
     );
+    expect(sessionViewSource).toContain(
+      'useLiveSessionTelemetry(liveSessionId, restProps.viewVisible !== false)',
+    );
     expect(sessionViewSource).toContain('key={sessionId}');
     expect(messageStreamSource).toContain('if (isNearBottomRef.current) {');
     expect(messageStreamSource).toContain('pinToBottom();');

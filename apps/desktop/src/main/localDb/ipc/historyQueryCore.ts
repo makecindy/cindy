@@ -12,7 +12,7 @@ import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
 export type RemoteHistoryQueryDeps = Pick<
   XdtHelperHistoryDeps,
-  'listSessions' | 'searchChatHistory' | 'listTeammates' | 'listTasks'
+  'listSessions' | 'searchChatHistory' | 'listTeammates' | 'listTasks' | 'resolveCallerTaskOwner'
 >;
 
 export function createHistoryQueryHandler(deps: RemoteHistoryQueryDeps) {

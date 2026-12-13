@@ -44,6 +44,27 @@ it('accepts the authenticated device-link context without treating its synthetic
   expect(assertSender).not.toHaveBeenCalled();
   expect(calls.sync).toHaveBeenCalledWith(req);
 });
+it('shares overlapping previews within a caller scope and rechecks after an update', async () => {
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  calls.status.mockReturnValue(gate);
+  calls.sync.mockResolvedValue({ updated: 1 });
+  const first = handlers.status({}, req);
+  const second = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledOnce();
+  expect(assertSender).toHaveBeenCalledTimes(2);
+  scope.mockReturnValue('owner:1:device-b');
+  const other = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(2);
+  await handlers.sync({}, req);
+  const next = handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(3);
+  finish();
+  await Promise.all([first, second, other, next]);
+  await handlers.status({}, req);
+  expect(calls.status).toHaveBeenCalledTimes(4);
+});
+
 it('returns a readable reason without leaking Git credentials or output', async () => {
   calls.sync.mockRejectedValue(
     new GitExecError({

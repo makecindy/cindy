@@ -3,24 +3,30 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { forgetCredentialGrants } from '../remote-agent/executor/credentialGrants.js';
 import { withSessionPermissionChange } from './sessionPermissionChange.js';
 
+type Settlement = { mode: string | null; changed: boolean; canonicalSessionId?: string };
+type SettlementClient = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>['client'];
+
 export function createBotPermissionSync(ports: {
   getMakerIfReady: () => Pick<Maker, 'getSession' | 'closeSession'> | null;
   broadcastSessionPatched: (sessionId: string, patch: Record<string, unknown>) => void;
-}) {
+}, admission?: { guard(): void; reconcile(client: SettlementClient, sessionId: string, check: () => void): Settlement }) {
   const { getMakerIfReady, broadcastSessionPatched } = ports;
-  async function syncBotLanePermission(sessionId: string, announce = false): Promise<void> {
+  async function syncBotLanePermission(sessionId: string, announce = false, clearGrants = false): Promise<void> {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return;
     let repairedCanonicalSessionId: string | undefined;
     try {
       await withSessionPermissionChange(sessionId, async () => {
         const assertCurrent = () => {
+          admission?.guard();
           if (getCurrentDbClientSnapshot() !== owner) throw new Error('Account changed during lane permission update');
         };
         assertCurrent();
-        let saved: { mode: string | null; changed: boolean; canonicalSessionId?: string };
+        if (clearGrants) forgetCredentialGrants(sessionId);
+        let saved: Settlement;
         try {
-          saved = await owner.client.tx('bots.reconcileLanePermission', { sessionId });
+          saved = admission ? admission.reconcile(owner.client, sessionId, assertCurrent)
+            : await owner.client.tx('bots.reconcileLanePermission', { sessionId });
         } catch (error) {
           assertCurrent();
           const maker = getMakerIfReady();
@@ -79,6 +85,7 @@ export function createBotPermissionSync(ports: {
 
   async function syncBotPermissionRows(sessionIds: string[]): Promise<void> {
     const results = await Promise.allSettled(sessionIds.map(sessionId => {
+      if (admission) return syncBotLanePermission(sessionId, true, true);
       forgetCredentialGrants(sessionId);
       return syncBotLanePermission(sessionId, true);
     }));

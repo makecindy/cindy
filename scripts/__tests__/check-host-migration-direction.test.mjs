@@ -1,3 +1,4 @@
+import { historicalDebt, readInventoryAt as readDebtTree, shardPath } from '../host-channel-shards.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -433,4 +434,16 @@ test('the production baseline exempts only the SQLite probe, leaving the outbox 
   const result = run(r, r.change({ [probe]: writer, [outbox]: writer }));
   assert.deepEqual(result.violations.map(v => [v.file, v.check]), [[outbox, 'sqlite']]);
   assert.deepEqual(result.notices.filter(n => n.exempted).map(n => [n.file, n.check]), [[probe, 'sqlite']]);
+});
+
+test('direction reads historical retirements from the selected commit', () => {
+  const r = repo();
+  const key = 'invoke:demo:old';
+  const legacy = r.change({ 'docs/host/channel-debt-baseline.json': JSON.stringify({ channels: [key] }) });
+  const retired = r.change({
+    'docs/host/debt-shards/format.json': '{"version":2}',
+    [shardPath('invoke', 'demo:old')]: JSON.stringify({ channel: 'demo:old', kind: 'invoke', row: null, retiredDebt: true }),
+  });
+  assert.deepEqual(historicalDebt(readDebtTree(r.dir, legacy)), [key]);
+  assert.deepEqual(historicalDebt(readDebtTree(r.dir, retired)), []);
 });
