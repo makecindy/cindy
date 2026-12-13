@@ -22,7 +22,7 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
-  inspectModel(): Promise<Parameters<typeof selectLocalTidyRoute>[0]>;
+  inspectModel?(): Promise<Parameters<typeof selectLocalTidyRoute>[0]>;
   demotedBotIds(): readonly string[];
   policyChanged(): void;
   sessionPatched(id: string, patch: { hiddenAt?: string; status?: 'archived'; updatedAt?: string }): void;
@@ -38,8 +38,12 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     throwIpcError('PRECONDITION_FAILED', 'Maintenance account unavailable');
   const storage = worktreeMaintenancePolicyStore(profile);
   const context = new AsyncLocalStorage<{ grant: MaintenanceGrant; refusal?: { error: unknown } }>();
+  let background: MaintenanceGrant | null = null;
+  function inspectModel() {
+    return ports.inspectModel ?? throwIpcError('PRECONDITION_FAILED', 'Tidy model inspection unavailable');
+  }
   function authorized() {
-    const request = context.getStore();
+    const request = context.getStore() ?? (background ? { grant: background } : undefined);
     if (!request || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()
       || isAppSessionBoundaryPending() || profile !== getUserDataDir())
       throwIpcError('PRECONDITION_FAILED', 'Maintenance account changed');
@@ -84,7 +88,7 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     turn: {
       getMaker: ports.getMaker,
       async resolveRoute() {
-        const inspected = await ports.inspectModel();
+        const inspected = await inspectModel()();
         writable();
         return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(owner));
       },
@@ -127,6 +131,19 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
       if (cadence !== null && !isMemoryTidyCadence(cadence)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy cadence');
       return coordinator.setCadence(cadence);
     }),
-    'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => coordinator.run({ manual: true })),
+    'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => {
+      inspectModel();
+      return coordinator.run({ manual: true });
+    }),
+    startTidy(grant: MaintenanceGrant) {
+      inspectModel();
+      context.run({ grant }, writable);
+      background = grant;
+      coordinator.start();
+    },
+    stopTidy() {
+      background = null;
+      coordinator.stop();
+    },
   };
 }
