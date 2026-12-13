@@ -274,6 +274,7 @@ interface PreparedTeamMember {
 interface TeamEditorContext {
   props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
   devices: ExecutionDeviceOption[];
+  controllerDevices?: readonly SelectableDevice[];
   companions: SelectableCompanion[];
   prefs: WorkerCreationPrefs;
   permission: OrcaWorkerPermissionPreference | null;
@@ -296,6 +297,7 @@ function TeamWorkerEditor(binding: WorkerTeamEditorProps) {
   const first = context.firstMemberId === binding.member.id;
   return <CreateWorkerPopoverForm
     {...context.props}
+    controllerDevices={context.controllerDevices}
     companionLaunchContext={first ? context.props.companionLaunchContext : null}
     open
     onClose={TEAM_MEMBER_NOOP}
@@ -2378,6 +2380,7 @@ function CreateWorkerPopoverForm({
       requireWorkerPermissionModeSupport, companionLaunchContext, appendTeam,
     },
     devices: teamDevices.filter(device => device.online),
+    controllerDevices,
     companions: eligibleCompanions,
     prefs,
     permission: permissionState,

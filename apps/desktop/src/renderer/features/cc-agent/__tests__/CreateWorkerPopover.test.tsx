@@ -6357,6 +6357,57 @@ describe('controlled Lead Worker project selection', () => {
     expect(screen.getByRole('button', { name: 'ccAgent.sidebar.taskInfo.worktree' })).toBeTruthy();
   });
 
+  it.each([true, false])('allows a third execution computer in an append only when the controller can read it (%s)', async (canRead) => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const leadSessionId = 'remote-append-lead';
+    remoteProjectsStore.pinSessionOrigin('host-b', leadSessionId);
+    mocks.controllerDevices = canRead ? [{ deviceId: 'work-pc', name: 'Work PC', platform: 'darwin', online: true }] : [];
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      mocks.controllerDevices = [];
+      remoteProjectsStore.__resetPinnedOriginsForTest();
+      __resetStickySessionOriginForTest();
+      clearWorkerProjectionStore(leadSessionId);
+    });
+    const deviceInvoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:collaboration-settings:get') return { workerHardLimit: 5, workerSoftLimit: 3 };
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') return [];
+      if (channel === 'local-db:recent-workdirs:list') return [{ path: '/work/repo', exists: true }];
+      return invoke(device, channel, args);
+    });
+    window.electronAPI.deviceLink.invoke = deviceInvoke;
+    const editDraft: WorkerTeamDraft = {
+      ...projectTeamDraft,
+      members: projectTeamDraft.members.map(member => ({
+        ...member,
+        values: { ...member.values, model: 'codex/gpt-5.5', executionDeviceId: 'work-pc' },
+      })),
+    };
+    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>(() => true);
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover {...props} leadSessionId={leadSessionId} executionDevicesEnabled
+      forceInitialTeamMode onCreate={vi.fn()} appendTeam={{ id: 'execution-append', existingMembers: [] }}
+      teamEnable={{ leadName: 'Lead', editDraft, onSubmit }} />);
+    await user.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    await screen.findByRole('region', { name: 'Work PC' });
+    expect(deviceInvoke).toHaveBeenCalledWith('host-b', 'maker:orca:execution-devices', []);
+    const append = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+    if (canRead) {
+      await waitFor(() => expect(deviceInvoke).toHaveBeenCalledWith('work-pc', 'local-db:recent-workdirs:list', []));
+      await waitFor(() => expect(append.disabled).toBe(false));
+      await user.click(append);
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(onSubmit.mock.calls[0]![0]).toEqual([expect.objectContaining({
+        form: expect.objectContaining({ executionDeviceId: 'work-pc' }),
+      })]);
+    } else {
+      expect(append.disabled).toBe(true);
+      expect(deviceInvoke.mock.calls.some(([device]) => device === 'work-pc')).toBe(false);
+      await user.click(append);
+      expect(onSubmit).not.toHaveBeenCalled();
+    }
+  });
+
   it('reads the draft Lead project when planning members for a new task', async () => {
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
