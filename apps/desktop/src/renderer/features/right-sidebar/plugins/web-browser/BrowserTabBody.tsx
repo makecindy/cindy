@@ -198,9 +198,13 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     [browser.url, ctx],
   );
 
+  function focusBrowserAddress() {
+    chromeRef.current?.focusAddressButton();
+  }
+
   function openStartPageBookmark(url: string) {
     if (slotRef.current?.contains(document.activeElement)) {
-      chromeRef.current?.focusAddressButton();
+      focusBrowserAddress();
     }
     handleNavigate(url);
   }
@@ -403,7 +407,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         data-browser-tab-slot={tabId}
         data-swipe-nav-ignore=""
       >
-        {showBookmarks && tabVisible && <BookmarkStartPage onNavigate={openStartPageBookmark} />}
+        {showBookmarks && tabVisible && (
+          <BookmarkStartPage onNavigate={openStartPageBookmark} onFocusAfterRemoval={focusBrowserAddress} />
+        )}
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
         <SwipeNavigationIndicator state={swipeIndicator} scope="local" />

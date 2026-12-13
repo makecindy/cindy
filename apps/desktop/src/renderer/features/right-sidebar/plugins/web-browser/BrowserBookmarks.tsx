@@ -41,23 +41,33 @@ function BookmarkEditor({
   open,
   onClose,
   trigger,
+  onFocusAfterRemoval,
 }: {
   item: BrowserBookmark;
   edit: Bookmarks['edit'];
   children: ReactElement;
   trigger?: () => void;
+  onFocusAfterRemoval?: () => void;
   open: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const removalFocus = useRef<'idle' | 'pending' | 'removed'>('idle');
   const [name, setName] = useState(item.title);
   const [saving, setSaving] = useState(false);
 
   async function save(title: string | null) {
     if (saving) return;
     setSaving(true);
+    if (title === null && onFocusAfterRemoval && form.current?.contains(document.activeElement)) {
+      removalFocus.current = 'pending';
+    }
     const saved = await edit(item.url, title);
+    if (removalFocus.current === 'pending') {
+      removalFocus.current = saved ? 'removed' : 'idle';
+    }
     setSaving(false);
     if (saved) onClose();
   }
@@ -66,7 +76,10 @@ function BookmarkEditor({
       open={open}
       onOpenChange={(next) => {
         if (next) trigger?.();
-        else onClose();
+        else {
+          removalFocus.current = 'idle';
+          onClose();
+        }
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
@@ -74,6 +87,14 @@ function BookmarkEditor({
         align="end"
         className="p-3"
         aria-label={t('rightSidebar.browser.bookmarks.edit')}
+        onCloseAutoFocus={(event) => {
+          const restore = removalFocus.current === 'removed' && document.activeElement === document.body;
+          removalFocus.current = 'idle';
+          if (restore && !event.defaultPrevented) {
+            event.preventDefault();
+            onFocusAfterRemoval?.();
+          }
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           setName(item.title);
@@ -82,6 +103,7 @@ function BookmarkEditor({
         }}
       >
         <form
+          ref={form}
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
@@ -97,7 +119,7 @@ function BookmarkEditor({
               type="button"
               compact
               tone="quiet"
-              disabled={saving}
+              aria-disabled={saving}
               onClick={() => void save(null)}
             >
               {t('rightSidebar.browser.bookmarks.remove')}
@@ -199,14 +221,17 @@ function BookmarkTile({
   item,
   edit,
   onNavigate,
+  onFocusAfterRemoval,
 }: {
   item: BrowserBookmark;
   edit: Bookmarks['edit'];
   onNavigate: ListProps['onNavigate'];
+  onFocusAfterRemoval?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <BookmarkEditor item={item} edit={edit} open={open} onClose={() => setOpen(false)}>
+    <BookmarkEditor item={item} edit={edit} open={open}
+      onClose={() => setOpen(false)} onFocusAfterRemoval={onFocusAfterRemoval}>
       <Tip text={item.title} controlledOpen={open ? false : undefined} resetHoverOnControlChange side="bottom">
         <button
           type="button"
@@ -235,11 +260,20 @@ function BookmarkTile({
   );
 }
 
-export function BookmarkStartPage({ onNavigate }: Pick<ListProps, 'onNavigate'>) {
+export function BookmarkStartPage({ onNavigate, onFocusAfterRemoval }: {
+  onNavigate: ListProps['onNavigate'];
+  onFocusAfterRemoval?: () => void;
+}) {
   const { t } = useTranslation();
   const bookmarks = useBrowserBookmarks();
+  const page = useRef<HTMLDivElement>(null);
+
+  function focusAfterRemoval() {
+    if (page.current?.isConnected) onFocusAfterRemoval?.();
+  }
+
   return (
-    <div className="absolute inset-0 overflow-y-auto bg-content-area px-5 py-6 text-[var(--text-primary)]">
+    <div ref={page} className="absolute inset-0 overflow-y-auto bg-content-area px-5 py-6 text-[var(--text-primary)]">
       <div className="mx-auto max-w-2xl">
         <h2 className="mb-2 px-2 text-14 font-medium">
           {t('rightSidebar.browser.bookmarks.title')}
@@ -252,6 +286,7 @@ export function BookmarkStartPage({ onNavigate }: Pick<ListProps, 'onNavigate'>)
                 item={item}
                 edit={bookmarks.edit}
                 onNavigate={onNavigate}
+                onFocusAfterRemoval={onFocusAfterRemoval ? focusAfterRemoval : undefined}
               />
             ))}
           </div>

@@ -100,6 +100,15 @@ it.each(['{Enter}', ' '])('preserves keyboard focus after saving with %s', async
 
   await user.keyboard('{Escape}');
   await waitFor(() => expect(document.activeElement).toBe(savedStar));
+
+  await user.keyboard('{Enter}');
+  await user.tab();
+  expect(document.activeElement).toBe(button('remove'));
+  await user.keyboard('{Enter}');
+  await waitFor(() => {
+    expect(button('add')).toBe(star);
+    expect(document.activeElement).toBe(star);
+  });
 });
 
 it.each([
@@ -135,6 +144,66 @@ it.each([
     : tile);
   expect(navigate).not.toHaveBeenCalled();
 });
+
+it.each(['removed', 'next tile', 'failed', 'outside', 'hidden'] as const)(
+  'only restores focus for a successful removal in the active start page (%s)',
+  async (outcome) => {
+    const user = userEvent.setup();
+    render(<BrowserChrome {...props} />);
+    await user.click(button('add'));
+
+    const address = screen.getByRole('button', { name: props.url });
+    if (outcome === 'next tile') {
+      const other = render(<BrowserChrome {...props} url="https://example.net" title="Other" />);
+      await user.click(button('add'));
+      other.unmount();
+    }
+    const focusAddress = vi.fn(() => address.focus());
+    const startPage = render(<BookmarkStartPage onNavigate={noop} onFocusAfterRemoval={focusAddress} />);
+    const outside = render(<button type="button">Outside</button>);
+    const tile = screen.getByRole('button', { name: 'Example' });
+    act(() => tile.focus());
+    await user.keyboard('{ContextMenu}');
+    const remove = button('remove');
+    await user.tab();
+    expect(document.activeElement).toBe(remove);
+
+    if (outcome === 'failed') {
+      vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error(); });
+    }
+    let release!: () => void;
+    const held = navigator.locks.request('xdt:browserBookmarks:v1:none', () =>
+      new Promise<void>((resolve) => { release = resolve; }));
+    await user.keyboard('{Enter}');
+    const outsideButton = outside.getByRole('button', { name: 'Outside' });
+    if (outcome === 'outside' || outcome === 'hidden') {
+      await user.click(outsideButton);
+      if (outcome === 'hidden') startPage.unmount();
+    }
+    await act(async () => {
+      release();
+      await held;
+    });
+
+    if (outcome === 'failed') {
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Example' })).toBe(tile);
+      expect(focusAddress).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.queryByRole('button', { name: 'Example' })).toBeNull();
+      if (outcome === 'removed' || outcome === 'next tile') {
+        if (outcome === 'next tile') expect(screen.getByRole('button', { name: 'Other' })).toBeTruthy();
+        await waitFor(() => expect(document.activeElement).toBe(address));
+        expect(focusAddress).toHaveBeenCalledOnce();
+      } else {
+        expect(document.activeElement).toBe(outsideButton);
+        expect(focusAddress).not.toHaveBeenCalled();
+      }
+    }
+  },
+);
 
 it('opens a saved site through More and isolates it across accounts', async () => {
   vi.stubGlobal('CSS', { escape: (value: string) => value });
