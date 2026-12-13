@@ -220,6 +220,72 @@ describe('Orca team enable progress', () => {
     expect(retried.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
   });
 
+  it.each([false, true])('releases an append only when the dropped receipt is reconciled (%s)', async found => {
+    hostCreation();
+    setDataOwnerGeneration('append-reconciliation');
+    const leadSessionId = 'remote-lead';
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const roster = teamWithFirst();
+    const created = { workerId: 'landed-worker', sessionId: 'landed-session', label: 'reviewer-2', status: 'idle' as const };
+    const readRoster = vi.fn()
+      .mockResolvedValueOnce({ ...roster, workers: roster.workers })
+      .mockResolvedValue({ ...roster, workers: found ? [...roster.workers, created] : roster.workers });
+    const append = vi.fn(async (): Promise<OrcaMemberCreationResult> => ({
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') },
+    }));
+    const input = {
+      leadSessionId, leadDeviceId: 'remote-device', expectedTeamId: appendTeam.id,
+      members: members.slice(0, 1), readActiveTeamState: async () => roster, readRoster, append,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId, appendTeam })!;
+    await run.queue.start();
+    expect(append).toHaveBeenCalledOnce();
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+    expect(orcaTeamEnableRuns.start(input, draft, undefined, { viewId, appendTeam })).toBeNull();
+
+    const matches = await run.queue.reconcileUncertain();
+    expect(matches).toEqual(found ? [{ memberId: 'first', worker: created }] : []);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(!found);
+    const nextAppend = vi.fn(async () => firstCreated(leadSessionId));
+    const next = orcaTeamEnableRuns.start({ ...input, append: nextAppend }, draft, undefined, { viewId, appendTeam });
+    if (found) {
+      await next?.queue.start();
+      expect(nextAppend).toHaveBeenCalledOnce();
+    } else {
+      expect(next).toBeNull();
+      expect(nextAppend).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['ended', 'replaced'] as const)('keeps an append run on its original team when it is %s', async state => {
+    const createWorker = hostCreation();
+    const leadSessionId = 'existing-lead';
+    const readStarted = Promise.withResolvers<void>();
+    const roster = Promise.withResolvers<OrcaActiveTeamCreationState>();
+    const appendTeam = { id: 'old-team', existingMembers: [{ id: 'first-worker', name: 'Existing member', executionDeviceId: null }] };
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, members, expectedTeamId: appendTeam.id, append: requestCreateOrcaMember,
+      readActiveTeamState: () => {
+        readStarted.resolve();
+        return roster.promise;
+      },
+    }, draft, undefined, { viewId, appendTeam })!;
+    const finishing = run.queue.start();
+    await readStarted.promise;
+    if (state === 'ended') orcaTeamEnableRuns.confirmTeamEnd(leadSessionId);
+    roster.resolve({ ...teamWithFirst(), teamId: state === 'ended' ? 'old-team' : 'replacement' });
+
+    const result = await finishing;
+    expect(createWorker).not.toHaveBeenCalled();
+    expect(result.members.map(({ progress }) => progress))
+      .toEqual(members.map(() => ({ status: 'not-started', reason: 'team-changed' })));
+    expect(run.appendTeam).toBe(appendTeam);
+    orcaTeamEnableRuns.background(viewId);
+    orcaTeamEnableRuns.view(run, 'chat');
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId: 'chat' });
+  });
+
   it('does not append after the team ends, even when the old roster arrives after a replacement team exists', async () => {
     const createWorker = hostCreation();
     const readStarted = Promise.withResolvers<void>();

@@ -25,6 +25,7 @@ export interface WorkerInfo {
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
+  workingDir?: string;
   role: string;
   bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -221,6 +222,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
+    ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
     agent:

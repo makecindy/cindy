@@ -393,6 +393,32 @@ export class ProjectAutomationLoader {
     });
   }
 
+  async migrateProjectSchedules(
+    fromWorkingDir: string,
+    toWorkingDir: string,
+    assertCurrent?: () => void,
+  ): Promise<number> {
+    if (sameWorkingDir(fromWorkingDir, toWorkingDir)) return 0;
+    const oldSpelling = workingDirStoragePath(fromWorkingDir);
+    return this.serializeProjectMutation(fromWorkingDir, async () => {
+      assertCurrent?.();
+      const allSchedules = await this.deps.storage.list();
+      const moving = allSchedules.filter(schedule => sameWorkingDir(schedule.workingDir, fromWorkingDir));
+      for (const schedule of moving) {
+        assertCurrent?.();
+        await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
+      }
+      assertCurrent?.();
+      const db = this.deps.getDb();
+      if (typeof db?.delete === 'function') {
+        await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, oldSpelling));
+      }
+      this.cache.delete(path.resolve(fromWorkingDir));
+      this.cache.delete(path.resolve(toWorkingDir));
+      return moving.length;
+    });
+  }
+
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const run = () => this.enqueueProjectMutation(workingDir, mutation);
     return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
