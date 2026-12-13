@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { displayNameOfStoredModelId, getModel } from '@cindy/model-providers';
-import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
-import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
+import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
+import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type CSSProperties, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils';
 import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { useWorkerTeamDeviceMotion } from './useWorkerTeamDeviceMotion';
 import { WorkerTeamCreationParticles } from './WorkerTeamCreationParticles';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
@@ -146,6 +147,7 @@ export function WorkerTeamView({
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  const deviceGrid = useWorkerTeamDeviceMotion(reducedMotion);
   const idPrefix = useId();
   const nextId = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -391,7 +393,7 @@ export function WorkerTeamView({
     }));
   const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = devices.filter(({ deviceId, online, supported }) => online && supported && !visibleIds.has(deviceId));
-  const computerCount = singleDevice ? 1 : visibleDevices.length + 1;
+  const computerCount = visibleDevices.length + 1;
 
   const afterVoiceSettles = async (
     action: (stopped?: StoppedTask) => void,
@@ -761,8 +763,7 @@ export function WorkerTeamView({
     const canAddHere = canAdd && (!device || (device.online && device.supported));
     const blockedReason = addCapacityBlockedReason ?? (device ? deviceBlockedReason(device) : undefined);
     const add = !progress && <TeamAddMember
-      name={singleDevice ? localLabel : name}
-      tile={singleDevice}
+      name={name}
       portalContainer={dialogContent}
       description={subtitle}
       label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
@@ -776,18 +777,15 @@ export function WorkerTeamView({
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
       onAddCompanion={(companion) => addMember({ kind: 'companion', companion })}
     />;
-    if (singleDevice) return <>
-      {existingResidents.map(renderExistingMember)}
-      {residents.map(renderMember)}
-      {add}
-    </>;
-
+    const residentCount = residents.length + existingResidents.length;
     return (
       <section
         key={deviceId === null ? 'local' : `remote:${deviceId}`}
         aria-label={name}
         data-creating={creating || undefined}
-        className="worker-team-device grid min-w-0 content-start gap-2 rounded-xl border border-[var(--border-default)] p-3"
+        data-testid={device ? undefined : 'worker-team-local-device'}
+        style={{ '--member-count': residentCount, '--requested-columns': Math.max(1, Math.ceil(residentCount / 3)) } as CSSProperties}
+        className="worker-team-device flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--border-default)] p-3"
       >
         <div className="flex min-w-0 items-center gap-2.5 pb-1">
           <span className="worker-team-device-glyph grid size-8 shrink-0 place-items-center rounded-lg border border-transparent bg-[var(--surface-chip)]">
@@ -797,7 +795,7 @@ export function WorkerTeamView({
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
             {subtitle}
           </div>
-          {!progress && residents.length === 0 && existingResidents.length === 0 && device && (
+          {!progress && residentCount === 0 && device && (
             <Button
               size="sm"
               variant="secondary"
@@ -813,11 +811,15 @@ export function WorkerTeamView({
             </Button>
           )}
         </div>
-        {existingResidents.map(renderExistingMember)}
-        {residents.length || existingResidents.length ? residents.map(renderMember) : (
+        {residentCount > 0 ? (
+          <div className="worker-team-device-members">
+            {existingResidents.map(renderExistingMember)}
+            {residents.map(renderMember)}
+          </div>
+        ) : (
           <p className="grid min-h-12 place-items-center text-12 text-[var(--text-secondary)]">{t('orca.teamView.emptyTeam')}</p>
         )}
-        {add}
+        {add && <div className="worker-team-device-add">{add}</div>}
       </section>
     );
   };
@@ -925,7 +927,7 @@ export function WorkerTeamView({
                   })}
                 </div>
               </nav>
-              {!progress && <div className="grid gap-2 border-b border-[var(--border-default)] px-4 py-2 min-[1080px]:hidden">
+              {!progress && <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-default)] px-4 py-2 min-[1080px]:hidden">
                 <Select
                   label={t('orca.teamView.templates')}
                   placeholder={t('orca.teamView.templates')}
@@ -941,7 +943,7 @@ export function WorkerTeamView({
                       {t('orca.teamView.favorites.title')}<ChevronDown size={14} aria-hidden />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} onEscapeKeyDown={preventCompositionEscape}>
+                  <PopoverContent align="end" collisionPadding={8} className={TEAM_POPOVER_CLASS} onEscapeKeyDown={preventCompositionEscape}>
                     {favoriteRows}
                   </PopoverContent>
                 </Popover> : <p className="text-12 text-[var(--text-secondary)]">{
@@ -951,7 +953,7 @@ export function WorkerTeamView({
               <div className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[max-content_max-content] overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:grid-rows-[minmax(0,1fr)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_300px]">
                 <div
                   data-testid="worker-team-canvas"
-                  className="worker-team-canvas min-h-[280px] min-w-0 p-4 min-[720px]:overflow-y-auto min-[1080px]:p-5"
+                  className="worker-team-canvas min-h-[280px] min-w-0 p-[var(--canvas-inset,1rem)] min-[720px]:overflow-y-auto min-[720px]:[--canvas-inset:1rem] min-[1080px]:[--canvas-inset:1.25rem]"
                   onClick={(event) => {
                     if (!progress && event.target instanceof Element && !event.target.closest('[data-team-action]')) selectMember(null);
                   }}
@@ -976,27 +978,21 @@ export function WorkerTeamView({
                     <section aria-label={t('orca.teamView.members')} data-team-creating={creatingTeam || undefined} className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4">
                       <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
-                        {singleDevice && (creatingDevices?.has(null) ? (
-                          <span className="flex items-center gap-1 text-[var(--status-info)]">
-                            <TeamCreationSpinner size={10} />{t('orca.teamProgress.status.creating')} · {localLabel}
-                          </span>
-                        ) : <DeviceStatus status="online" description={localDescription} />)}
                         <span className="text-[var(--text-secondary)]">
-                          {singleDevice ? '· ' : <><span>{t('orca.teamView.computerCount', { count: computerCount })}</span> · </>}
+                          <span>{t('orca.teamView.computerCount', { count: computerCount })}</span> ·{' '}
                           <span>{t('orca.teamView.memberCount', { count: memberCount })}</span> · {t('orca.teamView.leadAssignsWork')}
                         </span>
-                        {creatingTeam && !singleDevice && (
+                        {creatingTeam && (
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
                             <TeamCreationSpinner size={10} />{t('orca.teamProgress.creatingTeam')}
                           </span>
                         )}
                       </div>
-                      <div className={singleDevice ? 'worker-team-single-grid' : 'worker-team-device-grid'}
-                        data-testid={singleDevice ? 'worker-team-local-grid' : undefined}>
+                      <div className="worker-team-device-grid" ref={deviceGrid}>
                         {renderDevice(null)}
-                        {!singleDevice && visibleDevices.map(renderDevice)}
+                        {visibleDevices.map(renderDevice)}
                         {!progress && remainingDevices.length > 0 && (
-                          <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] p-3">
+                          <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] bg-[var(--canvas-surface)] p-3">
                             <div className="flex min-w-0 items-center gap-2.5 pb-1">
                               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
                                 <Plus size={15} aria-hidden />
@@ -1015,9 +1011,13 @@ export function WorkerTeamView({
                                 aria-label={`${device.name} ${t('orca.createWorker.deviceOnline')}`}
                                 title={device.name}
                                 disabled={!canAdd}
-                                onClick={() => onDraftChange((current) => ({
-                                  ...current, pinnedDevices: [...new Set([...current.pinnedDevices, device.deviceId])],
-                                }))}
+                                onClick={() => {
+                                  setAutoAddPending(false);
+                                  setAddDeviceId(device.deviceId);
+                                  onDraftChange((current) => ({
+                                    ...current, pinnedDevices: [...new Set([...current.pinnedDevices, device.deviceId])],
+                                  }));
+                                }}
                               >
                                 <PlatformGlyph platform={device.platform} isMobile={false} size={12} />
                                 <span className="min-w-0 flex-1 truncate">{device.name}</span>
@@ -1028,9 +1028,6 @@ export function WorkerTeamView({
                         )}
                       </div>
                     </section>
-                    {singleDevice && <p className="mt-3 flex w-full items-center gap-1.5 px-2 text-12 text-[var(--text-secondary)]">
-                      <Monitor size={13} className="shrink-0" aria-hidden />{t('orca.teamView.onlyThisComputer')}
-                    </p>}
                   </div>
                 </div>
                 <aside ref={progressRef} tabIndex={progress ? -1 : undefined}
@@ -1345,7 +1342,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer, tile,
+  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer,
 }: {
   label: string;
   name: string;
@@ -1358,7 +1355,6 @@ function TeamAddMember({
   triggerRef?: Ref<HTMLButtonElement>;
   blockedReason?: string;
   portalContainer: HTMLElement | null;
-  tile: boolean;
   onAddRole: TeamRoleOptionsProps['onChoose'];
   onAddCompanion: (choice: SelectableCompanion) => void;
 }) {
@@ -1371,9 +1367,7 @@ function TeamAddMember({
             ref={triggerRef}
             type="button"
             variant="secondary"
-            className={cn('w-full disabled:pointer-events-none',
-              tile ? 'h-auto min-h-[84px] rounded-xl border-dashed border-[var(--text-tertiary)] [--button-face-bg:transparent] [--button-face-border:transparent] data-[state=open]:border-[var(--focus-ring)]'
-                : 'rounded-lg bg-[var(--surface-chip)] data-[state=open]:[--button-face-border:var(--focus-ring)]')}
+            className="w-full rounded-lg bg-[var(--surface-chip)] disabled:pointer-events-none data-[state=open]:[--button-face-border:var(--focus-ring)]"
             data-team-action
             disabled={!!blockedReason}
             aria-label={label}

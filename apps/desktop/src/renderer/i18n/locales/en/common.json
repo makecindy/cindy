@@ -24306,7 +24306,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
-      "anotherComputerHint": "Choose a computer for another member",
+      "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",

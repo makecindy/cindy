@@ -24166,7 +24166,7 @@
       "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
-      "anotherComputerHint": "選一台電腦來加入成員",
+      "anotherComputerHint": "選擇電腦新增成員",
       "onlyThisComputer": "只有一台電腦可用，成員都在同一台電腦上執行",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",

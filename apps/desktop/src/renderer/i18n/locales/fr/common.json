@@ -24587,7 +24587,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
-      "anotherComputerHint": "Choisir un ordinateur pour ajouter un membre",
+      "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
       "taskDirectory": "Dossier de la tâche",

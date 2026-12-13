@@ -24166,7 +24166,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
-      "anotherComputerHint": "コンピューターを選んでメンバーを追加",
+      "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",

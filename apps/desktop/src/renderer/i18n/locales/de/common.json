@@ -24308,7 +24308,7 @@
       "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
-      "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
+      "anotherComputerHint": "Computer für neues Mitglied wählen",
       "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
       "taskDirectory": "Aufgabenverzeichnis",
