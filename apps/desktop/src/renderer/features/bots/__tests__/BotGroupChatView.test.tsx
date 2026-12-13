@@ -7450,7 +7450,7 @@ describe('sidebar topic reply navigation', () => {
               following: false,
               unread: { count: 1, mentioned: true, latest: 10 },
               lastMention: { messageId: mentionReplyId, authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
-              lastReply: { authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
+              lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 3000 },
             },
             {
               rootId: unrelatedRoot,
@@ -7485,7 +7485,9 @@ describe('sidebar topic reply navigation', () => {
     expect(within(panel).getByText('[bots.groupChat.server.thread.rootKind.task] Deploy pipeline tweak')).toBeTruthy();
     expect(within(panel).getByText('Billing invoice question')).toBeTruthy();
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();
-    expect(within(panel).queryByText(/Looks good/)).toBeNull();
+    expect(within(panel).getByText('Alice · Looks good')).toBeTruthy();
+    expect(within(panel).getByText('Alice · @Me please verify amount')).toBeTruthy();
+    expect(within(panel).queryByText('Bob · invoice.pdf')).toBeNull();
     const issueBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13022' });
     const prBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13080' });
     expect(issueBtn.textContent).toContain('#13022');
@@ -7502,6 +7504,7 @@ describe('sidebar topic reply navigation', () => {
     ]);
 
     fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    expect(within(panel).getByText('Bob · invoice.pdf')).toBeTruthy();
     const older = within(panel).getByRole('button', { name: /ccAgent.sidebar.dateGroup.older/ });
     expect(older.getAttribute('aria-expanded')).toBe('false');
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();

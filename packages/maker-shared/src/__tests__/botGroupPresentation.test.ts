@@ -40,6 +40,8 @@ import {
   formatBotGroupThreadRootTitle,
   hasActionableGroupThreads,
   isBotGroupThreadActionable,
+  botGroupThreadPreview,
+  runningBotGroupThreadIds,
   isBotGroupThreadMine,
   pickBotGroupThreadDisplayRefs,
 } from '../botGroupPresentation.js';
@@ -898,6 +900,36 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     thread({ rootId: 'followed-unread', following: true, unread: { count: 3, mentioned: false, latest: 12 }, lastReply: { authorName: 'Eve', text: 'New build ready', createdAt: 400 } }),
     thread({ rootId: 'unrelated', unread: { count: 4, mentioned: false }, lastReply: { authorName: 'Frank', text: 'Lunch plans', createdAt: 500 } }),
   ];
+
+  it('uses one unread mention for preview and focus only in mine, then returns to the visible tail', () => {
+    const row = thread({
+      rootId: 'billing', mentionedMe: true, unread: { count: 2, mentioned: true },
+      lastMention: { messageId: 'm1', authorName: 'Alice', text: '@me\nverify', createdAt: 10 },
+      lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 20 },
+    });
+    expect(botGroupThreadPreview(row, 'mine')).toEqual({ authorName: 'Alice', text: '@me verify', focusMessageId: 'm1' });
+    const latest = { authorName: 'Bob', text: 'invoice.pdf', focusMessageId: undefined };
+    expect(botGroupThreadPreview(row, 'all')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, unread: { count: 0, mentioned: false } }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastMention: null }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastReply: null }, 'all')).toBeNull();
+  });
+
+  it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
+    const speaker = { botId: 'a', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: 't' } as const;
+    const round = { status: 'running' as const, canContinue: false };
+    const other = { ...speaker, botId: 'b' };
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [
+      speaker, other, { ...speaker, threadRootId: null }, { ...speaker, threadRootId: undefined },
+      { ...speaker, threadRootId: 'queue', executionStatus: 'queued' },
+      { ...speaker, threadRootId: 'waiting', executionStatus: 'needs_input' },
+      { ...speaker, threadRootId: 'stopped', stopping: true },
+      { ...speaker, threadRootId: 'unknown', executionStatus: undefined },
+    ] })]).toEqual(['t']);
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [other] })]).toEqual(['t']);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [] }).size).toBe(0);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [speaker], status: 'idle' }).size).toBe(0);
+  });
 
   it('keeps participated and read @mentions discoverable under mine while keeping notifications quiet', () => {
     expect(isBotGroupThreadMine(threads[0]!)).toBe(true);

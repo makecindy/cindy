@@ -426,6 +426,7 @@ export function GroupThreadListTabBody({
       groupId={group.id}
       threads={group.threads ?? []}
       members={group.members}
+      round={group.round}
       filter={filter}
       onFilterChange={handleFilterChange}
       syncing={group.threadsSyncing === true}

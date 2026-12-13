@@ -24,6 +24,7 @@ import {
   type BotGroupPlanStepView,
   type BotGroupPlanView,
   type BotGroupReplyMode,
+  type BotGroupRoundView,
   type BotGroupSummary,
   type BotGroupThreadCodeRef,
   type BotGroupThreadRootKind,
@@ -1021,6 +1022,30 @@ export function isBotGroupThreadActionable(thread: BotGroupThreadSummary, openRo
   return thread.rootId !== openRootId
     && thread.unread.count > 0
     && (thread.unread.mentioned === true || thread.following === true);
+}
+
+export function botGroupThreadPreview(thread: BotGroupThreadSummary, filter: BotGroupThreadFilter) {
+  const mention = filter === 'mine' && thread.unread.mentioned && thread.unread.count > 0
+    && thread.lastMention?.messageId.trim() ? thread.lastMention : null;
+  const message = mention ?? thread.lastReply;
+  if (!message) return null;
+  return {
+    authorName: message.authorName.trim(),
+    text: message.text.replace(/\s+/g, ' ').trim(),
+    focusMessageId: mention?.messageId,
+  };
+}
+
+export function runningBotGroupThreadIds(round: BotGroupRoundView | undefined): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (round?.status === 'running') {
+    for (const speaker of round.speakers) {
+      if (speaker.threadRootId && speaker.executionStatus === 'running' && !speaker.stopping) {
+        ids.add(speaker.threadRootId);
+      }
+    }
+  }
+  return ids;
 }
 
 export function hasActionableGroupThreads(
