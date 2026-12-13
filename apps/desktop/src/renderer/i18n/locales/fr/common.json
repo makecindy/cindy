@@ -27731,6 +27731,9 @@
     "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
+    "hideAccounts": "Masquer les infos du compte",
+    "privateRoute": "Route {{index}}",
+    "privateSource": "Source {{index}}",
     "title": "Routage intelligent",
     "description": "Regroupez des sources déjà présentes dans Fournisseurs de modèles en un seul choix. Sélectionnez-le sous « Routage intelligent » dans le sélecteur de modèles et Cindy décide quelle source utiliser.",
     "routes": "Routes",

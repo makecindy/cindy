@@ -27254,6 +27254,9 @@
     "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
+    "hideAccounts": "隐名籍",
+    "privateRoute": "径 {{index}}",
+    "privateSource": "源 {{index}}",
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",

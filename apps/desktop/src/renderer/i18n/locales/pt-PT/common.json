@@ -27731,6 +27731,9 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto a instalar."
   },
   "modelGroups": {
+    "hideAccounts": "Ocultar dados da conta",
+    "privateRoute": "Rota {{index}}",
+    "privateSource": "Origem {{index}}",
     "title": "Roteamento inteligente",
     "description": "Combine fontes que já tem em Fornecedores numa única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide que fonte usar.",
     "routes": "Rotas",

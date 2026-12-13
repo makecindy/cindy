@@ -1,3 +1,4 @@
+import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
 import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -200,6 +201,7 @@ function routeTypeRedirects(config: ModelGroupsConfig, id: string) {
 }
 
 export function ModelGroupsSection(props: {
+  hideAccounts?: boolean;
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
@@ -208,14 +210,15 @@ export function ModelGroupsSection(props: {
   taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
-    <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+    <ProviderOpenerContext.Provider value={props.hideAccounts ? null : props.providerOpener ?? null}>
+      <ModelGroupsSectionBody hideAccounts={props.hideAccounts} scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
         focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
+function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
+  hideAccounts?: boolean;
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
@@ -232,6 +235,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
     [sourceRoutes],
   );
   const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
+  const privacy = useRoutingAliases(!!hideAccounts, sourceOptions, config);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
   const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
@@ -524,7 +528,32 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
   useSettingsSubpageBack(subpageOpen ? back : null);
 
   let detail: ReactNode = null;
-  if (view.kind === 'buddies') {
+  if (privacy && (sourceRoute || route)) {
+    const current = (sourceRoute ?? route)!;
+    const models = sourceRoute ? config.routes.filter(item => item.parent?.id === sourceRoute.id) : [];
+    detail = (
+      <div className="flex flex-col gap-6" data-testid="private-route">
+        <SettingsPageHeader title={privacy.route(current.id)} description={t(`modelGroups.strategy.${current.strategy}.title`)}
+          onBack={back} backLabel={t('modelGroups.title')} />
+        <SettingsCard>
+          {sourceRoute?.sources.map((source, index) => (
+            <SettingsRow key={index} title={privacy.source(source)}
+              lead={<span className="tabular-nums">{index + 1}</span>}
+              hint={source.off ? t('modelGroups.why.off') : availability.source(source)} />
+          ))}
+          {route?.candidates.map((candidate, index) => (
+            <SettingsRow key={modelGroupCandidateKey(candidate)} title={privacy.model(namesOf(candidate).modelName)}
+              lead={<span className="tabular-nums">{index + 1}</span>}
+              hint={[candidate.merged ? privacy.route(candidate.merged.id) : privacy.source(candidate),
+                candidate.off ? t('modelGroups.why.off') : availability.candidate(route, candidate)].filter(Boolean).join(' · ')} />
+          ))}
+        </SettingsCard>
+        {models.length > 0 && <SettingsCard>
+          {models.map(model => <SettingsRow key={model.id} title={privacy.model(model.name)} tag={model.hidden ? t('modelGroups.auto.hiddenTag') : undefined} />)}
+        </SettingsCard>}
+      </div>
+    );
+  } else if (view.kind === 'buddies' && !privacy) {
     detail = (
       <Suspense fallback={null}>
         <RemoteBuddyModelsPage deviceId={view.id} onBack={back} />
@@ -1003,13 +1032,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         titleId={modelGroupsSettings.routes.targetId}
         description={t('modelGroups.routesDescription')}
         caption={t('modelGroups.settings.scopeNote')}
-        action={
+        action={!privacy && (
           <Button variant="secondary" size="md" onClick={() => void addRoute()} disabled={!loaded || userRoutes.length >= MODEL_GROUP_LIMITS.routes}
             data-settings-search-action="Creates a route and opens it">
             <Plus size={14} aria-hidden />
             {t('modelGroups.settings.newRoute')}
           </Button>
-        }
+        )}
       >
         <div className="flex flex-col gap-4">
           {userRoutes.length > 0 && (
@@ -1023,7 +1052,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                     data-model-group-route={item.id}
                     data-settings-search-action="Opens one route"
                     lead={<SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
-                    title={item.name}
+                    title={privacy?.route(item.id) ?? item.name}
                     hint={routeSummary(item)}
                     chevron
                     onClick={() => openRoute(item.id)}
@@ -1053,13 +1082,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
           )}
         </div>
       </SettingsSection>
-      {!target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
+      {!privacy && !target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
     </SettingsSection>
   );
   return (
-    <>
+    <RoutingPrivacy.Provider value={privacy}>
       {detail}
       <Activity mode={detail ? 'hidden' : 'visible'}>{list}</Activity>
-    </>
+    </RoutingPrivacy.Provider>
   );
 }

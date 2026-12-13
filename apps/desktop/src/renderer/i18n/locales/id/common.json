@@ -27371,6 +27371,9 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "hideAccounts": "Sembunyikan info akun",
+    "privateRoute": "Rute {{index}}",
+    "privateSource": "Sumber {{index}}",
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",

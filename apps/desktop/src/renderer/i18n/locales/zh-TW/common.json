@@ -27254,6 +27254,9 @@
     "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
+    "hideAccounts": "隱藏帳號資訊",
+    "privateRoute": "路由 {{index}}",
+    "privateSource": "來源 {{index}}",
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",

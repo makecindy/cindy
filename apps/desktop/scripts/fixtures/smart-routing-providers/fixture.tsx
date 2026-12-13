@@ -121,7 +121,10 @@ void mountPage({
     modelGroups: {
       get: async () => config,
       set: async (next: ModelGroupsConfig) => { config = effective(next); return config; },
-      decisions: async () => [],
+      decisions: async () => [{
+        at: Date.now(), outcome: 'routed', groupType: 'route', groupId: 'auto:openai', groupName: 'OpenAI · work@example.com',
+        ...gpt('openai', 'gpt-6-sol'), accountId: 'default', modelName: 'GPT-6-Sol', sourceName: 'demo-operator',
+      }],
       resolve: async ({ selection }: { selection: ModelGroupSelection }) => {
         const route = config.routes.find((item) => item.id === selection.id);
         return { outcome: 'routed', trace: (route?.candidates ?? []).map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,

@@ -27254,6 +27254,9 @@
     "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
+    "hideAccounts": "계정 정보 숨기기",
+    "privateRoute": "경로 {{index}}",
+    "privateSource": "소스 {{index}}",
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",
