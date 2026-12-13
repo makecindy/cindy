@@ -212,7 +212,8 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -1376,29 +1377,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const insets = adaptiveWindow.insets;
   const keyboardState = useMobileKeyboardState();
   const {
-    connectionEpoch,
-    connectionIssue,
     getDevicePresenceEpoch,
     getPresenceAvailability,
-    getPresenceSnapshots,
     getSubscriptionIdentity,
     onAgentsChanged,
-    presenceVersion,
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
     invoke,
     openLink,
     reopenLink,
-    status,
     subscribe,
     unsubscribe,
-  } = useDeviceLink(deviceId);
+  } = useDeviceLinkActions();
+  const {
+    connectionEpoch,
+    connectionIssue,
+    status,
+    presenceAvailable,
+    devicePresenceEpoch: sessionDevicePresenceEpoch,
+    peerSnapshot: sessionPeerSnapshot,
+  } = useDeviceLinkPeerDetail(deviceId);
+  void presenceAvailable;
+  void sessionDevicePresenceEpoch;
   const { missing: returnFromMissingSession, returning: leavingMissingSession } = useViewedSession(deviceId, sessionId, status, readDeviceList);
-  const sessionPeerSnapshot = useMemo(
-    () => getPresenceSnapshots?.().find((snap) => snap.deviceId === deviceId) ?? null,
-    [deviceId, getPresenceSnapshots, presenceVersion],
-  );
   const agentNetUpgrade = useAgentNetUpgradePrompt(sessionPeerSnapshot);
   const agentNetRefusalReason = useMobileAgentNetVisibleRefusalReason();
   const revokedDevices = useRevokedDevices();
@@ -15033,7 +15035,7 @@ interface SessionComposerPaletteProps {
   currentSession: RemoteSession | null | undefined;
   deviceId: string;
   maker: ReturnType<typeof useMobileMakerTransport>;
-  openLink: ReturnType<typeof useDeviceLink>['openLink'];
+  openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   shareSelectionActive: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
   contextSheetOpen: boolean;

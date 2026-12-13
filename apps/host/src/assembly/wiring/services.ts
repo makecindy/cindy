@@ -1,3 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { createMaintenanceServices } from '../maintenance-services.js';
+import type { createHostConfirmations } from '../../host-confirmations.js';
+import type { createHostModelAccess } from '../../agent/model-access.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { RequestDocumentScope } from '../request-document.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { createLogger } from '../../../../desktop/src/main/logger.js';
@@ -16,6 +22,11 @@ import type { createHostSshRuntime } from '../../ssh/runtime.js';
 import type { HostAssemblySources } from '../context.js';
 
 export interface SharedWiringServices {
+  readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
+  readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
+  captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
+  readonly targetedConfirmations: Pick<ReturnType<typeof createHostConfirmations>, 'confirmDocument' | 'installDocument'> | null;
+  readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -77,6 +88,21 @@ export function createSessionControlAdmission(
       };
       epoch = { key, lease: issued };
       return issued;
+    },
+  };
+}
+
+export function createModelOperationScope() {
+  const operation = new AsyncLocalStorage<() => void>();
+  return {
+    current: () => operation.getStore(),
+    capture(sync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'>, check: () => void, deliver: () => void = check) {
+      return { async rotate() {
+        check();
+        const result = await operation.run(check, () => sync.rotate());
+        deliver();
+        return result;
+      } };
     },
   };
 }
