@@ -12,7 +12,8 @@ import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEI
 import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { TextInputInstance } from 'react-native';
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
-import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -103,13 +104,14 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate, onDraftEditing,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
   postingNotice?: import('react').ReactNode;
   onParticipate?(): void;
+  onDraftEditing?(): void;
   members: readonly BotGroupMemberView[];
   assistantEnabled?: boolean;
   conversationKind?: 'direct';
@@ -177,10 +179,14 @@ export function BotGroupComposer({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
+  const draftEditAction = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
+    onDraftEditing?.();
+    action(...args);
+  };
   const tray = useBotGroupComposerAttachments({
     deviceId,
     upload: uploadAttachment,
-    onPicked: () => { setSheetOpen(false); focusInput(); },
+    onPicked: draftEditAction(() => { setSheetOpen(false); focusInput(); }),
   });
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
@@ -262,6 +268,7 @@ export function BotGroupComposer({
     setCaret(next.caret);
     setForcedSelection({ start: next.caret, end: next.caret });
   };
+  const editTextAndCaret = draftEditAction(applyTextAndCaret);
 
   useIncomingShareComposer({
     destination: incomingShareDestination ?? '',
@@ -283,7 +290,7 @@ export function BotGroupComposer({
 
   const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
     const next = insertBotGroupMention(draft, range, option.label);
-    applyTextAndCaret(next);
+    editTextAndCaret(next);
     setTracked(current => {
       const remaining = retainBotGroupTrackedMentions(draft, next.text, {
         members: mentionMembers,
@@ -306,7 +313,7 @@ export function BotGroupComposer({
         const author = mentionCandidates.find(member => member.botId === authorId);
         const next = botGroupReplyMention(textRef.current, tracked, author);
         if (next) {
-          applyTextAndCaret(next);
+          editTextAndCaret(next);
           setTracked(next.tracked);
         }
       }
@@ -338,7 +345,7 @@ export function BotGroupComposer({
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
     });
     if (ambiguousName) {
-      Alert.alert(t('groupChat.errors.mentionAmbiguous', { name: ambiguousName }));
+      presentNativeInformationalAlert(t('groupChat.errors.mentionAmbiguous', { name: ambiguousName }));
       return;
     }
     sendingRef.current = true;
@@ -512,10 +519,10 @@ export function BotGroupComposer({
           accessibilityRole="button"
           accessibilityLabel={t('groupChat.composer.newTopic')}
           disabled={!online || !hasMembers}
-          onPress={() => {
+          onPress={draftEditAction(() => {
             setTopicComposerOpen(true);
             setFocused(true);
-          }}
+          })}
           style={({ pressed }) => [styles.newTopicButton, (!online || !hasMembers) && styles.disabled, pressed && mobileInteractionStyles.pressed]}
           testID="botGroup.composer.newTopic"
         >
@@ -578,7 +585,7 @@ export function BotGroupComposer({
       cursorColor={colors.inputCaret}
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
-      onChangeText={(value) => {
+      onChangeText={draftEditAction((value: string) => {
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
@@ -590,26 +597,29 @@ export function BotGroupComposer({
           editStart,
           editEnd,
         }));
-      }}
+      })}
       onSelectionChange={(event) => {
         selectionRef.current = event.nativeEvent.selection;
         setForcedSelection(undefined);
         setCaret(event.nativeEvent.selection.end);
       }}
-      onFocus={() => setFocused(true)}
+      onFocus={() => { setFocused(true); onDraftEditing?.(); }}
       onBlur={() => setFocused(false)}
       onPasteImages={(uris) => {
-        if (pasteAllowedRef.current) void tray.addPastedImages(uris);
-        else tray.dropPastedImages(uris);
+        if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
+        if (uris.length > 0) draftEditAction(tray.addPastedImages)(uris);
       }}
-      onPasteImagesLoading={(count) => { if (pasteAllowedRef.current) tray.beginPastePlaceholders(count); }}
+      onPasteImagesLoading={(count) => {
+        if (!pasteAllowedRef.current) return;
+        if (count > 0) draftEditAction(tray.beginPastePlaceholders)(count);
+      }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
       accessoryAbove={hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
           <TextInput
             value={title}
-            onChangeText={updateTitle}
+            onChangeText={draftEditAction(updateTitle)} onFocus={onDraftEditing}
             maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
             editable={online && hasMembers && !sending}
             placeholder={t('groupChat.composer.titlePlaceholder')}
@@ -626,11 +636,11 @@ export function BotGroupComposer({
             accessibilityLabel={t('groupChat.composer.closeNewTopic')}
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
-            onPress={() => {
+            onPress={draftEditAction(() => {
               setTopicComposerOpen(false);
               setFocused(false);
               Keyboard.dismiss();
-            }}
+            })}
             style={({ pressed }) => [styles.titleClose, pressed && mobileInteractionStyles.pressed]}
             testID="botGroup.composer.titleClear"
           >
@@ -640,13 +650,13 @@ export function BotGroupComposer({
         {hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
           onPreviewPending={pendingImagePreview.open}
           pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
-          onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
-          onRetryPending={tray.retryPendingUpload} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
+          onPreview={setPreviewId} onRemove={draftEditAction(tray.removeAttachment)} onRemovePending={draftEditAction(tray.removePendingUpload)}
+          onRetryPending={draftEditAction(tray.retryPendingUpload)} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
       </View> : null}
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
           accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
-          onPress={() => { setAlsoSendToMain(value => !value); attemptRef.current = null; }}
+          onPress={draftEditAction(() => { setAlsoSendToMain(value => !value); attemptRef.current = null; })}
           style={styles.topicOption} testID="botGroup.thread.alsoSend">
           {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
           <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>
