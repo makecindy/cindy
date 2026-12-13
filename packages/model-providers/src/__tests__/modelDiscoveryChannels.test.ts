@@ -631,9 +631,21 @@ describe('mergeDiscoveredRuntimeModels 排序', () => {
 
 describe('Magpie discovery pricing and refresh cleanup', () => {
   it.each([
-    ['team-route', 'persistent', 'high', 'high'],
-    ['gpt-6.3-astra', 'future', 'future', 'medium'],
-  ])('refreshes %s with just its recognized manifest levels', (id, extra, declaredDefault, expectedDefault) => {
+    {
+      id: 'team-route',
+      extra: 'persistent',
+      declaredDefault: 'medium',
+      efforts: ['high', 'persistent', 'medium'],
+      defaultEffort: 'medium',
+    },
+    {
+      id: 'gpt-6.3-astra',
+      extra: 'future',
+      declaredDefault: 'future',
+      efforts: ['high', 'medium'],
+      defaultEffort: 'high',
+    },
+  ])('refreshes $id with just its recognized manifest levels', ({ id, extra, declaredDefault, efforts, defaultEffort }) => {
     const discovered = parseModelsListResponse({ data: [{ id, magpie_label: 'Astra · QA', owned_by: 'codex',
       supported_reasoning_levels: ['high', extra, 'medium', 'high'].map(effort => ({ effort })),
       default_reasoning_level: declaredDefault,
@@ -643,7 +655,7 @@ describe('Magpie discovery pricing and refresh cleanup', () => {
         models: mergeDiscoveredRuntimeModels(existing, discovered),
       } },
     }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex![0];
-    expect(build([])).toMatchObject({ id, opaqueModelId: true, efforts: ['high', 'medium'], defaultEffort: expectedDefault });
+    expect(build([])).toMatchObject({ id, opaqueModelId: true, efforts, defaultEffort });
     expect(build([{ id, name: id, reasoning: false }])).toMatchObject({ efforts: [], defaultEffort: null });
   });
 
