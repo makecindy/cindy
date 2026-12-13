@@ -333,6 +333,9 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
 }
 
 function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
+  if (row.byokOnlyModel) {
+    return row.byokOnlyModel.availability === 'requires_payment' && !!row.byokOnlyModel.upstreamAccess;
+  }
   return row.avail.some((agent) => {
     const model = row.byAgent[agent];
     return model?.availability === 'requires_payment' && !!model.upstreamAccess;

@@ -413,3 +413,23 @@ it('shows the directory facts for a plugin-only model and toggles only its model
     [{ kind: 'model', providerId: view.id, modelIds: [model.id], disabled: false }],
   ]);
 });
+
+
+it.each([false, true])('shows upstream access required for a plugin-only model (disabled: %s)', disabled => {
+  const model: CatalogModel = {
+    ...models[0], id: 'factory/sonnet', name: 'Factory Sonnet', mode: 'chat', disabled,
+    availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+  };
+  const view: ProviderView = {
+    ...provider, id: 'byok-factory', source: 'organization', agents: [], models: {},
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [model],
+  };
+  render(<UnifiedModelList provider={view} />);
+  const row = within(screen.getByText(model.name).parentElement!);
+  expect(row.getByText('settings.providers.models.upstreamApplicationRequired')).toBeTruthy();
+  expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
+  expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
+  expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
+});
