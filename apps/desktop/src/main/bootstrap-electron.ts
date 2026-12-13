@@ -1,3 +1,4 @@
+import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
@@ -954,6 +955,8 @@ import {
   disposeHookControl,
 } from './hook-control';
 import { startAccountIntegrationsAfterOwnerDbReady } from './accountIntegrationStartup';
+import { startVideoSettlementRecovery, stopVideoSettlementRecovery, reopenVideoSettlementForSession, gatewayVideoSettlementObserver } from './usage/gatewayVideoSettlementService.js';
+import { bindVideoSettlementObserver } from './usage/gatewayVideoSettlementObservation.js';
 import { registerSkillhubIpc } from './skillhub/registerIpc';
 import { listAllowedSkillhubProjectRoots } from './skillhub/allowedProjectRoots';
 import { createDesktopSkillhubMarketService } from './skillhub/marketService.desktop';
@@ -2356,6 +2359,16 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
+      if (channel === 'git-context:pr-status-changed') {
+        const current = projectWindowOwnerStamp();
+        if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
+          && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, current);
+          }
+        }
+        return;
+      }
       if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
         || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
@@ -3005,7 +3018,10 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
     setCurrentDbClient(client, userId);
     usageReporting.prepareTokenReporting();
   },
-  clearCurrentDbClient,
+  clearCurrentDbClient(client) {
+    if (!client || tryGetDbClient() === client) stopVideoSettlementRecovery();
+    clearCurrentDbClient(client);
+  },
   log: dbClientLog,
 });
 
@@ -10409,7 +10425,9 @@ async function initializeReadyDesktop(): Promise<void> {
   setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
+  bindVideoSettlementObserver(gatewayVideoSettlementObserver);
   registerLocalDbIpc({
+    reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
     resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
@@ -10788,6 +10806,7 @@ async function initializeReadyDesktop(): Promise<void> {
             startImConnection,
             log: dbClientLog,
           });
+          startVideoSettlementRecovery();
           attemptStartScheduler();
           attemptStartEmbeddingHost();
           void recoverTaskMoveArrivals();
@@ -10801,6 +10820,7 @@ async function initializeReadyDesktop(): Promise<void> {
           startImConnection,
           log: dbClientLog,
         });
+        startVideoSettlementRecovery();
         attemptStartScheduler();
         attemptStartEmbeddingHost();
         void recoverTaskMoveArrivals();
@@ -11335,10 +11355,11 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', () => {
-  if (!app.isPackaged || process.platform !== 'darwin' || !process.argv.includes('--handover-to-host') ||
+  if (!app.isPackaged || !['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
   return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
-    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'));
+    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
+    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined);
 }, 'async');
 onQuit(
   'pi-subagent-final-sweep',

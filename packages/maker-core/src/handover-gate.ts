@@ -371,6 +371,23 @@ export function isHostProfileAdopted(profile: string): boolean {
   } catch { return true; }
 }
 
+export function withUnadoptedProfile(profile: string, operation: (pending: boolean) => void): void {
+  const { db, root, checkIdentity, close } = openLedger(profile, 'exclusive');
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    const state = readLockedLedger(db, root, checkIdentity);
+    const marker = readAdoptionMarker(root);
+    if (!state) {
+      if (marker !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
+      assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
+    }
+    if (state === 'host') throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    operation(state === 'pending');
+    checkIdentity();
+  } catch (error) { return fail(error); }
+  finally { close(); }
+}
+
 export function enterLegacyWriter(profile: string): Pick<AdmissionLease, 'release'> {
   const { db, root, checkIdentity, close } = openLedger(profile, 'shared');
   try {
