@@ -179,6 +179,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexPersistentEffort,
 } from './version-gates.js';
 import {
   emptyUserInputResponse,
@@ -364,7 +365,7 @@ const TERMINAL_RATE_LIMIT_RETRY_POLICY: TurnReplayRetryPolicy = {
   delayMs: terminalRateLimitRetryDelayMs,
 };
 
-type CodexEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+type CodexEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 const CODEX_MINIMAL_EFFORT_MODELS = new Set([
   'bytedance-seed/seed-2.1-pro',
@@ -396,9 +397,14 @@ function statusTextForItem(item: { type?: string; command?: string; tool?: strin
   }
 }
 
-function clampEffortForCodex(model: string, e: Effort | null): CodexEffort | undefined {
+export function clampEffortForCodex(
+  model: string,
+  e: Effort | null,
+  options?: { supportsPersistent?: boolean },
+): CodexEffort | undefined {
   if (!e) return undefined;
   if (e === 'minimal' && !CODEX_MINIMAL_EFFORT_MODELS.has(model)) return 'low';
+  if (e === 'persistent' && options?.supportsPersistent === false) return 'ultra';
   return e;
 }
 
@@ -409,7 +415,8 @@ function isStoredCodexEffort(value: unknown): value is Effort {
     || value === 'high'
     || value === 'xhigh'
     || value === 'max'
-    || value === 'ultra';
+    || value === 'ultra'
+    || value === 'persistent';
 }
 
 function reconcileMutableEffortFromThreadSettings(
@@ -933,6 +940,11 @@ function isExactArchivedThreadResumeError(error: unknown, threadId: string): boo
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
 }
 
+function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
+  return isExactThreadLookupError(error,
+    `codex app-server thread/fork error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+}
+
 function isExactThreadLookupError(error: unknown, message: string): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
@@ -957,6 +969,7 @@ const HOSTED_THREAD_RPC_MAX_MS = 5 * 60_000;
 const HOSTED_ENVIRONMENT_STATUS_TIMEOUT_MS = 10_000;
 
 const CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS = 30 * 60_000;
+export const CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS = 24 * 60 * 60_000;
 
 const CODEX_UPSTREAM_IDLE_SLICE_MS = 60_000;
 
@@ -981,6 +994,15 @@ function parseCodexIdleTimeoutMs(raw: string | undefined): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS;
   return Math.floor(n);
+}
+
+export function resolveCodexUpstreamIdleTimeoutMs(
+  raw: string | undefined,
+  effort: Effort | null | undefined,
+): number {
+  if (raw !== undefined && raw !== '') return parseCodexIdleTimeoutMs(raw);
+  if (effort === 'persistent') return CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS;
+  return CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS;
 }
 
 const CODEX_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
@@ -1063,6 +1085,7 @@ const CODEX_EFFORTS: EffortDescriptor[] = [
   { id: 'xhigh', displayName: 'Extra High', description: 'Extended reasoning budget' },
   { id: 'max', displayName: 'Maximum', description: 'Very high reasoning budget (model-dependent)' },
   { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning budget (model-dependent)' },
+  { id: 'persistent', displayName: 'Persistent', description: 'Up to 24h persistent autonomous reasoning (model-dependent)' },
 ];
 
 const CODEX_PERMISSION_MODES: PermissionModeDescriptor[] = [
@@ -1260,8 +1283,13 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      referencedPaths.push(referencedPathForBlock(block.path, workingDir, 'file'));
-      insertPreambleOnce();
+      const ref = referencedPathForBlock(block.path, workingDir, 'file');
+      if (block.manualMergeAttachment) {
+        plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+      } else {
+        referencedPaths.push(ref);
+        insertPreambleOnce();
+      }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
         plannedInputs.push({ type: 'mention', name: block.name || basenameForMention(block.path), path: block.path });
@@ -4768,8 +4796,13 @@ assertRouteCurrent();
     let mutableCatalogModel: string | undefined = opts.model;
     let hasSelectedEffort = opts.effort !== undefined;
     let mutableEffort: Effort | null = opts.effort ?? 'high';
+    let persistentEffortSupported = true;
     const currentWireEffort = () =>
-      clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
+      clampEffortForCodex(
+        hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel,
+        mutableEffort,
+        { supportsPersistent: persistentEffortSupported },
+      );
     let mutablePermissionMode: PermissionMode =
       hardReadOnly ? 'ask' : opts.permissionMode ?? 'ask';
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
@@ -4924,13 +4957,22 @@ assertRouteCurrent();
       ? path.join(hosted.guestHome, 'codex')
       : undefined;
     if (guestCodexHome) await fs.mkdir(guestCodexHome, { recursive: true, mode: 0o700 });
+    const subscriptionHistoryHome = !opts.remoteHostId ? nativeSubscriptionAccount?.historyDir : undefined;
+    const subscriptionSourceHome = subscriptionHistoryHome ? nativeSubscriptionAccount?.configDir : undefined;
+    if (subscriptionHistoryHome) await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
+    const resolvedResumeStorage = !opts.remoteHostId && !localApplicationHome && !guestCodexHome && opts.resumeSessionId
+      ? await this.deps.resolveCodexThreadStorage?.(
+          opts.resumeSessionId, subscriptionHistoryHome ? { skipLegacyDiscovery: true } : undefined,
+        )
+      : undefined;
     const sessionStorage = localApplicationHome
       ? {historyHome:localApplicationHome,sqliteHome:localApplicationHome}
       : guestCodexHome
       ? { historyHome: guestCodexHome, sqliteHome: guestCodexHome }
-      : !opts.remoteHostId && opts.resumeSessionId
-        ? await this.deps.resolveCodexThreadStorage?.(opts.resumeSessionId)
-        : undefined;
+      : resolvedResumeStorage
+      ?? (subscriptionHistoryHome
+        ? { historyHome: subscriptionHistoryHome, sqliteHome: subscriptionHistoryHome }
+        : undefined);
     const sessionSqliteHome = sessionStorage?.sqliteHome;
     const companionEnvironment = opts.botRuntimeProfile && !opts.remoteHostId && sid
       ? await this.deps.resolveSessionEnvironment?.(sid) : undefined;
@@ -5155,8 +5197,20 @@ assertRouteCurrent();
       assertCurrentHost('initialize');
       if (!opts.remoteHostId && this.deps.prepareCodexSkills && !hostedGuest) {
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
-        await this.deps.prepareCodexSkills(initResp.codexHome);
-        assertCurrentHost('Skill projection refresh');
+        const isExternalSourceHome = Boolean(
+          subscriptionSourceHome
+          && (path.resolve(initResp.codexHome) === path.resolve(subscriptionSourceHome)
+            || (sessionStorage?.historyHome !== undefined
+              && path.resolve(sessionStorage.historyHome) === path.resolve(subscriptionSourceHome))),
+        );
+        if (!isExternalSourceHome) {
+          const isAccountScopedHome = Boolean(
+            (subscriptionHistoryHome && path.resolve(initResp.codexHome) === path.resolve(subscriptionHistoryHome))
+            || (localApplicationHome !== undefined && path.resolve(initResp.codexHome) === path.resolve(localApplicationHome)),
+          );
+          await this.deps.prepareCodexSkills(initResp.codexHome, isAccountScopedHome ? subscriptionSourceHome : undefined);
+          assertCurrentHost('Skill projection refresh');
+        }
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
         refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
@@ -5177,6 +5231,7 @@ assertRouteCurrent();
       throw error;
     }
     const sessionCodexHome = initResp.codexHome ?? null;
+    persistentEffortSupported = supportsCodexPersistentEffort(initResp.userAgent);
     if (initResp.codexHome && !accountProviderId && !nativeSubscriptionAccount && !sessionStorage) this.codexHome = initResp.codexHome;
     const sessionCredentialMode = opts.remoteHostId
       ? resolveAgentCredentialMode({
@@ -6380,7 +6435,11 @@ assertRouteCurrent();
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
         ...(opts.confirmHostedRuntimeSelection ? {
-          model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
+          model_reasoning_effort: clampEffortForCodex(
+            mutableCatalogModel ?? mutableModel,
+            opts.effort ?? null,
+            { supportsPersistent: persistentEffortSupported },
+          ) ?? 'none',
         } : {}),
         ...nativeContinuationConfig,
         'features.goals': false,
@@ -6610,7 +6669,11 @@ assertRouteCurrent();
       && this.deps.prepareCodexResumeSession && !opts.remoteHostId && !hostedGuest) {
       try {
         preparedResumePath = accountSessionHost && sessionCodexHome
-          ? await this.deps.prepareCodexResumeSession(opts.resumeSessionId, { codexHome: sessionCodexHome, providerId: accountProviderId })
+          ? await this.deps.prepareCodexResumeSession(opts.resumeSessionId, {
+              codexHome: sessionCodexHome, providerId: accountProviderId,
+              ...(!resolvedResumeStorage && !localApplicationHome && subscriptionSourceHome
+                ? { sourceCodexHome: subscriptionSourceHome } : {}),
+            })
           : await this.deps.prepareCodexResumeSession(opts.resumeSessionId);
       } catch (e) {
         if (accountSessionHost || sessionStorage?.rolloutPath || e instanceof CodexResumePreparationBlockedError) {
@@ -8429,7 +8492,8 @@ assertRouteCurrent();
       }
     }
 
-    const upstreamIdleTimeoutMs = parseCodexIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS);
+    const currentUpstreamIdleTimeoutMs = () =>
+      resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
     const pendingToolItemIds = new Set<string>();
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
@@ -8549,17 +8613,19 @@ assertRouteCurrent();
     }
     function armUpstreamIdle(): void {
       clearUpstreamIdle();
-      if (upstreamIdleTimeoutMs <= 0) return;
+      const timeoutMs = currentUpstreamIdleTimeoutMs();
+      if (timeoutMs <= 0) return;
       if (closed || !isTurnInFlight) return;
       if (pendingToolItemIds.size > 0) return;
-      upstreamIdleRemainingMs = upstreamIdleTimeoutMs;
+      upstreamIdleRemainingMs = timeoutMs;
       armUpstreamIdleSlice();
     }
     function restoreUpstreamIdle(remainingMs: number): void {
       if (upstreamIdleTimer || upstreamIdleRemainingMs > 0) return;
-      if (upstreamIdleTimeoutMs <= 0 || closed || !isTurnInFlight) return;
+      const timeoutMs = currentUpstreamIdleTimeoutMs();
+      if (timeoutMs <= 0 || closed || !isTurnInFlight) return;
       if (pendingToolItemIds.size > 0) return;
-      upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, upstreamIdleTimeoutMs));
+      upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, timeoutMs));
       armUpstreamIdleSlice();
     }
     function armUpstreamIdleSlice(): void {
@@ -8920,7 +8986,7 @@ assertRouteCurrent();
           : null;
       if (!isTurnInFlight && !pendingTurnId) return;
       if (!opts?.ignorePendingTools && pendingToolItemIds.size > 0) return;
-      const idleMs = opts?.timeoutMs ?? upstreamIdleTimeoutMs;
+      const idleMs = opts?.timeoutMs ?? currentUpstreamIdleTimeoutMs();
       const msSinceLast =
         upstreamIdleLastEventAt > 0 ? Date.now() - upstreamIdleLastEventAt : null;
       const turnId = currentTurnId ?? pendingTurnId;
@@ -12845,7 +12911,9 @@ assertRouteCurrent();
           || await modelSwitchRequiresRebuild(model, { providerId })) {
           throw new Error('Codex cannot apply the selection on the current native thread');
         }
-        const nativeEffort = effort === null ? undefined : clampEffortForCodex(model, effort);
+        const nativeEffort = effort === null
+          ? undefined
+          : clampEffortForCodex(model, effort, { supportsPersistent: persistentEffortSupported });
         if (effort !== null && nativeEffort !== effort) throw new Error('Codex cannot apply the requested effort');
         const applied = await applyHostedThreadSettings({
           model,
@@ -13983,7 +14051,7 @@ assertRouteCurrent();
         if (reviewMode) return;
         const becameSelected = !hasSelectedEffort;
         if (newEffort === mutableEffort && !becameSelected) return;
-        const clamped = clampEffortForCodex(mutableModel, newEffort);
+        const clamped = clampEffortForCodex(mutableModel, newEffort, { supportsPersistent: persistentEffortSupported });
         log.debug('setEffort', { from: mutableEffort, to: newEffort, clamped });
         mutableEffort = newEffort;
         hasSelectedEffort = true;
@@ -13995,6 +14063,10 @@ assertRouteCurrent();
 
       getEffort() {
         return mutableEffort;
+      },
+
+      getEffectiveEffort() {
+        return currentWireEffort() ?? null;
       },
 
       async setPermissionMode(newMode: PermissionMode) {
@@ -14463,10 +14535,15 @@ assertRouteCurrent();
       const contextWindow = opts.reviewMode ? null
         : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
       const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-      const storage = await this.deps.resolveCodexThreadStorage?.(opts.threadId);
+      const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const storage = await this.deps.resolveCodexThreadStorage?.(
+        opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
+      );
       const companionEnvironment = opts.sessionId
         ? await this.deps.resolveSessionEnvironment?.(opts.sessionId) : undefined;
-      const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const effectiveStorage = storage ?? (subscriptionAccount?.historyDir
+        ? { historyHome: subscriptionAccount.historyDir, sqliteHome: subscriptionAccount.historyDir }
+        : undefined);
       const baseIdentity = {
         sessionId: opts.sessionId ?? '', accountProviderId,
         accountSessionHost: subscriptionAccount !== undefined || accountProviderId !== undefined
@@ -14476,7 +14553,7 @@ assertRouteCurrent();
         policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
       };
       const subscriptionSuffix = subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '';
-      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage }) + subscriptionSuffix;
+      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage: effectiveStorage }) + subscriptionSuffix;
       const freshLiveKey = storage ? localSessionHostIdentity(baseIdentity) + subscriptionSuffix : targetKey;
       if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
       for (const [key, host] of hosts) {
@@ -14567,20 +14644,35 @@ assertRouteCurrent();
     try {
       const guestCodexHome = opts.hostedGuestHome ? path.join(opts.hostedGuestHome, 'codex') : undefined;
       if (guestCodexHome && !opts.providerId) throw new Error('shared-provider Codex fork requires the shared provider');
+      const subscriptionHistoryHome = nativeSubscriptionAccount?.historyDir;
+      const resolvedForkStorage = guestCodexHome
+        ? undefined
+        : await this.deps.resolveCodexThreadStorage?.(
+            opts.sourceSdkSessionId, subscriptionHistoryHome ? { skipLegacyDiscovery: true } : undefined,
+          );
+      if (!guestCodexHome && !resolvedForkStorage && subscriptionHistoryHome) {
+        await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
+      }
       const forkStorage = guestCodexHome
         ? { historyHome: guestCodexHome, sqliteHome: guestCodexHome }
-        : await this.deps.resolveCodexThreadStorage?.(opts.sourceSdkSessionId);
+        : resolvedForkStorage
+        ?? (subscriptionHistoryHome
+          ? { historyHome: subscriptionHistoryHome, sqliteHome: subscriptionHistoryHome }
+          : undefined);
       if (forkStorage?.rolloutPath && !(await fs.lstat(forkStorage.rolloutPath)).isFile()) {
         throw new CodexResumePreparationBlockedError('Codex fork history is unavailable');
       }
-      let preparedSourcePath = opts.stripEncryptedReasoning && !guestCodexHome
+      const sourceCodexHome = !guestCodexHome && !resolvedForkStorage && subscriptionHistoryHome
+        ? nativeSubscriptionAccount?.configDir : undefined;
+      const forkFallbackCodexHome = forkStorage?.historyHome ?? nativeSubscriptionAccount?.configDir;
+      let preparedSourcePath = opts.stripEncryptedReasoning && !guestCodexHome && !sourceCodexHome
         ? nativeSubscriptionAccount
-          ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: nativeSubscriptionAccount.configDir })
+          ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: forkFallbackCodexHome! })
           : await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId)
         : undefined;
       let historyChecked = false;
-      if (opts.stripEncryptedReasoning && (preparedSourcePath || this.codexHome)) {
-        await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, nativeSubscriptionAccount?.configDir));
+      if (opts.stripEncryptedReasoning && !sourceCodexHome && (preparedSourcePath || this.codexHome)) {
+        await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkFallbackCodexHome));
         historyChecked = true;
       }
       const forkSqliteHome = forkStorage?.sqliteHome;
@@ -14626,15 +14718,89 @@ assertRouteCurrent();
             if (forkCodexHome && !forkAccountId && !nativeSubscriptionAccount && !forkStorage) this.codexHome = forkCodexHome;
             stage = 'source-prepare';
             if (!guestCodexHome) preparedSourcePath ??= nativeSubscriptionAccount
-              ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: forkCodexHome ?? nativeSubscriptionAccount.configDir })
+              ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, {
+                  codexHome: forkCodexHome ?? nativeSubscriptionAccount.configDir,
+                  ...(sourceCodexHome ? { sourceCodexHome } : {}),
+                })
               : await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId);
             if (opts.stripEncryptedReasoning && !historyChecked) {
               await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkCodexHome ?? nativeSubscriptionAccount?.configDir));
             }
+            const assertForkCurrent = () => {
+              forkRouteSignal.throwIfAborted();
+              if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+              nativeSubscriptionAccount?.assertCurrent();
+              writer?.assertCurrent();
+            };
+            const requestForkWithUnarchive = async (
+              buildParams: () => ThreadForkParams,
+              options: { markDispatched: boolean; timeoutMs?: number },
+            ): Promise<ThreadForkResponse> => {
+              const sendRaw = (forkParams: ThreadForkParams) => host.request<ThreadForkResponse>(Method.ThreadFork, forkParams, {
+                ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+                beforeDispatch: () => {
+                  assertForkCurrent();
+                  if (options.markDispatched) forkDispatched = true;
+                },
+              });
+              const send = () => {
+                const forkParams = buildParams();
+                return sendRaw(forkParams).catch((error: unknown) => {
+                  if (!(error instanceof AppServerResponseError) || error.code !== -32600) throw error;
+                  if (opts.workingDir && supportsCodexReadonlyReferenceDirs(initResp.userAgent)
+                    && error.message.includes(`Could not load saved permission profile \`${READONLY_REFERENCES_PERMISSION_PROFILE}\``)
+                    && error.message.includes('default_permissions requires a `[permissions]` table')) {
+                    return sendRaw({
+                      ...forkParams,
+                      config: { ...forkParams.config, ...readonlyReferencesConfig(opts.workingDir) },
+                    });
+                  }
+                  if (sourceCodexHome && preparedSourcePath && !guestCodexHome && !forkParams.sandbox
+                    && error.message.includes('Could not load saved permission profile')) {
+                    return sendRaw({
+                      ...forkParams,
+                      sandbox: 'read-only',
+                    });
+                  }
+                  throw error;
+                });
+              };
+              try {
+                return await send();
+              } catch (error) {
+                if (!sourceCodexHome || !preparedSourcePath || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)) {
+                  throw error;
+                }
+                assertForkCurrent();
+                preparedSourcePath = await syncCodexArchiveState(
+                  (method, requestParams) => host.request(method, requestParams, {
+                    timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+                    beforeDispatch: assertForkCurrent,
+                  }),
+                  opts.sourceSdkSessionId, false, assertForkCurrent,
+                );
+                return await send();
+              }
+            };
             if (
               !lastTurnId && (tailTurnsToDrop > 0 || opts.forkAtTimestampMs !== undefined) && !opts.stripEncryptedReasoning
               && codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])
             ) {
+              if (sourceCodexHome && preparedSourcePath) {
+                const probe = await requestForkWithUnarchive(() => ({
+                  threadId: opts.sourceSdkSessionId,
+                  ...(customProvider ? { modelProvider: customProvider } : {}),
+                  ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
+                  ephemeral: true,
+                  ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
+                  ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
+                }), { markDispatched: false, timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS });
+                if (probe.thread.id) {
+                  createdThreadIds.add(probe.thread.id);
+                  await host.unsubscribeThread(probe.thread.id);
+                  createdThreadIds.delete(probe.thread.id);
+                }
+              }
               lastTurnId = await resolveForkTurnAnchor(
                 (method, params) => host.request(method, params),
                 opts.sourceSdkSessionId,
@@ -14659,10 +14825,9 @@ assertRouteCurrent();
                 ...codexGuestFeatureOverrides(features),
               };
             }
-            const params: ThreadForkParams = {
+            const baseForkParams: ThreadForkParams = {
               threadId: opts.sourceSdkSessionId,
               ...(customProvider ? { modelProvider: customProvider } : {}),
-              ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
               ...(!usedNativeForkAnchor ? { persistExtendedHistory: true } : {}),
               ...(usedNativeForkAnchor ? { lastTurnId } : {}),
               ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
@@ -14670,24 +14835,10 @@ assertRouteCurrent();
               ...(guestForkConfig ? { config: guestForkConfig } : {}),
             };
             stage = 'thread-fork';
-            const requestFork = (forkParams: ThreadForkParams) => host.request<ThreadForkResponse>(Method.ThreadFork, forkParams, {
-              beforeDispatch: () => {
-                forkRouteSignal.throwIfAborted();
-                if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
-                writer?.assertCurrent();
-                forkDispatched = true;
-              },
-            });
-            const resp = await requestFork(params).catch((error: unknown) => {
-              if (!opts.workingDir || !supportsCodexReadonlyReferenceDirs(initResp.userAgent)
-                || !(error instanceof AppServerResponseError) || error.code !== -32600
-                || !error.message.includes(`Could not load saved permission profile \`${READONLY_REFERENCES_PERMISSION_PROFILE}\``)
-                || !error.message.includes('default_permissions requires a `[permissions]` table')) throw error;
-              return requestFork({
-                ...params,
-                config: { ...params.config, ...readonlyReferencesConfig(opts.workingDir) },
-              });
-            });
+            const resp = await requestForkWithUnarchive(() => ({
+              ...baseForkParams,
+              ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
+            }), { markDispatched: true });
             return { host, resp, initResp, usedNativeForkAnchor };
           } catch (error) {
             if (!forkDispatched && error instanceof CodexRouteSelectionChangedError && !forkRouteSignal.aborted) {

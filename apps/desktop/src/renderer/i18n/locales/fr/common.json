@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quittez complètement l’ancienne version de Cindy. Si le transfert reste impossible, redémarrez l’ordinateur puis réessayez.",
+    "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
+    "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
+    "WRITER_STILL_RUNNING": "Un autre processus Cindy utilise ce profil. Quittez-le complètement, puis réessayez.",
+    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le transfert. Fermez l’ancienne application et vérifiez l’emplacement du profil avant de réessayer."
+  },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
     "note": "Scannez le code ou ouvrez la page Google. La tâche reprendra dès qu’Antigravity aura confirmé l’accès.",
@@ -2584,6 +2591,19 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
+      "limitedAppearance": {
+        "label": "Effets d’interface",
+        "mascot": "Chat festif",
+        "options": {
+          "off": "Aucun",
+          "christmas": "Noël blanc"
+        },
+        "menu": {
+          "hideMascot": "Masquer le chat",
+          "closeAll": "Tout désactiver",
+          "openSettings": "Ouvrir les réglages d’apparence"
+        }
+      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
@@ -4930,6 +4950,7 @@
           "menu": "Modifier l'estimation du prix API",
           "title": "Estimation du prix API de {{model}}",
           "description": "Sert uniquement à estimer la consommation sur votre propre API ou route d'abonnement. Cela ne modifie pas la facture du fournisseur.",
+          "subscriptionEstimateHint": "Abonnement · estimé d’après les tarifs officiels de l’API",
           "currency": "Devise",
           "input": "Entrée",
           "output": "Sortie",
@@ -11156,10 +11177,12 @@
         "stars_other": "{{count}} étoiles",
         "stars_many": "{{count}} étoiles",
         "textOptional": "Texte de l’avis (facultatif)",
+        "howWasIt": "Comment ça s’est passé ?",
+        "experiencePrompt": "Quel usage en avez-vous fait ? Qu’est-ce qui vous a aidé ou gêné ? (facultatif)",
         "submit": "Publier l’avis",
         "update": "Mettre à jour l’avis",
         "cancel": "Annuler",
-        "action": "Évaluer",
+        "action": "Donner mon avis",
         "distribution": "Répartition des notes",
         "open": "Évaluer le plugin",
         "collapse": "Fermer l’avis",
@@ -14150,6 +14173,7 @@
       "mask": {
         "toolAccess": "Accès aux outils",
         "catchup": {
+          "mentionedYou": "Vous ont mentionné",
           "title": "Mentions me concernant",
           "me": "Moi",
           "markAll": "Tout marquer comme lu",
@@ -15976,6 +16000,7 @@
     }
   },
   "common": {
+    "save": "Enregistrer",
     "dismiss": "Fermer"
   },
   "commonUi": {
@@ -17808,6 +17833,13 @@
       "syntheticContinueLabel": "Poursuivre la tâche inachevée (instruction système)",
       "syntheticTriggerLabel": "Instruction système",
       "showMore_many": "{{count}} de plus",
+      "mergePrevious": "Fusionner avec le message précédent",
+      "mergedMentionEdit": "Envoyez les références aux fichiers ou dossiers dans un message séparé. Votre modification reste ouverte.",
+      "confirmAttachmentEdit": "Vérifier la position des pièces jointes",
+      "checkAttachmentGroups": "Enregistrer les pièces jointes avec les passages indiqués ?",
+      "attachToWholeEdit": "Les groupes d’origine ne peuvent plus être identifiés. Enregistrer les pièces jointes restantes pour l’ensemble du message modifié ? Annulez pour poursuivre la modification.",
+      "mergePreviousGroup": "Fusionner {{count}} messages consécutifs",
+      "mergeUnavailable": "Ces messages ne peuvent plus être fusionnés.",
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",
@@ -18850,6 +18882,7 @@
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
+      "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
@@ -20381,7 +20414,10 @@
       "waitingWorkflowProgress": "En attente du Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Traitement en cours, {{name}}…",
       "issueTip": "{{name}}, essayez /issue pour nous envoyer vos retours ou suggestions",
-      "runningTool": "{{tool}} en cours d'exécution…"
+      "runningTool": "{{tool}} en cours d'exécution…",
+      "waitingBackgroundTool": "En attente de l’outil en arrière-plan : {{tool}}",
+      "waitingBackgroundTools": "En attente de {{count}} outils en arrière-plan : {{tool}}",
+      "waitingBackgroundToolGeneric": "En attente de l’outil en arrière-plan…"
     },
     "remoteSession": {
       "reconnecting": "Connexion à l'appareil distant perdue : reconnexion…",
@@ -21007,6 +21043,7 @@
         "delete": "Supprimer",
         "pin": "Épingler",
         "unpin": "Désépingler",
+        "markAsUnread": "Marquer comme non lu",
         "muteNotifications": "Couper les notifications",
         "unmuteNotifications": "Autoriser les notifications",
         "archived": "Archivée",
@@ -21953,7 +21990,8 @@
     "high": "Élevé",
     "xhigh": "Très élevé",
     "max": "Maximal",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistant"
   },
   "scheduler": {
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
@@ -24448,15 +24486,17 @@
       "label": "Mode de collaboration",
       "single": "Individuel",
       "team": "Équipe",
-      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
+      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs",
+      "creatingHint": "Création des membres en cours. Vous pourrez changer de mode ensuite."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nouvelle tâche · Configuration de l’équipe",
       "lead": "Lead",
       "writeToLead": "Écrire au Lead",
       "createTogether": "Le premier message crée la tâche et son équipe",
       "members": "Membres de l’équipe : {{names}}",
       "sendAndEnable": "Envoyer et lancer la collaboration",
-      "firstMessageSent": "Premier message envoyé au Lead",
+      "firstMessageSent": "Le premier message a été envoyé à Lead.",
       "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
       "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
       "teamCount_one": "Équipe · {{count}} membre",
@@ -24464,8 +24504,12 @@
       "teamCount_other": "Équipe · {{count}} membres"
     },
     "teamProgress": {
-      "title": "Progression de la création de l’équipe",
-      "summary": "{{created}} membres créés sur {{total}}",
+      "title": "Progression de la création",
+      "summary": "{{created}} / {{total}} prêts",
+      "headingCreating": "Création en cours {{created}} / {{total}}",
+      "creatingTeam": "Création en cours",
+      "batching": "Jusqu’à deux membres à la fois par ordinateur. Les ordinateurs peuvent travailler en parallèle.",
+      "backgroundHint": "La création continue en arrière-plan après la fermeture. Un récapitulatif apparaîtra dans la conversation.",
       "initialInstructionNotSent": "La première tâche n’a pas été envoyée",
       "initialInstructionUnconfirmed": "L’envoi de la première tâche n’a pas pu être confirmé",
       "rosterCandidate": "Même nom dans la liste : {{name}}",
@@ -24475,6 +24519,7 @@
       "edit": "Modifier l’équipe",
       "background": "Continuer en arrière-plan",
       "done": "Terminé",
+      "checkingTeam": "Vérification de l’équipe…",
       "softLimitExceeded": "L’équipe dépasse la taille recommandée.",
       "rosterUnavailable": "La liste des membres n’a pas pu être confirmée.",
       "noCandidates": "Aucun membre portant le même nom n’a été trouvé.",
@@ -24530,37 +24575,37 @@
       "closeAddMember": "Fermer l’ajout de membres",
       "addMemberHint": "Choisissez un rôle pour ajouter un membre, puis ajustez ses réglages à droite.",
       "favorites": {
-        "title": "Favoris",
-        "navigation": "Favoris et modèles",
-        "new": "Nouveau favori",
-        "saveNew": "Enregistrer comme nouveau favori",
-        "empty": "Aucun favori pour le moment.",
-        "unavailable": "Cet ordinateur ne peut pas enregistrer de favoris d’équipe.",
+        "title": "Équipes enregistrées",
+        "navigation": "Équipes enregistrées et modèles",
+        "new": "Nouvelle équipe enregistrée",
+        "saveNew": "Enregistrer comme nouvelle équipe",
+        "empty": "Aucune équipe enregistrée pour le moment.",
+        "unavailable": "Cet ordinateur ne peut pas enregistrer d’équipes.",
         "customized": "Personnalisé",
-        "save": "Enregistrer l’équipe dans les favoris",
-        "saved": "Enregistré dans les favoris",
-        "remove": "Retirer l’équipe des favoris",
-        "removeNamed": "Retirer {{name}} des favoris",
+        "save": "Enregistrer l’équipe",
+        "saved": "Équipe enregistrée",
+        "remove": "Retirer des équipes enregistrées",
+        "removeNamed": "Retirer {{name}} des équipes enregistrées",
         "rename": "Renommer",
         "renameNamed": "Renommer {{name}}",
-        "name": "Nom du favori",
-        "limit": "Vous pouvez enregistrer jusqu’à 50 favoris. Retirez-en un pour en enregistrer un autre.",
+        "name": "Nom de l’équipe enregistrée",
+        "limit": "Vous pouvez enregistrer jusqu’à 50 équipes. Retirez-en une pour en enregistrer une autre.",
         "invalid": "Certains paramètres sont à vérifier.",
         "conflict": "Cette équipe enregistrée a été mise à jour ailleurs.",
-        "writeFailed": "Impossible d’enregistrer les modifications des favoris.",
+        "writeFailed": "Impossible d’enregistrer les modifications de l’équipe.",
         "fix": {
           "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",
           "companion": "Vérifiez l’ami sélectionné.",
           "model": "Vérifiez le modèle et les autorisations.",
           "project": "Choisissez un dossier de projet disponible.",
-          "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau le favori quand l’ordinateur sera en ligne.",
+          "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau l’équipe enregistrée quand l’ordinateur sera en ligne.",
           "worktree": "Choisissez une branche de worktree disponible."
         },
         "blank": "Configuration vierge",
-        "modified": "Modifié",
-        "saveChanges": "Enregistrer les modifications",
-        "restore": "Restaurer la version enregistrée",
-        "removeModifiedWarning": "Ce favori contient des modifications non enregistrées. Le retirer effacera aussi ces modifications.",
+        "modified": "Non enregistré",
+        "saveChanges": "Enregistrer les modifications de l’équipe",
+        "restore": "Restaurer l’équipe enregistrée",
+        "removeModifiedWarning": "Cette équipe contient des modifications non enregistrées. La retirer des équipes enregistrées effacera aussi ces modifications.",
         "keepFavorite": "Garder"
       },
       "templates": "Modèles d’équipe",
@@ -27815,6 +27860,8 @@
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
+      "belowReserve": "Réserve minimale de quota atteinte",
+      "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",
@@ -27845,6 +27892,14 @@
       "autoSwitch": {
         "title": "Changer de source automatiquement en cas d’échec",
         "hint": "Quand la source utilisée par cette route échoue, passer à la suivante utilisable et le noter sous ce tour. Désactivé, le changement est seulement proposé sur l’erreur."
+      },
+      "reservePercent": {
+        "title": "Réserve minimale de quota",
+        "hint": "Ne s’applique pas aux sources à l’usage",
+        "off": "Aucune réserve (0%)",
+        "option": "Réserver {{percent}}%",
+        "optionRecommended": "Réserver {{percent}}% (Recommandé)",
+        "summary": "Réserve ≥{{percent}}%"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",
