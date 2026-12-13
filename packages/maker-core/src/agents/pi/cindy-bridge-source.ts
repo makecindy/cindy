@@ -5603,7 +5603,9 @@ export default async function cindyBridge(piApi: any) {
       if (!message || typeof message !== 'object') return false;
       if (key === 'contents') {
         if (message.role !== 'user' || !Array.isArray(message.parts)) return false;
-        return keptEntries(message.parts).some((part: any) => !part?.functionResponse);
+        return keptEntries(message.parts).some((part: any) =>
+          !part?.functionResponse && !part?.inlineData && !part?.fileData
+          && typeof part?.text === 'string' && part.text.trim().length > 0);
       }
       if (key === 'messages') {
         if (message.role !== 'user') return false;

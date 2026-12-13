@@ -2223,6 +2223,29 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain('call_bad');
   });
 
+  it('keeps recovery feedback when a Google sibling result only carries a screenshot (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const google = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [
+          { functionCall: { id: 'call_bad', name: 'codemode', args: {} } },
+          { functionCall: { id: 'call_ok', name: 'screenshot', args: {} } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' } } },
+          { functionResponse: { id: 'call_ok', name: 'screenshot', response: { output: 'captured' } } },
+          { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
+        ] },
+      ],
+    };
+    const out = filter(google, new Set(['call_bad']));
+    const wire = JSON.stringify(out);
+    expect(wire).toContain('aW1hZ2U=');
+    expect(wire).toContain('The previous codemode call was rejected');
+    expect(wire).not.toContain('call_bad');
+  });
+
   it('restores a Gemini thought signature when the signed first parallel call is rejected (codex P1)', () => {
     const filter = loadRejectedToolCallFilter();
     const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
