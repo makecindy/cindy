@@ -27,6 +27,13 @@ describe('parseStrictNumberString / parseStrictBooleanString', () => {
     expect(parseStrictNumberString('12px')).toBeUndefined();
     expect(parseStrictNumberString('1_000')).toBeUndefined();
     expect(parseStrictNumberString('9007199254740993')).toBeUndefined();
+    for (const raw of ['9007199254740993.0', '9007199254740993e0', '-9007199254740993e0', '1e20']) {
+      expect(parseStrictNumberString(raw)).toBeUndefined();
+      expect(coerceArgsForZodSchema(raw, z.number())).toBe(raw);
+      expect(coerceArgsForJsonSchema(raw, { type: 'number' })).toBe(raw);
+    }
+    expect(parseStrictNumberString('9007199254740991.0')).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseStrictNumberString('9007199254740991e0')).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('parses only true/false strings for booleans', () => {
@@ -184,6 +191,41 @@ describe('coerceArgsForZodSchema', () => {
 });
 
 describe('coerceArgsForJsonSchema', () => {
+  it('preserves ambiguous object and array union inputs, including permissive and referenced branches', () => {
+    const objectBranch = { type: 'object', properties: { value: { type: 'number' } } };
+    const arrayBranch = { type: 'array', items: { type: 'number' } };
+    for (const keyword of ['anyOf', 'oneOf']) {
+      for (const alternate of [{}, true, { $ref: '#/$defs/free' }]) {
+        const objectInput = { value: '123' };
+        const arrayInput = ['123'];
+        expect(coerceArgsForJsonSchema(objectInput, {
+          $defs: { free: {} }, [keyword]: [objectBranch, alternate],
+        })).toBe(objectInput);
+        expect(coerceArgsForJsonSchema(arrayInput, {
+          $defs: { free: {} }, [keyword]: [arrayBranch, alternate],
+        })).toBe(arrayInput);
+      }
+    }
+    const input = { kind: 'wait', value: '123' };
+    expect(coerceArgsForJsonSchema(input, {
+      anyOf: [
+        { type: 'object', properties: { kind: { const: 'wait' }, value: { type: 'number' } } },
+        {},
+      ],
+    })).toBe(input);
+    expect(coerceArgsForJsonSchema(['123'], {
+      anyOf: [arrayBranch, { type: 'null' }],
+    })).toEqual([123]);
+  });
+
+  it('uses additionalProperties only for undeclared fields', () => {
+    expect(coerceArgsForJsonSchema({ query: '123', denied: '456', extra: '789' }, {
+      type: 'object',
+      properties: { query: true, denied: false },
+      additionalProperties: { type: 'number' },
+    })).toEqual({ query: '123', denied: '456', extra: 789 });
+  });
+
   it('coerces numbers and booleans across properties, items, $ref, allOf, and nullable anyOf', () => {
     const schema = {
       type: 'object',

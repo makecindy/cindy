@@ -118,6 +118,15 @@ describe('Antigravity catalog projection', () => {
                 limit: { type: 'integer' },
                 strict: { type: 'boolean' },
                 label: { type: 'string' },
+                unsafe: { type: 'number' },
+                flexible: {
+                  anyOf: [{ type: 'object', properties: { value: { type: 'number' } } }, {}],
+                },
+                freeField: {
+                  type: 'object',
+                  properties: { query: true },
+                  additionalProperties: { type: 'number' },
+                },
               },
             },
           },
@@ -170,7 +179,10 @@ describe('Antigravity catalog projection', () => {
       method: 'tools/call',
       params: {
         name: 'visible_tool',
-        arguments: { config: { limit: '50', strict: 'true', label: '789' } },
+        arguments: { config: {
+          limit: '50', strict: 'true', label: '789', unsafe: '9007199254740993e0',
+          flexible: { value: '123' }, freeField: { query: '123', extra: '456' },
+        } },
       },
     });
 
@@ -186,7 +198,10 @@ describe('Antigravity catalog projection', () => {
         method: 'tools/call',
         params: {
           name: 'visible_tool',
-          arguments: { config: { limit: 50, strict: true, label: '789' } },
+          arguments: { config: {
+            limit: 50, strict: true, label: '789', unsafe: '9007199254740993e0',
+            flexible: { value: '123' }, freeField: { query: '123', extra: 456 },
+          } },
         },
       }),
     ]);

@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 const MAX_DEPTH = 32;
 const STRICT_NUMBER_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-const STRICT_INT_RE = /^-?\d+$/;
 
 export interface CoerceSchemaArgsOptions {
   booleans?: boolean;
@@ -61,7 +60,7 @@ export function parseStrictNumberString(raw: string): number | undefined {
   if (trimmed.length === 0 || !STRICT_NUMBER_RE.test(trimmed)) return undefined;
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) return undefined;
-  if (STRICT_INT_RE.test(trimmed) && !Number.isSafeInteger(parsed)) return undefined;
+  if (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)) return undefined;
   return Object.is(parsed, -0) ? 0 : parsed;
 }
 
@@ -448,7 +447,7 @@ function jsonSchemaBranches(schema: JsonSchemaNode): JsonSchemaNode[] {
     const raw = schema[key];
     if (!Array.isArray(raw)) continue;
     for (const item of raw) {
-      const node = asJsonSchema(item);
+      const node = item === true ? {} : asJsonSchema(item);
       if (node) branches.push(node);
     }
   }
@@ -508,27 +507,30 @@ function jsonSchemaAcceptsPrimitive(
 }
 
 function matchingJsonSchemaBranches(
-  value: Record<string, unknown>,
+  value: Record<string, unknown> | unknown[],
   branches: readonly JsonSchemaNode[],
   root: JsonSchemaNode,
 ): JsonSchemaNode[] {
   return branches.filter((rawBranch) => {
     const branch = resolveJsonSchemaRef(rawBranch, root, new Set());
-    const props = branch ? asJsonSchema(branch.properties) : undefined;
-    if (!props) return false;
-    let sawLiteral = false;
+    if (!branch) return true;
+    const types = jsonSchemaTypes(branch);
+    if (types.length > 0 && !types.includes(Array.isArray(value) ? 'array' : 'object')) return false;
+    if (!isPlainObject(value)) return true;
+    const props = asJsonSchema(branch.properties);
+    if (!props) return true;
+    const required = Array.isArray(branch.required) ? branch.required : [];
     for (const [key, rawProp] of Object.entries(props)) {
+      if (!Object.hasOwn(value, key)) {
+        if (required.includes(key)) return false;
+        continue;
+      }
       const prop = asJsonSchema(rawProp);
       if (!prop) continue;
-      if ('const' in prop) {
-        sawLiteral = true;
-        if (!Object.hasOwn(value, key) || value[key] !== prop.const) return false;
-      } else if (Array.isArray(prop.enum) && prop.enum.length === 1) {
-        sawLiteral = true;
-        if (!Object.hasOwn(value, key) || value[key] !== prop.enum[0]) return false;
-      }
+      if ('const' in prop && value[key] !== prop.const) return false;
+      if (Array.isArray(prop.enum) && !prop.enum.includes(value[key])) return false;
     }
-    return sawLiteral;
+    return true;
   });
 }
 
@@ -573,36 +575,10 @@ function coerceJsonSchemaValue(
   }
 
   const branches = jsonSchemaBranches(resolved);
-  if (branches.length > 0 && isPlainObject(current)) {
+  if (branches.length > 0 && (isPlainObject(current) || Array.isArray(current))) {
     const matched = matchingJsonSchemaBranches(current, branches, root);
-    let targetBranch = matched.length === 1 ? matched[0] : undefined;
-    if (!targetBranch && matched.length === 0) {
-      const objectBranches = branches
-        .map((branch) => resolveJsonSchemaRef(branch, root, new Set()))
-        .filter((branch): branch is JsonSchemaNode => !!branch && (
-          jsonSchemaTypes(branch).includes('object')
-          || isPlainObject(branch.properties)
-          || isPlainObject(branch.additionalProperties)
-        ));
-      if (objectBranches.length === 1) targetBranch = objectBranches[0];
-    }
-    if (targetBranch) {
-      const coerced = coerceJsonSchemaValue(current, targetBranch, root, depth + 1);
-      if (coerced.changed) {
-        changed = true;
-        current = coerced.value;
-      }
-    }
-  } else if (branches.length > 0 && Array.isArray(current)) {
-    const arrayBranches = branches
-      .map((branch) => resolveJsonSchemaRef(branch, root, new Set()))
-      .filter((branch): branch is JsonSchemaNode => !!branch && (
-        jsonSchemaTypes(branch).includes('array')
-        || isPlainObject(branch.items)
-        || Array.isArray(branch.prefixItems)
-      ));
-    if (arrayBranches.length === 1) {
-      const coerced = coerceJsonSchemaValue(current, arrayBranches[0], root, depth + 1);
+    if (matched.length === 1) {
+      const coerced = coerceJsonSchemaValue(current, matched[0], root, depth + 1);
       if (coerced.changed) {
         changed = true;
         current = coerced.value;
@@ -634,8 +610,9 @@ function coerceJsonSchemaValue(
     let objChanged = false;
     const next: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(current)) {
-      const childSchema = (properties && Object.hasOwn(properties, key) ? asJsonSchema(properties[key]) : undefined)
-        ?? additional;
+      const childSchema = properties && Object.hasOwn(properties, key)
+        ? asJsonSchema(properties[key])
+        : additional;
       if (!childSchema) {
         setOwnProperty(next, key, entry);
         continue;
