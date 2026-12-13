@@ -70,6 +70,7 @@ interface Options {
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   orca?: OrcaMcpDeps;
+  taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
@@ -253,6 +254,8 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
+        () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat
@@ -312,6 +315,7 @@ export function createHostToolService(options: Options) {
                 }
               }
             : undefined,
+          getUserDataDir: () => ownerScopedPath(options.profileDir, options.ownerId),
         },
       }),
       ...(options.files ? { files: createFileToolExecutor(options.files, getPluginHostToolCaller) } : {}),

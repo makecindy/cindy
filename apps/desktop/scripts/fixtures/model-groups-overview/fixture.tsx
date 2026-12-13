@@ -1,6 +1,6 @@
 import { ctx as page, mountPage, subscription } from '../../ui-page/harness';
 import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from '../../../src/renderer/components/settings/OpenAiAccountGroupSection';
-import { ModelGroupsOverview } from '../../../src/renderer/components/settings/ModelGroupsOverview';
+import { ModelGroupsOverview, useModelGroupsOverviewData } from '../../../src/renderer/components/settings/ModelGroupsOverview';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
@@ -255,6 +255,17 @@ function StandaloneConnectionDetail() {
   return <OpenAiAccountGroupSection providerId="demo-key" group={group} />;
 }
 
+function OverviewPage() {
+  const data = useModelGroupsOverviewData(config);
+  return (
+    <ProviderOpenerContext.Provider value={(source) => (source.agentDeviceId === SHARES[1] ? null
+      : () => { calls.opened.push(`provider:${source.agentDeviceId ?? 'local'}:${source.providerId}`); })}>
+      <ModelGroupsOverview config={config} data={data} onOpenRoute={(id) => calls.opened.push(`route:${id}`)}
+        onOpenSourceRoute={(id) => calls.opened.push(`source:${id}`)} />
+    </ProviderOpenerContext.Provider>
+  );
+}
+
 void mountPage({
   host: (ctx) => (ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
@@ -382,10 +393,7 @@ void mountPage({
     }
     return (
     <main className="mx-auto w-full max-w-[920px] p-6">
-      <ProviderOpenerContext.Provider value={(source) => (source.agentDeviceId === SHARES[1] ? null
-        : () => { calls.opened.push(`provider:${source.agentDeviceId ?? 'local'}:${source.providerId}`); })}>
-        <ModelGroupsOverview config={config} onOpenRoute={(id) => calls.opened.push(`route:${id}`)} onOpenSourceRoute={(id) => calls.opened.push(`source:${id}`)} />
-      </ProviderOpenerContext.Provider>
+      <OverviewPage />
       {ctx.data.mixed ? <MixedElsewhere /> : null}
     </main>
     );

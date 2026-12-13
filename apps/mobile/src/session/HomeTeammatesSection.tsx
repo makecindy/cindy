@@ -1,5 +1,5 @@
 import { HomeReadingRow } from './HomeReadingRow';
-import { HiddenChatGroups } from './HiddenChatGroups';
+import { HiddenChatGroupsSheet } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { TeammateStatusDot } from './TeammateStatusDot';
@@ -8,10 +8,11 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Eye, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
 import { resolveRemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { openManualChatInvite } from '@/chat/chatInviteIntent';
+import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
@@ -48,6 +49,7 @@ import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import { cloudCompanionRoute } from './teammateNavigation';
+import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
   mobileSessionIdentityKey,
@@ -130,18 +132,20 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
-    [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
+  const items = useMemo(() => {
+    const base = cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames, cloud.retiredBotIds) : roster.items;
+    return dedupeMigratedTeammateRows(base, roster.isOnline);
+  }, [cloud.actors, cloud.deviceNames, cloud.retiredBotIds, cloud.supported, roster.isOnline, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
   useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);
-  const cloudActor = (row: HostedRemoteCollectionItem) => cloud.supported && row.item.revision === CLOUD_ROW_REVISION ? cloudActorForRow(cloud.actors, row) : null;
   const quietPresence = (row: HostedRemoteCollectionItem) => cloud.supported && !!cloudActorForRow(cloud.actors, row);
   const showGroups = groups.supported || groups.items.length > 0;
   const search = query.trim();
   const entries = useTeammateEntries(items, showGroups ? groups.items : undefined, search);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
-    const actor = cloudActor(row);
+    const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
+      ? cloudActorForRow(cloud.actors, row) : null;
     if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
     else void navigation.openTeammate(row);
   };
@@ -225,7 +229,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
-  const { unread, mentioned, hasNonGroupUnread, groupDone, waiting, errorLabel } = useAttentionSummary(
+  const { unread, mentioned, hasNonGroupUnread, waiting, errorLabel } = useAttentionSummary(
     visible ? summaryEntries : null,
     activities,
     roster.isOnline,
@@ -234,11 +238,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     activeTasksByGroup,
     teammateKeyForRow,
   );
-  const showGroupDone = groupDone && !waiting && !errorLabel && !mentioned && !hasNonGroupUnread;
   const attentionLabel = [
     unread ? t('devices.companions.unread') : '',
     mentioned ? t('groupChat.thread.mentioned') : '',
-    showGroupDone ? t('devices.companions.avatarStatus.done') : '',
     waiting ? t('devices.companions.awaiting') : errorLabel,
   ].filter(Boolean).join(', ');
   const attentionStyle = [
@@ -249,7 +251,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         ? styles.errorDot
         : mentioned || hasNonGroupUnread
           ? null
-          : groupDone ? styles.doneDot : styles.neutralUnreadDot,
+          : styles.neutralUnreadDot,
   ];
   const setTeammatesCollapsed = navigation.setTeammatesCollapsed;
   const toggleCollapsed = useCallback(() => {
@@ -268,7 +270,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const groupCreateTargets = useStableValue(roster.groupTargets.filter(groups.isOnline), sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
   const { user } = useAuth();
+  const chatClient = useChatClient();
   const canInvite = !!user;
+  const canRecoverGroups = canInvite && chatClient.enabled;
   const showCreate = (canCreate || canInvite) && !search;
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
@@ -286,7 +290,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
+  const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
+  const openHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(owner);
+  }, [owner]);
+  const closeHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(null);
+  }, []);
   const pendingOptionsAction = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    closeHiddenGroups();
+    pendingOptionsAction.current = null;
+  }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
     setOptionsOpen(true);
@@ -385,6 +401,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         }],
       });
     }
+    if (canRecoverGroups) {
+      sections.push({
+        id: 'hiddenGroups',
+        items: [{
+          id: 'hiddenGroups',
+          title: t('groupChat.hiddenGroups.title'),
+          sfSymbol: 'eye',
+          icon: Eye,
+          testID: 'home.teammatesOptions.hiddenGroups',
+          onPress: () => runAfterOptionsClose(openHiddenGroups),
+        }],
+      });
+    }
     if (error) {
       sections.push({
         id: 'retry',
@@ -404,6 +433,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [
     botTargets,
     canInvite,
+    canRecoverGroups,
     creator.botLabel,
     creator.groupLabel,
     creator.startBot,
@@ -413,6 +443,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     groupTargetsList,
     onChangeShowCollapsedAvatars,
     onChangeViewMode,
+    openHiddenGroups,
     retry,
     retrying,
     runAfterOptionsClose,
@@ -595,7 +626,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
         </HomeReadingRow> : null}
       </DisclosureItem>}
-    {canInvite && !collapsed && !search && <HiddenChatGroups key={owner} refresh={groups.refresh} />}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (
@@ -613,6 +643,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           />
         )}
       </MountOnFirstOpen>
+      <HiddenChatGroupsSheet visible={hiddenGroupsOpen} onClose={closeHiddenGroups} refresh={groups.refresh} />
       {creator.sheets}
     </>
   );
@@ -633,7 +664,6 @@ function useAttentionSummary(
     let unread = false;
     let mentioned = false;
     let hasNonGroupUnread = false;
-    let groupDone = false;
     for (const entry of entries ?? []) {
       const { row } = entry;
       const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id,
@@ -646,8 +676,6 @@ function useAttentionSummary(
         }
         continue;
       }
-      const groupSummary = activeTasksByGroup?.get(row.item.ref.id);
-      if (groupSummary && groupSummary.unreadDoneCount > 0) groupDone = true;
       const groupUnread = row.chatUnread
         ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0
         : mainUnread;
@@ -658,14 +686,13 @@ function useAttentionSummary(
         }
       }
     }
-    return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}:${Number(groupDone)}`;
-  }, [activeTasksByGroup, activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
+    return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}`;
+  }, [activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
   const unreadKey = useSyncExternalStore(subscribeRemoteResourceCache, readUnreadKey);
   const unread = unreadKey[0] === '1';
   const mentioned = unreadKey[2] === '1';
   const hasNonGroupUnread = unreadKey[4] === '1';
-  const groupDone = unreadKey[6] === '1';
-  const unreadSummary = { unread, mentioned, hasNonGroupUnread, groupDone };
+  const unreadSummary = { unread, mentioned, hasNonGroupUnread };
   let errorLabel = '';
   for (const { kind, row } of entries ?? []) {
     const online = (kind === 'group' ? isGroupOnline : isOnline)(row.host);
@@ -813,7 +840,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   cellNameSpace: { height: lineHeight.caption },
   unreadDot: { width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   neutralUnreadDot: { backgroundColor: colors.textTertiary },
-  doneDot: { backgroundColor: colors.statusDone },
   attentionDot: { backgroundColor: colors.statusAwaiting },
   errorDot: { backgroundColor: colors.statusError },
   addCircle: { borderRadius: radius.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },

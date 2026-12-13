@@ -79,7 +79,7 @@ export function checkDeviceInvokeOwnership(ts, rows, readSource, protocol, allow
   const draft = protocol.COMPOSER_DRAFT_GET_CHANNEL;
   const get = declaration('apps/host/src/agent/composer-drafts.ts', 'getHostComposerDraft');
   if (routed && call(registration(device, 'registry.register', draft), 'getHostComposerDraft', ['sessionKey'])
-    && call(get, 'store.get', ['sessionKey'])) connected.add(draft);
+    && call(get, 'store.get', ['sessionKey', 'true'])) connected.add(draft);
 
   const issues = [];
   for (const { key, kind, owner, sub } of deviceInvokeRules) {

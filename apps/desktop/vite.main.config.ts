@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
@@ -19,8 +20,8 @@ function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
         const srcPath = path.join(localesRoot, locale, 'common.json');
         this.emitFile({
           type: 'asset',
-          fileName: `i18n-locales/${locale}.json`,
-          source: fs.readFileSync(srcPath, 'utf8'),
+          fileName: `i18n-locales/${locale}.json.gz`,
+          source: gzipSync(fs.readFileSync(srcPath), { level: 9 }),
         });
       }
     },
@@ -125,6 +126,7 @@ export default defineConfig(({ mode }) => {
           : [],
     },
     define: {
+      'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': JSON.stringify(readMainEnv('VITE_CINDY_ORCA_TEAM_MODE')),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(
         readViteEnv('VITE_CINDY_AUTH_REGION'),
       ),
@@ -207,7 +209,6 @@ export default defineConfig(({ mode }) => {
           'protobufjs/minimal',
           '@parcel/watcher',
           'sharp',
-          'loudness',
           'ssh2',
           'cpu-features',
           'ssh-config',
@@ -217,6 +218,7 @@ export default defineConfig(({ mode }) => {
           'discord.js',
           'zlib-sync',
           'node-pty',
+          'exceljs',
         ],
         onwarn(warning, defaultHandler) {
           if (

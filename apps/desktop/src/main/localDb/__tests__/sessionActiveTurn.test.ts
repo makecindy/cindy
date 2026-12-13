@@ -1766,4 +1766,28 @@ describe('sessionActiveTurn', () => {
     );
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
   });
+
+  it('markSessionTurnEndedIfStarted leaves never-started sessions unstamped while still closing started turns', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEndedIfStarted,
+      drainSessionActiveTurnWrites,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-never-started');
+    markSessionTurnEndedIfStarted('s-never-started');
+    await drainSessionActiveTurnWrites('s-never-started');
+    expect(await readMarks(client, 's-never-started')).toEqual({
+      active_turn_started_at: null,
+      last_turn_ended_at: null,
+    });
+
+    await seedSession(client, 's-started-close');
+    markSessionTurnStarted('s-started-close');
+    markSessionTurnEndedIfStarted('s-started-close');
+    await drainSessionActiveTurnWrites('s-started-close');
+    const startedRow = await readMarks(client, 's-started-close');
+    expect(startedRow?.active_turn_started_at).toBeTypeOf('number');
+    expect(startedRow?.last_turn_ended_at).toBeGreaterThanOrEqual(startedRow!.active_turn_started_at!);
+  });
 });

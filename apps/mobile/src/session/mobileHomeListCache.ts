@@ -332,6 +332,7 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
   }
+  if (item.imInboxBound === true) session.imInboxBound = true;
   if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
     session.inboxHandledAt = item.inboxHandledAt;
   } else if (item.inboxHandledAt === null) {

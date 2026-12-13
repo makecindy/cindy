@@ -4,13 +4,13 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 export type SwitchOfferApplier = (
   sessionId: string,
   expected: ModelGroupSwitchOffer,
-  hint: { providerGroupExhausted?: boolean },
+  hint: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
 ) => Promise<ModelGroupApplySwitchOfferResult>;
 
 function readExpectedSwitchOffer(raw: unknown): {
   sessionId: string;
   expected: ModelGroupSwitchOffer;
-  hint: { providerGroupExhausted?: boolean };
+  hint: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean };
 } {
   const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   const offer = value.offer && typeof value.offer === 'object' ? value.offer as Record<string, unknown> : null;
@@ -25,7 +25,10 @@ function readExpectedSwitchOffer(raw: unknown): {
   return {
     sessionId,
     expected: offer as unknown as ModelGroupSwitchOffer,
-    hint: value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {},
+    hint: {
+      ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+      ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+    },
   };
 }
 
