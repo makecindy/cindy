@@ -677,6 +677,7 @@ describe('ModelGroupsSection route type selector', () => {
       'modelGroups.settings.reservePercent.option',
       'modelGroups.settings.reservePercent.option',
       'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
     ]);
     fireEvent.click(options[1]!);
 
