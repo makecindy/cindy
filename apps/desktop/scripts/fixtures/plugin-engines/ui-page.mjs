@@ -7,6 +7,7 @@ export default {
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
     'byok-droid-effort': { about: 'Plugin-only enterprise BYOK model uses its catalog reasoning levels' },
+    'byok-droid-ready': { about: 'Plugin-only BYOK model: direct engine selection, favorites and the engine options' },
     'byok-droid-not-installed': { about: 'Plugin-only BYOK model: missing Droid CLI and plugin settings action' },
     'byok-droid-not-signed-in': { about: 'BYOK model with a built-in engine: Droid sign-in guidance in the configuration flyout' },
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
@@ -32,6 +33,26 @@ export default {
       await first.locator('[data-price-tier]').getByText('¥', { exact: true }).waitFor();
       await second.getByText(await ui.t('newChat.modelSelector.pricing.free')).waitFor();
       if (await modelRows.count() !== 3) throw new Error('Expected one group of three Acme BYOK models');
+      if (ui.case === 'byok-droid-ready') {
+        await first.hover();
+        await ui.capture('provider-group');
+        await first.click();
+        if (ui.role === 'before') {
+          await page.getByRole('button', { name: 'Factory Droid', exact: true }).waitFor();
+          await ui.capture('select-model');
+          return;
+        }
+        await first.locator('xpath=self::*[@aria-selected="true"]').waitFor();
+        await ui.capture('select-model');
+        await first.hover();
+        await first.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.addFavorite') }).click();
+        await page.locator('[data-picker-sub-tab=":favorites"]').click();
+        const favorite = page.getByRole('option').filter({ hasText: 'Sonnet 5.5 · Droid' });
+        await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite') }).waitFor();
+        await favorite.locator('xpath=self::*[@aria-selected="true"]').waitFor();
+        await ui.capture('favorites');
+        return;
+      }
       await ui.capture('provider-group');
       if (ui.case === 'byok-droid-effort') {
         await first.hover();

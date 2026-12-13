@@ -218,14 +218,22 @@ export function createLiveRuntimePorts(source: {
       const catalog = c.instance.captureOrcaCatalogAuthority()(peer);
       if (!catalog?.()) return null;
       const guard = c.instance.captureRemoteAgentAccess(peer, access === 'read');
-      const check = () => {
-        c.check();
+      const checkConnection = () => {
         if (!catalog() || (access === 'write' && origin !== getDeviceLinkInvokeContext()))
           throwIpcError('PERMISSION_DENIED', 'Original device connection retired');
+      };
+      const check = () => {
+        c.check();
+        checkConnection();
         guard();
       };
+      const assertDeliveryCurrent = () => {
+        c.deliver();
+        checkConnection();
+        guard.assertDeliveryCurrent();
+      };
       check();
-      return { check, catalogCurrent() { try { check(); return true; } catch { return false; } } };
+      return { check, assertDeliveryCurrent, catalogCurrent() { try { check(); return true; } catch { return false; } } };
     },
     captureMakerMemory(directory: string, authorize: (operation: 'read' | 'update' | 'reset', path?: string, opening?: boolean) => void) {
       const c = capture(source.memory, () => {});

@@ -100,13 +100,15 @@ const byokProvider: ProviderView = {
   byokPluginInstallState: 'installed',
 };
 
-function BoundDroidPicker({ pluginOnly, available = false }: { pluginOnly: boolean; available?: boolean }) {
+function BoundDroidPicker({ scenario }: { scenario: string }) {
+  const hasEffort = scenario === 'byok-droid-effort';
+  const ready = scenario === 'byok-droid-ready' || hasEffort;
   const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
       ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
-      ...(available && model.id === 'claude-sonnet-droid'
+      ...(hasEffort && model.id === 'claude-sonnet-droid'
         ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }
         : {}),
     })),
@@ -114,13 +116,13 @@ function BoundDroidPicker({ pluginOnly, available = false }: { pluginOnly: boole
   const view: PluginEngineView = {
     key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
     ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid', iconDataUrl: DROID_FIXTURE_MARK,
-    availability: available ? { state: 'available' } : pluginOnly ? {
+    availability: ready ? { state: 'available' } : scenario === 'byok-droid-not-installed' ? {
       state: 'unavailable', reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。',
     } : {
       state: 'unavailable', reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。',
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
-    ...(available ? { hostModelRouting: { protocols: ['anthropic-messages'] }, byokModelRelay: true } : {}),
+    byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
     boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
   };
   return (
@@ -135,7 +137,10 @@ function BoundDroidPicker({ pluginOnly, available = false }: { pluginOnly: boole
           onModelChange={() => {}}
           onEffortChange={() => {}}
           onUnifiedSelect={() => {}}
-          pluginEngines={{ engines: [view], active, onSelect: available ? setActive : () => { throw new Error('Unavailable Droid was selected'); } }}
+          pluginEngines={{ engines: [view], active, onSelect: (selection) => {
+            if (!ready) throw new Error('Unavailable Droid was selected');
+            setActive(selection);
+          } }}
           remoteAgent={undefined}
         />
       </div>
@@ -378,7 +383,7 @@ void mountPage({
   }),
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
-      ? <MemoryRouter><BoundDroidPicker pluginOnly={ctx.case === 'byok-droid-not-installed'} available={ctx.case === 'byok-droid-effort'} /></MemoryRouter>
+      ? <MemoryRouter><BoundDroidPicker scenario={ctx.case} /></MemoryRouter>
       : ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'

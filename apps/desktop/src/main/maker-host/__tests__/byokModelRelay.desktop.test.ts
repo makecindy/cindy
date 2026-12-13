@@ -566,6 +566,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     });
     const attempts: ReturnType<AgentInputCoordinatorDeps['sendToAgent']>[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: (...args) => {
         const dispatched = transaction.sendToAgentAccepted(...args).then(result => result.outcome);
         attempts.push(dispatched);
