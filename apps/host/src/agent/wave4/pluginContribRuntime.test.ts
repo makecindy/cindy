@@ -564,7 +564,8 @@ async function team(t: test.TestContext) {
   function caller() {
     const controller = new AbortController();
     const document = state.document;
-    const check = () => { if (document !== state.document) throw Error('retired document'); };
+    let retired = false;
+    const check = () => { if (retired || document !== state.document) throw Error('retired document'); };
     const scope = {
       signal: controller.signal,
       profileHoldGeneration: () => state.generation,
@@ -572,7 +573,7 @@ async function team(t: test.TestContext) {
       assertCurrent() { check(); f.scope.assertCurrent(); },
       assertDeliveryCurrent() { check(); f.scope.assertDeliveryCurrent!(); },
     };
-    return { controller, scope, read: () => runtime.authorReviewUpdates(scope) };
+    return { controller, scope, retire: () => { retired = true; }, read: () => runtime.authorReviewUpdates(scope) };
   }
   const hold = () => { state.held = true; state.generation++; };
   const routes = () => server.hits.map(h => h.method + ' ' + h.path);
@@ -717,4 +718,88 @@ test('legacy admission fails closed after a held final read', async t => {
   f.server.hooks.set(readPath, f.hold);
   await assert.rejects(f.runtime.authorReviewUpdates(legacy));
   assert.equal(fs.existsSync(f.directory), false);
+});
+
+test('aborting the first author window keeps the shared refresh alive for a surviving waiter', async t => {
+  const f = await team(t);
+  const first = f.caller();
+  const second = f.caller();
+  f.server.hooks.set(changePath, () => first.controller.abort());
+  const firstRead = first.read();
+  const secondRead = second.read();
+  await assert.rejects(firstRead);
+  assert.equal((await secondRead).updates.length, 1);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+});
+
+test('retiring the first author window document does not fail a surviving waiter', async t => {
+  const f = await team(t);
+  const first = f.caller();
+  const second = f.caller();
+  f.server.hooks.set(changePath, () => first.retire());
+  const firstRead = first.read();
+  const secondRead = second.read();
+  await assert.rejects(firstRead, /retired document/);
+  assert.equal((await secondRead).updates.length, 1);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+});
+
+test('aborting every concurrent author window cancels the shared in-flight request', async t => {
+  const f = await team(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<unknown>();
+  const response = f.server.replies.get(changePath);
+  f.server.replies.set(changePath, resume.promise);
+  f.server.hooks.set(changePath, entered.resolve);
+  const first = f.caller();
+  const second = f.caller();
+  const firstRead = first.read();
+  const secondRead = second.read();
+  try {
+    await entered.promise;
+    first.controller.abort();
+    await assert.rejects(firstRead);
+    second.controller.abort();
+    await assert.rejects(secondRead);
+  } finally { resume.resolve(response); }
+  assert.deepEqual(f.routes(), [changePath]);
+  assert.equal(fs.existsSync(f.directory), false);
+});
+
+test('a waiter arriving while the prior cancelled flight unwinds starts a fresh refresh cleanly', async t => {
+  const f = await team(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<unknown>();
+  const response = f.server.replies.get(changePath);
+  f.server.replies.set(changePath, resume.promise);
+  f.server.hooks.set(changePath, () => {
+    f.server.replies.set(changePath, response);
+    f.server.hooks.delete(changePath);
+    entered.resolve();
+  });
+  const first = f.caller();
+  const firstRead = first.read();
+  try {
+    await entered.promise;
+    first.controller.abort();
+    const secondRead = f.caller().read();
+    await assert.rejects(firstRead);
+    assert.equal((await secondRead).updates.length, 1);
+  } finally { resume.resolve(response); }
+  assert.equal(f.routes().filter(r => r === changePath).length, 2);
+});
+
+test('a held final read still delivers to a surviving waiter when the initiating caller is legacy', async t => {
+  const f = await team(t);
+  const { assertDeliveryCurrent: _, ...legacy } = f.caller().scope;
+  const second = f.caller();
+  f.server.hooks.set(readPath, f.hold);
+  const firstRead = f.runtime.authorReviewUpdates(legacy);
+  const secondRead = second.read();
+  await assert.rejects(firstRead);
+  assert.equal((await secondRead).updates[0].unread, false);
+  assert.equal(fs.existsSync(f.directory), false);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
 });
