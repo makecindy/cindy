@@ -1,3 +1,8 @@
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
+import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
+import { EventEmitter } from 'node:events';
+import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +29,7 @@ import {
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
+import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -136,6 +142,13 @@ describe('classifyNetworkRecoveryReason', () => {
     );
     expect(
       classifyNetworkRecoveryReason({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+        isOffline: true,
+      }),
+    ).toBe('network');
+    expect(
+      classifyNetworkRecoveryReason({
         code: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
         message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] The computer that would run the agent is not reachable.',
       }),
@@ -180,6 +193,13 @@ describe('classifyNetworkRecoveryReason', () => {
     ).toBeNull();
     expect(
       classifyNetworkRecoveryReason({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+        isOffline: false,
+      }),
+    ).toBeNull();
+    expect(
+      classifyNetworkRecoveryReason({
         toolLoop: { reason: 'loop' } as never,
         message: 'ECONNREFUSED',
       }),
@@ -199,6 +219,12 @@ describe('classifyNetworkRecoveryReason', () => {
       }),
     ).toBe(true);
     expect(isHardOfflineFailure({ errorStatus: 503, message: 'Service Unavailable' })).toBe(false);
+    expect(
+      isHardOfflineFailure({
+        reason: 'upstream-server-error',
+        message: 'The upstream model service returned a server error.',
+      }),
+    ).toBe(false);
   });
 });
 
@@ -291,6 +317,7 @@ describe('NetworkRecoveryAutoResume', () => {
         attempt: 1,
         maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
       }),
+      expect.any(Number),
     );
 
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
@@ -300,6 +327,7 @@ describe('NetworkRecoveryAutoResume', () => {
       'session-2',
       t2,
       expect.objectContaining({ reason: NETWORK_RECOVERY_AUTO_RESUME_REASON }),
+      expect.any(Number),
     );
     expect(h.service.waitingCount).toBe(0);
     expect(h.activeTimers()).toHaveLength(0);
@@ -316,6 +344,147 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(observeSleepDecision).toHaveBeenCalledWith('would-defer', { sessionId: 'session', source: 'online-attempt', attempt: 1 });
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.service.getRecoveryBudget('session')?.onlineAttempts).toBe(1);
+  });
+
+  it('defers pending network attempts throughout sleep and resumes staggered without counting held interruptions', async () => {
+    let held = true;
+    const saveWait = vi.fn(async () => true);
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      saveWait, probeConnectivity: vi.fn(async () => true),
+    });
+    const one = h.nextToken();
+    const two = h.nextToken();
+    expect(await h.service.onRecoverableError('worker-one', { message: 'interrupted' }, one, true)).toBe(true);
+    expect(await h.service.onRecoverableError('worker-two', { message: 'interrupted' }, two, true)).toBe(true);
+    expect(saveWait).toHaveBeenCalledWith('worker-one', one, expect.objectContaining({ sleepHeld: true, onlineAttempts: 0 }));
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(120_000);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('worker-one')?.onlineAttempts).toBe(0);
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+    expect(h.deps.continueSession).toHaveBeenCalledWith('worker-one', one, expect.objectContaining({ sessionTotal: 0 }), expect.any(Number));
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
+    expect(h.service.getRecoveryBudget('worker-two')?.onlineAttempts).toBe(0);
+  });
+
+  it.each(['expired', 'exhausted'] as const)('allows a sleep-held wait to wake once but rejects the next ordinary failure if its prior budget is %s', async limit => {
+    let held = true;
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const token = h.nextToken();
+    const expiresAt = limit === 'expired' ? h.getNow() - 1 : h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS;
+    const onlineAttempts = limit === 'exhausted' ? NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS : 0;
+    expect(h.service.restore('sleep-session', token, {
+      reason: 'network', sleepHeld: true, firstFailedAt: expiresAt - NETWORK_RECOVERY_MAX_WAIT_MS,
+      expiresAt, onlineAttempts,
+    })).toBe(true);
+    await h.advanceBy(60_000);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.service.getRecoveryBudget('sleep-session')).toMatchObject({ expiresAt, onlineAttempts });
+    const next = h.nextToken();
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, next)).toBe(false);
+    expect(h.deps.cancel).toHaveBeenCalledWith('sleep-session', next);
+    await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('returns to the three-attempt ordinary budget when a fresh sleep-held continuation fails awake without progress', async () => {
+    let held = true;
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      probeConnectivity: vi.fn(async () => true),
+    });
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken(), true)).toBe(true);
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.service.getRecoveryBudget('sleep-session')?.onlineAttempts).toBe(0);
+    for (let attempt = 1; attempt <= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS; attempt++) {
+      expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken())).toBe(true);
+      await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+      expect(h.service.getRecoveryBudget('sleep-session')?.onlineAttempts).toBe(attempt);
+    }
+    expect(await h.service.onRecoverableError('sleep-session', { message: 'ECONNREFUSED' }, h.nextToken())).toBe(false);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1 + NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS);
+  });
+
+  it('does not consume an ordinary waiting attempt when a scheduled wake fires during a new sleep', async () => {
+    let held = false;
+    const h = createHarness({
+      sleepGate: { isHeld: () => held, subscribeAwake: () => () => {} },
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const token = h.nextToken();
+    expect(await h.service.onRecoverableError('ordinary', { message: 'ECONNREFUSED' }, token)).toBe(true);
+    h.service.notifyNetworkChanged('system-resume');
+    held = true;
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.service.getRecoveryBudget('ordinary')?.onlineAttempts).toBe(0);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    held = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.service.getRecoveryBudget('ordinary')?.onlineAttempts).toBe(1);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps remote-device recovery armed during local sleep and wakes it on the peer signal', async () => {
+    let asleep = false;
+    let remoteOnline = false;
+    const h = createHarness({
+      sleepGate: { isHeld: () => asleep, subscribeAwake: () => () => {} },
+      getAgentDeviceId: async () => 'peer',
+      isRemoteDeviceReachable: device => device === 'peer' && remoteOnline,
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const local = h.nextToken();
+    const remote = h.nextToken();
+    await h.service.onRecoverableError('local', { message: 'ECONNREFUSED' }, local);
+    await h.service.onRecoverableError('remote', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, remote);
+    const [existingProbe] = h.activeTimers();
+    asleep = true;
+    h.service.notifySleepHeld();
+    expect(h.activeTimers()).toEqual([existingProbe]);
+    remoteOnline = true;
+    h.service.notifyRemoteDeviceOnline('peer');
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything(), expect.any(Number));
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
+
+    asleep = false;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('local', local, expect.anything(), expect.any(Number));
+  });
+
+  it('uses the execution route to exempt restored remote waits classified as a network error', async () => {
+    const route = { createOpts: { remoteHostId: 'remote-host' } };
+    const h = createHarness({
+      sleepGate: { isHeld: () => true, subscribeAwake: () => () => {} },
+      isLocalSleepExecution: sessionId => isLocalSleepExecution(sessionId === 'remote' ? route : { createOpts: {} }, 'self'),
+      probeConnectivity: vi.fn(async () => true),
+    });
+    const local = h.nextToken();
+    const remote = h.nextToken();
+    const budget = { reason: 'network' as const, firstFailedAt: h.getNow(), expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0 };
+    expect(h.service.restore('local', local, budget)).toBe(true);
+    expect(h.service.restore('remote', remote, budget)).toBe(true);
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything(), expect.any(Number));
+    expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
   });
 
   it('wakes immediately on network change or remote device online signal', async () => {
@@ -438,9 +607,152 @@ describe('NetworkRecoveryAutoResume', () => {
     peer = 'new-peer';
     h.service.notifyRemoteDeviceOnline('new-peer');
     await h.advanceBy(500);
-    expect(h.deps.continueSession).toHaveBeenCalledWith('shared', token, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenCalledWith('shared', token, expect.objectContaining({ attempt: 1 }), expect.any(Number));
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });
+
+  it('shares one live probe across waits on the same fixed share host and resumes each once', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const pending = Promise.withResolvers<boolean>();
+    const probe = vi.fn(() => pending.promise);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      remoteDeviceProbe: { authorizationEpoch: () => 0, probe },
+    });
+    for (const sessionId of ['first', 'second']) {
+      expect(h.service.restore(sessionId, h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      })).toBe(true);
+    }
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    h.service.notifyNetworkChanged('device-link-connected');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    pending.resolve(true);
+    await h.flushMicrotasks();
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(h.service.waitingCount).toBe(0);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(1, 'first', 1, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(2, 'second', 2, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it('rate limits failed share probes without spending an online attempt or probing ordinary devices', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    let ordinaryOnline = false;
+    const probe = vi.fn().mockRejectedValueOnce(new Error('relay unavailable')).mockResolvedValue(true);
+    const h = createHarness({
+      isRemoteDeviceReachable: (target) => target === 'ordinary-device' && ordinaryOnline,
+      remoteDeviceProbe: { authorizationEpoch: (id) => id === 'shared' ? 0 : null, probe },
+    });
+    for (const [sessionId, target] of [['shared', peer], ['ordinary', 'ordinary-device']]) {
+      h.service.restore(sessionId, h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: target, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      });
+    }
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    ordinaryOnline = true;
+    h.service.notifyRemoteDeviceOnline('ordinary-device');
+    await h.advanceBy(500);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.service.hasWaitingSession('shared')).toBe(true);
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('ordinary', 2, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(probe.mock.calls).toEqual([[peer], [peer]]);
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('shared', 1, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+  });
+
+  it('does not reuse a successful probe after the share authorization changes before dispatch', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    let authorized = true;
+    const eligibility = Promise.withResolvers<boolean>();
+    const probe = vi.fn(async () => true);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      isEligible: () => eligibility.promise,
+      remoteDeviceProbe: { authorizationEpoch: () => authorized ? 0 : null, probe },
+    });
+    h.service.restore('shared', h.nextToken(), {
+      reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    authorized = false;
+    eligibility.resolve(true);
+    await h.flushMicrotasks();
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+  });
+
+  it('backs off consecutive failures per share peer and caps the interval without spending attempts', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const probe = vi.fn(async () => false);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      remoteDeviceProbe: { authorizationEpoch: () => 0, probe },
+    });
+    h.service.restore('shared', h.nextToken(), {
+      reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(probe).toHaveBeenCalledOnce();
+    for (const [index, delay] of [15_000, 30_000, 60_000, 120_000, 300_000, 300_000].entries()) {
+      await h.advanceBy(delay - 1);
+      expect(probe).toHaveBeenCalledTimes(index + 1);
+      await h.advanceBy(1);
+      expect(probe).toHaveBeenCalledTimes(index + 2);
+    }
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+  });
+
+  it.each(['network', 'device', 'authorization', 'success'] as const)(
+    'starts backoff from 15 seconds after a share probe reset by %s', async reset => {
+      const peer = providerShareHostPeer('provider-a', 'host-a');
+      let epoch = 0;
+      const probe = vi.fn(async () => false).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      if (reset === 'success') probe.mockResolvedValueOnce(true);
+      const h = createHarness({
+        isRemoteDeviceReachable: () => false,
+        remoteDeviceProbe: { authorizationEpoch: () => epoch, probe },
+        continueSession: async () => 'capacity-wait',
+      });
+      h.service.restore('shared', h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      });
+      await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + 15_000);
+      expect(probe).toHaveBeenCalledTimes(2);
+      if (reset === 'network') {
+        h.service.notifyNetworkChanged('device-link-connected');
+        await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+      } else if (reset === 'device') {
+        h.service.notifyRemoteDeviceOnline(peer);
+        await h.advanceBy(500);
+      } else if (reset === 'authorization') {
+        epoch++;
+        await h.advanceBy(15_000);
+      } else {
+        await h.advanceBy(30_000);
+        expect(probe).toHaveBeenCalledTimes(3);
+        await h.advanceBy(45_000);
+      }
+      const callsAfterReset = reset === 'success' ? 4 : 3;
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset);
+      await h.advanceBy(14_999);
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset);
+      await h.advanceBy(1);
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset + 1);
+      expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+    },
+  );
 
   it('enforces the 24-hour cap across restarts and stops after 3 online failures without progress', async () => {
     const h = createHarness({
@@ -572,6 +884,29 @@ describe('createNetworkRecoveryStore', () => {
     expect(readFileSync(join(root, 'owner-a.json'), 'utf8')).toBe('{corrupt');
   });
 
+  it('preserves the original shared run and authorization across reopening the wait store', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cindy-remote-run-wait-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner', log: { info() {}, warn() {} },
+    });
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 327, nativeId: 'native-id',
+      deviceId: 'share:example', target: 'shared-host', shareIdentity: 'b'.repeat(64),
+    };
+    const record: SavedNetworkRecoveryWait = {
+      id: 'remote-outage', sessionId: 'task', item: makeQueuedItem('pending-continuation', 'continue'),
+      kind: 'queue-head', error: 'waiting', errorReason: REMOTE_RUN_ENDED_REASON, reason: 'remote-device',
+      agentDeviceId: remoteRead.target, firstFailedAt: 1_100, expiresAt: 2_000, savedAt: 1_100, onlineAttempts: 0,
+      route: 'route', startupInterruptedAt: 1_000, remoteRead,
+    };
+    expect(await makeStore().save(record)).toBe(true);
+    expect(makeStore().readAll()).toEqual([record]);
+    expect(await Promise.all([makeStore().take('task', record.id), makeStore().take('task', record.id)]))
+      .toEqual(expect.arrayContaining([true, false]));
+    expect(makeStore().readAll()).toEqual([]);
+  });
+
   it('persists startup-expiry tombstones and batch followers across reloads', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cindy-net-tombstone-'));
     dirs.push(root);
@@ -651,42 +986,397 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }
 
-type StartupInterruptedEntry = Record<'online' | 'offline', (id: string) => Promise<boolean>>;
-
-function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
-  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('function buildStartupContinueQueuedItem(');
-  const end = source.indexOf('export function cancelStartupInterruptedAutoResume(', start);
-  if (start < 0 || end < 0) throw new Error('Startup interrupted recovery wiring not found');
-  const workerStart = source.indexOf('  startupOrcaWorkerContinuationHolder = async (');
-  const workerEnd = source.indexOf('  orcaWorkerReportQueueForBridge = ', workerStart);
-  if (workerStart < 0 || workerEnd < 0) throw new Error('Startup Worker continuation wiring not found');
-  const workerBinding = 'orcaTeamService' in bindings
-    ? 'let startupOrcaWorkerContinuationHolder;\n' + source.slice(workerStart, workerEnd)
-    : '';
-  const program = transpileModule(
-    source.slice(start, end) + workerBinding
-      + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
-    { compilerOptions: { target: ScriptTarget.ES2022 } },
-  ).outputText;
-  return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;
-}
-
 function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
+  bindings = {
+    isSleepWorkHeld: () => false,
+    interruptedRemoteReadProjection: () => undefined,
+    releaseInterruptedRemoteRead: () => {},
+    REMOTE_RUN_ENDED_REASON,
+    ...bindings,
+  };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
   const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);
-  const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info)', source.indexOf('const networkRecoveryAutoResume ='));
+  const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info, connectivityCheckedAt)', source.indexOf('const networkRecoveryAutoResume ='));
   const wakeEnd = source.indexOf('  log: (message, fields)', wakeStart);
   if (helperStart < 0 || helperEnd < 0 || wakeStart < 0 || wakeEnd < 0) throw new Error('Startup network wake wiring not found');
+  const routeStart = source.indexOf('function remoteRunRecoveryRoute(');
+  const routeEnd = source.indexOf('export function recordRemoteRunEnded(', routeStart);
   const wakeBody = transpileModule(
-    source.slice(helperStart, helperEnd) + 'return ({' + source.slice(wakeStart, wakeEnd) + '}).continueSession;',
+    source.slice(routeStart, routeEnd) + source.slice(helperStart, helperEnd)
+      + 'return ({' + source.slice(wakeStart, wakeEnd) + '}).continueSession;',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return new Function(...Object.keys(bindings), wakeBody)(...Object.values(bindings)) as NetworkRecoveryAutoResumeDeps['continueSession'];
 }
 
+function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
+  isEligible: NetworkRecoveryAutoResumeDeps['isEligible'];
+  cancel: NetworkRecoveryAutoResumeDeps['cancel'];
+  restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>;
+} {
+  bindings = { releaseInterruptedRemoteRead: () => {}, ...bindings };
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const eligibleStart = source.indexOf('async function isNetworkRecoveryAutoResumeEligible(');
+  const restoreStart = source.indexOf('async function restoreSavedNetworkRecoveryWait(');
+  const cancelStart = source.indexOf('  cancel: (sessionId, token)', source.indexOf('const networkRecoveryAutoResume ='));
+  const cancelEnd = source.indexOf('  continueSession:', cancelStart);
+  if (Math.min(eligibleStart, restoreStart, cancelStart, cancelEnd) < 0) throw new Error('Network recovery settings wiring not found');
+  const program = transpileModule(
+    source.slice(eligibleStart, source.indexOf('type SessionRowSnapshot', eligibleStart)) +
+    source.slice(restoreStart, source.indexOf('export async function restoreNetworkRecoveryWaits(', restoreStart)) +
+    'return {isEligible: isNetworkRecoveryAutoResumeEligible, restoreSavedNetworkRecoveryWait,' +
+    source.slice(cancelStart, cancelEnd) + '};',
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+}
+
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each(['ready', 'invalid'] as const)('restores only the stopped remote error on restart (route %s)', async route => {
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const sessionId = 'stopped-remote-read';
+    const error = 'Check the other computer before continuing manually.';
+    const record = { id: 'wait', sessionId, error, autoResumeStoppedAt: 2, savedAt: 1,
+      route: 'original', remoteRead: { readOutcome: 'unresolved-request' } };
+    const restore = vi.fn();
+    const wiring = loadNetworkRecoverySettingsWiring({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner',
+      savedNetworkRecoveryWaits: new Map(), app: { isPackaged: true }, networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => [record] }, isSavedNetworkRecoveryWaitValid: async () => false,
+      getSessionRowSnapshot: async () => ({ status: 'active' }), isSameStartupInterruptedTurn: () => true,
+      usageLimitSavedRoute: () => 'original', remoteRunRecoveryRoute: () => route, networkRecoveryAutoResume: { restore },
+    });
+    await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+    expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: route === 'ready' ? error : null, pendingQueue: [], networkRecoveryWait: null,
+    });
+    expect(restore).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { outcome: 'completed', streamItem: { t: 'event', event: { type: 'done' } }, wakeResult: 'superseded' },
+    { outcome: 'ended', streamItem: { t: 'closed', reason: 'controller-gone' }, wakeResult: 'resumed' },
+    { outcome: 'revoked', streamItem: { t: 'closed', reason: 'access-revoked' }, wakeResult: 'no-progress' },
+    { outcome: 'manual', streamItem: { t: 'request', requestId: 'aaaaaaaa-1234-4234-8234-123456789012',
+      request: { type: 'interaction', request: { question: 'Continue?' } } }, wakeResult: 'superseded' },
+  ])('preserves the remote read outcome ($outcome) when sleep holds recovery mid-read', async ({ outcome, streamItem, wakeResult }) => {
+    const sessionId = 'remote-read-during-sleep';
+    const token = 1;
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'native', deviceId: 'remote-host', target: 'remote-host',
+    };
+    const record = {
+      id: 'wait', remoteRead, startupInterruptedAt: 1, expiresAt: Date.now() + 60_000,
+      item: makeQueuedItem('startup-continue'),
+    };
+    const bytes = Buffer.from(JSON.stringify(streamItem) + '\n');
+    let slept = false;
+    const poll = vi.fn()
+      .mockResolvedValueOnce({ runs: [] })
+      .mockImplementationOnce(async () => {
+        slept = true;
+        return { runs: [{ runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'),
+          ...(outcome === 'manual' ? {} : { done: true }) }] };
+      })
+      .mockResolvedValue({ runs: [{
+        runId: remoteRead.runId, cursor: bytes.length, done: true, missing: outcome === 'revoked',
+      }] });
+    const take = vi.fn(async () => true);
+    const save = vi.fn(async () => true);
+    const discardRemoteReadRecovery = vi.fn();
+    const continueAfterNetworkRecovery = vi.fn(async () => 'resumed');
+    const settleInterruptedRemoteSchedule = vi.fn();
+    const markSessionTurnEndedDurable = vi.fn(async () => true);
+    const persistRemoteReadMessages = vi.fn(async ({ checkpoint }) => checkpoint);
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: {
+        isNetworkRecoveryWaitCurrent: () => true, discardRemoteReadRecovery, continueAfterNetworkRecovery,
+      },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      isLocalSleepWait: () => true, isSleepWorkHeld: () => slept,
+      remoteRunReaders: new WeakMap(), createRemoteRunReader,
+      remoteAgentInvoker: () => poll, remoteBackgroundInvoke: vi.fn(),
+      networkRecoveryStore: { take, save }, pendingSchedulerAutoResumeRunBySession: new Map(),
+      getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      resumeInterruptedScheduleRun: async () => null,
+      getSessionRowSnapshot: async () => ({ agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native' }),
+      parseProviderShareAgentDeviceId: () => null,
+      isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'claude-code',
+      persistRemoteReadMessages, markSessionTurnEndedDurable, settleInterruptedRemoteSchedule,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    expect(take).not.toHaveBeenCalled();
+    expect(discardRemoteReadRecovery).not.toHaveBeenCalled();
+    expect(continueAfterNetworkRecovery).not.toHaveBeenCalled();
+
+    slept = false;
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe(wakeResult);
+    expect(poll).toHaveBeenCalledTimes(2);
+    if (outcome === 'manual') {
+      const error = expect.stringContaining('continuing manually');
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+        autoResumeStoppedAt: expect.any(Number), error, remoteRead: expect.objectContaining({ cursor: 0, readOutcome: 'unresolved-request' }),
+      }), expect.any(Function));
+      expect(discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, error);
+      expect(settleInterruptedRemoteSchedule).toHaveBeenCalledExactlyOnceWith(record, error);
+      expect(take).not.toHaveBeenCalled();
+    } else {
+      expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
+      expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+      expect(settleInterruptedRemoteSchedule).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+    }
+    expect(continueAfterNetworkRecovery).toHaveBeenCalledTimes(outcome === 'ended' ? 1 : 0);
+  });
+
+  it('does not settle or clear a completed remote run until its recovered messages are saved', async () => {
+    const sessionId = 'remote-completion';
+    const token = 1;
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'native', deviceId: 'remote-host', target: 'remote-host',
+    };
+    const record = { id: 'wait', remoteRead, startupInterruptedAt: 1 };
+    const entries = [
+      { t: 'event', event: { type: 'text', data: { text: 'Recovered answer', isFinal: true } } },
+      { t: 'event', event: { type: 'done' } },
+    ];
+    const bytes = Buffer.from(entries.map(entry => JSON.stringify(entry) + '\n').join(''));
+    const poll = vi.fn(async () => ({ runs: [{
+      runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'), done: true,
+    }] }));
+    const effects: string[] = [];
+    const persistRemoteReadMessages = vi.fn(async ({ checkpoint, events }) => {
+      expect(events).toHaveLength(1);
+      effects.push('messages');
+      return checkpoint;
+    }).mockRejectedValueOnce(new Error('Storage unavailable'));
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: { isNetworkRecoveryWaitCurrent: () => true,
+        discardRemoteReadRecovery: () => { effects.push('discard'); } },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      isLocalSleepWait: () => true,
+      remoteRunReaders: new WeakMap(), createRemoteRunReader,
+      remoteAgentInvoker: () => poll, remoteBackgroundInvoke: vi.fn(),
+      getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      networkRecoveryStore: {
+        save: async () => { effects.push('checkpoint'); return true; },
+        take: async () => { effects.push('take'); return true; },
+      },
+      getSessionRowSnapshot: async () => ({ agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native' }),
+      parseProviderShareAgentDeviceId: () => null,
+      isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'claude-code',
+      persistRemoteReadMessages,
+      settleInterruptedRemoteSchedule: async () => { effects.push('schedule'); },
+      markSessionTurnEndedDurable: async () => { effects.push('turn'); return true; },
+      releaseInterruptedRemoteRead: () => { effects.push('release'); },
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    expect(effects).toEqual([]);
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('superseded');
+    expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'release', 'discard']);
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['same route', 'changed member', 'changed executor', 'changed native session'] as const)(
+    'waits after a long sleep to resume an ordinary shared Claude Code turn: %s', async placement => {
+    const sessionId = 'ordinary-shared-claude';
+    const shareId = 'share-claude';
+    const agentDeviceId = `share:${shareId}`;
+    const target = providerShareHostPeer(shareId, 'host-mac');
+    const share = { shareId, memberId: 'member-1', hostDeviceId: 'host-mac', providerId: 'provider-1', status: 'active' } as ProviderShareReceived;
+    const run = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native-1',
+      deviceId: agentDeviceId, target, shareIdentity: remoteReadShareIdentity(share) };
+    const item = makeQueuedItem('original-turn', 'Run the next step');
+    item.createOpts = { ...item.createOpts, agentKind: 'claude-code', agentDeviceId };
+    const dispatched = vi.fn();
+    const wait = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => run.nativeId,
+      sendToAgent: async (_id, wire, options, sendOptions) => {
+        await sendOptions.persistUserMessage?.onPersisted?.(sendOptions.signal);
+        dispatched(wire, readRemoteRunResume(options));
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+      onNetworkRecoverableError: wait,
+      providerGroupSwitchCandidate: () => 'unavailable',
+    }));
+    await coordinator.enqueue(sessionId, item);
+    await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+    const now = Date.now();
+    const row = { id: sessionId, source: 'desktop', status: 'active', agentDeviceId, sdkSessionId: run.nativeId,
+      activeTurnStartedAt: now - 10 * 60_000 };
+    coordinator.onTurnEvent(sessionId, 'error', 'Remote agent stream closed (missing)', { reason: REMOTE_RUN_ENDED_REASON });
+    coordinator.onTurnEvent(sessionId, 'done');
+    expect(wait).toHaveBeenCalledOnce();
+    const token = wait.mock.calls[0][3] as number;
+    const record: SavedNetworkRecoveryWait = {
+      ...coordinator.snapshotNetworkRecovery(sessionId, token)!,
+      sessionId, id: 'wait', route: 'route', endedRemoteRun: run,
+      reason: 'remote-device', agentDeviceId: target, savedAt: now, firstFailedAt: now,
+      expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    };
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, record.reason)).toBe(true);
+    let available = false;
+    const unavailable = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+    const currentShare = () => available && placement === 'changed member' ? { ...share, memberId: 'different-member' } : share;
+    const activePeer = () => available && placement === 'changed executor'
+      ? { target: providerShareHostPeer(shareId, 'different-host') }
+      : null;
+    const take = vi.fn(async () => true);
+    const refresh = vi.fn(async () => target);
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
+      networkRecoveryAutoResume: { probeWaitingConnectivity: async () => true },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      getSessionRowSnapshot: async () => row, pendingSchedulerAutoResumeRunBySession: new Map(),
+      isLocalSleepWait: () => true, networkRecoveryStore: { take },
+      parseProviderShareAgentDeviceId: () => shareId, parseProviderSharePeer,
+      findReceivedShare: currentShare, findReceivedShareForExecution: () => available ? currentShare() : null,
+      remoteReadShareIdentity, liveDirectGuestSession: activePeer,
+      resolveRemoteAgentTarget: () => { if (!available) throw new Error(unavailable); return target; },
+      PROVIDER_SHARE_UNAVAILABLE_MESSAGE: unavailable, resolveRemoteAgentTargetWhenReady: refresh,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { retryDirectory: true });
+    expect(take).not.toHaveBeenCalled();
+    expect(dispatched).toHaveBeenCalledOnce();
+
+    available = true;
+    if (placement === 'changed native session') row.sdkSessionId = 'different-native-id';
+    const unchanged = placement === 'same route';
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe(unchanged ? 'resumed' : 'no-progress');
+    if (!unchanged) {
+      expect(take).not.toHaveBeenCalled();
+      expect(dispatched).toHaveBeenCalledOnce();
+    } else {
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
+      expect(dispatched).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT }), { ...run, sessionId },
+      );
+      await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('superseded');
+      expect(dispatched).toHaveBeenCalledTimes(2);
+      expect(take).toHaveBeenCalledOnce();
+    }
+  });
+  it.each([
+    { at: 'arm', message: 'ECONNREFUSED' },
+    { at: 'wake', message: 'Overloaded', errorStatus: 529 },
+    { at: 'restart', message: 'Quota exceeded', errorStatus: 429 },
+  ])('honors disabled interrupted-turn recovery at sleep recovery $at', async ({ at, message, errorStatus }) => {
+    const sessionId = 'local-sleep-session';
+    const item = makeQueuedItem('failed-input');
+    const events = new EventEmitter();
+    const tracker = createSleepAware({
+      platform: 'darwin', mode: 'enforce', now: () => Date.now(), getSystemIdleTime: () => 600,
+      startSampling: () => () => {}, log: () => {},
+      subscribe(event, listener) {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+    });
+    const send = vi.fn();
+    const surfaceSuppressedError = vi.fn();
+    const saveWait = vi.fn(async () => true);
+    const saved: SavedNetworkRecoveryWait[] = [];
+    const activeWaits = new Map<string, { token: number; record: SavedNetworkRecoveryWait }>();
+    let enabled = at === 'wake';
+    let armed: Promise<boolean> | undefined;
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      shouldHoldTurnForSleep: () => tracker.isHeld(),
+      onNetworkRecoverableError: (id, signals, _item, token, sleepHeld) => {
+        armed = h.service.onRecoverableError(id, signals, token, sleepHeld);
+      },
+      sendToAgent: async (_id, wire, _opts, opts) => {
+        await opts.persistUserMessage?.onPersisted?.(opts.signal);
+        send(wire);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const h = createHarness({
+      sleepGate: { isHeld: tracker.isHeld, subscribeAwake: () => () => {} },
+      isEligible: (...args) => wiring.isEligible(...args),
+      isCurrent: (id, token) => coordinator.isNetworkRecoveryWaitCurrent(id, token),
+      arm: vi.fn((id, token, expiresAt, reason) => coordinator.armNetworkRecoveryWait(id, token, expiresAt, reason)),
+      cancel: (...args) => wiring.cancel(...args),
+      probeConnectivity: vi.fn(async () => true),
+      saveWait,
+    });
+    const wiring = loadNetworkRecoverySettingsWiring({
+      readInterruptedTurnAutoResumeSettings: () => ({ enabled }),
+      savedNetworkRecoveryWaits: activeWaits,
+      activeOwnerScopeKey: () => 'owner',
+      agentInputCoordinatorHolder: coordinator,
+      getSessionRowSnapshot: async () => ({ status: 'active' }),
+      parseOrcaRemoteLead: () => null,
+      isSessionSharedTaskActive: () => false,
+      isLocalSleepExecution,
+      getSelfDeviceId: () => null,
+      goalOwnsUsageLimitProbe: undefined,
+      app: { isPackaged: true },
+      networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => saved },
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      networkRecoveryAutoResume: h.service,
+      autoResumeBookkeeping: { surfaceSuppressedError },
+    });
+    const restore = vi.spyOn(h.service, 'restore');
+    try {
+      if (at === 'restart') {
+        const now = h.getNow();
+        saved.push({
+          id: 'persisted-wait', sessionId, kind: 'active-turn', item, error: message, sleepHeld: true,
+          route: 'local', reason: 'network', agentDeviceId: null, savedAt: now, firstFailedAt: now,
+          expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+        });
+        await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+        expect(restore).not.toHaveBeenCalled();
+      } else {
+        await coordinator.enqueue(sessionId, item);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        events.emit('suspend');
+        expect(tracker.isHeld()).toBe(true);
+        coordinator.onTurnEvent(sessionId, 'error', message, { errorStatus });
+        expect(armed).toBeDefined();
+        expect(await armed).toBe(at === 'wake');
+        if (at === 'arm') {
+          expect(h.deps.arm).not.toHaveBeenCalled();
+          expect(saveWait).not.toHaveBeenCalled();
+        } else {
+          expect(h.service.waitingCount).toBe(1);
+          enabled = false;
+        }
+      }
+      events.emit('resume');
+      events.emit('unlock-screen');
+      expect(tracker.isHeld()).toBe(false);
+      h.service.notifyNetworkChanged('system-resume');
+      await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + NETWORK_RECOVERY_STAGGER_STEP_MS);
+      expect(h.service.waitingCount).toBe(0);
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(at === 'restart' ? 0 : 1);
+      expect(coordinator.isSleepRecoveryPending(sessionId)).toBe(false);
+      expect(coordinator.getProjection(sessionId)).toMatchObject({ error: message, networkRecoveryWait: null });
+      if (at !== 'restart') expect(surfaceSuppressedError).toHaveBeenCalledExactlyOnceWith(sessionId, { force: true });
+    } finally {
+      tracker.dispose();
+      h.service.dispose();
+    }
+  });
+
   it.each([
     ['online', 'restore'], ['offline', 'restore'],
     ['online', 'stop'], ['offline', 'stop'],
@@ -767,6 +1457,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local',
     'local remote-provider online',
     'local remote-provider offline',
+    'local shared-provider reachable',
+    'local shared-provider unreachable',
     'held after enqueue',
     'user took over',
     'rejected',
@@ -794,7 +1486,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       session: {
         agentDeviceId: placement === 'local remote-provider online' || placement === 'local remote-provider offline'
           ? 'provider-mac'
-          : null,
+          : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
+            ? 'share:shared-openai'
+            : null,
       },
     };
     const noteDispatchStarting = vi.fn();
@@ -821,7 +1515,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
-      isDeviceLinkPeerOnline: () => placement === 'local remote-provider online',
       isStartupResumableBotSession,
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
       listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
@@ -838,8 +1531,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(saved.size).toBe(0);
     const admitted = placement === 'local'
       || placement === 'local remote-provider online'
+      || placement === 'local shared-provider reachable'
       || placement === 'held after enqueue';
-    expect(await entry.online(sessionId)).toBe(admitted);
+    const isWorkerProviderReachable = async (agentDeviceId: string) =>
+      (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
+      || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
+    expect(await entry.online(sessionId, isWorkerProviderReachable)).toBe(admitted);
     if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
     if (admitted || placement === 'rejected' || placement === 'user took over') {
       expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -908,6 +1605,68 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     },
   );
 
+  it.each(['ready', 'cancelled'] as const)('holds the ACP queue head through account verification: %s', async outcome => {
+    const sessionId = 'offline-acp';
+    const item = makeQueuedItem('original-input');
+    item.createOpts.agentKind = 'acp';
+    const sent = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      sendToAgent: async (_id, _wire, _create, options) => {
+        await options.persistUserMessage?.onPersisted?.(options.signal);
+        sent();
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const now = Date.now();
+    const record: SavedNetworkRecoveryWait = {
+      id: 'acp-wait', sessionId, kind: 'queue-head', item, error: 'ETIMEDOUT', reason: 'network',
+      firstFailedAt: now, savedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, route: 'local',
+    };
+    const root = mkdtempSync(join(tmpdir(), 'acp-recovery-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner',
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const store = makeStore();
+    expect(await store.save(record, () => true)).toBe(true);
+    const [restored] = makeStore().readAll();
+    expect(restored?.item.clientId).toBe(item.clientId);
+    const token = coordinator.restoreNetworkRecovery(sessionId, restored!, coordinator.getGeneration(sessionId))!;
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, 'network')).toBe(true);
+    const saved = new Map([[sessionId, { token, record }]]);
+    const take = vi.spyOn(store, 'take');
+    const probe = Promise.withResolvers<boolean>();
+    const entered = Promise.withResolvers<void>();
+    const check = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => { entered.resolve(); return probe.promise; });
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
+      savedNetworkRecoveryWaits: saved, isSavedNetworkRecoveryWaitValid: async () => true,
+      pendingSchedulerAutoResumeRunBySession: new Map(), networkRecoveryStore: store,
+      isLocalSleepWait: () => true, isLocalSleepExecution, getSelfDeviceId: () => 'local',
+      readSubscriptionRuntimeSession: async () => ({ agentKind: 'acp', providerId: 'acp-plugin:test:harness' }),
+      checkBoundPluginAccountForNetworkRecovery: check,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0 } as const;
+    expect(await wake(sessionId, token, info, now)).toBe('capacity-wait');
+    const retry = wake(sessionId, token, info, now + 1);
+    await entered.promise;
+    expect(saved.get(sessionId)?.record.item.clientId).toBe('original-input');
+    expect(take).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+    if (outcome === 'cancelled') coordinator.cancelNetworkRecoveryWait(sessionId, token);
+    probe.resolve(true);
+    expect(await retry).toBe(outcome === 'ready' ? 'resumed' : 'superseded');
+    if (outcome === 'ready') {
+      await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
+      expect(take).toHaveBeenCalledOnce();
+      expect(makeStore().readAll()).toEqual([]);
+    } else {
+      expect(sent).not.toHaveBeenCalled();
+      expect(take).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['scheduled', 'ordinary', 'cancelled'] as const)('wakes a startup wait via the scheduler only if it owns the turn: %s', async (mode) => {
     const sessionId = 'startup-task';
     const item = { ...makeQueuedItem('startup-continue'), originalSyntheticTrigger: 'continue' as const };
@@ -961,10 +1720,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       networkRecoveryStore: { take }, resumeInterruptedScheduleRun: claim, log: { warn: vi.fn() },
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS, sessionTotal: 0 } as const;
-    expect(await wake(sessionId, token, info)).toBe('capacity-wait');
+    expect(await wake(sessionId, token, info, Date.now())).toBe('capacity-wait');
     expect(take).not.toHaveBeenCalled();
     schedulerReady = true;
-    expect(await wake(sessionId, token, info)).toBe('resumed');
+    expect(await wake(sessionId, token, info, Date.now())).toBe('resumed');
     expect(claim).toHaveBeenCalledOnce();
     expect(take).toHaveBeenCalledOnce();
     if (mode === 'cancelled') {
@@ -984,6 +1743,70 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(claimed).not.toHaveBeenCalled();
       }
     }
+  });
+
+  it.each(['ordinary', 'worker'] as const)('parks a %s turn before fast retry or model group budget, and restores the sleep wait after restart', async kind => {
+    const sid = 'sleep-session';
+    const item = makeQueuedItem('sleep-turn', 'long task');
+    if (kind === 'worker') item.createOpts.orcaRole = 'worker';
+    const onResumableTurnError = vi.fn(() => null);
+    const providerGroupSwitchCandidate = vi.fn(() => 'overload' as const);
+    const claimExternalAutomaticRecovery = vi.fn(() => true);
+    const onNetworkRecoverableError = vi.fn();
+    let dispatched = false;
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      shouldHoldTurnForSleep: () => true,
+      isResumableTurnErrorCandidate: () => true,
+      onResumableTurnError, onNetworkRecoverableError, providerGroupSwitchCandidate, claimExternalAutomaticRecovery,
+      sendToAgent: async (_id, _wire, _opts, sendOpts) => {
+        await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+        dispatched = true;
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    await coordinator.enqueue(sid, item);
+    await vi.waitFor(() => expect(dispatched).toBe(true));
+    await Promise.resolve();
+    await Promise.resolve();
+    coordinator.onTurnEvent(sid, 'error', 'ECONNREFUSED');
+    expect(onNetworkRecoverableError).toHaveBeenCalledTimes(1);
+    const token = onNetworkRecoverableError.mock.calls[0][3];
+    expect(onNetworkRecoverableError.mock.calls[0][4]).toBe(true);
+    expect(onResumableTurnError).not.toHaveBeenCalled();
+    expect(providerGroupSwitchCandidate).not.toHaveBeenCalled();
+    expect(claimExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(coordinator.isSleepRecoveryPending(sid, token)).toBe(true);
+    const snapshot = coordinator.snapshotNetworkRecovery(sid, token)!;
+    expect(snapshot.item.createOpts.orcaRole).toBe(kind === 'worker' ? 'worker' : undefined);
+    expect(snapshot.sleepHeld).toBe(true);
+    const root = mkdtempSync(join(tmpdir(), 'cindy-sleep-wait-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner', log: { info() {}, warn() {} },
+    });
+    const now = Date.now();
+    await makeStore().save({
+      ...snapshot, id: 'sleep-wait', sessionId: sid, reason: 'network', route: 'route',
+      firstFailedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, savedAt: now,
+    });
+    const [saved] = makeStore().readAll();
+    expect(saved.sleepHeld).toBe(true);
+    const sent = vi.fn();
+    const restarted = new AgentInputCoordinator(createCoordinatorDeps({
+      hasAssistantProgressAfter: async () => false,
+      sendToAgent: async (_id, wire, _opts, sendOpts) => {
+        await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+        sent(wire);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const restored = restarted.restoreNetworkRecovery(sid, saved, restarted.getGeneration(sid))!;
+    expect(restarted.isSleepRecoveryPending(sid, restored)).toBe(true);
+    expect(restarted.armNetworkRecoveryWait(sid, restored, saved.expiresAt, 'network')).toBe(true);
+    expect(await restarted.continueAfterNetworkRecovery(sid, restored, {
+      reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0,
+    })).toBe('resumed');
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
   });
 
   it('arms networkRecoveryWait on pre-accept remote-device unreachable failure and clears on user cancel', async () => {

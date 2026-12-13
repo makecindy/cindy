@@ -87,8 +87,9 @@ function normalizeEffort(params: {
   if (explicit && model.effortsUnknown === true) return { ok: true, effort };
   if (!explicit) {
     if (effort === 'minimal' && validEfforts.includes('low')) return { ok: true, effort: 'low' };
-    if (effort === 'ultra' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
-    if (effort === 'ultra' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
+    if (effort === 'persistent' && validEfforts.includes('ultra')) return { ok: true, effort: 'ultra' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('max')) return { ok: true, effort: 'max' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'max' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'xhigh' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
     return {

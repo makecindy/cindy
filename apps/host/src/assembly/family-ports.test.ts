@@ -12,7 +12,7 @@ test('context construction and repeated access preserve each family source read'
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads.splice(0), eager);
   for (const key of eager) assert.equal(ctx[key], values[key]);
-  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'learn', 'ownerIngress',
+  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'groupMessageEditor', 'learn', 'ownerIngress',
     'pluginAuthor', 'profile', 'providerCatalog', 'providerCustom', 'subscriptionPoolQuota'] as const) {
     void ctx[key];
     void ctx[key];

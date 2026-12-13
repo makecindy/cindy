@@ -13,7 +13,6 @@ import {
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
-import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
@@ -348,28 +347,14 @@ export function groupHomeTeammateTasks(input: {
   for (const [groupId, list] of sessionsByGroupId) {
     const summary = classifyMobileTeammateTasks(list, signals, nowMs, { groupAssistant: true });
     byGroupId.set(groupId, summary);
-    for (const item of summary.sidebarTasks) {
-      if (!item.session.pinnedAt) {
+    for (const item of summary.allTasks) {
+      if (item.session.status === 'active' && !item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }
     }
   }
 
   return { byTeammateKey, byGroupId, claimedSessionKeys, groupAssistantSessionKeys: claimedByGroup };
-}
-
-export function mergeMobileTeammateStatus(
-  base: TeammateStatus,
-  summary?: MobileTeammateTasksSummary,
-): TeammateStatus {
-  if (!summary || summary.sidebarTasks.length === 0) return base;
-  const statuses: TeammateStatus[] = [];
-  if (summary.errorCount > 0) statuses.push('error');
-  if (summary.awaitingCount > 0) statuses.push('awaiting');
-  if (summary.workingCount > 0) statuses.push('running');
-  if (summary.unreadDoneCount > 0) statuses.push('done');
-  if (statuses.length === 0) return base;
-  return aggregateTeammateStatus([base, ...statuses]);
 }
 
 export function omitClaimedTeammateTasks(

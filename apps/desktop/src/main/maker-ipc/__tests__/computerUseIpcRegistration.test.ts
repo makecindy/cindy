@@ -265,15 +265,19 @@ ${registration}{});
       '    if (hostClientMode) {\n      makerIpcsRegistered = true;',
       '      return;\n    }\n',
     );
+    const registerAtContextListIpc = vi.fn((readOwner: () => unknown) => readOwner());
     const registerClientDesktopCommands = vi.fn();
     const registerChatDisplayCacheIpc = vi.fn();
     const registerFileBrowserTreeIpc = vi.fn();
+    const registerRemoteSshInstallCommandIpc = vi.fn();
     const projectWindowOwnerStamp = vi.fn(() => ({ dataOwnerId: 'owner', ownerGeneration: 7 }));
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
         {
           hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc, registerChatDisplayCacheIpc,
+          registerRemoteSshInstallCommandIpc,
+          registerAtContextListIpc, isAppSessionBoundaryPending: () => false,
           ipcMain: {}, console: { error: consoleError }, projectWindowOwnerStamp,
         },
       )();
@@ -281,9 +285,11 @@ ${registration}{});
     const register = vi.fn();
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
+    expect(registerAtContextListIpc).toHaveReturnedWith({ dataOwnerId: 'owner', ownerGeneration: 7 });
     expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
     expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
     expect(registerChatDisplayCacheIpc).toHaveBeenCalledWith(projectWindowOwnerStamp);
+    expect(registerRemoteSshInstallCommandIpc).toHaveBeenCalledTimes(1);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });
@@ -360,5 +366,68 @@ ${registration}{});
     } finally {
       resetComputerDriverMaintenanceLeaseForTests();
     }
+  });
+});
+
+describe('composer draft and remote outbox boot-eager IPC registration', () => {
+  it('registers composer draft sync in embedded mode and skips it in hostClientMode during pre-window boot', () => {
+    const registrationBlock = slice(
+      bootstrapSource,
+      '  registerModelVisibilityOwnerClaimIpc();',
+      '  registerRemotePrecreatedWorktreeLedgerIpc();',
+    );
+    const run = (hostClientMode: boolean) => {
+      const order: string[] = [];
+      compile<() => void>(`return () => {\n${registrationBlock}\n};`, {
+        hostClientMode,
+        registerModelVisibilityOwnerClaimIpc: () => order.push('model-visibility-owner-claim'),
+        registerModelVisibilitySyncIpc: () => order.push('model-visibility-sync'),
+        registerComposerDraftSyncIpc: () => order.push('composer-draft-sync'),
+        registerSidebarSettingsIpc: () => order.push('sidebar-settings'),
+        registerTaskManagementIpc: () => order.push('task-management'),
+        registerProjectOrderIpc: () => order.push('project-order'),
+        registerRemotePrecreatedWorktreeLedgerIpc: () => order.push('remote-precreated-worktree-ledger'),
+      })();
+      return order;
+    };
+
+    expect(run(false)).toContain('composer-draft-sync');
+    expect(run(true)).not.toContain('composer-draft-sync');
+  });
+
+  it('registerComposerDraftSyncIpc forwards broadcastToAllWindows and registerMakerIpc does not re-register composer draft IPC', () => {
+    const helperSource = slice(
+      registerSource,
+      'export function registerComposerDraftSyncIpc(): void {',
+      '\n}\n',
+    ).replace(/^export /, '');
+    const registerComposerDraftIpc = vi.fn();
+    const broadcastToAllWindows = vi.fn();
+    compile<() => void>(`${helperSource}\nreturn registerComposerDraftSyncIpc;`, {
+      registerComposerDraftIpc,
+      broadcastToAllWindows,
+    })();
+    expect(registerComposerDraftIpc).toHaveBeenCalledExactlyOnceWith({ broadcastToAllWindows });
+
+    registerComposerDraftIpc.mockClear();
+    const makerDraftSection = slice(
+      registerSource,
+      '  ipcMain.handle(MAKER_INVOKE.GET_NEW_MAKER_DEFAULTS,',
+      '  ipcMain.handle(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF,',
+    );
+    const order: string[] = [];
+    compile<() => void>(`return () => {\n${makerDraftSection} () => {});\n};`, {
+      ipcMain: createFakeIpcMain(order),
+      MAKER_INVOKE,
+      getRemoteNewMakerDefaults: vi.fn(),
+      requireAgentKind: vi.fn(),
+      registerComposerDraftIpc,
+      broadcastToAllWindows,
+    })();
+    expect(registerComposerDraftIpc).not.toHaveBeenCalled();
+    expect(order).toEqual([
+      `handle ${MAKER_INVOKE.GET_NEW_MAKER_DEFAULTS}`,
+      `handle ${MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF}`,
+    ]);
   });
 });

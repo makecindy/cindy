@@ -11,11 +11,32 @@ import {
   type InvokeResultPayload,
 } from './protocol.js';
 import { CATALOG_SOURCE_PUSH_CHANNELS } from './metadataContinuity.js';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+} from './topics.js';
 
 const MAX_FLIGHT_SLOTS = 256;
+const CATALOG_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  ...CATALOG_SOURCE_PUSH_CHANNELS,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
 const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:list',
   'maker:get-capabilities',
+  'maker:model-catalog:read',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+const RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'ghosts:composer-list',
+  'maker:remote-resources:manifest',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
 ]);
 
 function admissionBudgetMs(budgetMs: number): number {
@@ -100,20 +121,37 @@ function cloneFlightFailureForWaiter(error: unknown): unknown {
   return error;
 }
 
-function ensureFreshSessionListPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
-  if (!requireFresh || payload.channel !== 'local-db:sessions:list') return payload;
-  const rawArgs = payload.args ? [...payload.args] : [];
-  const opts = rawArgs[2];
-  if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
-    if ((opts as { fresh?: unknown }).fresh === true) return payload;
-    rawArgs[2] = { ...(opts as Record<string, unknown>), fresh: true };
-  } else if (opts === undefined || opts === null) {
-    while (rawArgs.length < 2) rawArgs.push(null);
-    rawArgs[2] = { fresh: true };
-  } else {
-    return payload;
+function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
+  if (!requireFresh) return payload;
+  if (payload.channel === 'local-db:sessions:list') {
+    const rawArgs = payload.args ? [...payload.args] : [];
+    const opts = rawArgs[2];
+    if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+      if ((opts as { fresh?: unknown }).fresh === true) return payload;
+      rawArgs[2] = { ...(opts as Record<string, unknown>), fresh: true };
+    } else if (opts === undefined || opts === null) {
+      while (rawArgs.length < 2) rawArgs.push(null);
+      rawArgs[2] = { fresh: true };
+    } else {
+      return payload;
+    }
+    return { ...payload, args: rawArgs };
   }
-  return { ...payload, args: rawArgs };
+  if (payload.channel === 'maker:list-agent-skills') {
+    const rawArgs = payload.args ? [...payload.args] : [];
+    if (rawArgs.length < 1) return payload;
+    const opts = rawArgs[1];
+    if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+      if ((opts as { forceReload?: unknown }).forceReload === true) return payload;
+      rawArgs[1] = { ...(opts as Record<string, unknown>), forceReload: true };
+    } else if (opts === undefined || opts === null) {
+      rawArgs[1] = { forceReload: true };
+    } else {
+      return payload;
+    }
+    return { ...payload, args: rawArgs };
+  }
+  return payload;
 }
 
 export interface ListingCoalesceCallerOptions {
@@ -135,6 +173,7 @@ export interface ListingCoalesceExecutionContext {
 export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
   private readonly peerCatalogEpochs = new Map<string, number>();
+  private readonly peerResourceEpochs = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => globalThis.performance?.now?.() ?? Date.now()) {}
 
@@ -162,7 +201,11 @@ export class RemoteListingReadCoalescer {
     const catalogEpoch = CATALOG_LISTING_CHANNELS.has(payload.channel)
       ? (this.peerCatalogEpochs.get(dst) ?? 0)
       : 0;
-    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${catalogEpoch}\u0000${normalized.key}`;
+    const resourceEpoch = RESOURCE_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerResourceEpochs.get(dst) ?? 0)
+      : 0;
+    const epochKey = resourceEpoch ? `${catalogEpoch}:${resourceEpoch}` : `${catalogEpoch}`;
+    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${epochKey}\u0000${normalized.key}`;
     const fgKey = `${baseKey}\u0000foreground`;
     const bgKey = `${baseKey}\u0000background`;
 
@@ -220,26 +263,35 @@ export class RemoteListingReadCoalescer {
   }
 
   onSourcePush(dst: string, pushChannel: string): void {
-    if (!CATALOG_SOURCE_PUSH_CHANNELS.has(pushChannel)) return;
-    let hasActiveCatalogSlot = false;
+    if (CATALOG_INVALIDATION_PUSH_CHANNELS.has(pushChannel)) {
+      this.bumpPeerEpoch(dst, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
+    }
+    if (pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+  }
+
+  private bumpPeerEpoch(dst: string, epochs: Map<string, number>, channels: ReadonlySet<string>): void {
+    let hasActiveSlot = false;
     for (const slot of this.slots.values()) {
-      if (slot.dst === dst && CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) {
-        hasActiveCatalogSlot = true;
+      if (slot.dst === dst && channels.has(slot.active.basePayload.channel)) {
+        hasActiveSlot = true;
         break;
       }
     }
-    if (!hasActiveCatalogSlot) return;
-    const nextEpoch = (this.peerCatalogEpochs.get(dst) ?? 0) + 1;
-    this.peerCatalogEpochs.delete(dst);
-    this.peerCatalogEpochs.set(dst, nextEpoch);
-    if (this.peerCatalogEpochs.size > MAX_FLIGHT_SLOTS) {
-      const oldest = this.peerCatalogEpochs.keys().next().value;
-      if (oldest !== undefined) this.peerCatalogEpochs.delete(oldest);
+    if (!hasActiveSlot) return;
+    const nextEpoch = (epochs.get(dst) ?? 0) + 1;
+    epochs.delete(dst);
+    epochs.set(dst, nextEpoch);
+    if (epochs.size > MAX_FLIGHT_SLOTS) {
+      const oldest = epochs.keys().next().value;
+      if (oldest !== undefined) epochs.delete(oldest);
     }
   }
 
   cancelPeer(dst: string, error: DeviceLinkError): void {
     let hasRemainingCatalogSlot = false;
+    let hasRemainingResourceSlot = false;
     for (const [key, slot] of this.slots) {
       if (slot.dst !== dst) continue;
       if (slot.followUp) {
@@ -249,11 +301,13 @@ export class RemoteListingReadCoalescer {
       if (!slot.active.dispatched) {
         this.rejectFlightWaiters(slot.active, error);
         this.slots.delete(key);
-      } else if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) {
-        hasRemainingCatalogSlot = true;
+      } else {
+        if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingCatalogSlot = true;
+        if (RESOURCE_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingResourceSlot = true;
       }
     }
     if (!hasRemainingCatalogSlot) this.peerCatalogEpochs.delete(dst);
+    if (!hasRemainingResourceSlot) this.peerResourceEpochs.delete(dst);
   }
 
   clear(error: DeviceLinkError): void {
@@ -263,6 +317,7 @@ export class RemoteListingReadCoalescer {
     }
     this.slots.clear();
     this.peerCatalogEpochs.clear();
+    this.peerResourceEpochs.clear();
   }
 
   private createFlight(
@@ -333,7 +388,7 @@ export class RemoteListingReadCoalescer {
         ? () => flight.waiters.filter((w) => !w.settled).every((w) => w.canRerouteBeforeWrite?.() === true)
         : undefined;
       return flight.runWire({
-        payload: ensureFreshSessionListPayload(flight.basePayload, flight.requireFresh),
+        payload: ensureFreshListingPayload(flight.basePayload, flight.requireFresh),
         timeoutMs: initialWireTimeoutMs,
         canRerouteBeforeWrite: reroute,
         recheckBeforeRetry: (options) => {
@@ -416,16 +471,21 @@ export class RemoteListingReadCoalescer {
       return;
     }
     this.slots.delete(slot.key);
-    if (CATALOG_LISTING_CHANNELS.has(finished.basePayload.channel) && this.peerCatalogEpochs.has(slot.dst)) {
-      let hasRemaining = false;
-      for (const other of this.slots.values()) {
-        if (other.dst === slot.dst && CATALOG_LISTING_CHANNELS.has(other.active.basePayload.channel)) {
-          hasRemaining = true;
-          break;
-        }
-      }
-      if (!hasRemaining) this.peerCatalogEpochs.delete(slot.dst);
+    this.prunePeerEpoch(slot.dst, finished.basePayload.channel, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
+    this.prunePeerEpoch(slot.dst, finished.basePayload.channel, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+  }
+
+  private prunePeerEpoch(
+    dst: string,
+    finishedChannel: string,
+    epochs: Map<string, number>,
+    channels: ReadonlySet<string>,
+  ): void {
+    if (!channels.has(finishedChannel) || !epochs.has(dst)) return;
+    for (const other of this.slots.values()) {
+      if (other.dst === dst && channels.has(other.active.basePayload.channel)) return;
     }
+    epochs.delete(dst);
   }
 
   private rejectFlightWaiters(flight: ListingFlight, error: DeviceLinkError): void {

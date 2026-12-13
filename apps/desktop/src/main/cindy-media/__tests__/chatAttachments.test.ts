@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -50,6 +51,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  useIsolatedOutboxRoot(tmpUserData);
   db = freshDb();
 });
 
@@ -209,61 +211,45 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
 });
 
 it('reimporting a sent image as a draft keeps the original session reference through cleanup', async () => {
-  const now = vi.spyOn(Date, 'now');
-  const start = Date.now();
-  try {
-    now.mockReturnValue(start);
-    const sent = await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, db);
-    await chatAttachments.commitMessageMediaRefs({ sessionId: 'sent', role: 'user', content: sent.url }, db);
-    const refs = db.select().from(schema.mediaRefs).all();
-    expect(refs).toHaveLength(1);
-    const draft = { buffer: PNG_BYTES, mimeType: 'image/png', sessionId: 'other', lifecycle: 'draft' } as const;
-    expect(await chatAttachments.ingestChatImageBuffer(draft, db)).toEqual(sent);
-    const orphan = await chatAttachments.ingestChatImageBuffer({ ...draft, buffer: Buffer.concat([PNG_BYTES, Buffer.of(9)]) }, db);
-    const orphanHash = blobStore.parseBlobUrl(orphan.url)!.hash;
-    expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([]);
-    const graceMs = 72 * 60 * 60 * 1000;
-    for (const age of [graceMs - 1, graceMs]) {
-      now.mockReturnValue(start + age);
-      expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([]);
-      expect((await recycler.deleteZeroRefBlobs({ hashes: [orphanHash], live: new Set() }, db)).deleted).toBe(0);
-    }
-    now.mockReturnValue(start + graceMs + 1);
-    expect((await recycler.scanZeroRef({ live: new Set([orphanHash]) }, db)).hashes).toEqual([]);
-    expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([orphanHash]);
-    const cleaned = await recycler.deleteZeroRefBlobs({ hashes: [PNG_HASH, orphanHash], live: new Set() }, db);
-    expect(cleaned).toMatchObject({ deleted: 1, skipped: 1 });
-    expect(db.select().from(schema.mediaRefs).all()).toEqual(refs);
-    expect(fs.readFileSync(blobStore.resolveSafe(sent.url).absPath)).toEqual(PNG_BYTES);
-    expect(fs.existsSync(blobStore.resolveSafe(orphan.url).absPath)).toBe(false);
-  } finally {
-    now.mockRestore();
-  }
+  const sent = await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, db);
+  await chatAttachments.commitMessageMediaRefs({ sessionId: 'sent', role: 'user', content: sent.url }, db);
+  const refs = db.select().from(schema.mediaRefs).all();
+  expect(refs).toHaveLength(1);
+  const draft = { buffer: PNG_BYTES, mimeType: 'image/png', sessionId: 'other', lifecycle: 'draft' } as const;
+  expect(await chatAttachments.ingestChatImageBuffer(draft, db)).toEqual(sent);
+  const orphan = await chatAttachments.ingestChatImageBuffer({ ...draft, buffer: Buffer.concat([PNG_BYTES, Buffer.of(9)]) }, db);
+  const orphanHash = blobStore.parseBlobUrl(orphan.url)!.hash;
+  const graceMs = 72 * 60 * 60 * 1000;
+  expect((await recycler.scanZeroRef({ live: new Set(), bufferMs: graceMs }, db)).hashes).toEqual([]);
+  expect((await recycler.deleteZeroRefBlobs(
+    { hashes: [orphanHash], live: new Set(), bufferMs: graceMs }, db,
+  )).deleted).toBe(0);
+  expect((await recycler.scanZeroRef({ live: new Set([orphanHash]), bufferMs: 0 }, db)).hashes).toEqual([]);
+  expect((await recycler.scanZeroRef({ live: new Set(), bufferMs: 0 }, db)).hashes).toEqual([orphanHash]);
+  const cleaned = await recycler.deleteZeroRefBlobs(
+    { hashes: [PNG_HASH, orphanHash], live: new Set(), bufferMs: 0 }, db,
+  );
+  expect(cleaned).toMatchObject({ deleted: 1, skipped: 1 });
+  expect(db.select().from(schema.mediaRefs).all()).toEqual(refs);
+  expect(fs.readFileSync(blobStore.resolveSafe(sent.url).absPath)).toEqual(PNG_BYTES);
+  expect(fs.existsSync(blobStore.resolveSafe(orphan.url).absPath)).toBe(false);
 });
 
 it.each(['last access', 'creation'] as const)('rechecks %s time before deleting a scanned image', async timestamp => {
-  const now = vi.spyOn(Date, 'now');
-  const start = Date.now();
-  const expired = start + 72 * 60 * 60 * 1000 + 1;
+  const graceMs = 72 * 60 * 60 * 1000;
   const image = { buffer: PNG_BYTES, mimeType: 'image/png' };
-  try {
-    now.mockReturnValue(start);
-    const { url } = await chatAttachments.ingestChatImageBuffer(image, db);
-    now.mockReturnValue(expired);
-    const { hashes } = await recycler.scanZeroRef({ live: new Set() }, db);
-    expect(hashes).toEqual([PNG_HASH]);
-    const selection = { hashes, live: new Set<string>() };
-    if (timestamp === 'creation') {
-      expect((await recycler.deleteZeroRefBlobs(selection, db)).deleted).toBe(1);
-      await chatAttachments.ingestChatImageBuffer(image, db);
-      now.mockReturnValue(start);
-    }
+  const { url } = await chatAttachments.ingestChatImageBuffer(image, db);
+  const old = Date.now() - graceMs - 1;
+  db.update(schema.mediaBlobs).set({ createdAt: old, lastAccessAt: old }).run();
+  const { hashes } = await recycler.scanZeroRef({ live: new Set(), bufferMs: graceMs }, db);
+  expect(hashes).toEqual([PNG_HASH]);
+  const selection = { hashes, live: new Set<string>(), bufferMs: graceMs };
+  if (timestamp === 'creation') {
+    expect((await recycler.deleteZeroRefBlobs(selection, db)).deleted).toBe(1);
     await chatAttachments.ingestChatImageBuffer(image, db);
-    now.mockReturnValue(expired);
-    expect(await recycler.deleteZeroRefBlobs(selection, db)).toMatchObject({ deleted: 0, skipped: 1 });
-    expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
-    expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);
-  } finally {
-    now.mockRestore();
   }
+  await chatAttachments.ingestChatImageBuffer(image, db);
+  expect(await recycler.deleteZeroRefBlobs(selection, db)).toMatchObject({ deleted: 0, skipped: 1 });
+  expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
+  expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);
 });

@@ -1,3 +1,4 @@
+import { runProviderConnectionTest } from './providerProbeCommandsCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { channel } from 'node:diagnostics_channel';
 import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
@@ -673,16 +674,16 @@ export async function testProviderConnection(
   signal?: AbortSignal,
 ): Promise<ProviderTestResult> {
   const started = Date.now();
-  let spec: ProviderProbeSpec;
   try {
-    spec = input.kind === 'saved' ? await resolveSavedProbeSpec(input.providerId, input.agent) : input.spec;
+    return await runProviderConnectionTest(
+      () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent) : input.spec,
+      async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
+      () => signal?.throwIfAborted());
   } catch (error) {
-    if (error instanceof Error && ['provider_oauth_refresh_failed', 'provider_oauth_login_changed'].includes(error.message)) {
+    if (error instanceof Error && ['provider_oauth_refresh_failed', 'provider_oauth_login_changed'].includes(error.message))
       return { ok: false, code: 'AUTH_INVALID', latencyMs: Date.now() - started };
-    }
     throw error;
   }
-  return { ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId };
 }
 
 async function probeConnection(
@@ -695,5 +696,9 @@ async function probeConnection(
   if (input.kind === 'adhoc' && input.requestId && spec.agent === 'pi' && portable && !spec.catalogPresetId) {
     return logProbeFailure(spec, await probeProviderProtocols(spec, input.strategy === 'auto' && !spec.catalogPresetId && !spec.api && !spec.requestPath, fetchImpl, signal));
   }
-  return runProviderProbe(spec, fetchImpl);
+  if (!signal) return runProviderProbe(spec, fetchImpl);
+  return runProviderProbe(spec, (url, init) => {
+    signal.throwIfAborted();
+    return fetchImpl(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+  });
 }

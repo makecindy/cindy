@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { lstat, opendir, realpath, rename, rmdir } from 'node:fs/promises';
 import * as path from 'node:path';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
-import { relocateLibraryMetaOwner } from './libraryBinding.js';
+import { durableOwnerScopeKey } from './ghostOwnerScope.js';
+import { relocateLibraryMetaOwner, syncDirectory } from './libraryBinding.js';
+import { sameLibraryFilesystemEntry } from './libraryFilesystemIdentity.js';
 
 import {
   LibraryVault,
   DEFAULT_LIBRARY_LIMITS,
+  LIBRARY_VAULT_LAYOUT,
   type LibraryVaultDeps,
 } from './libraryVault.js';
 import { captureWin32RetryAnchors } from '../utils/renameWithTransientRetry.js';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
 export type LibraryStagingErrorCode =
   | 'PATH_INVALID'
@@ -274,11 +279,6 @@ function receiptOf(record: DurableRecord): LibraryStagingReceipt {
   };
 }
 
-function durableOwnerScopeKey(scopeKey: string): string {
-  const parsed = /^(local|cloud|signed-out):(.+):(\d+)$/.exec(scopeKey);
-  return parsed ? `${parsed[1]}:${parsed[2]}` : scopeKey;
-}
-
 function sameDurableOwner(persisted: unknown, live: string): boolean {
   return typeof persisted === 'string' && durableOwnerScopeKey(persisted) === durableOwnerScopeKey(live);
 }
@@ -374,6 +374,162 @@ function identityMatches(actual: TaskIdentity, expected: TaskIdentity): boolean 
     && sameRecovery(actual.recovery, expected.recovery);
 }
 
+function stagingRelocationRecords(stagingId: string) {
+  return [[manifestPath(stagingId), parseManifest], [intentPath(stagingId), parseIntent]] as const;
+}
+
+export function stagingRelocationEntryKind(parts: readonly string[]) {
+  const [top, id] = parts;
+  if (parts.length === 0) return 'directory';
+  if (top === LIBRARY_VAULT_LAYOUT.metadata) {
+    if (parts.length === 1) return 'directory';
+    if (parts.length !== 2) return undefined;
+    if (id === LIBRARY_VAULT_LAYOUT.backups) return 'directory';
+    if (id === LIBRARY_VAULT_LAYOUT.tmp) return 'tmp';
+    if (id === LIBRARY_VAULT_LAYOUT.meta || id === LIBRARY_VAULT_LAYOUT.usage) return 'file';
+  }
+  if (top !== 'tasks') return undefined;
+  if (parts.length === 1) return 'directory';
+  if (!id || !UUID.test(id)) return undefined;
+  if (parts.length === 2) return 'directory';
+  if (parts.length === 3 && [blobPath(id), tombstonePath(id), ...stagingRelocationRecords(id).map(([file]) => file)]
+    .includes(parts.join('/'))) return 'file';
+  return undefined;
+}
+
+function parseStagingRelocationRecord(raw: string, parse: typeof parseManifest | typeof parseIntent,
+  stagingId: string, fromId: string, toId: string, ownerScopeKey: string) {
+  const parsed = parseJsonObject(raw, 'staging relocation');
+  if (!parsed.ok) throw new Error(parsed.message);
+  const owner = parsed.value.ghostId;
+  if (owner !== fromId && owner !== toId) throw new Error('staging task belongs to a different plugin');
+  const task = parse(raw, stagingId, owner, ownerScopeKey);
+  if ('errorCode' in task) throw new Error(task.message);
+  return { owner, value: parsed.value };
+}
+
+export interface LibraryStagingTmpPlan {
+  path: string;
+  identity: BigIntStats;
+  streams: { name: string; identity: BigIntStats }[];
+}
+
+export async function assertLibraryStagingRelocatable(
+  root: string, fromId: string, toId: string, ownerScopeKey: string, assertCurrent: () => void,
+): Promise<LibraryStagingTmpPlan | null> {
+  const rootStat = await lstat(root, { bigint: true });
+  if (!rootStat.isDirectory()) throw new Error('staging relocation root is not a directory');
+  const canonicalRoot = await realpath(root);
+  const statIfPresent = (entry: string) => lstat(entry, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const assertUnchanged = async (directory: string, expected: typeof rootStat) => {
+    const actual = await lstat(directory, { bigint: true });
+    if (!actual.isDirectory() || !sameLibraryFilesystemEntry(actual, expected) ||
+      actual.mtimeNs !== expected.mtimeNs || actual.ctimeNs !== expected.ctimeNs) {
+      throw new Error('staging relocation directory changed');
+    }
+    assertCurrent();
+  };
+  const metadata = path.join(root, '.cindy-library');
+  const metadataStat = await statIfPresent(metadata);
+  let tmpPlan: LibraryStagingTmpPlan | null = null;
+  assertCurrent();
+  if (metadataStat) {
+    if (!metadataStat.isDirectory()) throw new Error('staging metadata path is not a directory');
+    const tmp = path.join(metadata, 'tmp');
+    const tmpStat = await statIfPresent(tmp);
+    assertCurrent();
+    if (tmpStat) {
+      if (!tmpStat.isDirectory()) throw new Error('staging temporary path is not a directory');
+      tmpPlan = { path: tmp, identity: tmpStat, streams: [] };
+      for await (const entry of await opendir(tmp)) {
+        assertCurrent();
+        if (!entry.name.toLowerCase().endsWith('.stream')) throw new Error('staging temporary entry is unproven');
+        const streamStat = await lstat(path.join(tmp, entry.name), { bigint: true });
+        assertCurrent();
+        if (!streamStat.isFile() || streamStat.nlink !== 1n || streamStat.dev !== tmpStat.dev || streamStat.size !== 0n) {
+          throw new Error('staging upload stream owner scope is unproven');
+        }
+        tmpPlan.streams.push({ name: entry.name, identity: streamStat });
+      }
+      await assertUnchanged(tmp, tmpStat);
+    }
+    await assertUnchanged(metadata, metadataStat);
+  }
+  const tasks = path.join(root, 'tasks');
+  const tasksStat = await statIfPresent(tasks);
+  assertCurrent();
+  if (!tasksStat) {
+    await assertUnchanged(root, rootStat);
+    return tmpPlan;
+  }
+  if (!tasksStat.isDirectory()) throw new Error('staging tasks path is not a directory');
+  for await (const entry of await opendir(tasks)) {
+    assertCurrent();
+    if (!UUID.test(entry.name)) throw new Error('staging task owner scope is unproven');
+    if (!entry.isDirectory()) throw new Error('staging task path is not a directory');
+    const taskDir = path.join(tasks, entry.name);
+    const taskStat = await lstat(taskDir, { bigint: true });
+    if (!taskStat.isDirectory()) throw new Error('staging task path is not a directory');
+    let hasScopeEvidence = false;
+    for (const [file, parse] of stagingRelocationRecords(entry.name)) {
+      const raw = await readBoundedFileNoFollow(path.join(root, file), 256 * 1024, {
+        containWithin: canonicalRoot, nonBlocking: true, rejectHardLinks: true, verifyContentStability: true,
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      assertCurrent();
+      if (raw === undefined) continue;
+      if (!raw) throw new Error('staging relocation record could not be verified');
+      parseStagingRelocationRecord(raw.toString('utf8'), parse, entry.name, fromId, toId, ownerScopeKey);
+      hasScopeEvidence = true;
+    }
+    if (!hasScopeEvidence) {
+      const task = await opendir(taskDir);
+      try {
+        if (await task.read()) throw new Error('staging task owner scope is unproven');
+        assertCurrent();
+      } finally { await task.close(); }
+    }
+    await assertUnchanged(taskDir, taskStat);
+  }
+  await assertUnchanged(tasks, tasksStat);
+  await assertUnchanged(root, rootStat);
+  return tmpPlan;
+}
+
+export async function detachLibraryStagingTmp(plan: LibraryStagingTmpPlan, quarantine: string | null,
+  assertCurrent: () => void): Promise<void> {
+  const assertTmp = async () => {
+    const named = await lstat(plan.path, { bigint: true });
+    if (!named.isDirectory() || !sameLibraryFilesystemEntry(named, plan.identity)) {
+      throw new Error('staging temporary directory changed');
+    }
+    assertCurrent();
+  };
+  for (const stream of plan.streams) {
+    if (!quarantine) throw new Error('staging stream quarantine is unavailable');
+    await assertTmp();
+    const file = path.join(plan.path, stream.name);
+    const named = await lstat(file, { bigint: true });
+    if (!named.isFile() || named.nlink !== 1n || !sameLibraryFilesystemEntry(named, stream.identity)) {
+      throw new Error('staging temporary stream changed');
+    }
+    assertCurrent();
+    await rename(file, path.join(quarantine, randomUUID() + '.stream'));
+  }
+  if (quarantine && plan.streams.length) {
+    await syncDirectory(quarantine);
+    await syncDirectory(plan.path);
+  }
+  await assertTmp();
+  await rmdir(plan.path);
+  await syncDirectory(path.dirname(plan.path));
+}
+
 export async function relocateLibraryStagingOwner(
   root: string, fromId: string, toId: string, ownerScopeKey: string, assertCurrent: () => void,
 ): Promise<void> {
@@ -403,23 +559,16 @@ export async function relocateLibraryStagingOwner(
       for (const entry of page.entries) {
         const stagingId = entry.path.slice('tasks/'.length);
         if (entry.kind !== 'dir' || !UUID.test(stagingId)) continue;
-        for (const [file, parse] of [
-          [manifestPath(stagingId), parseManifest], [intentPath(stagingId), parseIntent],
-        ] as const) {
+        for (const [file, parse] of stagingRelocationRecords(stagingId)) {
           const raw = await vault.read({ path: file, encoding: 'utf8' });
           assertCurrent();
           if (!raw.ok) {
             if (raw.errorCode === 'NOT_FOUND') continue;
             throw new Error(raw.message);
           }
-          const parsed = parseJsonObject(raw.content, 'staging relocation');
-          if (!parsed.ok) throw new Error(parsed.message);
-          const owner = parsed.value.ghostId;
-          if (owner !== fromId && owner !== toId) throw new Error('staging task belongs to a different plugin');
-          const task = parse(raw.content, stagingId, owner, ownerScopeKey);
-          if ('errorCode' in task) throw new Error(task.message);
+          const { owner, value } = parseStagingRelocationRecord(raw.content, parse, stagingId, fromId, toId, ownerScopeKey);
           if (owner === toId) continue;
-          const written = await vault.write({ path: file, content: JSON.stringify({ ...parsed.value, ghostId: toId }) });
+          const written = await vault.write({ path: file, content: JSON.stringify({ ...value, ghostId: toId }) });
           assertCurrent();
           if (!written.ok) throw new Error(written.message);
         }

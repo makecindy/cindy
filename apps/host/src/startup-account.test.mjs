@@ -1,16 +1,13 @@
+import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.ts';
 import { createHostProfile } from './ipc-bindings/profile.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
-import { mapMembershipToAuthUser } from '../../desktop/src/shared/authUser.ts';
-import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
-import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.ts';
-import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.ts';
+import { accessTokenRefreshDelayMs } from '../../desktop/src/main/authTokenClaims.ts';
 import { createServer } from 'node:http';
 import { AuthApiError, CindyAuthClient as RealAuthClient, parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
-import { assertHostSessionRegion } from './auth/region-policy.ts';
 import { HostRefreshDeferredError, HostSessionMissingError, refreshHostSession as realRefreshHostSession } from './auth/refresh.mjs';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.ts';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.ts';
@@ -82,20 +79,30 @@ ${functions.join('\n')}
 return { start: ensureRuntime, resolve: resolveAccountUser, token: () => currentSessionToken, account: () => account, runtime, lease: () => runtimeLease, close: () => closeStorage(), validatePluginTaskConfig };
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
+function testAccountReader(deps) {
+  return options => readHostAccountUser(options, {
+    CindyAuthClient: deps.CindyAuthClient, createCredentialStore: deps.createCredentialStore,
+    refreshHostSession: deps.refreshHostSession, hostAccountVaultLock: deps.hostAccountVaultLock,
+    machineId: () => deps.createRequire()('node-machine-id').machineIdSync,
+  });
+}
+
 function setup(overrides = {}) {
   const opens = [];
   const steps = [];
   const deps = {
-    mapMembershipToAuthUser, decodeAccessTokenOrgSlug, resolveRuntimeDeviceId, resolveSessionDevice, canRegisterHostDevice, AUTH_SESSION_KEY,
     waitForRetainedDbClient,
     resolveHostDataDir: () => 'isolated-test-profile',
     syncHostRemoteDaemonEdgeConfig: async () => {},
+    refreshByokOwner: () => {},
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
+    profileOccupancy: { admission: null },
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
+    imClaimPersistence: () => ({ recover() {} }),
     HostAccountMismatchError, HostSignInRequiredError,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     openOwnerDatabase: async (args) => { opens.push(args); steps.push('open'); throw new Error('database opened'); },
@@ -113,11 +120,12 @@ function setup(overrides = {}) {
     hostAccountVaultLock: () => task => task(),
     ACCOUNT_DEFAULT_MODEL: 'test-model', ACCOUNT_DEFAULT_EFFORT: 'medium',
     refreshAuthSession: async () => false,
-    assertHostSessionRegion, hostPackageRegion: () => 'global',
+    hostPackageRegion: () => 'global',
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
     ...overrides,
   };
+  deps.readHostAccountUser = testAccountReader(deps);
   const code = compiled.replaceAll('import.meta.url', "'file:///test/main.ts'");
   return { ...new Function(...Object.keys(deps), code)(...Object.values(deps)), opens, steps };
 }
@@ -174,10 +182,12 @@ test('startup rejects a different signed-in owner before opening storage', async
 });
 
 test('matching owner authentication proceeds to its own database', async () => {
-  const h = setup();
+  const admission = { profile: 'isolated-test-profile', assertCurrent() {}, release() {} };
+  const h = setup({ profileOccupancy: { admission } });
   await assert.rejects(h.start('account-b'), /database opened/);
   assert.equal(h.opens.length, 1);
   assert.equal(h.opens[0].ownerId, 'account-b');
+  assert.equal(h.opens[0].admission, admission);
   assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'open']);
 });
 
@@ -450,11 +460,11 @@ function renewalHarness(t, server) {
   const store = { read: (key) => records.get(key) ?? null, write: (key, value) => records.set(key, value) };
   const invalidated = [];
   const deps = {
-    mapMembershipToAuthUser, decodeAccessTokenOrgSlug, resolveRuntimeDeviceId, resolveSessionDevice, canRegisterHostDevice, AUTH_SESSION_KEY,
     waitForRetainedDbClient,
     syncHostRemoteDaemonEdgeConfig: async () => {},
+    refreshByokOwner: () => {},
     resolveHostDataDir: () => 'isolated-test-profile', resolveHostRegion: () => 'global', hostPackageRegion: () => 'global',
-    readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }), assertHostSessionRegion,
+    readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }),
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
     createCredentialStore: async () => store, createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
@@ -472,6 +482,7 @@ function renewalHarness(t, server) {
     eventHub: { publish() {} }, projectAuthState: () => ({}),
     invalidateHostSession: async (reason) => { invalidated.push(reason); },
   };
+  deps.readHostAccountUser = testAccountReader(deps);
   const h = new Function(...Object.keys(deps), renewalCompiled)(...Object.values(deps));
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
   return { ...h, invalidated, settle, stored: () => parseAuthSessionRecord(records.get(AUTH_SESSION_KEY))?.refreshToken };

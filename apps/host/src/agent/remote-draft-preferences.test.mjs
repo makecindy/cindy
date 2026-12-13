@@ -269,3 +269,104 @@ test('persists selectedPluginEngine across restarts, clears on mutually exclusiv
     /INVALID_PARAMS/,
   );
 });
+
+test('persists standalone and combined permissionMode across restarts and applies vendor compatibility', async () => {
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+  });
+  await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai',
+    modelId: 'gpt-5.4',
+    active: true,
+    markModelChoice: true,
+  });
+  await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    active: true,
+  });
+
+  const bypass = await applyHostNewMakerDraftPref({
+    active: true,
+    permissionMode: 'bypassPermissions',
+  });
+  assert.equal(bypass.permissionMode, 'bypassPermissions');
+  assert.equal(bypass.selectedPluginEngine?.permissionMode, 'bypassPermissions');
+
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.equal((await getHostNewMakerDefaults('claude-code')).permissionMode, 'bypassPermissions');
+  assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'bypassPermissions');
+  assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, 'bypassPermissions');
+  assert.equal((await getHostNewMakerDefaults('codex')).selectedPluginEngine?.permissionMode, 'bypassPermissions');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-4-neon',
+    active: true,
+  });
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedPluginEngine?.permissionMode, 'bypassPermissions');
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    permissionMode: 'acceptEdits',
+  });
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.equal((await getHostNewMakerDefaults('claude-code')).permissionMode, 'acceptEdits');
+  assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
+  assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, 'ask');
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedPluginEngine?.permissionMode, 'acceptEdits');
+
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: false, permissionMode: 'bypassPermissions' }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, permissionMode: 'plan' }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, permissionMode: 'bogus' }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'claude-code',
+      providerId: 'anthropic',
+      modelId: 'claude-opus-4-6',
+      active: true,
+      taskProviderId: 'p1',
+      permissionMode: 'bypassPermissions',
+    }),
+    /INVALID_PARAMS/,
+  );
+
+  const diskPath = ownerScopedPath('host-new-maker-defaults.json');
+  fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+  fs.writeFileSync(diskPath, JSON.stringify({
+    permissionMode: 'plan',
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'plan',
+    },
+    lastByVendor: {
+      cc: { model: 'claude-opus-4-6', permissionMode: 'plan' },
+      codex: { model: 'gpt-5.4', permissionMode: 'acceptEdits' },
+      pi: { model: 'kimi-k3.1-pro', permissionMode: 'bogus' },
+    },
+    fastModeByModel: {},
+    effortByModel: {},
+  }));
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.equal((await getHostNewMakerDefaults('claude-code')).permissionMode, undefined);
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedPluginEngine?.permissionMode, undefined);
+  assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
+  assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, undefined);
+});

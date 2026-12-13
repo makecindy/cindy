@@ -12,10 +12,12 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner 
 import { getSecureItem, setSecureItem } from '@/auth/secureStorage';
 import { AUTH_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/env';
 import { currentMobileAgentNetIdentity } from './agentNetIdentity';
+import { mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
 import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNative';
 import { getMobileAgentNetPreferences, mobileAgentNetAllowsLegacy, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation, verifyMobileAgentNetSignature } from './agentNetProtocol';
 import { getActiveSelfHostedRelay, isAgentNetOnlyRoute } from './selfHostedRelayRouting';
+import { isNativeBackgroundUploadSupported, uploadBytesInBackground } from '@/session/nativeBackgroundUpload';
 
 export interface MobileSharingContext {
   deviceId: string;
@@ -393,7 +395,19 @@ async function prepareLive(state: State, route: Route): Promise<Live> {
 function guestApi(route: Route, signer: MobileAgentNetEngine, delegation: Delegation, guard: () => void) {
   return new PortableAgentNetClient(route.server, signer, delegation.issuerCertificate, route.rootPublicKey, {
     delegation, assertCurrent: guard, sha256: bytes => toBase64Url(sha256(bytes)), createWebSocket: binarySocket,
-    verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation });
+    verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
+    mediaRoute: mobileAgentNetMediaRoute(route.server),
+    ...(isNativeBackgroundUploadSupported()
+      ? {
+          directUpload: (target, body, opts) => uploadBytesInBackground(target.url, body, target.headers, {
+            method: target.method,
+            timeoutMs: opts.timeoutMs,
+            signal: opts.signal,
+            disableRedirects: true,
+          }),
+        }
+      : {}),
+  });
 }
 function install(state: State, route: Route): void {
   if (!state.binding || state.pins.has(routeKey(route))) return;

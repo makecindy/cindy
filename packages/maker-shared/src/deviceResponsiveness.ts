@@ -41,6 +41,7 @@ export interface DeviceResponsivenessBreaker {
   isOpen(deviceId: string): boolean;
   clear(deviceId: string): void;
   probeDue(deviceId: string): boolean;
+  expediteProbe(deviceId: string): boolean;
   resetAll(): void;
 }
 
@@ -50,6 +51,7 @@ interface DeviceBreakerState {
   openedAt: number;
   probeBackoffMs: number;
   probeInFlight: boolean;
+  pendingExpedite: boolean;
 }
 
 export function createDeviceResponsivenessBreaker(
@@ -107,11 +109,24 @@ export function createDeviceResponsivenessBreaker(
       if (wasOpen) options.onOpenChanged?.(deviceId, false);
       return;
     }
-    if (outcome !== 'timeout') return;
+    if (outcome !== 'timeout') {
+      if (wasProbe && state?.open && state.pendingExpedite) {
+        state.pendingExpedite = false;
+        state.probeBackoffMs = probeBackoffBaseMs;
+        state.openedAt = now() - probeBackoffBaseMs;
+      }
+      return;
+    }
     if (state?.open) {
       if (wasProbe) {
-        state.openedAt = now();
-        state.probeBackoffMs = Math.min(state.probeBackoffMs * 2, probeBackoffMaxMs);
+        if (state.pendingExpedite) {
+          state.pendingExpedite = false;
+          state.probeBackoffMs = probeBackoffBaseMs;
+          state.openedAt = now() - probeBackoffBaseMs;
+        } else {
+          state.openedAt = now();
+          state.probeBackoffMs = Math.min(state.probeBackoffMs * 2, probeBackoffMaxMs);
+        }
       }
       return;
     }
@@ -125,6 +140,7 @@ export function createDeviceResponsivenessBreaker(
       openedAt: 0,
       probeBackoffMs: probeBackoffBaseMs,
       probeInFlight: false,
+      pendingExpedite: false,
     };
     states.set(deviceId, next);
     next.consecutiveTimeouts += 1;
@@ -152,6 +168,18 @@ export function createDeviceResponsivenessBreaker(
       const state = states.get(deviceId);
       if (!state?.open || state.probeInFlight) return false;
       return now() - state.openedAt >= state.probeBackoffMs;
+    },
+    expediteProbe: (deviceId) => {
+      const state = states.get(deviceId);
+      if (!state?.open) return false;
+      if (state.probeInFlight) {
+        state.pendingExpedite = true;
+        return false;
+      }
+      state.pendingExpedite = false;
+      state.probeBackoffMs = probeBackoffBaseMs;
+      state.openedAt = now() - probeBackoffBaseMs;
+      return true;
     },
     resetAll: () => {
       for (const deviceId of new Set([...states.keys(), ...generations.keys()])) {

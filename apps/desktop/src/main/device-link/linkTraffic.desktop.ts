@@ -1,3 +1,4 @@
+import { createTransportIngress } from './deviceTransportIngressCore.js';
 import { ipcMain, MessageChannelMain } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -109,50 +110,47 @@ export function registerRtcTraffic(
   host: DesktopCaptureWindow,
   channels: { REGISTER: string; TRAFFIC: string; FINISH_TRAFFIC: string; AGENT_NET_TRAFFIC?: string },
 ) {
-  const reporters = new WeakMap<
-    Electron.WebContents,
-    {
-      deviceLink: (sent: unknown, received: unknown) => void;
-      agentNet: (sent: unknown, received: unknown) => void;
-    }
-  >();
+  const ingress = createTransportIngress<Electron.WebContents>();
   ipcMain.handle(channels.REGISTER, event => {
-    host.registered(event);
-    if (reporters.has(event.sender)) return;
-    const meter = currentLinkTraffic();
-    const makeRecorder = (kind: 'device-link' | 'agent-net') => {
-      let lastSent = 0, lastReceived = 0;
-      return (sent: unknown, received: unknown) => {
-        if (typeof sent !== 'number' || typeof received !== 'number' || !Number.isSafeInteger(sent)
-          || !Number.isSafeInteger(received) || sent < lastSent || received < lastReceived) return;
-        meter.record(kind, sent - lastSent, received - lastReceived);
-        lastSent = sent;
-        lastReceived = received;
+    host.assertSender(event);
+    ingress.register(event.sender, () => {
+      const meter = currentLinkTraffic();
+      const scope = activeOwnerScopeKey();
+      const frame = event.senderFrame;
+      return {
+        check() {
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
+              host.contents !== event.sender || event.sender.isDestroyed() || frame !== event.sender.mainFrame)
+            throw new Error('TRANSPORT_OWNER_CHANGED');
+        },
+        record: meter.record.bind(meter),
       };
-    };
-    reporters.set(event.sender, {
-      deviceLink: makeRecorder('device-link'),
-      agentNet: makeRecorder('agent-net'),
     });
+    host.registered(event);
   });
   ipcMain.handle(channels.TRAFFIC, (event, sent: unknown, received: unknown) => {
+    if (host.retiringSender(event)) return;
     host.assertSender(event);
-    reporters.get(event.sender)?.deviceLink(sent, received);
+    ingress.traffic(event.sender, 'deviceLink', sent, received);
   });
   if (channels.AGENT_NET_TRAFFIC) {
     ipcMain.handle(channels.AGENT_NET_TRAFFIC, (event, sent: unknown, received: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
-      reporters.get(event.sender)?.agentNet(sent, received);
+      ingress.traffic(event.sender, 'agentNet', sent, received);
     });
   }
-  return (contents: Electron.WebContents, destroy: () => void) => {
-    const record = reporters.get(contents);
+  const finishTraffic = (contents: Electron.WebContents, destroy: () => void) => {
+    const record = ingress.takeFinal(contents);
     if (!record || contents.isDestroyed()) { destroy(); return; }
     const { port1, port2 } = new MessageChannelMain();
     let settled!: () => void;
     const closing = new Promise<void>(resolve => { settled = resolve; });
     closingRtcHosts.add(closing);
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       closingRtcHosts.delete(closing);
       settled();
       clearTimeout(timeout);
@@ -161,6 +159,7 @@ export function registerRtcTraffic(
     };
     const timeout = setTimeout(finish, 1000);
     port1.once('message', ({ data }) => {
+      if (finished) return;
       record.deviceLink(data?.sent, data?.received);
       if (data?.agentNet) record.agentNet(data.agentNet.sent, data.agentNet.received);
       finish();
@@ -169,4 +168,5 @@ export function registerRtcTraffic(
     try { contents.postMessage(channels.FINISH_TRAFFIC, null, [port2]); }
     catch { port2.close(); finish(); }
   };
+  return Object.assign(finishTraffic, { receive: ingress.receive });
 }

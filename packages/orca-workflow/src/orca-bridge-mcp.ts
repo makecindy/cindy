@@ -35,7 +35,7 @@ export interface OrcaPersistedSession {
   workingDir: string;
   model: string;
   providerId?: string | null;
-  effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+  effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
   permissionMode?: 'ask' | 'auto' | 'bypassPermissions' | 'acceptEdits' | 'plan' | 'default';
   fastMode?: boolean | 'ultrafast';
   sdkSessionId?: string;
@@ -117,6 +117,7 @@ export interface OrcaWorkerVendorOptions extends Record<string, unknown> {
 }
 
 export interface OrcaBridgeMcpDeps {
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   forwardRemoteWorkerTool?: (
     ctx: McpProviderContext,
     tool: string,
@@ -1323,7 +1324,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     options: WorkerBridgeInvokeOptions = {},
   ) => {
     defineTools(ctx, (name, description, shape, handler) => {
-      register(name, description, shape, async (args) => {
+      const route: typeof handler = async args => {
         const runtime = resolveRuntimeMcpContext(ctx);
         if (ROOT_ONLY_WORKER_TOOLS.has(name)) {
           const authorization = authorizeSendToLeadCaller(runtime);
@@ -1360,7 +1361,8 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           return forwarded;
         }
         return handler(args);
-      });
+      };
+      register(name, description, shape, args => deps.withInputAttempt ? deps.withInputAttempt(() => route(args)) : route(args));
     }, options);
   };
   const enabled = (ctx: McpProviderContext) =>

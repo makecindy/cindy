@@ -76,6 +76,7 @@ export interface SessionActivityPayload {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  lastActivityAtMs?: number;
 }
 
 export const SESSION_ACTIVITY_CHANNEL = 'local-db:sessions:activity';

@@ -20,6 +20,7 @@ import {
   dayKeysEndingAt,
   distinctRemoteSubscriptions,
   paygSource,
+  pluginEnginePoolSources,
   pluginEngineSource,
   type MenubarCollectDeps,
   modelDisplayNames,
@@ -396,6 +397,129 @@ describe('collectMenubarInputs', () => {
     expect(remote.sources.map(row => [row.id, row.account])).toEqual([['remote:peer:' + ids[0], alpha.identity]]);
   });
 
+  it('uses a renamed plugin engine name instead of the account email prefix', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Gemini', declaredName: 'Antigravity', reportsUsage: true as const,
+      availability: { state: 'available' as const }, models: [], permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = {
+      id: 'default', identity: 'prickywy@example.test', plan: 'Pro', paused: false, running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    };
+    const view = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [engine],
+      readPluginEnginePool: async () => ({ providerId: engine.providerId, configured: true, strategy: 'rotate', accounts: [account] }),
+    }));
+    expect(view.sources.map(source => source.name)).toEqual(['Gemini']);
+    expect(view.headlinePrimary).toContain('Gemini');
+    expect(view.manage.map(row => row.title)).toEqual(['Gemini']);
+    expect(view.details['acp-plugin:agy:agy']?.facts.find(fact => fact.label === 'Account')?.value).toBe('prickywy@example.test');
+  });
+
+  it('keeps a taken-out plugin provider name and does not copy a renamed engine onto split accounts', async () => {
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = (id: string, identity: string) => ({
+      id, identity, plan: 'Pro', paused: false, running: 0, status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const pool = (providerId: string, accounts: ReturnType<typeof account>[]) =>
+      ({ providerId, configured: true, strategy: 'rotate' as const, accounts });
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: 'Work', declaredName: 'Antigravity',
+    };
+    const renamed = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => pool(id, id === work.providerId ? [account('work', 'ada@example.test')] : []),
+    }));
+    expect(renamed.sources.map(source => source.name)).toEqual(['Work']);
+
+    const gemini = { ...base, name: 'Gemini', declaredName: 'Antigravity' };
+    const split = {
+      ...gemini, key: gemini.key + '~split', providerId: gemini.providerId + '~split', accountProviderOf: gemini.key,
+      name: 'Gemini · bra@example.test', declaredName: undefined,
+    };
+    const divided = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [gemini, split],
+      readPluginEnginePool: async id => pool(id, [account(id === split.providerId ? 'bravo' : 'alpha', id === split.providerId ? 'bra@example.test' : 'ada@example.test')]),
+    }));
+    expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
+  });
+
+  it.each([
+    { pluginName: 'Antigravity', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
+    { pluginName: '@acme/agent', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Team', login: 'Team', declaredSuffix: 'Team', mismatchedLive: null },
+  ])('masks an email set as a taken-out plugin provider name ($pluginName, suffix=$declaredSuffix)', async ({
+    pluginName, login, declaredSuffix, mismatchedLive,
+  }) => {
+    const chosen = 'work@example.test';
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: pluginName, reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: chosen, declaredName: `${pluginName} · ${declaredSuffix}`,
+    };
+    const workPool: SubscriptionPoolView = {
+      providerId: work.providerId, configured: true, strategy: 'rotate',
+      accounts: [
+        ...(mismatchedLive ? [{
+          id: 'first', identity: 'expected@example.test', signedInIdentity: mismatchedLive,
+          paused: false, running: 0, status: 'signed-out' as const, limit: 1, weight: 1, directory: '',
+        }] : []),
+        {
+          id: 'work', identity: login, ...(mismatchedLive ? {} : { plan: 'Pro' }), paused: false, running: 0,
+          status: 'ready' as const, limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        },
+      ],
+    };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => id === work.providerId
+        ? workPool
+        : { providerId: id, configured: true, strategy: 'rotate' as const, accounts: [] },
+    }));
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
+    expect(collected.sources.map(source => source.kind === 'subscription' ? source.brand : null)).toEqual([pluginName]);
+    expect(pluginEnginePoolSources(work, workPool, NOW).map(source => source.brand)).toEqual([pluginName]);
+    expect(pluginEnginePoolSources({ ...base, name: chosen, declaredName: pluginName }, { ...workPool, providerId: base.providerId }, NOW).map(source => source.brand)).toEqual([pluginName]);
+    expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
+    expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
+    expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a session with w•••k@example.test');
+    if (login.includes('@')) expect(shown).not.toContain(login);
+    expect(shown).not.toContain(chosen);
+    if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
@@ -591,26 +715,32 @@ describe('collectMenubarInputs', () => {
     }));
   });
 
-  it('projects a single Bailian monthly quota to the panel and widget', async () => {
+  it('projects each separately authorized Bailian monthly quota to the panel and widgets', async () => {
     const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };
     const personal = (id: string, catalogPresetId = 'aliyun-bailian-token-plan-cn') =>
       provider({ id, source: 'user', auth: { method: 'apiKey' }, routing: { pi: { ...route, catalogPresetId } } });
     const resetsAt = NOW + 10_000;
-    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
-      status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota', usedPercent: 20, resetsAt, fetchedAt: NOW },
-    }));
+    const read = vi.fn(async (providerId: string, _agent: string): Promise<ProviderAccountUsageResult> => {
+      if (providerId === 'not-linked') return { status: 'unavailable', error: 'no-credentials' };
+      return { status: 'ready', stale: false,
+        snapshot: { kind: 'bailian-personal-quota', usedPercent: providerId === 'personal' ? 20 : 65, resetsAt, fetchedAt: NOW } };
+    });
     const view = await panel(deps({
-      listProviders: async () => [personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
+      listProviders: async () => [personal('not-linked'), personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
       readBailianPersonal: read,
       activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
       sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
     }));
-    expect(read.mock.calls).toEqual([['personal', 'pi']]);
+    expect(read.mock.calls).toEqual([['not-linked', 'pi'], ['personal', 'pi'], ['alias', 'pi']]);
     expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
-    expect(view.sources.some(s => s.id === 'alias')).toBe(false);
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
-      expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
-    ]);
+    expect(view.sources.find(s => s.id === 'alias')).toMatchObject({ value: '35', resetsAtMs: resetsAt });
+    expect(view.sources.some(s => s.id === 'not-linked')).toBe(false);
+    for (const target of ['mobile', 'desktop'] as const) {
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target)?.sources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
+        expect.objectContaining({ id: 'alias', value: '35', resetsAtMs: resetsAt }),
+      ]));
+    }
   });
 
   it('projects the current local Qianfan allowance to the overview and desktop widget without a reset', async () => {
@@ -858,10 +988,10 @@ describe('collectMenubarInputs', () => {
     const routing = (await panel(collectDeps)).routing!;
     expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
     const openai = routing.nodes['m:auto:openai'];
-    expect(openai.cell.value).toBe('60');
+    expect(openai.cell.value).toBe('62');
     expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
-    expect(row.cell.value).toBe('60');
+    expect(row.cell.value).toBe('62');
     expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
     expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
@@ -2347,9 +2477,9 @@ describe('plugin engine quota collection', () => {
     });
     expect(view.sources.map(source => source.name)).toEqual(['主号', 'bob']);
     expect(view.details['openai'].title).toBe('主号');
-    expect(view.details['openai'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai'].actionLabel).toBe('Start a session with 团队号池');
     expect(view.details['openai:account:second'].title).toBe('团队号池');
-    expect(view.details['openai:account:second'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai:account:second'].actionLabel).toBe('Start a session with 团队号池');
 
     const generatedLegacy = codexSource(provider({
       id: 'openai-legacy',

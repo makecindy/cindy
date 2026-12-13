@@ -22,6 +22,13 @@ vi.mock('../../device-link/broadcast-tap', () => ({ captureDataOwnerBroadcastSco
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
 const gif = new Uint8Array([...Buffer.from('GIF89a'), ...new Uint8Array(15), 0x3b]);
+const mp4 = (() => {
+  const bytes = new Uint8Array(24);
+  new DataView(bytes.buffer).setUint32(0, 24);
+  bytes.set(Buffer.from('ftypisom'), 4);
+  bytes.set(Buffer.from('iso2mp41'), 16);
+  return bytes;
+})();
 const db = {};
 const owner = { client: { drizzle: db } };
 const media = { absPath: "C:\\recordings\\a'b $x `name`.gif", hash: 'hash', rollbackRef: mock.rollback };
@@ -108,10 +115,27 @@ it.each(['owner', 'preview'])('rejects a late clipboard write after %s changes',
 });
 
 it('rejects invalid media before storage or clipboard access', async () => {
-  await expect(copyRegionRecording(gif, 'webm', () => true)).rejects.toThrow('Invalid recording');
+  await expect(copyRegionRecording(gif, 'mp4', () => true)).rejects.toThrow('Invalid recording');
+  await expect(copyRegionRecording(mp4, 'gif', () => true)).rejects.toThrow('Invalid recording');
   await expect(copyRegionRecording(new Uint8Array(20), 'gif', () => true)).rejects.toThrow('Invalid recording');
   expect(mock.put).not.toHaveBeenCalled();
   expect(mock.exec).not.toHaveBeenCalled();
+});
+
+it('copies and saves valid MP4 recordings with video/mp4 metadata', async () => {
+  const mp4Media = { absPath: 'C:\\recordings\\clip.mp4', hash: 'mp4-hash', rollbackRef: mock.rollback };
+  mock.put.mockResolvedValueOnce(mp4Media);
+  await copyRegionRecording(mp4, 'mp4', () => true);
+  expect(mock.put).toHaveBeenCalledWith(expect.objectContaining({
+    buffer: mp4, mimeType: 'video/mp4', isCache: false, cacheKey: 'recording-clipboard:latest',
+  }), db);
+  const savePath = path.join('recordings', 'clip.mp4');
+  mock.saveDialog.mockResolvedValueOnce({ canceled: false, filePath: savePath });
+  expect(await saveRegionRecording(mp4, 'mp4', () => true)).toBe(true);
+  expect(mock.saveDialog).toHaveBeenCalledWith(expect.objectContaining({
+    filters: [{ name: 'MP4', extensions: ['mp4'] }],
+  }));
+  expect(mock.write).toHaveBeenCalledExactlyOnceWith(savePath, mp4);
 });
 
 it('keeps successful clipboard bytes referenced if old-reference cleanup fails', async () => {

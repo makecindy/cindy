@@ -60,6 +60,7 @@ export function BotModelChainEditor({
   disabled = false,
   hiddenVendors = [],
   remote = false,
+  allowPluginEngines = true,
   deviceId,
   label,
   onRestoreDefault,
@@ -74,6 +75,7 @@ export function BotModelChainEditor({
   disabled?: boolean;
   hiddenVendors?: MakerVendor[];
   remote?: boolean;
+  allowPluginEngines?: boolean;
   deviceId?: string;
   label?: string;
   onRestoreDefault?: () => void;
@@ -107,7 +109,7 @@ export function BotModelChainEditor({
     nameFor: providerShareDeviceName,
   } = useProviderShareAgentDevices(rememberedPluginEngineDeviceIds, deviceId);
 
-  const pluginEnginesAllowed = !remote;
+  const pluginEnginesAllowed = !remote && allowPluginEngines;
   const localPluginEnginesNeeded = pluginEnginesAllowed
     && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId)));
   const localPluginEngines = usePluginEngines(localPluginEnginesNeeded);

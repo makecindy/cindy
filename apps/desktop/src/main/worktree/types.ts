@@ -1,3 +1,10 @@
+import type {
+  ListSparseProfilesResp,
+  WorktreeSparseProfileOption,
+} from '../../shared/worktreeSparseProfile.js';
+
+export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
+
 export interface WorktreeMeta {
   pendingSessionTransfer?: { sessionId: string; delegationId: string; requestingBotId: string };
   generation?: string;
@@ -12,6 +19,7 @@ export interface WorktreeMeta {
   quarantinePath?: string;
   backgroundCheckoutPending?: boolean;
   ephemeral?: boolean;
+  sparseProfile?: string;
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
@@ -42,6 +50,7 @@ export interface CreateWorktreeReq {
   sourceBranch: string;
   recoveryKey?: string;
   ephemeral?: boolean;
+  sparseProfile?: string;
 }
 
 export type CreateWorktreeResp =
@@ -67,6 +76,10 @@ export interface DetectCwdResp {
 }
 
 export interface ListBranchesReq {
+  baseRepo: string;
+}
+
+export interface ListSparseProfilesReq {
   baseRepo: string;
 }
 

@@ -224,4 +224,14 @@ describe('turn generation trace', () => {
     expect(built).toMatchObject({ totalTokens: 30 });
     expect(built).not.toHaveProperty('trace');
   });
+
+  it('persists maxRequestInputTokens and aggregates it only when every input-bearing segment reports it', () => {
+    const first = buildTurnUsageDetails({ inputTokens: 80_000, outputTokens: 1_000, maxRequestInputTokens: 50_000 });
+    const second = buildTurnUsageDetails({ inputTokens: 120_000, outputTokens: 2_000, maxRequestInputTokens: 90_000 });
+    const unbounded = buildTurnUsageDetails({ inputTokens: 40_000, outputTokens: 500 });
+    expect(first?.maxRequestInputTokens).toBe(50_000);
+    expect(normalizeTurnUsageDetails(JSON.parse(JSON.stringify(first)))?.maxRequestInputTokens).toBe(50_000);
+    expect(aggregateTurnUsageDetails([first, second])?.maxRequestInputTokens).toBe(90_000);
+    expect(aggregateTurnUsageDetails([first, unbounded])?.maxRequestInputTokens).toBeUndefined();
+  });
 });

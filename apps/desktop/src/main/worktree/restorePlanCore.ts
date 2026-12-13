@@ -29,6 +29,7 @@ interface WorktreeRestorePlan {
   status: WorktreeRestoreStatus;
   parsed?: ParsedManagedPath;
   branch?: string;
+  sparseProfile?: string;
   recordUnreadable?: true;
 }
 
@@ -233,5 +234,6 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     status: { state: 'restorable', worktreePath, hasSnapshot },
     parsed: restoreParsed,
     branch: branchResolution.branch,
+    ...(registeredForPath?.sparseProfile ? { sparseProfile: registeredForPath.sparseProfile } : {}),
   };
 }

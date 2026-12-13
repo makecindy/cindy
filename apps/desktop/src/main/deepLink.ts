@@ -12,13 +12,16 @@ import { createLogger } from './logger';
 import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { isValidGhostId } from '../shared/ghost';
+import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
 import {
   DEEP_LINK_PRIMARY_SCHEME,
   DEEP_LINK_SCHEMES,
   DEEP_LINK_URL_PREFIX,
+  isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
@@ -52,8 +55,10 @@ export type DeepLinkPayload =
       focusDeviceId?: string;
       intent?: 'topup';
       imGroup?: 'cindy' | 'personal';
+      imApp?: DeepLinkImBotApp;
     }
   | { type: 'installed-plugin'; ghostId?: string }
+  | DeepLinkAskPayload
   | { type: 'gift-card'; code: string }
   | { type: 'focus' }
   | { type: 'settings-navigation'; target: SettingsNavigationTarget }
@@ -117,6 +122,11 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     }
     return isValidGhostId(ghostId) ? { type: 'installed-plugin', ghostId } : null;
   }
+  if (/^ask(?:[/?#]|$)/.test(rest)) {
+    const askMatch = /^ask\/?(?:\?([^#]*))?(?:#.*)?$/.exec(rest);
+    if (!askMatch || !askMatch[1]) return null;
+    return parseAskDeepLinkQuery(askMatch[1]);
+  }
   const slashIdx = rest.indexOf('/');
   if (slashIdx <= 0) return null;
   const type = rest.slice(0, slashIdx);
@@ -155,9 +165,16 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
       return { type: 'settings', tab: 'builtin-tools' };
     }
     if (rawSettingsPath === 'im-bot' && decoded === 'im-bot') {
-      const group = parseSessionQueryParam(rawValue, 'group');
-      if (group === null) return { type: 'settings', tab: 'im-bot' };
-      return group === 'cindy' || group === 'personal' ? { type: 'settings', tab: 'im-bot', imGroup: group } : null;
+      const group = parseStrictSettingsQueryParam(rawValue, 'group', (v): v is 'cindy' | 'personal' => v === 'cindy' || v === 'personal');
+      if (group === INVALID_QUERY_PARAM) return null;
+      const app = parseStrictSettingsQueryParam(rawValue, 'app', isDeepLinkImBotApp);
+      if (app === INVALID_QUERY_PARAM) return null;
+      return {
+        type: 'settings',
+        tab: 'im-bot',
+        ...(group !== null ? { imGroup: group } : {}),
+        ...(app !== null ? { imApp: app } : {}),
+      };
     }
     if (rawSettingsPath !== 'providers' || decoded !== 'providers') return null;
     const connect = parseSettingsConnectParam(rawValue);
@@ -170,6 +187,33 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
 }
 
 const INVALID_CONNECT = Symbol('invalid-connect');
+const INVALID_QUERY_PARAM = Symbol('invalid-query-param');
+
+function parseStrictSettingsQueryParam<T extends string>(
+  rawValue: string,
+  key: 'group' | 'app',
+  validate: (value: string) => value is T,
+): T | null | typeof INVALID_QUERY_PARAM {
+  const hashIdx = rawValue.indexOf('#');
+  const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
+  const queryIdx = noHash.indexOf('?');
+  if (queryIdx < 0) return null;
+  const query = noHash.slice(queryIdx + 1);
+  for (const pair of query.split('&')) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0 || pair.slice(0, eqIdx) !== key) continue;
+    const rawParam = pair.slice(eqIdx + 1);
+    if (!rawParam) return INVALID_QUERY_PARAM;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawParam);
+    } catch {
+      return INVALID_QUERY_PARAM;
+    }
+    return validate(decoded) ? decoded : INVALID_QUERY_PARAM;
+  }
+  return null;
+}
 
 function parseSettingsConnectParam(rawValue: string): string | null | typeof INVALID_CONNECT {
   const hashIdx = rawValue.indexOf('#');
@@ -214,7 +258,7 @@ function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'g
   return null;
 }
 
-export { buildSessionDeepLink };
+export { buildAskDeepLink, buildSessionDeepLink };
 
 export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: string): string {
   const separator = sessionKey.indexOf('::');
@@ -415,6 +459,14 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
 }
 
 function safeDeepLinkLog(payload: DeepLinkPayload) {
+  if (payload.type === 'ask') {
+    return {
+      type: 'ask',
+      ...(payload.plugin ? { plugin: payload.plugin } : {}),
+      ...(payload.namespace !== undefined ? { namespace: payload.namespace } : {}),
+      hasPrompt: Boolean(payload.prompt),
+    };
+  }
   return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
@@ -435,7 +487,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     if (windowReady) win!.webContents.send('deep-link:navigate', payload);
     return;
   }
-  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card') {
+  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
     if (pendingDeepLink) {
       if (pendingDeepLink.type === 'provider-import') {
         cancelProviderImport(pendingDeepLink.importId);
@@ -491,7 +543,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
     const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
-    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?)/.test(arg.slice(prefix.length)))) continue;
+    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }

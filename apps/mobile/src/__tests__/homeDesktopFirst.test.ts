@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { i18n } from '@/i18n';
@@ -12,6 +13,23 @@ import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
 import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
+import { lightColors } from '@/theme/tokens';
+
+vi.mock('react-native', () => ({
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('div', { 'data-testid': testID }, children),
+}));
+vi.mock('lucide-react-native', () => ({
+  MonitorOff: (props: { color: string }) => createElement('i', { 'data-color': props.color }),
+}));
+vi.mock('@/device-link/MobileDeviceIcon', () => ({
+  LinkedMobileDeviceIcon: () => null,
+}));
+vi.mock('@/theme', () => ({
+  useTheme: () => ({ colors: lightColors }),
+}));
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(process.cwd(), relativePath), 'utf8').replace(/\r\n/g, '\n');
@@ -760,6 +778,15 @@ describe('mobile home desktop-first surface', () => {
     expect(stylesSource).not.toContain('automationGroupChildrenCindy');
   });
 
+  it('renders an offline remote device icon with the current neutral theme color', () => {
+    const markup = renderToStaticMarkup(createElement(HomeRemoteDeviceIcon, {
+      deviceId: 'mac',
+      offline: true,
+      testID: 'home.sessionRemoteDeviceIcon.session',
+    }));
+    expect(markup).toContain(`data-color="${lightColors.textTertiary}"`);
+  });
+
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
@@ -1160,6 +1187,15 @@ describe('Home list sync wiring', () => {
     const reseed = source.slice(source.indexOf('remoteSessionStore.registerReseedHandler(item.device.deviceId'));
     expect(reseed.indexOf('homeListFreshnessRef.current.invalidate(item.device.deviceId);'))
       .toBeLessThan(reseed.indexOf('void hydrateDeviceSessions(item.device, accountGeneration'));
+  });
+
+  it('passes a memoized HomeListHeader element to SectionList instead of inline JSX', () => {
+    expect(source).toContain('const EMPTY_SHARED_ROWS: readonly SharedHomeRow[] = [];');
+    expect(source).toContain('const MemoHomeTeammatesSection = memo(HomeTeammatesSection);');
+    expect(source).toContain('export const HomeListHeader = memo(function HomeListHeader(');
+    expect(source).toContain('const listHeaderComponent = useMemo(');
+    expect(source).toContain('ListHeaderComponent={listHeaderComponent}');
+    expect(source).not.toContain('ListHeaderComponent={<>');
   });
 
   it('clears freshness with the rest of the account-owned Home state', () => {

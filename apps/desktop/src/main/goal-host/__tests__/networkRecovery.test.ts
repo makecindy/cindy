@@ -1,13 +1,16 @@
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
 import { GoalController } from '../controller.js';
+import { isLocalSleepExecution } from '../../sleepAware.js';
 import {
   GOAL_NETWORK_RECOVERY_BACKOFF_MS,
   GOAL_NETWORK_RECOVERY_MAX_WAIT_MS,
   NETWORK_OUTAGE_LAST_REASON,
   classifyTurnNetworkOutage,
 } from '../usageLimit.js';
-import type { GoalState, GoalStorageLike, SessionLike } from '../types.js';
+import type { GoalControllerDeps, GoalState, GoalStorageLike, SessionLike } from '../types.js';
 
 function createMemoryStorage(): GoalStorageLike {
   const rows = new Map<string, GoalState>();
@@ -75,6 +78,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+type GoalModelRecovery = NonNullable<GoalControllerDeps['tryModelGroupRecovery']>;
+
+function loadGoalModelRecovery(switchModel: GoalModelRecovery, isSleepHeld: () => boolean): GoalModelRecovery {
+  const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('export async function tryGoalModelGroupRecovery(');
+  const end = source.indexOf('export { startSessionRuntimeFallbackTurn };', start);
+  if (start < 0 || end < 0) throw new Error('Goal model-group recovery wiring not found');
+  const code = transpileModule(source.slice(start + 'export '.length, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function('tryGoalModelGroupRecoveryHolder', 'isSleepWorkHeld',
+    `${code}\nreturn tryGoalModelGroupRecovery;`)(switchModel, isSleepHeld) as GoalModelRecovery;
+}
+
 describe('classifyTurnNetworkOutage', () => {
   it('classifies proxy outage, transport failures, and 503 while excluding auth/quota errors', () => {
     expect(
@@ -93,6 +110,263 @@ describe('classifyTurnNetworkOutage', () => {
 });
 
 describe('GoalController network outage auto-recovery', () => {
+  it.each([
+    { name: 'local auth', route: {}, data: { errorStatus: 401, message: 'Invalid key' }, action: 'wake' },
+    { name: 'local quota', route: {}, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'wake' },
+    { name: 'SSH quota', route: { remoteHostId: 'ssh-host' }, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'remote' },
+    { name: 'remote device auth', route: { agentDeviceId: 'other-device' }, data: { errorStatus: 401, message: 'Invalid key' }, action: 'remote' },
+    { name: 'local pause', route: {}, data: { errorStatus: 429, message: 'Quota exceeded' }, action: 'pause' },
+    { name: 'local restart', route: {}, data: { errorStatus: 401, message: 'Invalid key' }, action: 'restart' },
+  ])('keeps one model-group recovery attempt for $name', async ({ route, data, action }) => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-model-group');
+    const listeners = new Set<() => void>();
+    const switchModel = vi.fn<GoalModelRecovery>().mockResolvedValue(true);
+    let held = false;
+    const wake = () => {
+      held = false;
+      for (const listener of listeners) listener();
+    };
+    const createController = () => new GoalController({
+      storage,
+      sleepGate: {
+        isHeld: () => held,
+        isEnforcing: () => true,
+        subscribeAwake(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      },
+      isLocalSleepExecution: () => isLocalSleepExecution({ createOpts: route }, 'this-device'),
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      continuationDebounceMs: 0,
+      tryModelGroupRecovery: loadGoalModelRecovery(switchModel, () => held),
+    });
+    const failTurn = () => session.emit({
+      type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { ...data, isTerminal: true },
+    } as AgentEvent);
+    let controller = createController();
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+      held = true;
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      if (action !== 'remote') {
+        expect(switchModel).not.toHaveBeenCalled();
+        expect((await storage.get(session.id))?.status).toBe('active');
+        expect(listeners.size).toBe(1);
+        if (action === 'pause') await controller.pauseGoal(session.id);
+        if (action === 'restart') {
+          await controller.dispose();
+          expect(listeners.size).toBe(0);
+          held = false;
+          controller = createController();
+          await controller.resumeActiveGoals();
+          await vi.advanceTimersByTimeAsync(10);
+          expect(session.sendCount).toBe(2);
+          expect(switchModel).not.toHaveBeenCalled();
+          failTurn();
+        }
+        wake();
+        wake();
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(listeners.size).toBe(0);
+      if (action === 'pause') {
+        expect(switchModel).not.toHaveBeenCalled();
+        expect(session.sendCount).toBe(1);
+        expect((await storage.get(session.id))?.status).toBe('paused');
+      } else {
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith(session.id, expect.objectContaining({
+          errorData: expect.objectContaining(data),
+          usageLimit: data.errorStatus === 429,
+        }));
+        expect(session.sendCount).toBe(action === 'restart' ? 3 : 2);
+        expect(await storage.get(session.id)).toMatchObject({ status: 'active', lastReason: 'model group switched source' });
+      }
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it.each([
+    ['local', {}, true],
+    ['SSH host', { remoteHostId: 'ssh-host' }, false],
+    ['another device', { agentDeviceId: 'other-device' }, false],
+    ['this device', { agentDeviceId: 'this-device' }, true],
+  ] as const)('scopes Goal continuation and recovery to the execution route (%s)', async (_label, route, local) => {
+    vi.useFakeTimers();
+    const now = () => Date.now();
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-execution-route');
+    const probe = vi.fn(async () => true);
+    const controller = new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
+      isLocalSleepExecution: async () => isLocalSleepExecution({ createOpts: route }, 'this-device'),
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+    });
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+      held = true;
+      session.emit({ type: 'text', source: 'codex', data: { text: 'One step completed' } } as AgentEvent);
+      session.emit({ type: 'done', source: 'codex', turnOrigin: { kind: 'goal' }, data: {} } as AgentEvent);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(session.sendCount).toBe(local ? 1 : 2);
+      if (local) {
+        held = false;
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(session.sendCount).toBe(2);
+        held = true;
+      }
+
+      session.emit({ type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+        data: { message: 'ECONNREFUSED', isTerminal: true } } as AgentEvent);
+      await vi.advanceTimersByTimeAsync(10);
+      const waiting = await storage.get(session.id);
+      expect(waiting).toMatchObject({ status: 'usageLimited', lastReason: NETWORK_OUTAGE_LAST_REASON });
+      if (local) expect(waiting?.networkFirstFailedAt).toBeNull();
+      else expect(waiting?.networkFirstFailedAt).toBeGreaterThan(0);
+      await controller.notifyConnectivityRecovered();
+      await vi.advanceTimersByTimeAsync(1_501);
+      expect(session.sendCount).toBe(local ? 2 : 3);
+      expect(probe).toHaveBeenCalledTimes(local ? 0 : 1);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it.each([
+    { message: 'ECONNREFUSED' },
+    { errorStatus: 529, message: 'Overloaded' },
+  ])('parks Goal network errors during system sleep without counting them as quota (%j)', async data => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-sleep');
+    const probe = vi.fn(async () => true);
+    const switchModel = vi.fn(async () => false);
+    const controller = new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+      tryModelGroupRecovery: switchModel,
+    });
+    await controller.setGoal({ sessionId: session.id, objective: 'finish work' });
+    held = true;
+    session.emit({ type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { ...data, isTerminal: true } } as AgentEvent);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'usageLimited', lastReason: NETWORK_OUTAGE_LAST_REASON, networkFirstFailedAt: null,
+    });
+    expect(switchModel).not.toHaveBeenCalled();
+    now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
+    await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+    await controller.notifyConnectivityRecovered();
+    expect(probe).not.toHaveBeenCalled();
+    expect(session.sendCount).toBe(1);
+    expect((await storage.get(session.id))?.networkOnlineAttempts).toBe(0);
+    held = false;
+    await controller.notifyConnectivityRecovered();
+    now += 1500;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(session.sendCount).toBe(2);
+    expect(probe).toHaveBeenCalledOnce();
+    expect((await storage.get(session.id))?.networkOnlineAttempts).toBe(1);
+    await controller.dispose();
+  });
+
+  it.each([false, true])('begins the Goal outage deadline on the first retry after a sleep over 24h (restart: %s)', async restart => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    let held = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-long-sleep');
+    const probe = vi.fn(async () => true);
+    const createController = () => new GoalController({
+      storage,
+      sleepGate: { isHeld: () => held, isEnforcing: () => true, subscribeAwake: () => () => {} },
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => { void session.abort(); },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now, continuationDebounceMs: 0,
+      probeConnectivity: probe,
+    });
+    const failTurn = () => session.emit({
+      type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { message: 'ECONNREFUSED', isTerminal: true },
+    } as AgentEvent);
+    let controller = createController();
+    try {
+      await controller.setGoal({ sessionId: session.id, objective: 'survive sleep' });
+      held = true;
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await storage.get(session.id)).toMatchObject({ networkFirstFailedAt: null, networkOnlineAttempts: 0 });
+
+      now += GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 10_000;
+      if (restart) {
+        await controller.dispose();
+        controller = createController();
+        await controller.resumeActiveGoals();
+      }
+      await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+      expect(session.sendCount).toBe(1);
+      expect(probe).not.toHaveBeenCalled();
+      held = false;
+      await controller.notifyConnectivityRecovered();
+      now += 1_500;
+      await vi.advanceTimersByTimeAsync(1_501);
+      const firstAwakeAttempt = now;
+      expect(session.sendCount).toBe(2);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'active', networkFirstFailedAt: firstAwakeAttempt, networkOnlineAttempts: 1 });
+
+      failTurn();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'usageLimited', networkFirstFailedAt: firstAwakeAttempt });
+      now = firstAwakeAttempt + GOAL_NETWORK_RECOVERY_MAX_WAIT_MS;
+      await controller.notifyConnectivityRecovered();
+      now += 1_500;
+      await vi.advanceTimersByTimeAsync(1_501);
+      expect(await storage.get(session.id)).toMatchObject({ status: 'blocked', lastReason: 'network unavailable (24h wait expired)' });
+      expect(probe).toHaveBeenCalledOnce();
+      expect(session.sendCount).toBe(2);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it('parks Goal in usageLimited on network turn error, gates resume on connectivity probe, and wakes on recovery', async () => {
     vi.useFakeTimers();
     let now = 1_000_000;
@@ -258,7 +532,7 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.dispose();
   });
 
-  it('keeps the network recovery first failure and online attempts across a restart', async () => {
+  it.each([false, true])('keeps the ordinary recovery deadline and attempts across a restart (legacy row: %s)', async legacy => {
     vi.useFakeTimers();
     const firstFailedAt = 5_000_000;
     let now = firstFailedAt;
@@ -302,6 +576,7 @@ describe('GoalController network outage auto-recovery', () => {
       networkOnlineAttempts: 1,
     });
     await first.dispose();
+    if (legacy) await storage.update(session.id, { networkFirstFailedAt: null, updatedAt: firstFailedAt });
 
     now = firstFailedAt + 23 * 60 * 60 * 1000;
     online = false;
@@ -309,7 +584,7 @@ describe('GoalController network outage auto-recovery', () => {
     await second.resumeActiveGoals();
     expect(await storage.get(session.id)).toMatchObject({
       status: 'usageLimited',
-      networkFirstFailedAt: firstFailedAt,
+      networkFirstFailedAt: legacy ? null : firstFailedAt,
       networkOnlineAttempts: 1,
     });
 

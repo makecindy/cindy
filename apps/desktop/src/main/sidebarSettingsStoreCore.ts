@@ -215,7 +215,7 @@ function readCurrentSettings(): {
   };
 }
 
-export function inspectSidebarHiddenProjectKeys(): readonly string[] | null {
+export function inspectSidebarHiddenProjectKeys(profileRoot?: string): readonly string[] | null {
   const session = getActiveAppSession();
   if (!session.dataOwnerId || (session.mode !== 'cloud' && session.mode !== 'local')) return null;
   const file = ownerScopedUserDataPath(SETTINGS_FILE_NAME);
@@ -225,7 +225,9 @@ export function inspectSidebarHiddenProjectKeys(): readonly string[] | null {
   }, MAX_SETTINGS_BYTES);
   if (snapshot.status !== 'ready') return null;
   if (!snapshot.missing) return snapshot.value;
-  return session.mode === 'local' && scopedSidebarPathState(file) === 'missing' ? [] : null;
+  if (scopedSidebarPathState(file) !== 'missing') return null;
+  const noLegacyFile = profileRoot && sidebarPathState(path.join(profileRoot, SETTINGS_FILE_NAME)) === 'missing';
+  return session.mode === 'local' || noLegacyFile ? [] : null;
 }
 
 export function inspectSidebarSettings(ownerRoot: string, mode: 'local' | 'cloud') {
@@ -556,7 +558,9 @@ export async function setLocalProjectHidden(
   return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () => void): Promise<boolean> {
+export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | { assertWritable: () => void }): Promise<boolean> {
+  const assertWritable = typeof guard === 'object' ? guard.assertWritable : undefined;
+  const assertCurrent = typeof guard === 'function' ? guard : assertWritable;
   const request = requireWriteRequest(rawRequest);
   const projectKey = requireProjectKey(request.projectKey);
   if (typeof request.hidden !== 'boolean') {
@@ -569,6 +573,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
     dataOwnerId: request.dataOwnerId,
     ownerGeneration: request.ownerGeneration,
   };
+  assertWritable?.();
   requireSidebarStoreAccess();
   const store = currentStore();
   let changed = false;
@@ -595,7 +600,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
                 (entry) => projectKeyComparisonKey(entry, process.platform) !== comparisonKey,
               ),
         };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable }),
     );
     assertScopeCurrent(scopeKey);
   } catch (err) {
@@ -607,6 +612,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
     throwIpcError('INTERNAL', 'failed to persist sidebar settings');
   }
   if (changed) {
+    try { assertCurrent?.(); } catch { return changed; }
     broadcastHiddenProjectKeysChanged(nextSettings.hiddenProjectKeys, ownerStamp);
   }
   return changed;

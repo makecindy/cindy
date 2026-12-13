@@ -1,3 +1,4 @@
+import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
@@ -168,6 +169,18 @@ export async function createSchedule(
     const saved = await scheduler.create(normalized);
     if (saved.groupDelivery || saved.targetSessionId) await onGroupDeliverySaved?.(saved);
     return saved;
+  });
+}
+
+export async function createFromScheduleTemplate(raw: unknown, authority: TemplateAuthority, resources: TemplateResources,
+  withScheduler: WithScheduler, desktopNotifications = true) {
+  const { input, check } = await prepareTemplate(raw, authority, resources);
+  check();
+  if (!desktopNotifications) input.notify = { ...input.notify, desktop: false };
+  return withScheduler(async ({ scheduler }) => {
+    const result = await withTemplateWrite(check, authority.deliver, () => scheduler.create(input));
+    authority.deliver();
+    return result;
   });
 }
 

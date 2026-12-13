@@ -17,9 +17,9 @@ import { useTheme } from '@/theme';
 import { lineHeight, radius, typeScale } from '@/theme/tokens';
 
 const presets: Record<string, number> = {
-  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.png'),
-  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.png'),
-  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.png'),
+  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.webp'),
+  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.webp'),
+  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.webp'),
 };
 
 const MAX_MEMORY_AVATARS = 256;

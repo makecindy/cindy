@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '../JoinSharedTaskDialog';
 import { SharedTaskDialog } from '../SharedTaskDialog';
+import { SettingsSearchNavigationContext } from '@/components/settings/SettingsSearchNavigation';
+import { sharedTasksSettings } from '@/components/settings/SharedTasks.settings-search';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
@@ -213,6 +215,26 @@ it('keeps settings tabs keyboard accessible when switching between owned and joi
   expect(document.activeElement).toBe(joinedTab);
   fireEvent.keyDown(joinedTab, { key: 'Home' });
   expect(document.activeElement).toBe(ownerTab);
+  await act(async () => {});
+});
+it('returns to owned shares when settings search opens the guest delegation switch from the joined tab', async () => {
+  const view = (activation: number, entry: unknown) => (
+    <MemoryRouter>
+      <SettingsSearchNavigationContext.Provider value={{ entry: entry as never, activation }}>
+        <SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} />
+      </SettingsSearchNavigationContext.Provider>
+    </MemoryRouter>
+  );
+  const { rerender } = render(view(0, null));
+  await screen.findByRole('button', { name: owned[0].title });
+  tab('joined');
+  await screen.findByRole('button', { name: joinedTask.title });
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).toBeNull();
+
+  rerender(view(1, sharedTasksSettings.guestDelegation));
+
+  expect(screen.getByRole('tab', { name: /sharedTask.tabOwned/ }).getAttribute('aria-selected')).toBe('true');
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).not.toBeNull();
   await act(async () => {});
 });
 it('loads an owned remote task before navigation without replacing the device list', async () => {

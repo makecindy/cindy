@@ -804,7 +804,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -879,8 +879,16 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline },
   ): Promise<R> {
+    if (opts?.existingProcess) {
+      const client = this.client;
+      if (!client || client !== opts.existingProcess || this.retired || this.shuttingDown)
+        throw new Error('Codex app-server connection changed');
+      opts.beforeDispatch?.(client);
+      this.writerCandidates.add(client);
+      return client.request<R>(method, params, opts);
+    }
     const started = this.ensureStarted();
     if (opts?.timeoutMs != null) {
       const deadline = Date.now() + opts.timeoutMs;

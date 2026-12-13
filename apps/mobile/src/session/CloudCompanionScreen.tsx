@@ -4,7 +4,7 @@ import { companionWallpaperKey, isWallpaperActive, useWallpaper, wallpaperRaised
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Stack, useNavigation, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -19,9 +19,11 @@ import {
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { toDeviceListItems } from '@/device-link/devices';
 import { cachedBotItem } from '@/device-link/remoteResourceCache';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useRemoteDeviceDirectory, useRemoteDeviceIdentity } from './remoteSessionStore';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
@@ -38,6 +40,7 @@ import type { MessagePayload } from './messagePayload';
 import { isDirectPreviewableMediaUrl } from './remoteMedia';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { CompanionCardActions, CompanionCardButton } from './CompanionCardButton';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
@@ -45,15 +48,18 @@ import { CompanionSheet } from './CompanionSheet';
 import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
+import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 
 const PRESENCE_DOT = 6;
 const REPLY_AVATAR_GAP = 10;
 const LOAD_OLDER_THRESHOLD_PX = 120;
 const STICK_TO_BOTTOM_PX = 48;
+const PICKER_DIRECTORY_RETRY_MS = 2_000;
+const PICKER_DIRECTORY_REFRESH_MS = 10_000;
 const NO_MENTIONS: readonly string[] = [];
 const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDIA_UNAVAILABLE'); };
 
-type Notice = 'noTargets' | 'devicesFailed' | null;
+type PickerStatus = 'loading' | 'ready' | 'noTargets' | 'devicesFailed';
 
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
@@ -67,7 +73,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const nativeHeaderHeight = useHeaderHeight();
   const answerLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const styles = useThemedStyles(makeStyles);
-  const router = useRouter();
+  const focused = useIsFocused();
   const backToTaskList = useTaskListBack();
   const { user, accountGeneration } = useAuth();
   const [openMedia, setOpenMedia] = useState<Extract<MessagePayload, { kind: 'media' }> | null>(null);
@@ -77,7 +83,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, []);
   useEffect(() => { setOpenMedia(null); }, [actorId, accountGeneration]);
   const gallery = useMemo(() => openMedia ? lightboxImagesForPayload([], openMedia) : [], [openMedia]);
-  const { readDeviceList, rosterVersion = 0 } = useDeviceLink();
+  const { readDeviceList, rosterVersion = 0, availabilityVersion, presenceVersion, connectionEpoch } = useDeviceLink();
+  const eligibilityVersion = availabilityVersion ?? presenceVersion;
   const revoked = useRevokedDevices();
   const navigation = useTeammateNavigation();
   const home = useCloudCompanionHome(true);
@@ -91,48 +98,85 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     try { return actor?.avatar ? chatHttpsUrl(actor.avatar) : null; } catch { return null; }
   }, [actor?.avatar]);
 
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map([[deviceId, deviceName]]));
-  const deviceLabel = (id: string | null) => (id && names.get(id)) || t('devices.cloudCompanion.unknownDevice');
-  const homeName = currentHome === deviceId ? deviceName || deviceLabel(currentHome) : deviceLabel(currentHome);
+  const directorySnapshot = useRemoteDeviceDirectory();
+  const identityDevices = useRemoteDeviceIdentity();
+  const [pickerDeviceNames, setPickerDeviceNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const deviceLabel = (id: string | null) => {
+    if (!id) return t('devices.cloudCompanion.unknownDevice');
+    const resolved = knownMobileDeviceName(id, undefined, directorySnapshot?.devices)
+      ?? knownMobileDeviceName(id, pickerDeviceNames.get(id))
+      ?? knownMobileDeviceName(id, undefined, identityDevices)
+      ?? (id === deviceId ? knownMobileDeviceName(deviceId, deviceName) : undefined)
+      ?? knownMobileDeviceName(id, home.deviceNames?.get(id));
+    return resolved || t('devices.cloudCompanion.unknownDevice');
+  };
+  const homeName = deviceLabel(currentHome);
   const homeOffline = t('devices.cloudCompanion.homeOffline', { device: homeName });
 
   const [candidates, setCandidates] = useState<CloudSwitchCandidate[]>([]);
-  const [picker, setPicker] = useState(false);
-  const [loadingDevices, setLoadingDevices] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
+  const [pickerRosterVersion, setPickerRosterVersion] = useState<number | null>(null);
+  const picker = pickerRosterVersion === rosterVersion;
+  const [pickerStatus, setPickerStatus] = useState<PickerStatus>('loading');
   const pendingChoice = useRef<CloudSwitchCandidate | null>(null);
   const [switching, setSwitching] = useState<CloudSwitchState>({ phase: 'idle' });
   const switchingRef = useRef(switching); switchingRef.current = switching;
   const mounted = useRef(true);
   const rosterVersionRef = useRef(rosterVersion);
-  rosterVersionRef.current = rosterVersion;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
-    if (rosterVersion === 0) return;
+    if (rosterVersionRef.current === rosterVersion) return;
+    rosterVersionRef.current = rosterVersion;
+    pendingChoice.current = null;
     setCandidates([]);
-    setPicker(false);
-    setNames(new Map([[deviceId, deviceName]]));
-  }, [deviceId, deviceName, rosterVersion]);
+    setPickerRosterVersion(null);
+    setPickerDeviceNames(new Map());
+  }, [rosterVersion]);
 
-  const openPicker = async () => {
-    if (loadingDevices) return;
-    const rosterVersionAtStart = rosterVersionRef.current;
-    setNotice(null); setLoadingDevices(true);
-    try {
-      const response = await readDeviceList();
-      if (!mounted.current || rosterVersionRef.current !== rosterVersionAtStart) return;
-      const rows = toDeviceListItems(response.devices, Date.now(), revoked);
-      setNames(new Map([[deviceId, deviceName], ...rows.map(row => [row.device.deviceId, row.device.name] as const)]));
-      const next = cloudSwitchCandidates(rows, currentHome);
-      setCandidates(next);
-      if (next.length) setPicker(true); else setNotice('noTargets');
-    } catch {
-      if (mounted.current) setNotice('devicesFailed');
-    } finally { if (mounted.current) setLoadingDevices(false); }
+  const openPicker = () => {
+    if (picker) return;
+    setCandidates([]);
+    setPickerStatus('loading');
+    setPickerRosterVersion(rosterVersion);
   };
 
+  useEffect(() => {
+    if (!picker || !focused) return;
+    let request = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async (fresh: boolean) => {
+      const run = ++request;
+      let empty = true;
+      try {
+        const response = await readDeviceList({ fresh });
+        if (run !== request) return;
+        const rows = toDeviceListItems(response.devices, Date.now(), revoked);
+        const nextNames = new Map<string, string>();
+        for (const row of rows) {
+          const known = knownMobileDeviceName(row.device.deviceId, row.device.name);
+          if (known) nextNames.set(row.device.deviceId, known);
+        }
+        setPickerDeviceNames(previous => previous.size === nextNames.size && [...nextNames].every(([id, value]) => previous.get(id) === value) ? previous : nextNames);
+        const next = cloudSwitchCandidates(rows, currentHome);
+        setCandidates(previous => reuseJsonSnapshot(previous, next));
+        setPickerStatus(next.length ? 'ready' : 'noTargets');
+        empty = next.length === 0;
+      } catch {
+        if (run !== request) return;
+        setPickerStatus('devicesFailed');
+      }
+      timer = setTimeout(() => { void refresh(false); }, fresh && empty ? PICKER_DIRECTORY_RETRY_MS : PICKER_DIRECTORY_REFRESH_MS);
+    };
+    const subscription = subscribeAppForegroundState(state => {
+      request++;
+      clearTimeout(timer);
+      if (state === 'active') void refresh(true);
+    });
+    const initialState = getEffectiveAppState();
+    if (initialState !== 'background' && initialState !== 'inactive') void refresh(true);
+    return () => { request++; clearTimeout(timer); subscription.remove(); };
+  }, [connectionEpoch, currentHome, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
+
   const moveTo = async (target: CloudSwitchCandidate) => {
-    setNotice(null);
     setSwitching({ phase: 'requesting', target });
     try {
       const result = await home.setHome(actorId, target.deviceId, currentHome);
@@ -230,8 +274,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       case 'failed':
         return <Text accessibilityRole="alert" style={styles.bannerCopy} testID="cloudCompanion.failed">{t('devices.cloudCompanion.switchFailed')}</Text>;
       default:
-        return notice ? <Text accessibilityRole="alert" style={styles.bannerCopy} testID={`cloudCompanion.${notice}`}>
-          {t(`devices.cloudCompanion.${notice}`)}</Text> : null;
+        return null;
     }
   })();
 
@@ -293,7 +336,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     </ScrollView>;
   }
 
-  const busy = loadingDevices || switching.phase === 'requesting';
+  const visibleCandidates = candidates.filter(candidate => candidate.deviceId !== currentHome && !revoked.has(candidate.deviceId));
   return <SafeAreaView style={[styles.screen, nativeHeader && { paddingTop: nativeHeaderHeight }]}
     edges={nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']} testID="cloudCompanion.screen">
       <WallpaperBackdrop />
@@ -313,8 +356,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       {waiting ? null : <CompanionCardActions>
         {switching.phase === 'timeout' ? <CompanionCardButton label={t('devices.resources.retry')} testID="cloudCompanion.retryWait"
           onPress={() => setSwitching({ phase: 'waiting', target: switching.target, since: Date.now() })} /> : null}
-        <CompanionCardButton primary busy={busy} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
-          onPress={() => { void openPicker(); }} />
+        <CompanionCardButton primary busy={switching.phase === 'requesting'} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
+          onPress={openPicker} />
       </CompanionCardActions>}
     </View>
     <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
@@ -324,11 +367,16 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       <Text style={styles.footerText}>{t('devices.cloudCompanion.composerHint')}</Text>
     </View>
     <CompanionSheet visible={picker} title={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.picker"
-      onClose={() => { pendingChoice.current = null; setPicker(false); }}
-      onClosed={() => { const choice = pendingChoice.current; pendingChoice.current = null; if (choice) void moveTo(choice); }}>
-      {candidates.map(candidate => <CompanionSettingsRow key={candidate.deviceId} icon={null} label={candidate.name}
+      onClose={() => { pendingChoice.current = null; setPickerRosterVersion(null); }}
+      onClosed={() => { const choice = pendingChoice.current; pendingChoice.current = null;
+        if (choice && rosterVersionRef.current === rosterVersion && choice.deviceId !== currentHome && !revoked.has(choice.deviceId)) void moveTo(choice); }}>
+      {pickerStatus === 'loading' ? <ActivityIndicator color={colors.textSecondary} style={styles.pickerStatus} /> : null}
+      {pickerStatus === 'devicesFailed' || (pickerStatus === 'noTargets' && !visibleCandidates.length)
+        ? <Text accessibilityLiveRegion="polite" style={[styles.bannerCopy, styles.pickerStatus]} testID={`cloudCompanion.${pickerStatus}`}>
+          {t(`devices.cloudCompanion.${pickerStatus}`)}</Text> : null}
+      {visibleCandidates.map(candidate => <CompanionSettingsRow key={candidate.deviceId} icon={null} label={candidate.name}
         testID={`cloudCompanion.picker.${candidate.deviceId}`}
-        onPress={() => { pendingChoice.current = candidate; setPicker(false); }} />)}
+        onPress={() => { pendingChoice.current = candidate; setPickerRosterVersion(null); }} />)}
     </CompanionSheet>
   </SafeAreaView>;
 }
@@ -342,6 +390,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container },
   bannerTitle: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
   bannerCopy: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  pickerStatus: { marginVertical: spacing.sm },
   statusBlock: { gap: spacing.xs },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   statusStrong: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },

@@ -21,10 +21,13 @@ const RECEIVED_IDLE_POLL_MS = 5 * 60_000;
 const ACCESS_FAILURE_REFRESH_MS = 10_000;
 const CATALOG_RETRY_INTERVAL_MS = 10_000;
 const GROUP_LOCAL_REFRESH_INTERVAL_MS = 30_000;
+const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
+const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 
 type Region = 'cn' | 'global';
+type ConsentSkipFailure = 'not-current' | 'retained' | 'share-not-found' | 'status-paused' | 'member-mismatch';
 
 export interface ProviderShareGuestEvents {
   catalogChanged?(agentDeviceId: string): void;
@@ -80,7 +83,7 @@ export interface ProviderShareGuestPorts {
   crossRegion: ProviderShareGuestCrossRegion;
   prefs: {
     captureRemoval(shareId: string): () => Promise<void>;
-    isCredentialConsentSkipped(shareId: string): boolean;
+    isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
     prune(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void;
   };
   invalidateMetadata(target: string, options?: { keepDenialNotifications: true }): void;
@@ -181,6 +184,22 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   let leftMemberSequence = 0;
   type DepartureReceipts = { ids: Set<string>; revision: number };
   const pendingDepartures = new Map<string, DepartureReceipts>();
+  const consentDiagnostics = new Map<string, { reason: ConsentSkipFailure; at: number }>();
+
+  function declineCredentialConsentSkip(shareId: string, reason: ConsentSkipFailure): false {
+    const at = performance.now();
+    const previous = consentDiagnostics.get(shareId);
+    if (previous?.reason === reason && at - previous.at < CONSENT_DIAGNOSTIC_INTERVAL_MS) return false;
+    if (!ports.prefs.isCredentialConsentSkipped(shareId, 'diagnostic')) return false;
+    consentDiagnostics.delete(shareId);
+    if (consentDiagnostics.size >= MAX_CONSENT_DIAGNOSTICS) {
+      const oldest = consentDiagnostics.keys().next().value;
+      if (oldest !== undefined) consentDiagnostics.delete(oldest);
+    }
+    consentDiagnostics.set(shareId, { reason, at });
+    log.info('shared provider credential consent skip declined', { shareRef: shareId.slice(0, 8), reason });
+    return false;
+  }
 
   function makeViewAnchor(region: Region, wall: number, mono: number): ViewAnchor {
     const order = ++viewAnchorSequence;
@@ -368,6 +387,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
 
   function stopProviderShareGuest(): void {
     receivedRevision++; receivedFingerprint = ''; notifiedFingerprint = '';
+    consentDiagnostics.clear();
     cross.stop();
     const rt = runtime;
     if (!rt) return;
@@ -495,6 +515,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     return run;
   }
 
+  async function refreshReceivedSharesAfterCurrent(reason: string, rt = runtime): Promise<void> {
+    if (!rt || !current(rt)) return;
+    if (rt.refreshing) await rt.refreshing;
+    if (current(rt)) await refreshReceivedShares(reason);
+  }
+
   let lastAccessFailureRefreshAt = 0;
 
   function markProviderShareAccessFailure(refusedShareId?: string): void {
@@ -542,10 +568,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       pending: rt.pending,
       current: () => current(rt),
       active: () => runtime === rt && !rt.stopped,
-      async refreshMembership() {
-        if (rt.refreshing) await rt.refreshing;
-        if (current(rt)) await refreshReceivedShares('already-member');
-      },
+      refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
       shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
@@ -570,6 +593,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     resolveRemoteAgentTarget,
     stopProviderShareGuest,
     refreshReceivedShares,
+    refreshReceivedSharesAfterCurrent: (reason: string) => refreshReceivedSharesAfterCurrent(reason),
 
     onProviderShareReceivedChanged(listener: (changed: boolean) => void): () => void {
       receivedListeners.add(listener);
@@ -620,11 +644,16 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
       const rt = runtime;
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
-      if (!rt || !current(rt) || shareId === null) return false;
-      if (rt.retained.has(shareId)) return false;
+      if (shareId === null) return false;
+      if (!rt || !current(rt)) return declineCredentialConsentSkip(shareId, 'not-current');
+      if (rt.retained.has(shareId)) return declineCredentialConsentSkip(shareId, 'retained');
       const share = findReceivedShare(shareId);
-      return share?.status === 'active' && rt.knownMembers.get(shareId) === share.memberId
-        && ports.prefs.isCredentialConsentSkipped(shareId);
+      if (!share) return declineCredentialConsentSkip(shareId, 'share-not-found');
+      if (share.status !== 'active') return declineCredentialConsentSkip(shareId, 'status-paused');
+      if (rt.knownMembers.get(shareId) !== share.memberId) return declineCredentialConsentSkip(shareId, 'member-mismatch');
+      if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
+      consentDiagnostics.delete(shareId);
+      return true;
     },
 
     receivedShareCredentialTrustInfo(agentDeviceId: string): { ownerName: string; providerLabel?: string } | null {

@@ -36,7 +36,7 @@ function requestBytes(card: unknown): number {
   return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
 }
 
-type CardElement = { tag: string; content?: string; img_key?: string };
+type CardElement = { tag: string; content?: string; img_key?: string; elements?: CardElement[] };
 
 function cardElements(card: unknown): CardElement[] {
   return (card as { body: { elements: CardElement[] } }).body.elements;
@@ -212,6 +212,220 @@ describe('feishu streaming text', () => {
     expect(panel.header?.title.content).toBe('过程记录 · 2 项 · 8s');
     expect(panel.elements?.[0].content).toBe('✓ 读取 a.ts\n✓ 搜索 foo');
     expect(body).toEqual({ tag: 'markdown', content: '正文' });
+  });
+
+  it('renders a distinct expanded Card 2.0 plan panel during streaming and embeds it in the collapsed final process panel', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner');
+      const plan = {
+        title: '1/3 · 运行逐户烘焙核对',
+        items: [
+          { content: '拉取 <PerfLab> 套件', status: 'completed' as const },
+          { content: '运行 *逐户* 烘焙核对', status: 'in_progress' as const },
+          { content: '归档快照与真机方案', status: 'pending' as const },
+        ],
+      };
+
+      handle.replace('', { plan });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+      const planOnlyEls = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+        CardElement & {
+          expanded?: boolean;
+          border?: { color: string; corner_radius: string };
+          header?: { title: { content: string }; background_color?: string };
+          elements?: CardElement[];
+        }
+      >;
+      expect(planOnlyEls).toHaveLength(1);
+      expect(planOnlyEls[0]).toMatchObject({
+        tag: 'collapsible_panel',
+        expanded: true,
+        border: { color: 'grey', corner_radius: '5px' },
+        header: {
+          title: { content: '1/3 · 运行逐户烘焙核对' },
+          background_color: 'grey',
+        },
+      });
+      expect(planOnlyEls[0]?.elements?.[0]?.content).toBe(
+        [
+          "<font color='grey'>✓ 拉取 &lt;PerfLab&gt; 套件</font>",
+          '◉ **运行 ∗逐户∗ 烘焙核对**',
+          '○ 归档快照与真机方案',
+        ].join('\n'),
+      );
+
+      handle.replace('⚙️ 工作中 · 1 项 · 5s\n> ▸ 读取 snapshot.json', { plan });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+      const runningEls = cardElements(mocks.patchCardRaw.mock.calls[1][1]) as Array<CardElement>;
+      expect(runningEls.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(runningEls[1]?.content).toBe('⚙️ 工作中 · 1 项 · 5s\n> ▸ 读取 snapshot.json');
+
+      await handle.finalize('全部核对完成。', {
+        process: {
+          title: '过程记录 · 3/3 · 2 项 · 15s',
+          lines: ['✓ 读取 snapshot.json', '✓ 运行 bash check.sh'],
+          plan: {
+            title: '3/3 · 归档快照与真机方案',
+            items: [
+              { content: '拉取 <PerfLab> 套件', status: 'completed' },
+              { content: '运行 *逐户* 烘焙核对', status: 'completed' },
+              { content: '归档快照与真机方案', status: 'completed' },
+            ],
+          },
+        },
+      });
+
+      const [finalPanel, finalBody] = cardElements(mocks.patchCardRaw.mock.calls[2][1]) as Array<
+        CardElement & { expanded?: boolean; header?: { title: { content: string } }; elements?: CardElement[] }
+      >;
+      expect(finalPanel.tag).toBe('collapsible_panel');
+      expect(finalPanel.expanded).toBe(false);
+      expect(finalPanel.header?.title.content).toBe('过程记录 · 3/3 · 2 项 · 15s');
+      expect(finalPanel.elements?.map((el) => el.tag)).toEqual(['markdown', 'hr', 'markdown']);
+      expect(finalPanel.elements?.[0]?.content).toContain("<font color='grey'>✓ 归档快照与真机方案</font>");
+      expect(finalPanel.elements?.[2]?.content).toBe('✓ 读取 snapshot.json\n✓ 运行 bash check.sh');
+      expect(finalBody).toEqual({ tag: 'markdown', content: '全部核对完成。' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the expanded plan panel on error/stop finalize even when body is empty', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('', {
+      plan: {
+        title: '1/2 · 执行校验',
+        items: [
+          { content: '准备环境', status: 'completed' },
+          { content: '执行校验', status: 'in_progress' },
+        ],
+      },
+    });
+
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    const els = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+      CardElement & { expanded?: boolean; header?: { title: { content: string } } }
+    >;
+    expect(els).toHaveLength(1);
+    expect(els[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: true,
+      header: { title: { content: '1/2 · 执行校验' } },
+    });
+  });
+
+  it('keeps a plan-only successful finalize when the body is empty', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('', {
+      process: {
+        title: '过程记录 · 1/1 · 2s',
+        lines: [],
+        plan: {
+          title: '1/1 · 执行校验',
+          items: [{ content: '执行校验', status: 'completed' }],
+        },
+      },
+    });
+
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    const els = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+      CardElement & { expanded?: boolean; header?: { title: { content: string } } }
+    >;
+    expect(els[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { content: '过程记录 · 1/1 · 2s' } },
+    });
+    expect(els).toHaveLength(1);
+    expect(els[0]?.elements?.[0]?.content).toContain('✓ 执行校验');
+  });
+
+  it('sanitizes code fences, backticks, and double asterisks inside Feishu plan items per line', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner');
+      handle.replace('', {
+        plan: {
+          title: '1/3 · 检查 **diff**',
+          items: [
+            { content: '处理 ```sh 块与 `unpaired', status: 'completed' },
+            { content: '运行 `pnpm test` 检查 **diff**', status: 'in_progress' },
+            { content: '收尾 ```ts 片段', status: 'pending' },
+          ],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      const panel = cardElements(mocks.patchCardRaw.mock.calls[0][1])[0] as CardElement & {
+        elements?: CardElement[];
+      };
+      expect(panel.elements?.[0]?.content).toBe(
+        [
+          "<font color='grey'>✓ 处理 '''sh 块与 'unpaired</font>",
+          '◉ **运行 pnpm test 检查 ∗∗diff∗∗**',
+          "○ 收尾 '''ts 片段",
+        ].join('\n'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never overwrites a streaming card with blank markdown on empty replace or plan clear', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner', '思考中…');
+      handle.replace('');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+
+      handle.replace('', {
+        plan: {
+          title: '0/1 · 初始化',
+          items: [{ content: '初始化', status: 'in_progress' }],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+      const clearedEls = cardElements(mocks.patchCardRaw.mock.calls[1][1]);
+      expect(clearedEls).toEqual([{ tag: 'markdown', content: '思考中…' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('degrades an oversized process record gracefully instead of failing final answer delivery', async () => {
+    const handle = await start('ou_owner');
+    const hugeLines = Array.from({ length: 60 }, (_, idx) => `✓ 步骤 ${idx} ${'很长的工具参数内容'.repeat(25)}`);
+    const hugePlanItems = Array.from({ length: 20 }, (_, idx) => ({
+      content: `计划项 ${idx} ${'详细任务说明'.repeat(12)}`,
+      status: 'completed' as const,
+    }));
+    await handle.finalize('最终结论已生成。', {
+      process: {
+        title: '过程记录 · 20/20 · 60 项 · 30s',
+        lines: hugeLines,
+        plan: {
+          title: '20/20 · 收尾',
+          items: hugePlanItems,
+        },
+      },
+    });
+
+    const cards = deliveredCards();
+    expect(cards.length).toBeGreaterThanOrEqual(1);
+    for (const card of cards) {
+      expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+    }
+    const allMarkdown = cards.map(cardMarkdown).join('\n');
+    expect(allMarkdown).toContain('最终结论已生成。');
+    expect(allMarkdown).not.toContain(messages.streaming.deliveryFailed);
   });
 
   it('shows the fitting head of an oversized intermediate frame and says the rest will follow', async () => {

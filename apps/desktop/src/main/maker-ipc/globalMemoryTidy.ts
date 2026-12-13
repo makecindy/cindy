@@ -157,6 +157,7 @@ export async function readGlobalMemoryTidyState(ownerRoot: string): Promise<Glob
 export async function writeGlobalMemoryTidyState(
   ownerRoot: string,
   state: GlobalMemoryTidyState,
+  beforePublish?: () => void,
 ): Promise<void> {
   await fs.mkdir(ownerRoot, { recursive: true });
   const file = path.join(ownerRoot, GLOBAL_MEMORY_TIDY_STATE_FILE);
@@ -174,7 +175,13 @@ export async function writeGlobalMemoryTidyState(
     globalSkillsReviewedAt: state.globalSkillsReviewedAt,
   };
   await fs.writeFile(tmp, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
-  await fs.rename(tmp, file);
+  try {
+    beforePublish?.();
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true });
+    throw error;
+  }
 }
 
 async function collectChangedFiles(
@@ -476,7 +483,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       const latest = await readGlobalMemoryTidyState(ownerRoot);
       const result = await fn(latest);
       deps.assertCurrent(ownerRoot);
-      await writeGlobalMemoryTidyState(ownerRoot, latest);
+      await writeGlobalMemoryTidyState(ownerRoot, latest, () => deps.assertCurrent(ownerRoot));
       return result;
     });
     stateWriteChain = next.catch(() => undefined);

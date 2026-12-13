@@ -191,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察内容更新",
-    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装；亦可在 TestFlight 启「自动更新」，静候后台自升。",
     "testFlightNoContentUpdate": "今无可用之内容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察内容更新。",
     "googlePlayUpdateManaged": "新版请于 Google Play 中更新。",
@@ -698,5 +698,40 @@
     "sectionTitle": "群贤",
     "officialGroupLabel": "Cindy 议事群",
     "officialGroupHint": "于 Cindy 中入官群，与同道商榷得失、陈言献策。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问疾",
+    "toggle": "自遣崩溃与异常之诊",
+    "footer": "正式之版默闭，TestFlight、Beta、Canary 诸试版默启，可随时闭之。仅遣去敏后之误类、误码与计数，不上呈言谈、附件及手机所存之详录。",
+    "unconfigured": "此版未设诊断上呈。",
+    "status": {
+      "idle": "无待遣之诊",
+      "uploading": "方遣…",
+      "pending": "待遣 {{n}} 条",
+      "lastUpload": "近呈于 {{time}}",
+      "lastUploadCode": "近呈于 {{time}} · #{{code}}",
+      "waitingNetwork": "待联网后自补遣"
+    },
+    "snapshot": "遣今时状态之摹",
+    "upload": "上呈诊断记录",
+    "sending": "方遣…",
+    "enabledFeedback": "已启，遇崩溃或异常则自遣其诊。",
+    "disabledFeedback": "已闭，手机待遣之诊已清。",
+    "saveFailed": "设置未能存，重启后或复原值。",
+    "result": {
+      "uploaded": "已遣，编号 #{{code}}",
+      "uploadedCopied": "已遣，编号 #{{code}} 已录",
+      "uploadedNoCode": "已遣",
+      "queuedOffline": "网络不通，联网后自补遣。",
+      "queuedRetry": "暂未遣成，稍后自再试。",
+      "offline": "网络不通，请联网后再试。",
+      "unconfigured": "此版未设诊断上呈。",
+      "consentRequired": "上呈诊断前，须同意隐私政策。",
+      "consentUnknown": "暂不能明隐私之许，请稍后再试。",
+      "authPending": "方验登录之状，请稍后再试。",
+      "busy": "方遣，请稍候。",
+      "disabled": "请先启自遣崩溃与异常之诊。",
+      "failed": "遣而未成，请稍后再试。"
+    }
   }
 }

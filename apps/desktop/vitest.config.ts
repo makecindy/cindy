@@ -1,3 +1,4 @@
+import { vitestWorkBudget } from '../../scripts/shared/vitest-work-budget.mjs';
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
@@ -43,6 +44,7 @@ export default defineConfig({
     ),
   },
   plugins: [
+    vitestWorkBudget(),
     {
       name: 'strip-hashbang',
       enforce: 'pre' as const,

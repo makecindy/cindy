@@ -5,6 +5,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
+import { matchSupportedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { NewTaskPluginEngineSelection } from '../../../shared/pluginEngines';
 import { pickCloudDraftModel } from '@/features/cloud-settings/cloudDraftCatalog';
 
@@ -181,7 +182,9 @@ function pickPermissionMode(
   raw: string | undefined,
 ): PermissionMode | undefined {
   if (!raw) return undefined;
-  return capabilities.permissionModes.some((p) => p.id === raw)
-    ? (raw as PermissionMode)
-    : undefined;
+  const matched = matchSupportedPermissionMode(
+    raw,
+    capabilities.permissionModes.map((p) => p.id),
+  );
+  return matched ? (matched as PermissionMode) : undefined;
 }

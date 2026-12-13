@@ -20,6 +20,9 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
   const canDisplay = (roomId: string) => current() && (recent.has(roomId) || !revoked.has(roomId));
   return {
     canDisplay,
+    listRooms(): string[] {
+      return current() ? [...recent.keys()] : [];
+    },
     read(roomId: string): BotGroupDetail | null {
       if (!canDisplay(roomId)) return null;
       const cached = recent.get(roomId);

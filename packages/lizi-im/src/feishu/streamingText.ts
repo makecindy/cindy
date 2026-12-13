@@ -21,7 +21,9 @@ import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
 import type {
   StreamingFinalizeOptions,
+  StreamingPlanSnapshot,
   StreamingProcessRecord,
+  StreamingReplaceOptions,
   StreamingTextHandle,
 } from '../types.js';
 import {
@@ -49,15 +51,35 @@ function fitsOneCard(card: unknown, markdown: string): boolean {
   );
 }
 
-function fitIntermediateCard(text: string, footerNote?: string): unknown {
+function planSnapshotKey(plan: StreamingPlanSnapshot | null): string {
+  return plan && plan.items.length > 0 ? JSON.stringify(plan) : '';
+}
+
+function fitIntermediateCard(
+  text: string,
+  footerNote?: string,
+  plan?: StreamingPlanSnapshot | null,
+): unknown {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
-  const full = buildMarkdownCardV2(text, effectiveFooter);
+  const activePlan = plan && plan.items.length > 0 ? plan : null;
+  const cardOf = (markdown: string, snapshot?: StreamingPlanSnapshot | null): unknown =>
+    buildMarkdownCardV2(markdown, effectiveFooter, snapshot);
+  const full = cardOf(text, activePlan);
   if (fitsOneCard(full, text)) return full;
   const suffix = transportMessages.streaming.replyContinues;
   const cut = cutMarkdownPrefix(text, (chunk) =>
-    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter), chunk),
+    fitsOneCard(cardOf(`${chunk}${suffix}`, activePlan), chunk),
   );
-  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim(), effectiveFooter);
+  if (cut) return cardOf(`${cut.chunk}${suffix}`, activePlan);
+  if (activePlan) {
+    const planOnly = cardOf(suffix.trim(), activePlan);
+    if (fitsOneCard(planOnly, suffix.trim())) return planOnly;
+    const cutWithoutPlan = cutMarkdownPrefix(text, (chunk) =>
+      fitsOneCard(cardOf(`${chunk}${suffix}`), chunk),
+    );
+    return cardOf(cutWithoutPlan ? `${cutWithoutPlan.chunk}${suffix}` : suffix.trim());
+  }
+  return cardOf(suffix.trim());
 }
 
 interface FinalPart {
@@ -65,25 +87,26 @@ interface FinalPart {
   extras: readonly string[];
 }
 
-function buildFinalCards(
+function buildFinalCardsAttempt(
   text: string,
   imageMap: Map<string, string> | null,
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
-  footerNote?: string,
-): unknown[] {
-  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  effectiveFooter: string | undefined,
+  expandedPlan: StreamingPlanSnapshot | undefined,
+): { cards: unknown[]; overflowed: boolean } {
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
     buildReplyCardV2({
       text: part.text,
       imageMap,
       appendImageKeys: part.extras,
       ...(first && process ? { process } : {}),
+      ...(first && !process && expandedPlan ? { plan: expandedPlan } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
-  if (fitsOneCard(whole, text)) return [whole];
+  if (fitsOneCard(whole, text)) return { cards: [whole], overflowed: false };
 
   const reserve = transportMessages.streaming.partNote(98, 99);
   const parts: FinalPart[] = text.trim()
@@ -117,7 +140,14 @@ function buildFinalCards(
   }
 
   const total = parts.length;
-  return parts.map((part, index) => {
+  if (total === 0) {
+    return {
+      cards: [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, effectiveFooter)],
+      overflowed: true,
+    };
+  }
+  let overflowed = false;
+  const cards = parts.map((part, index) => {
     const isLast = index === total - 1;
     const card = cardOf(
       part,
@@ -125,10 +155,57 @@ function buildFinalCards(
       total > 1 ? transportMessages.streaming.partNote(index + 1, total) : undefined,
       isLast ? effectiveFooter : undefined,
     );
-    return cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES
-      ? card
-      : buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, isLast ? effectiveFooter : undefined);
+    if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) return card;
+    overflowed = true;
+    return buildMarkdownCardV2(
+      transportMessages.streaming.deliveryFailed,
+      isLast ? effectiveFooter : undefined,
+    );
   });
+  return { cards, overflowed };
+}
+
+function buildFinalCards(
+  text: string,
+  imageMap: Map<string, string> | null,
+  extraImageKeys: readonly string[],
+  process: StreamingProcessRecord | undefined,
+  footerNote?: string,
+  expandedPlan?: StreamingPlanSnapshot,
+): unknown[] {
+  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const primary = buildFinalCardsAttempt(
+    text,
+    imageMap,
+    extraImageKeys,
+    process,
+    effectiveFooter,
+    expandedPlan,
+  );
+  if (!primary.overflowed) return primary.cards;
+  if (process?.plan && process.lines.length > 0) {
+    const withoutPlan = buildFinalCardsAttempt(
+      text,
+      imageMap,
+      extraImageKeys,
+      { title: process.title, lines: process.lines },
+      effectiveFooter,
+      undefined,
+    );
+    if (!withoutPlan.overflowed) return withoutPlan.cards;
+  }
+  if ((process || expandedPlan) && (text.trim().length > 0 || extraImageKeys.length > 0)) {
+    const withoutHeader = buildFinalCardsAttempt(
+      text,
+      imageMap,
+      extraImageKeys,
+      undefined,
+      effectiveFooter,
+      undefined,
+    );
+    if (!withoutHeader.overflowed) return withoutHeader.cards;
+  }
+  return primary.cards;
 }
 
 export interface FeishuStreamingDeps {
@@ -150,7 +227,7 @@ export interface FeishuStreamingDeps {
 }
 
 export interface FeishuTurnCarrier {
-  replace(markdown: string): void;
+  replace(markdown: string, options?: StreamingReplaceOptions): void;
   finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean>;
   close(): void;
 }
@@ -160,13 +237,17 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   get messageId(): string {
     return this.messageIdValue ?? '';
   }
+  private readonly initialPlaceholder: string;
   private buffer: string;
   private flushed: string;
+  private plan: StreamingPlanSnapshot | null = null;
+  private flushedPlanKey = '';
   private pending: NodeJS.Timeout | null = null;
   private inFlight: Promise<void> | null = null;
   private finalized = false;
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
+  private finalPlan: StreamingPlanSnapshot | undefined;
 
   constructor(
     private readonly deps: FeishuStreamingDeps,
@@ -174,6 +255,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     initial: string,
   ) {
     this.messageIdValue = messageId;
+    this.initialPlaceholder = initial.trim() || transportMessages.streaming.randomThinking();
     this.buffer = '';
     this.flushed = initial;
     if (deps.bind) {
@@ -188,9 +270,10 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     this.scheduleFlush();
   }
 
-  replace(fullText: string): void {
+  replace(fullText: string, options?: StreamingReplaceOptions): void {
     if (this.finalized) return;
     this.buffer = fullText;
+    this.plan = options?.plan ?? null;
     this.scheduleFlush();
   }
 
@@ -211,6 +294,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     if (this.finalized) return false;
     this.finalized = true;
     this.process = options?.process;
+    this.finalPlan = options?.plan;
     if (this.pending) {
       clearTimeout(this.pending);
       this.pending = null;
@@ -247,20 +331,32 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       } catch {
       }
     }
-    if (this.finalized || !this.deps.isCurrent() || this.buffer === this.flushed) return;
+    const planSnapshot = this.plan;
+    const planKey = planSnapshotKey(planSnapshot);
+    if (
+      this.finalized ||
+      !this.deps.isCurrent() ||
+      (this.buffer === this.flushed && planKey === this.flushedPlanKey)
+    ) {
+      return;
+    }
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
     else if (klass === 'file-only') text = transportMessages.streaming.preparingFile;
     else text = stripXdtForStreaming(this.buffer);
-    if (this.messageIdValue === null && !text.trim()) return;
+    if (!text.trim() && !planKey) {
+      if (this.messageIdValue === null || !this.flushedPlanKey) return;
+      text = this.initialPlaceholder;
+    }
     const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        const card = fitIntermediateCard(text, this.deps.footerNote);
+        const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
         if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
         else await this.deps.updateCard(this.messageIdValue, card);
         this.flushed = snapshot;
+        this.flushedPlanKey = planKey;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.deps.log.warn(
@@ -278,7 +374,10 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const log = deps.log;
     const text = this.buffer;
     if (!deps.isCurrent()) return false;
-    if (!text.trim() && this.extraImageAbsPaths.length === 0) {
+    const hasFinalPlan = Boolean(this.finalPlan && this.finalPlan.items.length > 0);
+    const hasProcessPlan = Boolean(this.process?.plan && this.process.plan.items.length > 0);
+    const hasStructuredPlan = hasFinalPlan || hasProcessPlan;
+    if (!text.trim() && this.extraImageAbsPaths.length === 0 && !hasStructuredPlan) {
       if (this.messageIdValue !== null) await deps.recallEmpty(this.messageIdValue);
       return true;
     }
@@ -376,11 +475,26 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
+        this.finalPlan,
       );
     } else if (hasAnyImage) {
-      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote);
-    } else if (cardTextTrimmed.length > 0) {
-      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote);
+      cards = buildFinalCards(
+        cardText,
+        imageMap,
+        extraImageKeys,
+        this.process,
+        deps.footerNote,
+        this.finalPlan,
+      );
+    } else if (cardTextTrimmed.length > 0 || hasStructuredPlan) {
+      cards = buildFinalCards(
+        cardText,
+        null,
+        [],
+        this.process,
+        deps.footerNote,
+        this.finalPlan,
+      );
     } else {
       cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
       answered = false;
@@ -494,7 +608,7 @@ export async function start(
 export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCarrier {
   const handle = new FeishuStreamingTextHandle(deps, null, '');
   return {
-    replace: (markdown) => handle.replace(markdown),
+    replace: (markdown, options) => handle.replace(markdown, options),
     finalize: (finalText, options) => handle.finalizeDelivered(finalText, options),
     close: () => handle.close(),
   };

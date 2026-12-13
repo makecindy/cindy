@@ -42,9 +42,9 @@
     "kind": "権限",
     "deny": "拒否",
     "denyAccessibility": "権限リクエストを拒否",
-    "alwaysAllow": "このセッションで常に許可",
-    "alwaysAllowAccessibility": "このセッションで権限リクエストを常に許可",
-    "alwaysAllowConfirm": "このセッションで許可を確認",
+    "alwaysAllow": "このタスクで常に許可",
+    "alwaysAllowAccessibility": "このタスクで権限リクエストを常に許可",
+    "alwaysAllowConfirm": "このタスクで許可を確認",
     "allowOnce": "1回だけ許可",
     "allowOnceAccessibility": "権限リクエストを1回だけ許可",
     "allowOnceConfirm": "1回だけ許可を確認",
@@ -188,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "セッション名の変更を確認してください",
+      "title": "タスク名の変更を確認してください",
       "label": "名前変更"
     },
     "ghost_grant_confirm": {
@@ -326,7 +326,7 @@
       "INLINE_INVALID": "設定内容が無効です。内容を確認してもう一度お試しください。",
       "INLINE_UNAVAILABLE": "このバージョンの Cindy ではチャット内でこの設定を保存できません。Cindy を更新してもう一度お試しください。",
       "SAVE_FAILED": "設定を保存できませんでした。もう一度お試しください。",
-      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。セッションに戻ってもう一度お試しください。",
+      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。タスクに戻ってもう一度お試しください。",
       "TARGET_UNAVAILABLE": "プラグインが無効、アンインストール済み、または利用できません。プラグインの状態を確認してもう一度お試しください。",
       "ASSESSMENT_FAILED": "設定状況を更新できませんでした。もう一度お試しください。",
       "TIMEOUT": "設定の待機時間を超えました。もう一度お試しください。"
@@ -551,7 +551,7 @@
     "anonymous": "匿名",
     "useAnonymous": "匿名の署名を使用",
     "envLine": "送信クライアント環境（送信時に自動で付加）:クライアント {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 表示言語 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このセッション）",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このタスク）",
     "regionLine": "ビルドリージョン:{{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

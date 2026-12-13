@@ -31,6 +31,7 @@ import {
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
   botGroupListMessage,
+  readBotGroupListMessagePage,
   botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
@@ -149,12 +150,38 @@ describe('group list activity', () => {
     const task = at(7, { content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: '[任务] 修登录 · 进行中 · English progress',
       data: { taskId: 'task-1', deviceId: null, title: '修登录', state: 'running', requesterName: '小满', botName: '阿布' } }] });
     const joined = at(8, { origin: 'system', author: { kind: 'system' }, content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
-      fallback: '', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
+      fallback: 'Taylor joined the group', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
     expect(botGroupListMessage([human, task, notSaid.topicReply])).toBe(task);
     expect(botGroupListTaskTitle(task)).toBe('修登录');
-    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(joined);
+    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(task);
+    expect(botGroupListMessage([joined])).toBeUndefined();
     expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
     expect(botGroupListMessage([])).toBeUndefined();
+  });
+
+  it('pages past consecutive join notices and stops after the bounded page cap', async () => {
+    const joinedAt = (seq: number) => ({
+      seq: String(seq), deleted: false, threadRootId: null, origin: 'system', author: { kind: 'system' },
+      content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1, fallback: 'Taylor joined', data: { type: 'member.joined' } }],
+    });
+    const spoken = { seq: '10', deleted: false, threadRootId: null, author: { kind: 'human' }, content: [{ type: 'text', text: '早安' }] };
+    const calls: string[] = [];
+    const found = await readBotGroupListMessagePage(async query => {
+      calls.push(query.toString());
+      if (!query.get('before')) return Array.from({ length: 20 }, (_, i) => joinedAt(100 - i));
+      return [spoken];
+    });
+    expect(calls).toEqual(['limit=20', 'limit=20&before=81']);
+    expect(found).toEqual([spoken]);
+
+    let pagesRead = 0;
+    const capped = await readBotGroupListMessagePage(async query => {
+      pagesRead += 1;
+      const start = query.get('before') ? Number(query.get('before')) - 1 : 300;
+      return Array.from({ length: 20 }, (_, i) => joinedAt(start - i));
+    });
+    expect(pagesRead).toBe(10);
+    expect(capped).toEqual([]);
   });
 });
 
@@ -261,6 +288,21 @@ describe('server group membership affordances', () => {
   });
   it('does not infer a server permission for a legacy local group', () => {
     expect(chatGroupMembership({ members: [self, ownBot] })).toMatchObject({ owner: false, manager: false, canLeave: false });
+  });
+  it('ranks admins before earliest-joined human members for sole-owner transfer and distinguishes sole-owner dissolve', () => {
+    const ownerSelf = { actorId: 'me', actorKind: 'human', isSelf: true, role: 'owner' } as BotGroupMemberView;
+    const earlyMember = { actorId: 'u1', actorKind: 'human', isOwned: false, role: 'member' } as BotGroupMemberView;
+    const laterAdmin = { actorId: 'u2', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const secondAdmin = { actorId: 'u3', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const bot = { actorId: 'b1', actorKind: 'bot', isOwned: true, role: 'member' } as BotGroupMemberView;
+    const withPeers = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot, earlyMember, laterAdmin, secondAdmin] });
+    expect(withPeers.mustTransferToLeave).toBe(true);
+    expect(withPeers.mustDissolveToLeave).toBe(false);
+    expect(withPeers.transferCandidates.map(member => member.actorId)).toEqual(['u2', 'u3', 'u1']);
+    const onlyBots = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot] });
+    expect(onlyBots.mustTransferToLeave).toBe(false);
+    expect(onlyBots.mustDissolveToLeave).toBe(true);
+    expect(onlyBots.transferCandidates).toEqual([]);
   });
 });
 

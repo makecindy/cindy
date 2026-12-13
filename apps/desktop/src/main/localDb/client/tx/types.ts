@@ -28,6 +28,9 @@ export type DbTxName =
   | 'orca.renewWorkerCreationReservation'
   | 'orca.releaseWorkerCreationReservation'
   | 'orca.upsertWorker'
+  | 'orca.updateWorkerIdentity'
+  | 'orca.markMemberRole'
+  | 'orca.promoteSideChatLead'
   | 'orca.setWorkerFocus'
   | 'orca.removeWorker'
   | 'orca.cancelStaleTeams'
@@ -42,6 +45,7 @@ export type DbTxName =
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
   | 'context.rebuild'
+  | 'goal.edit'
   | 'message.insert'
   | 'message.updateContent'
   | 'reviewStart.receipt'
@@ -103,6 +107,8 @@ export type DbTxName =
   | 'session.importShare';
 
 export interface RewindCommitArgs {
+  requireHistoryWriter?: true;
+  requireLatestUser?: boolean;
   sessionId: string;
   targetCreatedAt: number;
   targetMessageId?: string;
@@ -227,6 +233,7 @@ export interface OrcaRemoteWorkerProxySessionSeed {
   fastMode: boolean | 'ultrafast';
   providerId?: string | null;
   agentDeviceId?: string | null;
+  hiddenAt?: number | null;
 }
 
 export interface OrcaUpsertWorkerArgs {
@@ -274,6 +281,7 @@ export interface OrcaRenewWorkerCreationReservationArgs {
 }
 
 export interface OrcaSetWorkerFocusArgs {
+  leadSessionId?: string;
   teamId: string;
   workerId: string;
   now: number;
@@ -352,6 +360,7 @@ export interface SessionAgentSwitchFallbackArgs {
 }
 
 export interface ContextRebuildArgs {
+  manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
   markerId: string;
   markerClientId: string;
@@ -770,6 +779,7 @@ export interface BotGroupsDeleteArgs {
 
 export interface BotGroupsArchiveLanesArgs {
   routeKey: string;
+  routeKeyPrefix?: string | null;
   botIds: string[] | null;
   now: number;
 }
@@ -1266,6 +1276,9 @@ export type DbTxArgsByName = {
   'orca.renewWorkerCreationReservation': OrcaRenewWorkerCreationReservationArgs;
   'orca.releaseWorkerCreationReservation': OrcaReleaseWorkerCreationReservationArgs;
   'orca.upsertWorker': OrcaUpsertWorkerArgs;
+  'orca.updateWorkerIdentity': import('../../worker/opHandlers/orcaMemberTx.js').OrcaIdentityWrite;
+  'orca.markMemberRole': { sessionId: string; role: 'lead' | 'worker' };
+  'orca.promoteSideChatLead': { sessionId: string; teamId: string; workerId: string };
   'orca.setWorkerFocus': OrcaSetWorkerFocusArgs;
   'orca.removeWorker': OrcaRemoveWorkerArgs;
   'orca.cancelStaleTeams': OrcaCancelStaleTeamsArgs;
@@ -1284,6 +1297,7 @@ export type DbTxArgsByName = {
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
   'context.rebuild': ContextRebuildArgs;
+  'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
@@ -1383,6 +1397,9 @@ export type DbTxResultByName = {
   'orca.renewWorkerCreationReservation': boolean;
   'orca.releaseWorkerCreationReservation': undefined;
   'orca.upsertWorker': undefined;
+  'orca.updateWorkerIdentity': ReturnType<typeof import('../../worker/opHandlers/orcaMemberTx.js').updateOrcaIdentity>;
+  'orca.markMemberRole': { changed: boolean; lead: string };
+  'orca.promoteSideChatLead': { parentSessionId: string | null } | undefined;
   'orca.setWorkerFocus': undefined;
   'orca.removeWorker': string | null;
   'orca.cancelStaleTeams': undefined;
@@ -1404,7 +1421,8 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
-  'context.rebuild': undefined;
+  'context.rebuild': { updatedAt: number; reused?: true } | undefined;
+  'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;

@@ -942,6 +942,19 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRead[1]).toMatchObject({ status: 'failed', runId: 'old-read' });
       expect(afterRead[2]).toMatchObject({ scheduleId: 'sch-latest-owner' });
       expect(await harness.storage.listSidebarIndexRuns()).toEqual(afterRead);
+      await harness.storage.insertRun({
+        id: 'quiet', sessionId: 'sess-failure-history', scheduleId: schedule.id, status: 'failed',
+        firedAt: 70, readAt: 71, preRunHookResult: {
+          status: 'failed', decision: 'block', transientQuiet: true, exitCode: 1, durationMs: 10,
+          stdout: '', stderr: 'gh: HTTP 504', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false,
+        },
+      });
+      for (const compact of [false, true]) {
+        const runs = await harness.storage.listSidebarIndexRuns({ compact });
+        expect(runs.map((run) => run.runId)).toEqual(['latest-failure', 'old-read', 'quiet']);
+        expect(runs[2]).toMatchObject({ status: 'failed', preRunTransientQuiet: true });
+      }
     } finally {
       harness.close();
     }
@@ -1085,6 +1098,7 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
   });
 
   it.each([
+    { precheckContext: { script: 'check.mjs', failures: 4, code: 'HTTP 404' } },
     { missingPlugin: { ghostId: 'cindy-github', pluginId: 'p1', name: 'GitHub' } },
     { prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', failures: 3, retryAt: 1_800_000, device: 'Build Mac' } },
   ])('projects the blocked check diagnosis into the sidebar index: %j', async (diagnosis) => {
@@ -1109,6 +1123,8 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         },
       });
       const [run] = await harness.storage.listSidebarIndexRuns();
+      const [compact] = await harness.storage.listSidebarIndexRuns({ compact: true });
+      expect(compact).toMatchObject(diagnosis);
       expect(run).toMatchObject({
         runId: 'blocked-missing-plugin',
         failureKind: 'precheck',
@@ -1117,6 +1133,32 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       });
     } finally {
       harness.close();
+    }
+  });
+
+  it('counts incomplete error skips but stops at healthy checks, ordinary skips and other automations', async () => {
+    const h = createStorageHarness();
+    try {
+      await h.storage.insert(baseSchedule());
+      await h.storage.insert(baseSchedule({ id: 'other' }));
+      const skip = { status: 'skipped', decision: 'skip', exitCode: 2, durationMs: 1,
+        stdout: JSON.stringify({ incomplete: true, error: 'HTTP 404' }), stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+      const add = (at: number, hook: NonNullable<ScheduleRun['preRunHookResult']>, scheduleId = 'sch-1') =>
+        h.storage.insertRun({ id: 'r' + at, scheduleId, firedAt: at, status: hook.decision === 'block' ? 'failed' : 'skipped', preRunHookResult: hook });
+      await add(1, skip);
+      await add(2, { ...skip, stdout: '' });
+      await add(3, skip);
+      await add(4, { ...skip, checkSucceeded: true }, 'other');
+      await add(5, skip);
+      await add(6, skip);
+      expect(await h.storage.previousPrecheckFailures('sch-1', 7)).toBe(3);
+      await add(7, { ...skip, status: 'failed', decision: 'block', exitCode: 1, precheckContext: { failures: 4 } });
+      expect(await h.storage.previousPrecheckFailures('sch-1', 8)).toBe(4);
+      await add(8, { ...skip, checkSucceeded: true });
+      expect(await h.storage.previousPrecheckFailures('sch-1', 9)).toBe(0);
+    } finally {
+      h.close();
     }
   });
 
@@ -1432,6 +1474,230 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await read()).toBe('done');
       await harness.storage.markRunRead('result');
       expect(await read()).toBeNull();
+    } finally { harness.close(); }
+  });
+
+  it.each([
+    ['single PR', 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412'],
+    ['multiple PRs', 'All followed PRs merged; follow-up ended: https://github.com/makecindy/cindy/pull/1 https://github.com/makecindy/cindy/pull/2'],
+  ])('recovers precheck warnings on merged PR follow-up end (%s), preserves recovery across pruning, and keeps execution failures unresolved', async (_label, endedText) => {
+    const harness = createStorageHarness();
+    try {
+      harness.db.run(sql`INSERT INTO sessions (id, title, source, workspace_kind, created_at, updated_at)
+        VALUES ('pr-only-check', 'PR Check Only', 'desktop', 'project', 1, 1),
+               ('pr-with-exec', 'PR With Exec', 'desktop', 'project', 1, 1)`);
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-pr-check',
+        targetSessionId: 'pr-only-check',
+        status: 'expired',
+        expireAt: 50,
+      }));
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-pr-exec',
+        targetSessionId: 'pr-with-exec',
+        status: 'expired',
+        expireAt: 50,
+      }));
+      const blockedHook = {
+        status: 'failed',
+        decision: 'block',
+        exitCode: null,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        spawnError: 'spawn /bin/sh ENOENT',
+        error: 'spawn /bin/sh ENOENT',
+      } as const;
+
+      await harness.storage.insertRun({
+        id: 'pr-precheck-fail',
+        scheduleId: 'sch-pr-check',
+        sessionId: 'pr-only-check',
+        firedAt: 10,
+        finishedAt: 11,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed: spawn /bin/sh ENOENT',
+        preRunHookResult: blockedHook,
+      });
+      await harness.storage.insertRun({
+        id: 'pr-spoofed-hook-skip',
+        scheduleId: 'sch-pr-check',
+        firedAt: 15,
+        finishedAt: 16,
+        status: 'skipped',
+        resultText: endedText,
+        preRunHookResult: { ...blockedHook, status: 'skipped', decision: 'skip', exitCode: 2, error: undefined, spawnError: undefined },
+      });
+
+      const readSidebarStatus = async (sessionId: string) => {
+        const [row] = await harness.db.select({ status: scheduleUnreadSessionStatus }).from(schema.sessions)
+          .where(eq(schema.sessions.id, sessionId));
+        return row.status;
+      };
+      expect(await readSidebarStatus('pr-only-check')).toBe('error');
+      expect((await harness.storage.listSidebarIndexRuns()).find((r) => r.runId === 'pr-precheck-fail')?.failureRecovered).toBe(false);
+
+      await harness.storage.insertRun({
+        id: 'pr-follow-ended',
+        scheduleId: 'sch-pr-check',
+        firedAt: 20,
+        finishedAt: 21,
+        status: 'skipped',
+        costAttribution: 'zero',
+        resultText: endedText,
+        readAt: 21,
+      });
+
+      expect(await readSidebarStatus('pr-only-check')).toBeNull();
+      expect((await harness.storage.listSidebarIndexRuns()).find((r) => r.runId === 'pr-precheck-fail')).toMatchObject({
+        status: 'failed',
+        failureRecovered: true,
+      });
+      expect((await harness.storage.listSidebarIndexRuns({ compact: true })).find((r) => r.runId === 'pr-precheck-fail')).toMatchObject({
+        status: 'failed',
+        failureRecovered: true,
+      });
+      expect((await harness.storage.listRuns('sch-pr-check', 50)).find((r) => r.id === 'pr-precheck-fail')).toMatchObject({
+        failureRecovered: true,
+      });
+
+      await harness.storage.insertRun({
+        id: 'later-plain-skip',
+        scheduleId: 'sch-pr-check',
+        firedAt: 30,
+        finishedAt: 31,
+        status: 'skipped',
+        readAt: 31,
+      });
+      expect(await harness.storage.pruneOldSkippedRuns(40, 1)).toBe(1);
+      const afterPrune = await harness.storage.listRuns('sch-pr-check', 50);
+      expect(afterPrune.some((r) => r.id === 'pr-spoofed-hook-skip')).toBe(false);
+      expect(afterPrune.some((r) => r.id === 'pr-follow-ended')).toBe(true);
+      expect(afterPrune.find((r) => r.id === 'pr-precheck-fail')).toMatchObject({ failureRecovered: true });
+
+      await harness.storage.insertRun({
+        id: 'pr-fail-after-end',
+        scheduleId: 'sch-pr-check',
+        sessionId: 'pr-only-check',
+        firedAt: 45,
+        finishedAt: 46,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed: manual retry',
+        preRunHookResult: blockedHook,
+      });
+      expect((await harness.storage.listSidebarIndexRuns()).find((r) => r.runId === 'pr-fail-after-end')?.failureRecovered).toBe(false);
+
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-pr-host-only',
+        targetSessionId: 'pr-only-check',
+        status: 'expired',
+        expireAt: 50,
+      }));
+      await harness.storage.insertRun({
+        id: 'host-only-rate-limit',
+        scheduleId: 'sch-pr-host-only',
+        sessionId: 'pr-only-check',
+        firedAt: 10,
+        finishedAt: 11,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed with exit code 1: rate limit',
+        preRunHookResult: { ...blockedHook, stderr: 'API rate limit exceeded' },
+      });
+      await harness.storage.insertRun({
+        id: 'host-only-unbound-restart',
+        scheduleId: 'sch-pr-host-only',
+        firedAt: 12,
+        status: 'interrupted',
+        errorMsg: 'app restarted',
+        costAttribution: 'unavailable',
+      });
+      await harness.storage.insertRun({
+        id: 'host-only-ended',
+        scheduleId: 'sch-pr-host-only',
+        firedAt: 20,
+        finishedAt: 21,
+        status: 'skipped',
+        costAttribution: 'zero',
+        resultText: endedText,
+        readAt: 21,
+        preRunHookResult: {
+          status: 'passed',
+          decision: 'run',
+          exitCode: 0,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+        },
+      });
+      const hostOnlyRuns = await harness.storage.listRuns('sch-pr-host-only', 50);
+      expect(hostOnlyRuns.find((r) => r.id === 'host-only-rate-limit')?.failureRecovered).toBe(true);
+      expect(hostOnlyRuns.find((r) => r.id === 'host-only-unbound-restart')?.failureRecovered).toBe(true);
+      await harness.storage.insertRun({
+        id: 'host-only-plain-skip',
+        scheduleId: 'sch-pr-host-only',
+        firedAt: 30,
+        finishedAt: 31,
+        status: 'skipped',
+        readAt: 31,
+      });
+      await harness.storage.pruneOldSkippedRuns(40, 1);
+      expect((await harness.storage.listRuns('sch-pr-host-only', 50)).some((r) => r.id === 'host-only-ended')).toBe(true);
+
+      await harness.storage.insertRun({
+        id: 'pr-exec-fail',
+        scheduleId: 'sch-pr-exec',
+        sessionId: 'pr-with-exec',
+        firedAt: 10,
+        finishedAt: 11,
+        status: 'failed',
+        errorMsg: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+        readAt: 12,
+      });
+      await harness.storage.insertRun({
+        id: 'pr-exec-precheck-fail',
+        scheduleId: 'sch-pr-exec',
+        sessionId: 'pr-with-exec',
+        firedAt: 20,
+        finishedAt: 21,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed: spawn /bin/sh ENOENT',
+        preRunHookResult: blockedHook,
+        readAt: 22,
+      });
+      await harness.storage.insertRun({
+        id: 'pr-exec-ended',
+        scheduleId: 'sch-pr-exec',
+        firedAt: 30,
+        finishedAt: 31,
+        status: 'skipped',
+        costAttribution: 'zero',
+        resultText: endedText,
+        readAt: 31,
+      });
+
+      const execIndex = await harness.storage.listSidebarIndexRuns();
+      expect(execIndex.find((r) => r.runId === 'pr-exec-precheck-fail')?.failureRecovered).toBe(true);
+      expect(execIndex.find((r) => r.runId === 'pr-exec-fail')?.failureRecovered).toBe(false);
+      const compactExecIndex = await harness.storage.listSidebarIndexRuns({ compact: true });
+      expect(compactExecIndex.find((r) => r.runId === 'pr-exec-precheck-fail')?.failureRecovered).toBe(true);
+      expect(compactExecIndex.find((r) => r.runId === 'pr-exec-fail')).toMatchObject({
+        errorMsg: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+        failureKind: 'execution',
+      });
+      expect(await harness.storage.latestClosureFailure('sch-pr-exec', 'pr-with-exec')).toEqual({
+        firedAt: 10,
+        errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+        laterRunSucceeded: false,
+      });
     } finally { harness.close(); }
   });
 
@@ -3313,7 +3579,7 @@ it('deduplicates a persistent permission mismatch until the heartbeat succeeds',
   } finally { h.close(); }
 });
 
-it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures, and keeps banner visible', async () => {
+it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures and escalates after 24 hours', async () => {
   const h = createStorageHarness();
   const broadcastSessionPatched = vi.fn();
   const storage = new CoreDrizzleScheduleStorage(() => h.db, broadcastSessionPatched);

@@ -6,17 +6,18 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir, migrateBotSkillsIntoProfileFolder, migrateLegacyBotProfileFolder, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { listBotSkillsForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { setBotSkillMigrationWriteAdmission } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
@@ -33,11 +34,15 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { companionProfileIpcBindings, recoverHostCompanionInvitations } from './companion-profile.js';
+import { createHostMessageStore } from '../message-store.js';
 
 const ownerId = 'companion-profile-fixture';
 const instanceId = 'companion-profile-instance';
 const token = 'fixture-only';
 const route: BotModelRoute = { harness: 'claude', model: 'fixture-model', providerId: null, effort: '', fastMode: false };
+const staleGroupRoute: BotModelRoute = { ...route, providerId: 'retired-provider', model: 'retired-model', modelGroup: 'fixture-group' };
+const activeGroupRoute: BotModelRoute = { ...route, providerId: 'fixture-provider', modelGroup: 'fixture-group' };
 const log = { info() {}, debug() {}, warn() {}, error() {} };
 const canonical = 'local-db:bots:create-canonical-session';
 const search = 'local-db:bots:search-history';
@@ -223,11 +228,23 @@ async function prepareFixture(
   const stamp = () => getActiveDataOwnerPushStamp();
   const gate = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
   const assertWritable = () => { gate.assertWritable(); onAdmission?.(); };
+  const messageEvents: unknown[] = [];
+  const ensuredAuthorities: Array<{ botId: string; displayName: string }> = [];
   const ports = {
     readOwnerStamp: stamp, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => generation, assertWritable,
-    async readEffectiveBotModelChain() { await onModelRead?.(); return [route]; },
-    closeSession: async () => {}, onChanged() {}, log,
+    async readEffectiveBotModelChain(config: Record<string, unknown>) {
+      await onModelRead?.();
+      return readExplicitBotModelChain(config) ?? [route];
+    },
+    insertMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => messageEvents.push(event) }),
+    closeSession: async () => {}, onChanged(_id: string) {}, onProjectAliasesChanged() {},
+    async ensureExecutionAuthority(botId: string, displayName: string) { ensuredAuthorities.push({ botId, displayName }); },
+    async validateTaskModel() { return true; },
+    async resolveTaskModel(candidate: BotModelRoute) {
+      if (candidate.modelGroup === staleGroupRoute.modelGroup) return activeGroupRoute;
+      return candidate.model !== staleGroupRoute.model ? candidate : null;
+    }, log,
   };
   setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(ports));
   after(() => setBotSkillMigrationWriteAdmission());
@@ -264,7 +281,7 @@ async function prepareFixture(
     readOwner: () => ({ ...stamp(), canEnterApp: true }), applyAuthState() {},
   });
   return {
-    opened, workspace, profileDir, ownerRoot, previousId,
+    opened, workspace, profileDir, ownerRoot, previousId, ports, messageEvents, ensuredAuthorities,
     addCleanup: after,
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
@@ -278,6 +295,71 @@ async function prepareFixture(
     switchOwner() { configureHostOwner({ userDataDir: profileDir, ownerId: 'other-owner' }); },
   };
 }
+
+for (const existingCanonical of [false, true]) test(
+  `resumes a persisted ordinary invitation with current write admission (session already saved: ${existingCanonical})`,
+  { timeout: 15_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: 'pending-invitation', name: 'Pending', prepareInvitation: true,
+    userContextSource: 'Recovered user context', capabilities: { projectMode: true, modelChain: [staleGroupRoute] } });
+  const workspace = path.join(botProfileDir(host.ownerRoot, 'pending-invitation'), 'workspace');
+  const readCanonical = async () => (await client.drizzle.select({ id: botProfiles.canonicalSessionId })
+    .from(botProfiles).where(eq(botProfiles.id, 'pending-invitation')))[0]?.id;
+  let previous: string | null = null;
+  if (existingCanonical) {
+    const version = and(eq(botProfileVersions.botId, 'pending-invitation'), eq(botProfileVersions.version, 1));
+    const [pending] = await client.drizzle.select({ json: botProfileVersions.capabilitiesJson }).from(botProfileVersions).where(version);
+    const config = JSON.parse(pending.json);
+    await client.drizzle.update(botProfileVersions).set({ capabilitiesJson: JSON.stringify({
+      ...config, invitation: { ...config.invitation, stage: 'welcome' },
+    }) }).where(version).run();
+    const open = createBotCanonicalSessionCore({
+      captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+      readPrimaryRoute: async () => route, reconcileProfileFolder: async () => null,
+      closeSession: async () => {}, warn() {}, onChanged() {},
+    });
+    previous = (await open({ botId: 'pending-invitation', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
+  } else {
+    await fs.promises.rm(workspace, { recursive: true, force: true });
+  }
+  host.hold(true);
+  await assert.rejects(recoverHostCompanionInvitations(host.profileDir, host.ports), /Fixture hold/);
+  assert.equal(await readCanonical(), previous);
+  host.hold(false);
+  const welcomeStored = Promise.withResolvers<void>();
+  const ports = { ...host.ports, onChanged(id: string) {
+    if (id !== 'pending-invitation') return;
+    void readCanonical().then(async sessionId => {
+      if (!sessionId) return;
+      const rows = await client.drizzle.select({ role: messages.role }).from(messages).where(eq(messages.sessionId, sessionId));
+      if (rows.some(row => row.role === 'assistant')) welcomeStored.resolve();
+    }).catch(welcomeStored.reject);
+  } };
+  await recoverHostCompanionInvitations(host.profileDir, ports);
+  await welcomeStored.promise;
+  if (previous) assert.equal(await readCanonical(), previous);
+  else {
+    const sessionId = await readCanonical();
+    assert.ok(sessionId);
+    const [session] = await client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
+    assert.equal(session.model, activeGroupRoute.model);
+    assert.equal(session.providerId, activeGroupRoute.providerId);
+    assert.ok(session.workingDir);
+    assert.equal(await fs.promises.realpath(session.workingDir), await fs.promises.realpath(workspace));
+  }
+  assert.match(await fs.promises.readFile(path.join(workspace, 'AGENTS.md'), 'utf8'), /Pending/);
+  await fs.promises.access(path.join(workspace, '.agents', 'skills', 'hand-off', 'SKILL.md'));
+  const folder = await readBotProfileFolder(host.ownerRoot, 'pending-invitation');
+  assert.equal(folder.userContextSource, 'Recovered user context');
+  assert.equal(folder.config.projectMode, true);
+  assert.equal(host.messageEvents.length, 1);
+  assert.equal((host.messageEvents[0] as { type: string }).type, 'message_created');
+});
 
 test('cancelling fixture setup prevents a late listener and removes the profile', { timeout: 12_000 }, async t => {
   const abort = new AbortController();
@@ -300,6 +382,125 @@ test('cancelling fixture setup prevents a late listener and removes the profile'
   release.resolve();
   await subtest;
   assert.equal(fs.existsSync(profileDir), false);
+});
+
+test('local companion creation writes on the Host and rejects drafts and profile hold', { timeout: 12_000 }, async t => {
+  const f = await fixture(t, false);
+  const create = 'local-db:bots:create';
+  const before = f.writes();
+  await assert.rejects(f.invoke(create, { name: 'Draft', creationDraftToken: 'another-process' }), /UNSUPPORTED_CAPABILITY/);
+  f.hold(true);
+  await assert.rejects(f.invoke(create, { name: 'Held companion' }), /PRECONDITION_FAILED/);
+  assert.equal(f.writes(), before);
+  f.hold(false);
+  const profile = await f.invoke(create, { id: 'host-created', name: 'New companion', capabilities: { modelChain: [route] } });
+  assert.ok(profile && typeof profile === 'object');
+  assert.equal(Reflect.get(profile, 'id'), 'host-created');
+  assert.equal(Reflect.get(profile, 'name'), 'New companion');
+  assert.equal(Reflect.get(profile, 'capabilities').projectMode, true);
+  assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
+});
+
+test('rejects an unavailable invitation route before persisting a profile', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const ports = { ...host.ports, async resolveTaskModel() { return null; } };
+  const create = companionProfileIpcBindings(host.profileDir, ports)['local-db:bots:create'];
+  const before = host.writes();
+  await assert.rejects(async () => create([{ id: 'no-harness', name: 'Unavailable', prepareInvitation: true }], {
+    owner: ports.readOwnerStamp(), caller: 'local', signal: t.signal,
+  }), /Model route unavailable/);
+  assert.equal(host.writes(), before);
+});
+
+test('retries a failed ordinary invitation through the Host IPC only while writable', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const botId = 'failed-invitation';
+  const retry = 'local-db:bots:retry-invitation';
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: botId, name: 'Failed invitation', prepareInvitation: true,
+    userContextSource: 'Retry user context', capabilities: { projectMode: true, modelChain: [staleGroupRoute] } });
+  const home = botProfileDir(host.ownerRoot, botId);
+  await fs.promises.mkdir(home, { recursive: true });
+  await fs.promises.writeFile(path.join(home, 'SOUL.md'), 'Edited identity');
+  const version = and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, 1));
+  const [pending] = await client.drizzle.select({ json: botProfileVersions.capabilitiesJson }).from(botProfileVersions).where(version);
+  const config = JSON.parse(pending.json);
+  await client.drizzle.update(botProfileVersions).set({ capabilitiesJson: JSON.stringify({
+    ...config, invitation: { ...config.invitation, stage: 'failed' },
+  }) }).where(version).run();
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+  const ready = Promise.withResolvers<void>();
+  host.ports.onChanged = id => {
+    if (id !== botId) return;
+    void readProfile().then(profile => {
+      if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+    }).catch(ready.reject);
+  };
+  const before = host.writes();
+  host.hold(true);
+  await assert.rejects(host.invoke(retry, botId), /PRECONDITION_FAILED/);
+  assert.equal(host.writes(), before);
+  host.hold(false);
+  await assert.rejects(host.invoke(retry, 'fixture'), /PRECONDITION_FAILED/);
+  await host.invoke(retry, botId);
+  await ready.promise;
+  const completed = await readProfile();
+  assert.ok(completed.sessionId);
+  assert.equal(JSON.parse(completed.json).userContextSource, 'Retry user context');
+  assert.deepEqual(readExplicitBotModelChain(JSON.parse(completed.json)), [staleGroupRoute]);
+  const [session] = await client.drizzle.select().from(sessions).where(eq(sessions.id, completed.sessionId));
+  assert.equal(session.model, activeGroupRoute.model);
+  assert.equal(session.providerId, activeGroupRoute.providerId);
+  const folder = await readBotProfileFolder(host.ownerRoot, botId);
+  assert.equal(folder.identitySource, 'Edited identity');
+  assert.equal(folder.userContextSource, 'Retry user context');
+  assert.equal(folder.config.projectMode, true);
+  assert.deepEqual(host.ensuredAuthorities, [{ botId, displayName: 'Failed invitation' }]);
+  assert.equal(host.messageEvents.length, 1);
+});
+
+test('Host continues a committed ordinary invitation after the renderer request is cancelled', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const abort = new AbortController();
+  const client = getDbClient();
+  const botId = 'cancelled-create';
+  const ready = Promise.withResolvers<void>();
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+  const ports = { ...host.ports,
+    async readEffectiveBotModelChain() { return [staleGroupRoute]; },
+    onChanged(id: string, change?: 'created' | 'updated') {
+      if (id !== botId) return;
+      if (change === 'created') abort.abort();
+      void readProfile().then(profile => {
+        if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+      }).catch(ready.reject);
+    },
+  };
+  const create = companionProfileIpcBindings(host.profileDir, ports)['local-db:bots:create'];
+  await assert.rejects(async () => create([{ id: botId, name: 'Cancelled creation', prepareInvitation: true,
+    identitySource: 'Fixture identity', userContextSource: 'Creation user context' }], {
+    owner: ports.readOwnerStamp(), caller: 'local', signal: abort.signal,
+  }), { name: 'AbortError' });
+  await ready.promise;
+  const completed = await readProfile();
+  assert.ok(completed.sessionId);
+  const [session] = await client.drizzle.select().from(sessions).where(eq(sessions.id, completed.sessionId));
+  assert.equal(session.model, activeGroupRoute.model);
+  assert.equal(session.providerId, activeGroupRoute.providerId);
+  assert.equal(JSON.parse(completed.json).userContextSource, 'Creation user context');
+  const folder = await readBotProfileFolder(host.ownerRoot, botId);
+  assert.equal(folder.identitySource, 'Fixture identity');
+  assert.equal(folder.userContextSource, 'Creation user context');
+  assert.equal(folder.config.projectMode, true);
+  assert.equal(host.messageEvents.length, 1);
 });
 
 test('legacy teammate files, history and repository are readable in hold without writes', { timeout: 12_000 }, async t => {

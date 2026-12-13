@@ -27,9 +27,11 @@ export interface TurnUsageDetails extends UsageBillingSource {
   cacheHitRate: number | null;
   steps?: number;
   stepContextTokens?: number;
+  maxRequestInputTokens?: number;
   firstUserRound?: true;
   model?: string;
   perModelTokens?: ModelTokenUsage[];
+  hasUnpricedUsage?: true;
   models?: string[];
   perModelCost?: Array<{ model: string; money: RegionalMoney } & UsageBillingSource>;
   trace?: GenerationTrace;
@@ -47,9 +49,11 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   cacheCreateTokens?: number;
   steps?: number;
   stepContextTokens?: number;
+  maxRequestInputTokens?: number;
   model?: string | null;
   models?: Array<string | null | undefined> | readonly (string | null | undefined)[];
   perModelTokens?: readonly ModelTokenUsage[];
+  hasUnpricedUsage?: boolean;
   perModelCost?: ReadonlyArray<
     | (UsageBillingSource & {
         model?: string | null;
@@ -171,6 +175,14 @@ export function aggregateTurnUsageDetails(
             steps,
         )
       : undefined;
+  const inputBearingDetails = details.filter(
+    (item) => item.inputTokens + item.cacheReadTokens + item.cacheCreateTokens > 0,
+  );
+  const maxRequestInputTokens =
+    inputBearingDetails.length > 0 &&
+    inputBearingDetails.every((item) => typeof item.maxRequestInputTokens === 'number' && item.maxRequestInputTokens > 0)
+      ? Math.max(...inputBearingDetails.map((item) => item.maxRequestInputTokens!))
+      : undefined;
 
   return buildTurnUsageDetails({
     inputTokens: details.reduce((sum, item) => sum + item.inputTokens, 0),
@@ -181,9 +193,11 @@ export function aggregateTurnUsageDetails(
     turnDurationMs,
     steps,
     stepContextTokens,
+    maxRequestInputTokens,
     model: modelNames.length === 1 ? modelNames[0] : undefined,
     models: modelNames,
     perModelTokens: details.flatMap(item => item.perModelTokens ?? []),
+    hasUnpricedUsage: details.some(item => item.hasUnpricedUsage),
     perModelCost: perModel,
     userTurnAmounts: details.at(-1)?.userTurnAmounts,
     additionalCosts: [...details].reverse().find(detail => detail.additionalCosts)?.additionalCosts,
@@ -222,6 +236,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   const cacheCreateTokens = sanitizeToken(input.cacheCreateTokens);
   const steps = sanitizeToken(input.steps);
   const stepContextTokens = sanitizeToken(input.stepContextTokens);
+  const maxRequestInputTokens = sanitizeToken(input.maxRequestInputTokens);
   const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreateTokens;
   const durationMs = sanitizeDuration(input.durationMs);
   const turnDurationMs = sanitizeDuration(input.turnDurationMs);
@@ -257,12 +272,14 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     totalTokens,
     cacheHitRate,
     ...(steps > 0 && stepContextTokens > 0 ? { steps, stepContextTokens } : {}),
+    ...(maxRequestInputTokens > 0 ? { maxRequestInputTokens } : {}),
     ...(durationMs ? { durationMs } : {}),
     ...(turnDurationMs ? { turnDurationMs } : {}),
     ...(model ? { model } : {}),
     ...(models ? { models } : {}),
     ...(perModelCost ? { perModelCost } : {}),
     ...(perModelTokens ? { perModelTokens } : {}),
+    ...(input.hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
     ...(input.firstUserRound === true ? { firstUserRound: true as const } : {}),
     ...(trace ? { trace } : {}),
   };
@@ -293,8 +310,11 @@ export function normalizeTurnUsageDetails(value: unknown): TurnUsageDetails | un
       steps: typeof raw.steps === 'number' ? raw.steps : undefined,
       stepContextTokens:
         typeof raw.stepContextTokens === 'number' ? raw.stepContextTokens : undefined,
+      maxRequestInputTokens:
+        typeof raw.maxRequestInputTokens === 'number' ? raw.maxRequestInputTokens : undefined,
       firstUserRound: raw.firstUserRound === true,
       perModelTokens: Array.isArray(raw.perModelTokens) ? raw.perModelTokens : undefined,
+      hasUnpricedUsage: raw.hasUnpricedUsage === true,
       trace: raw.trace,
       perModelCost: Array.isArray(raw.perModelCost)
         ? raw.perModelCost.map((e) =>

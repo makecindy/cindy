@@ -108,4 +108,24 @@ describe('working directory send preflight', () => {
     expect(h.emitMissing).toHaveBeenCalled();
     expect(h.io.mkdir).not.toHaveBeenCalled();
   });
+
+  it('restores a hibernated attached worktree while keeping the repo workingDir unchanged', async () => {
+    const h = createPreflightHarness();
+    const attachedPath = path.join(h.dir, '.cindy-worktrees', 'loyal-hertz');
+    h.deps.ensureAttachedWorktreeReadyForSession = vi.fn(async () => ({ status: 'ready' as const }));
+    const check = createWorkingDirectoryPreflight(h.deps);
+    await expect(check('s', h.dir, 'claude-code')).resolves.toBe(true);
+    expect(h.deps.ensureAttachedWorktreeReadyForSession).toHaveBeenCalledWith('s', h.dir);
+    expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
+
+    h.deps.ensureAttachedWorktreeReadyForSession = vi.fn(async () => ({
+      status: 'retry' as const,
+      worktreePath: attachedPath,
+    }));
+    const failingCheck = createWorkingDirectoryPreflight(h.deps);
+    await expect(failingCheck('s', h.dir, 'claude-code')).resolves.toBe(false);
+    expect(h.emitMissing).toHaveBeenCalledWith('s', attachedPath, 'claude-code', 'not-exist');
+    expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
+    expect(h.io.mkdir).not.toHaveBeenCalled();
+  });
 });

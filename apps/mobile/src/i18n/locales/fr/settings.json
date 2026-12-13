@@ -191,7 +191,7 @@
     "checking": "Vérification",
     "checkingAccessibility": "Recherche de mises à jour",
     "testFlightCheckingAccessibility": "Recherche de mises à jour de contenu",
-    "testFlightUpdateManaged": "Installez les nouvelles versions de test depuis TestFlight.",
+    "testFlightUpdateManaged": "Installez les nouvelles versions de test depuis TestFlight. Activez les mises à jour automatiques dans TestFlight pour mettre à jour en arrière-plan.",
     "testFlightNoContentUpdate": "Aucune mise à jour de contenu disponible.",
     "testFlightContentUpdateUnavailable": "Cette version ne peut pas rechercher de mises à jour de contenu.",
     "googlePlayUpdateManaged": "Mettez à jour vers les nouvelles versions depuis Google Play.",
@@ -260,8 +260,8 @@
     "connecting": "Connexion au relais",
     "stopped": "Relais non connecté",
     "lastSynced": "Dernière synchronisation : {{time}}",
-    "canSync": "Les sessions distantes peuvent se synchroniser.",
-    "reconnectHint": "Les sessions distantes se réabonneront automatiquement au rétablissement du réseau.",
+    "canSync": "Les tâches distantes peuvent se synchroniser.",
+    "reconnectHint": "Les tâches distantes se réabonneront automatiquement au rétablissement du réseau.",
     "resumeHint": "La connexion reprend lorsque vous revenez dans l'application ou vous reconnectez."
   },
   "header": {
@@ -325,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Se déconnecter ?",
-    "logoutConfirmRunning": "Certaines sessions sont encore en cours d'exécution. Elles continuent sur votre ordinateur, mais ce téléphone cesse de les recevoir et de les contrôler, et tous les comptes et miroirs locaux enregistrés sur ce téléphone sont effacés.",
-    "logoutHint": "Efface tous les comptes et le miroir distant de ce téléphone. Les sessions sur votre ordinateur ne sont pas affectées.",
+    "logoutConfirmRunning": "Certaines tâches sont encore en cours d'exécution. Elles continuent sur votre ordinateur, mais ce téléphone cesse de les recevoir et de les contrôler, et tous les comptes et miroirs locaux enregistrés sur ce téléphone sont effacés.",
+    "logoutHint": "Efface tous les comptes et le miroir distant de ce téléphone. Les tâches sur votre ordinateur ne sont pas affectées.",
     "logout": "Se déconnecter",
     "loggingOut": "Déconnexion",
     "loggingOutAccessibility": "Déconnexion en cours"
@@ -521,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + croix haut/bas",
       "triggerScroll": "Faire défiler le contenu visible",
       "sendText": "Envoyer le texte saisi",
-      "taskHint": "Ces raccourcis fonctionnent dans les pages de session. Un bouton affecté à la voix conserve cette priorité ; le relâcher laisse le texte dans la zone de message."
+      "taskHint": "Ces raccourcis fonctionnent dans les pages de tâche. Un bouton affecté à la voix conserve cette priorité ; le relâcher laisse le texte dans la zone de message."
     }
   },
   "projectInfo": {
@@ -698,5 +698,40 @@
     "sectionTitle": "Communauté",
     "officialGroupLabel": "Communauté Cindy",
     "officialGroupHint": "Rejoignez le groupe officiel dans Cindy pour partager vos retours et astuces avec l’équipe et d’autres utilisateurs."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostic et retours",
+    "toggle": "Envoyer les diagnostics de plantage et d’erreur",
+    "footer": "Désactivé par défaut dans les versions des stores et activé par défaut dans les builds TestFlight, Beta et Canary. Vous pouvez le désactiver à tout moment. Seuls des types d’erreur, codes d’erreur et compteurs anonymisés sont envoyés, jamais vos conversations, pièces jointes ni les journaux de débogage détaillés de ce téléphone.",
+    "unconfigured": "L’envoi de diagnostics n’est pas disponible dans cette version.",
+    "status": {
+      "idle": "Aucun diagnostic en attente",
+      "uploading": "Envoi…",
+      "pending": "{{n}} en attente",
+      "lastUpload": "Dernier envoi {{time}}",
+      "lastUploadCode": "Dernier envoi {{time}} · #{{code}}",
+      "waitingNetwork": "Renvoi automatique une fois en ligne"
+    },
+    "snapshot": "Envoyer un instantané de l’état",
+    "upload": "Envoyer les diagnostics",
+    "sending": "Envoi…",
+    "enabledFeedback": "Activé. Les plantages et erreurs enverront automatiquement des diagnostics.",
+    "disabledFeedback": "Désactivé. Les diagnostics en attente sur ce téléphone ont été effacés.",
+    "saveFailed": "Impossible d’enregistrer ce réglage. Il peut revenir à l’ancienne valeur après un redémarrage.",
+    "result": {
+      "uploaded": "Envoyé. Référence #{{code}}",
+      "uploadedCopied": "Envoyé. Référence #{{code}} copiée",
+      "uploadedNoCode": "Envoyé",
+      "queuedOffline": "Pas de connexion. L’envoi se fera une fois en ligne.",
+      "queuedRetry": "Pas encore envoyé. Nouvel essai automatique.",
+      "offline": "Pas de connexion. Réessayez une fois en ligne.",
+      "unconfigured": "L’envoi de diagnostics n’est pas disponible dans cette version.",
+      "consentRequired": "Acceptez la Politique de confidentialité avant d’envoyer des diagnostics.",
+      "consentUnknown": "Impossible de confirmer votre consentement. Réessayez dans un instant.",
+      "authPending": "Vérification de la connexion en cours. Réessayez dans un instant.",
+      "busy": "Envoi déjà en cours. Patientez.",
+      "disabled": "Activez d’abord les diagnostics de plantage et d’erreur.",
+      "failed": "Échec de l’envoi. Réessayez plus tard."
+    }
   }
 }

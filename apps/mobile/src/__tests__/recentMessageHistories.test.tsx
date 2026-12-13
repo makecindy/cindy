@@ -348,11 +348,24 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('fresh:420');
     expect(mounts.get('a')).toBe(1);
   });
-  it('evicts only the least recently used task when opening a sixth', async () => {
+  it('evicts only the least recently used task when opening a sixth on native host', async () => {
+    state.native = true;
     for (const id of ['a','b','c','d','e','a','f']) await show(id);
     expect(unmounts).toEqual(['b']);
     expect(container.querySelectorAll('button')).toHaveLength(5);
     await show('b'); expect(mounts.get('b')).toBe(2);
+  });
+  it('caps Android JS fallback resident lists at two while preserving a side-chat covered parent', async () => {
+    for (const id of ['a','b','c','d']) await show(id);
+    expect(unmounts).toEqual(['a', 'b']);
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'c', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
   });
   it('pauses hidden lists and disables their input/accessibility without removing them', async () => {
     await show('a'); await show(null);
@@ -458,5 +471,27 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await act(async () => setMobileAuthOwner('two'));
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(unmounts).toEqual(['a','b']);
+  });
+  it('skips republishing retained history state when the rendered props and child are unchanged', async () => {
+    remember('a');
+    let siblingRenders = 0;
+    const Sibling = () => {
+      siblingRenders++;
+      return null;
+    };
+    const stableSibling = <Sibling />;
+    const StableScene = ({ tick }: { tick: number }) => (
+      <RecentMessageHistoriesProvider>
+        <div data-tick={tick} />
+        <RecentMessageHistories activeKey={key('a')}>
+          {stableSibling}
+        </RecentMessageHistories>
+      </RecentMessageHistoriesProvider>
+    );
+    await act(async () => root.render(<StableScene tick={1} />));
+    const afterFirst = siblingRenders;
+    await act(async () => root.render(<StableScene tick={2} />));
+    await act(async () => root.render(<StableScene tick={3} />));
+    expect(siblingRenders).toBe(afterFirst);
   });
 });

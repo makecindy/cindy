@@ -1,6 +1,9 @@
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { readModelGroupReserveForDispatch, readModelGroupReservePolicyForDispatch } from '../model-groups/sessionBindings.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { pluginGroupSessionMemberKey, type PluginGroupSessionRow } from './pluginGroupSessionEligibility.js';
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { UsageLimitRecoveryOptions } from '../maker-ipc/usageLimitAutoResume.js';
 
 import {
@@ -47,6 +50,7 @@ import {
 } from './router.js';
 import {
   PROVIDER_GROUP_SUPERSEDED_ERROR,
+  ProviderGroupMemberBlockedError,
   decideProviderGroupFailure,
   describeProviderGroupFailure,
   providerGroupUnavailableError,
@@ -56,23 +60,11 @@ import {
   type ProviderGroupFailurePhase,
 } from './failurePolicy.js';
 
-export { PROVIDER_GROUP_SUPERSEDED_ERROR, PROVIDER_GROUP_UNAVAILABLE_ERROR } from './failurePolicy.js';
-
-export class ProviderGroupMemberBlockedError extends Error {
-  readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
-  readonly reason: 'paused' | 'removed';
-
-  constructor(reason: 'paused' | 'removed', cause?: unknown) {
-    super(
-      reason === 'paused'
-        ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'
-        : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
-      { cause },
-    );
-    this.name = 'ProviderGroupMemberBlockedError';
-    this.reason = reason;
-  }
-}
+export {
+  PROVIDER_GROUP_SUPERSEDED_ERROR,
+  PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupMemberBlockedError,
+} from './failurePolicy.js';
 
 export type { ProviderGroupSessionRow } from './sessionGroupCore.js';
 export { PROVIDER_GROUP_ADOPT_TIMEOUT_MS } from './sessionGroupCore.js';
@@ -116,6 +108,7 @@ interface Logger {
 }
 
 export interface ProviderGroupRemoteGroups {
+  boundReserve?(deviceId: string, providerId: string, sessionId: string, model: string, reservePercent: number): Promise<boolean | undefined>;
   readGroup(ownerDeviceId: string, providerId: string,
     options?: { allowSnapshot?: boolean }): Promise<ProviderGroupConfig | null | undefined>;
   readSnapshotGroup?(ownerDeviceId: string, providerId: string): Promise<ProviderGroupConfig | null>;
@@ -126,6 +119,7 @@ export interface ProviderGroupRemoteGroups {
     model: string;
     exclude: readonly string[];
     quotaRebalance?: string;
+    reservePercent?: number;
     allowOffline?: boolean;
   }): Promise<ProviderGroupRemotePick>;
   cool(ownerDeviceId: string, input: {
@@ -135,7 +129,7 @@ export interface ProviderGroupRemoteGroups {
     resetAt: number | null;
     model?: string;
   }): Promise<void>;
-  view(ownerDeviceId: string, providerId: string, model?: string, agentKind?: AgentKind): Promise<ProviderGroupView>;
+  view(ownerDeviceId: string, providerId: string, model?: string, agentKind?: AgentKind, reservePercent?: number): Promise<ProviderGroupView>;
   invalidate(ownerDeviceId: string): void;
 }
 
@@ -147,6 +141,9 @@ export type ProviderGroupEligibilityContext =
 
 export interface ProviderGroupServiceDeps {
   isLocalApiAccount?(providerId: string): boolean;
+  readBoundQuotaBelowReserve?(
+    sessionId: string, row: ProviderGroupSessionRow, percent: number,
+  ): Promise<boolean | undefined>;
   router: ProviderGroupRouter;
   directory: ProviderGroupDirectory;
   readGroup(providerId: string): ProviderGroupConfig | null;
@@ -175,7 +172,7 @@ export interface ProviderGroupServiceDeps {
   cancelContinue(sessionId: string, token: number): void;
   switchAgentLocation(
     sessionId: string,
-    route: { agentKind: AgentKind; model: string; providerId: string | null; agentDeviceId: string | null },
+    route: { agentKind: EngineKind; model: string; providerId: string | null; agentDeviceId: string | null },
     options?: { beforeSend?: boolean; isCurrent?: () => boolean; relocate?: boolean; reason?: 'quota-rebalance'; recoveryToken?: number;
       onRelocationMutationStart?: () => void },
   ): Promise<void>;
@@ -321,7 +318,7 @@ interface GroupSource {
   }): Promise<SourcePick>;
   cool(providerId: string, memberKey: string, cause: ProviderGroupFailureCause, resetAt: number | null, model: string): void;
   isKnownDown(providerId: string, memberKey: string, model?: string, agentKind?: AgentKind): Promise<boolean>;
-  shouldMoveAway(providerId: string, config: ProviderGroupConfig, memberKey: string, model: string, agentKind: AgentKind): Promise<{ reason: string } | false | null>;
+  shouldMoveAway(providerId: string, config: ProviderGroupConfig, memberKey: string, model: string, agentKind: AgentKind, reservePercent?: number): Promise<{ reason: string } | false | null>;
   rebalanceTarget(
     providerId: string,
     config: ProviderGroupConfig,
@@ -664,6 +661,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       return config?.localAccountIds?.length ? null : config;
     },
     async pick({ sessionId, providerId, agentKind, model, exclude, quotaRebalance }) {
+      const reservePercent = await readModelGroupReserveForDispatch(sessionId, providerId, model);
       const pick = await router.pick({
         providerId,
         agentKind,
@@ -671,6 +669,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         localTask: true,
         exclude,
         reserveFor: sessionId,
+        ...(reservePercent ? { reservePercent } : {}),
         ...(quotaRebalance ? { quotaRebalance } : {}),
         ...(exclude.size > 0 ? { fresh: true } : {}),
       });
@@ -693,12 +692,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;
     },
-    async shouldMoveAway(providerId, config, memberKey, model, agentKind) {
+    async shouldMoveAway(providerId, config, memberKey, model, agentKind, reservePercent = 0) {
       const resolved = await withTimeout(deps.directory.resolveMembers(providerId, config), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
       const state = resolved?.find((r) => r.member.key === memberKey);
       if (!state) return null;
-      const cooling = router.coolingUntil(providerId, memberKey, model) !== null
-        || (!state.providerContinuity?.stale && providerGroupMemberUsageState(state, model, deps.now(), agentKind).limited);
+      const usage = state.providerContinuity?.stale ? null : providerGroupMemberUsageState(state, model, deps.now(), agentKind);
+      if (reservePercent > 0 && (usage?.limited || (usage?.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
+        return { reason: 'below-reserve' };
+      }
+      const cooling = router.coolingUntil(providerId, memberKey, model) !== null || usage?.limited === true;
       if (state.state === 'ok' && !cooling) return false;
       return { reason: cooling ? 'cooling' : state.state };
     },
@@ -742,6 +744,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         : remote.readGroup(ownerDeviceId, providerId, options),
       readSnapshotGroup: (providerId) => remote.readSnapshotGroup?.(ownerDeviceId, providerId) ?? Promise.resolve(null),
       async pick({ sessionId, providerId, config, agentKind, model, exclude, quotaRebalance, allowOffline }) {
+        const reservePercent = await readModelGroupReserveForDispatch(sessionId, providerId, model, ownerDeviceId);
         const pick = await remote.pick(ownerDeviceId, {
           sessionId,
           providerId,
@@ -749,7 +752,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           model,
           exclude: [...exclude],
           ...(quotaRebalance ? { quotaRebalance } : {}),
-          allowOffline: allowOffline === true,
+          ...(reservePercent ? { reservePercent } : {}),
+          allowOffline: !reservePercent && allowOffline === true,
         });
         if (pick.kind !== 'member') return pick;
         const labelOf = (key: string) => {
@@ -777,11 +781,21 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         if (view.providerContinuity?.stale) return false;
         return view.members.find((m) => m.key === memberKey)?.state === 'cooling';
       },
-      async shouldMoveAway(providerId, _config, memberKey, model, agentKind) {
-        const view = await withTimeout(remote.view(ownerDeviceId, providerId, model, agentKind), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+      async shouldMoveAway(providerId, _config, memberKey, model, agentKind, reservePercent = 0) {
+        const view = await withTimeout(
+          reservePercent > 0
+            ? remote.view(ownerDeviceId, providerId, model, agentKind, reservePercent)
+            : remote.view(ownerDeviceId, providerId, model, agentKind),
+          PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS,
+        );
         if (view?.providerContinuity?.stale) return null;
-        const state = view?.members.find((m) => m.key === memberKey)?.state;
+        const member = view?.members.find((m) => m.key === memberKey);
+        const state = member?.state;
         if (!state) return null;
+        const quota = member?.quota;
+        if (reservePercent > 0 && view?.model === model && (member?.belowReserve || (quota
+          && (quota.resetAtMs === null || quota.resetAtMs > deps.now())
+          && 100 - quota.usedPercent <= reservePercent))) return { reason: 'below-reserve' };
         if (view?.model !== model && state !== 'offline' && state !== 'unavailable' && state !== 'cooling') return null;
         return state === 'offline' || state === 'unavailable' || state === 'cooling' ? { reason: state } : false;
       },
@@ -881,14 +895,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       row = { ...row, providerId };
     }
     const located = await locatedMemberKey(source, binding.providerId, row);
-    const key = located !== null && config.members.some((m) => m.key === located) ? located : null;
-    if (key === null) {
+    const member = located !== null ? config.members.find((m) => m.key === located) ?? null : null;
+    const isLocalSelfUse = source.ownerDeviceId === null && located === 'local';
+    if (!member || (member.key !== binding.memberKey && member.paused && !isLocalSelfUse)) {
       await deps.writeBinding(sessionId, null);
-      if (located === binding.memberKey) await deps.markReleased(sessionId, groupOf(source, binding.providerId));
+      if (!member && located === binding.memberKey) await deps.markReleased(sessionId, groupOf(source, binding.providerId));
       return null;
     }
-    if (key !== binding.memberKey) await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, key));
-    return config.members.find((m) => m.key === key) ?? null;
+    if (member.key !== binding.memberKey) await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, member.key));
+    return member;
   }
 
   function switchExclusion(
@@ -1398,24 +1413,25 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
 
-  async function waitBeforeSendUnboundRemote(
+  async function waitBeforeSendRemoteRestart(
     sessionId: string,
     options: ProviderGroupBeforeSendOptions | undefined,
-  ): Promise<void> {
-    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return;
-    if (options?.signal?.aborted) return;
-    const row: ProviderGroupRemoteSessionRow | null = await (
+    assignedRow?: ProviderGroupRemoteSessionRow,
+  ): Promise<boolean> {
+    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return false;
+    if (options?.signal?.aborted) return false;
+    const row = assignedRow ?? await (
       deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
     ).catch(() => null);
-    if (!row?.agentDeviceId || row.remoteHostId) return;
-    const direct = deps.directGuestSession?.(sessionId);
+    if (!row?.agentDeviceId || row.remoteHostId) return false;
+    const direct = assignedRow ? null : deps.directGuestSession?.(sessionId);
     const peerKey = direct?.target ?? row.agentDeviceId;
     const restarting = deps.isPeerRestarting?.(peerKey) === true;
     const locallyOffline = deps.isPeerLocallyOffline?.(peerKey) === true;
-    if (!restarting && !locallyOffline) return;
-    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return;
-    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return;
-    if (options?.signal?.aborted) return;
+    if (!restarting && !locallyOffline) return false;
+    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return false;
+    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return false;
+    if (options?.signal?.aborted) return false;
     const route: ProviderGroupRoute = { agentDeviceId: row.agentDeviceId, providerId: row.providerId };
     await waitBeforeSend(
       sessionId,
@@ -1437,6 +1453,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           : {}),
       },
     );
+    return true;
   }
 
   async function waitBeforeSendWithoutGroup(
@@ -1730,12 +1747,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
     const pick = await source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model, exclude: new Set(),
       allowOffline: true })
-      .catch((error): SourcePick => {
+      .catch(async (error): Promise<SourcePick> => {
         if (isProviderGroupLocalCapacityError(error)) {
           deps.log.warn('provider group: local routing capacity is exhausted', { sessionId });
           throw error;
         }
         deps.log.warn('provider group: asking the group computer failed', { sessionId, error: errorText(error) });
+        if (await readModelGroupReserveForDispatch(sessionId, groupProviderId, model, ownerDeviceId)) {
+          return { kind: 'unavailable' };
+        }
         return { kind: 'none' };
       });
     if (pick.kind === 'none') return null;
@@ -2025,27 +2045,109 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async beforeSend(sessionId, options) {
-      const pluginBinding = deps.readBinding(sessionId);
-      if (pluginBinding && isPluginGroupProviderId(pluginBinding.providerId)) {
+      for (let afterRestartWait = false; ; afterRestartWait = true) {
+        const pluginBinding = deps.readBinding(sessionId);
+        if (!pluginBinding || !isPluginGroupProviderId(pluginBinding.providerId)) {
+          if (afterRestartWait) return;
+          break;
+        }
+        if (deps.isTurnRunning(sessionId)) return;
         const row = await deps.readPluginSessionRow?.(sessionId);
         if (!row || row.remoteHostId) return;
         const config = deps.readGroup(pluginBinding.providerId);
         if (!config) {
           await releaseDeletedGroup(sessionId, { providerId: pluginBinding.providerId });
-        } else {
-          const key = pluginGroupSessionMemberKey(pluginBinding.providerId, row);
-          const member = config.members.find(m => m.key === key);
-          if (!member) {
-            if (key === pluginBinding.memberKey) throw new ProviderGroupMemberBlockedError('removed');
+          return;
+        }
+        const key = pluginGroupSessionMemberKey(pluginBinding.providerId, row);
+        const member = config.members.find(m => m.key === key);
+        const removedFromGroup = !member && key === pluginBinding.memberKey;
+        if (!member && !removedFromGroup) {
+          await deps.writeBinding(sessionId, null);
+          return;
+        }
+        if (member && key !== pluginBinding.memberKey) {
+          if (member.paused && member.kind !== 'local') {
             await deps.writeBinding(sessionId, null);
             return;
           }
-          if (key !== pluginBinding.memberKey) await deps.writeBinding(sessionId, {
+          await deps.writeBinding(sessionId, {
             providerId: pluginBinding.providerId, memberKey: member.key,
           });
-          if (member.paused && member.kind !== 'local') throw new ProviderGroupMemberBlockedError('paused');
         }
-        return;
+        const pausedBlocked = !!member && member.paused && member.kind !== 'local';
+        if (!pausedBlocked && !removedFromGroup) {
+          if (afterRestartWait || !(await waitBeforeSendRemoteRestart(sessionId, options, row)) || options?.signal?.aborted) return;
+          continue;
+        }
+        const blockedReason: 'paused' | 'removed' = pausedBlocked ? 'paused' : 'removed';
+        const blockedKey = member?.key ?? pluginBinding.memberKey;
+        const canSwitch = Boolean(row.model) && config.autoSwitch
+          && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
+        if (!canSwitch) throw new ProviderGroupMemberBlockedError(blockedReason);
+        const exclude = new Set<string>([...router.markTried(sessionId, blockedKey), blockedKey]);
+        const { run, done } = trackRun(sessionId);
+        const isCurrent = () => !run.superseded && options?.signal?.aborted !== true;
+        try {
+          for (;;) {
+            if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+            const pick = await router.pick({
+              providerId: pluginBinding.providerId,
+              agentKind: 'acp',
+              model: row.model!,
+              localTask: true,
+              exclude,
+              fresh: true,
+            });
+            if (!isCurrent() || pick.kind !== 'member') throw new ProviderGroupMemberBlockedError(blockedReason);
+            const targetMember = pick.member;
+            await deps.writeBinding(sessionId, { providerId: pluginBinding.providerId, memberKey: targetMember.key });
+            try {
+              await deps.switchAgentLocation(sessionId, {
+                agentKind: 'acp',
+                model: row.model!,
+                providerId: targetMember.providerId,
+                agentDeviceId: targetMember.agentDeviceId,
+              }, { beforeSend: true, isCurrent });
+              deps.log.info('provider group: moved a plugin task before sending', {
+                sessionId,
+                from: blockedKey,
+                to: targetMember.key,
+                reason: blockedReason,
+              });
+              return;
+            } catch (error) {
+              const latestRow = await deps.readPluginSessionRow?.(sessionId);
+              const latestKey = latestRow ? pluginGroupSessionMemberKey(pluginBinding.providerId, latestRow) : null;
+              if (latestKey === blockedKey) {
+                await deps.writeBinding(sessionId, { providerId: pluginBinding.providerId, memberKey: blockedKey });
+              } else {
+                const latestMember = latestKey ? config.members.find(m => m.key === latestKey) : undefined;
+                await deps.writeBinding(sessionId, latestMember
+                  ? { providerId: pluginBinding.providerId, memberKey: latestMember.key }
+                  : null);
+              }
+              const targetSignals = providerGroupFailureSignals(error);
+              const target = decide(sessionId, targetSignals, 'target', targetMember.key);
+              if (target.action !== 'switch' || !isCurrent()) {
+                deps.log.warn('provider group: moving a plugin task before sending failed', { sessionId, error: errorText(error) });
+                throw new ProviderGroupMemberBlockedError(blockedReason);
+              }
+              deps.log.warn('provider group: moving a plugin task before sending failed; trying the next one', {
+                sessionId,
+                member: targetMember.key,
+                error: errorText(error),
+              });
+              exclude.add(targetMember.key);
+              router.markTried(sessionId, targetMember.key);
+            }
+          }
+        } catch (error) {
+          if (error instanceof ProviderGroupMemberBlockedError) throw error;
+          throw new ProviderGroupMemberBlockedError(blockedReason, error);
+        } finally {
+          done();
+        }
       }
       preSendFailed.delete(sessionId);
       let accepted: { memberKey: string; at: number } | undefined;
@@ -2058,7 +2160,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       if (deps.isTurnRunning(sessionId)) return;
       if (!deps.readBinding(sessionId)) {
-        await waitBeforeSendUnboundRemote(sessionId, options);
+        await waitBeforeSendRemoteRestart(sessionId, options);
         return;
       }
       const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
@@ -2175,9 +2277,30 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           done();
         }
       }
-      if (!canSwitch || !current) return;
-      const cached = await source.shouldMoveAway(binding.providerId, config, current.key, row.model, row.agentKind);
+      if (!current) return;
+      const reserve = await readModelGroupReservePolicyForDispatch(
+        sessionId, binding.providerId, row.model, source.ownerDeviceId ?? undefined,
+      );
+      if (!canSwitch && !reserve) return;
+      const routeForQuota = reserve ? source.routeOf(current, row.providerId) : undefined;
+      const boundCheck = reserve && routeForQuota?.agentDeviceId && routeForQuota.providerId
+        && !isProviderShareAgentDeviceId(routeForQuota.agentDeviceId)
+        ? deps.remote?.boundReserve?.(routeForQuota.agentDeviceId, routeForQuota.providerId, sessionId, row.model, reserve.percent)
+        : reserve ? deps.readBoundQuotaBelowReserve?.(sessionId, row, reserve.percent) : undefined;
+      const boundBelowReserve = boundCheck
+        ? await withTimeout(boundCheck, PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS)
+        : undefined;
+      const cached = boundBelowReserve
+        ? { reason: 'below-reserve' }
+        : await source.shouldMoveAway(binding.providerId, config, current.key, row.model, row.agentKind,
+          boundBelowReserve === false ? undefined : reserve?.percent);
       if (cached === null) return;
+      const belowReserve = cached !== false && cached.reason === 'below-reserve';
+      const blockBelowReserve = (): never => throwIpcError(
+        'MODEL_SELECTION_UNAVAILABLE', formatUnavailableModelGroup('', ['belowReserve']),
+      );
+      if (belowReserve && (!canSwitch || !config.autoSwitch || reserve?.autoSwitch === false)) blockBelowReserve();
+      if (!canSwitch) return;
       if (cached === false && accepted && config.strategy === 'expiring' && await deps.isFailoverEligible(sessionId, { kind: 'rebalance' })
         && !deps.readRebalanceDisabled?.(sessionId)
         && config.members.some((m) => m.key === accepted.memberKey)
@@ -2240,6 +2363,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             }
             if (failedTargets.length === 0) router.resetTurn(sessionId);
             else preSendFailed.set(sessionId, { keys: failedTargets, at: deps.now() });
+            if (belowReserve) blockBelowReserve();
             return;
           }
           const route = source.routeOf(pick.member, localProviderId);
@@ -2265,6 +2389,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             if (target.action !== 'switch' || !isCurrent()) {
               deps.log.warn('provider group: moving a task before sending failed', { sessionId, error: errorText(error) });
               if (failedTargets.length > 0 && isCurrent()) preSendFailed.set(sessionId, { keys: failedTargets, at: deps.now() });
+              if (belowReserve && isCurrent()) blockBelowReserve();
               return;
             }
             deps.log.warn('provider group: moving a task before sending failed; trying the next one', {
@@ -2278,6 +2403,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             skipped.failed(pick.member, isUnreachableTarget(target));
           }
         }
+      } catch (error) {
+        if (!belowReserve) throw error;
+        if (isCurrent()) blockBelowReserve();
       } finally {
         done();
       }

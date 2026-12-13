@@ -1,9 +1,11 @@
+import { captureDirectory } from '../cindy-files/localFileActionsCore.js';
+import { assertAndroidDispatch, currentAndroidLease, publishAndroidTools, withAndroidInstallLock } from '../maker-ipc/androidSettingsActionsCore.js';
 import path from 'node:path';
 import net from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { app } from 'electron';
 import JSZip from 'jszip';
 import type {
@@ -440,19 +442,12 @@ function currentAdbPreparationState(
   };
 }
 
-function isSameOrChildPath(candidate: string, parent: string): boolean {
-  const normalizedCandidate = path.resolve(candidate);
-  const normalizedParent = path.resolve(parent);
-  if (normalizedCandidate === normalizedParent) return true;
-  const relative = path.relative(normalizedParent, normalizedCandidate);
-  return Boolean(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
-}
-
 async function downloadPlatformToolsZip(url: string): Promise<Buffer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), platformToolsDownloadTimeoutMs);
   try {
-    const response = await outboundFetch(url, { signal: controller.signal });
+    const init = { signal: controller.signal };
+    const response = currentAndroidLease() ? await outboundFetch(url, init, assertAndroidDispatch) : await outboundFetch(url, init);
     if (!response.ok) {
       throw new AndroidDriverError(
         'ANDROID_DRIVER_ERROR',
@@ -478,42 +473,6 @@ async function downloadPlatformToolsZip(url: string): Promise<Buffer> {
     throw err;
   } finally {
     clearTimeout(timer);
-  }
-}
-
-async function extractPlatformToolsZip(buffer: Buffer, key: string): Promise<void> {
-  const parent = path.join(app.getPath('userData'), PREPARED_ANDROID_PLATFORM_TOOLS_ROOT);
-  const finalRoot = preparedPlatformToolsInstallRoot(key);
-  const tempRoot = path.join(parent, `${key}.tmp-${Date.now()}`);
-  await rm(tempRoot, { recursive: true, force: true });
-  await mkdir(tempRoot, { recursive: true });
-  try {
-    const zip = await JSZip.loadAsync(buffer);
-    const entries = Object.values(zip.files).filter((entry) => entry.name.startsWith('platform-tools/'));
-    if (entries.length === 0) {
-      throw new AndroidDriverError('ANDROID_DRIVER_ERROR', 'Android platform-tools archive has no platform-tools directory');
-    }
-    for (const entry of entries) {
-      const parts = entry.name.split('/').filter(Boolean);
-      const target = path.resolve(tempRoot, ...parts);
-      if (!isSameOrChildPath(target, tempRoot)) {
-        throw new AndroidDriverError('ANDROID_DRIVER_ERROR', 'Android platform-tools archive contains an unsafe path');
-      }
-      if (entry.dir) {
-        await mkdir(target, { recursive: true });
-        continue;
-      }
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, await entry.async('nodebuffer'));
-      if (process.platform !== 'win32') {
-        await chmod(target, 0o755).catch(() => undefined);
-      }
-    }
-    await rm(finalRoot, { recursive: true, force: true });
-    await rename(tempRoot, finalRoot);
-  } catch (err) {
-    await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
-    throw err;
   }
 }
 
@@ -548,12 +507,40 @@ export async function prepareAndroidAdb(): Promise<AndroidAdbPreparationState> {
 
   try {
     logger.info('Preparing Android platform-tools', { platform: key });
-    const buffer = await downloadPlatformToolsZip(download.url);
-    await extractPlatformToolsZip(buffer, key);
-    runnableAdbCache = null;
-    await adbVersion();
-    return currentAdbPreparationState(currentAdbCommandDetails());
+    const parent = captureDirectory(path.dirname(preparedPlatformToolsInstallRoot(key)));
+    const root = path.join(parent.physical, key);
+    const lockKey = createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex');
+    const check = () => { assertAndroidDispatch(); parent.check(); };
+    const profile = app.getPath('userData');
+    const lockRoot = currentAndroidLease() || existsSync(profile) ? captureDirectory(profile).physical : app.getPath('temp');
+    return await withAndroidInstallLock(path.join(lockRoot, 'cindy-adb-' + lockKey + '.lock'), check, async () => {
+      const executable = adbExecutableName();
+      const probe = async (command: string) => {
+        const result = await spawnAdbWithCommand(command, ['version'], STATUS_TIMEOUT_MS);
+        if (result.exitCode !== 0 || !result.stdout.includes('Android Debug Bridge')) throw new Error('Invalid adb executable');
+      };
+      if (existsSync(preparedAdbPath(key))) {
+        try { await probe(preparedAdbPath(key)); check(); return currentAdbPreparationState({ source: 'prepared', command: preparedAdbPath(key) }); }
+        catch { check(); }
+      }
+      check();
+      const buffer = await downloadPlatformToolsZip(download.url);
+      await publishAndroidTools({ root, executable, check, validate: probe, async unpack(write) {
+        const zip = await JSZip.loadAsync(buffer);
+        let totalBytes = 0;
+        for (const entry of Object.values(zip.files)) {
+          if (entry.dir || !entry.name.startsWith('platform-tools/')) continue;
+          const bytes = await entry.async('nodebuffer');
+          totalBytes += bytes.length;
+          if (totalBytes > MAX_PLATFORM_TOOLS_ZIP_BYTES * 2) throw new Error('Android tools archive exceeds size limit');
+          write(entry.name, bytes);
+        }
+      } });
+      runnableAdbCache = null;
+      return currentAdbPreparationState({ source: 'prepared', command: preparedAdbPath(key) });
+    });
   } catch (err) {
+    assertAndroidDispatch();
     logger.warn('Android platform-tools preparation failed', {
       platform: key,
       error: err instanceof Error ? err.message : String(err),
@@ -622,6 +609,7 @@ function spawnAdbWithCommand(
   captureBinary = false,
 ): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
+    assertAndroidDispatch();
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

@@ -16,7 +16,7 @@ if (r.ok && r.confirmed) {
   // 用户点了取消 / 按了 Esc / 点了弹窗外面 → 什么都别做,也别再弹一次
 } else {
   // r.errorCode: PERMISSION_DENIED / INVALID_REQUEST / RATE_LIMITED / BUSY /
-  //              UNAVAILABLE / INTERNAL —— 这是"没问到",不是"用户拒绝"
+  //              UNAVAILABLE / INTERNAL / LIFECYCLE_INVALIDATED —— 这是"没问到",不是"用户拒绝"
 }
 ```
 
@@ -40,3 +40,5 @@ if (r.ok && r.confirmed) {
 - 真正的守门仍在你自己手里:确认只是问一句,**该校验的前置条件(文件在不在、
   工作区干不干净)确认前后都要自己再查一遍**——用户点确认和你真动手之间,
   世界可能已经变了。
+
+实例停止、更新或卸载时，尚未完成的确认可返回 `LIFECYCLE_INVALIDATED`。这不是用户拒绝；不要把它记成 `confirmed:false`、重弹或继续旧写入。旧的 `ok:true/confirmed:boolean` 成功形状保持兼容。Host 会封闭旧代次写入并等待已受理操作结算；失效调用即使已落盘也不会再返回成功。不提供公开退出回执，也不证明历史或跨 Host 启动的结果；消费方应保留旧记录的 unknown，不能恢复旧许可。详见仓库 `docs/host/plugin-instance-retirement.md`。

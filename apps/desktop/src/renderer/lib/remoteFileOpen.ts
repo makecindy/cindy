@@ -1,6 +1,10 @@
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { createFileTransferToast } from './fileTransferProgress';
 import { toast } from './toast';
@@ -55,10 +59,11 @@ export async function fetchChatFileWithToasts(
   workdir: string,
   absPath: string,
 ): Promise<string | null> {
+  const owner = getDataOwnerGeneration();
   const progress = createFileTransferToast(absPath);
   try {
     const res = await fetchChatFileToCache(origin, workdir, absPath, progress.requestId);
-    if (progress.cancelled) return null;
+    if (progress.cancelled || !isDataOwnerGenerationCurrent(owner)) return null;
     if (!res.ok) {
       toast.error(chatFileErrorText(res.code));
       return null;
