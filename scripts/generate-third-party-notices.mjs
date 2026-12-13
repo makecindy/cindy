@@ -174,6 +174,21 @@ function isSameOrInside(candidate, root) {
   );
 }
 
+function rootForPackage(root, pkgDir) {
+  if (!root || isSameOrInside(pkgDir, root) || !fs.existsSync(root)) return root;
+  const realRoot = fs.realpathSync(root);
+  if (isSameOrInside(pkgDir, realRoot)) return realRoot;
+
+  let dir = path.resolve(pkgDir);
+  const normalizedRoot = normalizePathForCompare(realRoot);
+  for (;;) {
+    if (normalizePathForCompare(fs.realpathSync(dir)) === normalizedRoot) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return root;
+    dir = parent;
+  }
+}
+
 function resolvePkgDir(name, fromDir, stopDir = REPO_ROOT) {
   const start = path.resolve(fromDir);
   const normalizedStop = stopDir ? normalizePathForCompare(stopDir) : null;
@@ -458,6 +473,7 @@ export function collectClosure(entryDirs, target, options) {
     const pkgDir = queue.shift();
     if (visitedDirs.has(pkgDir)) continue;
     visitedDirs.add(pkgDir);
+    const searchRoot = rootForPackage(stopDir, pkgDir);
 
     const pkgJson = readJson(path.join(pkgDir, "package.json"));
     const deps = new Map();
@@ -469,7 +485,7 @@ export function collectClosure(entryDirs, target, options) {
     }
 
     for (const [depName, depMeta] of deps) {
-      const depDir = resolvePkgDir(depName, pkgDir, stopDir);
+      const depDir = resolvePkgDir(depName, pkgDir, searchRoot);
       if (!depDir) {
         const label = `${depName} (from ${pkgJson.name})`;
         if (depMeta.optional) {
@@ -478,7 +494,7 @@ export function collectClosure(entryDirs, target, options) {
             pkgDir,
             pkgJson,
             target,
-            repoRoot,
+            repoRoot: rootForPackage(repoRoot, pkgDir),
             lockfileIndex,
             supportedArchitectures,
           });
