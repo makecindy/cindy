@@ -7,15 +7,31 @@ const projectsSectionSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectsSection.tsx'),
   'utf8',
 );
+const mainLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'layout', 'MainLayout.tsx'),
+  'utf8',
+);
 
 describe('Projects sidebar section', () => {
-  it('expands the collapsed main list when the active session changes via deep link or notification', () => {
-    expect(projectsSectionSource).toContain('shouldExpandMainListOnActiveSessionChange');
-    expect(projectsSectionSource).toContain('previousActiveSessionIdRef');
-    expect(projectsSectionSource).toContain(
-      'shouldExpandMainListOnActiveSessionChange(previousSessionId, activeSessionId, mainListCollapsed)',
-    );
+  it('expands the collapsed main list when the expand signal fires', () => {
+    expect(projectsSectionSource).toContain('useMainListExpandNonce');
+    expect(projectsSectionSource).toContain('previousMainListExpandNonceRef');
     expect(projectsSectionSource).toContain('setMainListCollapsed(false)');
+  });
+
+  it('signals expand from the ordinary-session entry used by deep links and notifications', () => {
+    expect(mainLayoutSource).toContain('useSessionEntryLocationCommits(navigateToSession)');
+    expect(mainLayoutSource).toContain('onNotificationFocusSession((sessionId)');
+    expect(mainLayoutSource).toContain('navigateToSession(sessionId)');
+    expect(mainLayoutSource).toContain(
+      'sessionEntryDepsRef.current.navigateToOrdinarySession(sessionId, messageClientId, isLatest, deviceId)',
+    );
+    const entryIndex = mainLayoutSource.indexOf('const navigateToOrdinarySession');
+    const signalIndex = mainLayoutSource.indexOf('requestMainListSectionExpand();', entryIndex);
+    const depsIndex = mainLayoutSource.indexOf('const sessionEntryDepsRef', entryIndex);
+    expect(entryIndex).toBeGreaterThanOrEqual(0);
+    expect(signalIndex).toBeGreaterThan(entryIndex);
+    expect(signalIndex).toBeLessThan(depsIndex);
   });
 
   it('keeps the group fold state machine (section collapse itself is gone)', () => {

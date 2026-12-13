@@ -84,7 +84,6 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
-  shouldExpandMainListOnActiveSessionChange,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -110,7 +109,7 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { useMainListExpandNonce, usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -369,14 +368,13 @@ export function ProjectsSection({
   useEffect(() => {
     persistMainListSectionCollapsed(mainListCollapsed);
   }, [mainListCollapsed]);
-  const previousActiveSessionIdRef = useRef(activeSessionId);
+  const mainListExpandNonce = useMainListExpandNonce();
+  const previousMainListExpandNonceRef = useRef(mainListExpandNonce);
   useEffect(() => {
-    const previousSessionId = previousActiveSessionIdRef.current;
-    previousActiveSessionIdRef.current = activeSessionId;
-    if (shouldExpandMainListOnActiveSessionChange(previousSessionId, activeSessionId, mainListCollapsed)) {
-      setMainListCollapsed(false);
-    }
-  }, [activeSessionId, mainListCollapsed]);
+    if (mainListExpandNonce === previousMainListExpandNonceRef.current) return;
+    previousMainListExpandNonceRef.current = mainListExpandNonce;
+    setMainListCollapsed(false);
+  }, [mainListExpandNonce]);
   const toggleMainListCollapsed = useCallback(() => {
     setMainListCollapsed((value) => !value);
   }, []);

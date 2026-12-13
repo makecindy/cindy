@@ -709,13 +709,6 @@ export function persistMainListSectionCollapsed(collapsed: boolean): void {
   }
 }
 
-export function shouldExpandMainListOnActiveSessionChange(
-  previousSessionId: string | undefined,
-  nextSessionId: string | undefined,
-  collapsed: boolean,
-): boolean {
-  return collapsed && Boolean(nextSessionId) && previousSessionId !== nextSessionId;
-}
 
 const LAST_ACTIVITY_VALUES: ReadonlySet<string> = new Set<FilterLastActivity>([
   'all',
