@@ -1282,12 +1282,26 @@ function clearStaleReadRetry(deviceId: string): void {
   staleReadRetryAttempts.delete(deviceId);
 }
 
+const CONTROLLED_CATALOG_RETRY_PREFIX = 'catalog:';
+const CONTROLLED_LOCATIONS_RETRY_PREFIX = 'locations:';
+
+function isControlledRetryActive(retryKey: string): boolean {
+  if (controlledRetryTimers.has(retryKey)) return true;
+  if (retryKey.startsWith(CONTROLLED_CATALOG_RETRY_PREFIX)) {
+    return controlledInFlight.has(retryKey.slice(CONTROLLED_CATALOG_RETRY_PREFIX.length));
+  }
+  if (retryKey.startsWith(CONTROLLED_LOCATIONS_RETRY_PREFIX)) {
+    return controlledLocationsInFlight.has(retryKey.slice(CONTROLLED_LOCATIONS_RETRY_PREFIX.length));
+  }
+  return false;
+}
+
 function reserveControlledRetryBudget(
   retryKey: string,
   entry: { generation: number; attempt: number },
 ): boolean {
   if (!controlledRetryAttempts.has(retryKey) && controlledRetryAttempts.size >= MAX_CONTROLLED_BACKOFF_ENTRIES) {
-    const idleKey = [...controlledRetryAttempts.keys()].find((key) => !controlledRetryTimers.has(key));
+    const idleKey = [...controlledRetryAttempts.keys()].find((key) => !isControlledRetryActive(key));
     if (idleKey === undefined) return false;
     controlledRetryAttempts.delete(idleKey);
   }

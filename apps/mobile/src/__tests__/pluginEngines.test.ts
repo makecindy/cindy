@@ -1128,6 +1128,53 @@ it('stops accepting controlled catalogue retries once every retry budget slot ho
   }
 });
 
+it('keeps the retry budget while every slot holds a read that is still in flight', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-inflight-budget');
+  try {
+    const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const reads = new Map<string, number>();
+    const pending = new Map<string, (reason?: unknown) => void>();
+    const invokeMock = vi.fn((deviceId: string) => {
+      reads.set(deviceId, (reads.get(deviceId) ?? 0) + 1);
+      if (reads.get(deviceId) === 2) {
+        return new Promise((_resolve, reject) => { pending.set(deviceId, reject); });
+      }
+      return Promise.reject(timeoutError());
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-${index}`, 'studio', seedInvoke, { isActive: () => true });
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      invalidateControlledPluginEnginesCache(`host-inflight-${index}`, 'studio');
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(pending.size).toBe(routeCount - 1);
+
+    for (let index = 0; index < 10; index += 1) {
+      await loadControlledPluginEngines(`host-inflight-late-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-inflight-late-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-inflight-late-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+
+    expect(reads.get('host-inflight-late-0')).toBe(1);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-inflight');
