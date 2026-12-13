@@ -1396,3 +1396,54 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
   expect(await detachSessionModelGroup()).toBe(true);
   expect(stagedState).toBeNull();
 });
+
+it('retains the reserve reason when earlier skipped sources fill the display limit', () => {
+  const parsed = parseHostModelGroupResult({
+    outcome: 'unavailable',
+    groupName: 'Daily',
+    trace: [
+      ...Array.from({ length: 32 }, () => ({ state: 'skipped', why: 'off' })),
+      { state: 'skipped', why: 'limited', pickWhy: 'belowReserve', reservePercent: 10 },
+    ],
+  });
+  expect(parsed?.outcome).toBe('unavailable');
+  if (parsed?.outcome !== 'unavailable') throw new Error('Expected an unavailable route');
+  expect(parsed.skipped).toHaveLength(32);
+  expect(parsed.skipped?.[31]).toMatchObject({ why: 'belowReserve', reservePercent: 10 });
+});
+
+it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mobile', () => {
+  const parsed = parseHostModelGroupResult({
+    outcome: 'unavailable',
+    groupName: 'Daily',
+    trace: [
+      {
+        state: 'skipped',
+        why: 'limited',
+        pickWhy: 'belowReserve',
+        reservePercent: 15,
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        modelName: 'Opus',
+        sourceName: 'Claude',
+      },
+    ],
+  });
+  expect(parsed).toEqual({
+    groupName: 'Daily',
+    outcome: 'unavailable',
+    skipped: [
+      {
+        modelName: 'Opus',
+        sourceName: 'Claude',
+        why: 'belowReserve',
+        reservePercent: 15,
+      },
+    ],
+  });
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    values ? `${key}(${Object.entries(values).map(([k, v]) => `${k}=${String(v)}`).join(',')})` : key) as never;
+  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id)).toContain(
+    'models.modelGroups.why.belowReservePercent(percent=15)',
+  );
+});

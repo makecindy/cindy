@@ -41,6 +41,7 @@ import {
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
   readSubscriptionTaskUsage,
+  readBoundSubscriptionBelowReserve,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -285,7 +286,6 @@ import { remoteAgentHostRunningProviders, resolveRemoteAgentHostClaudeSessionId 
 import {
   createProviderGroupService,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
-  ProviderGroupMemberBlockedError,
   type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
@@ -1649,7 +1649,7 @@ import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunni
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
   createImSessionBootstrap,
-  runDirectSendProviderGroupBeforeSend,
+  runProviderGroupBeforeSend,
   type ImSessionBootstrap,
 } from './imSessionBootstrap.js';
 import {
@@ -13262,6 +13262,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   providerGroupService = createProviderGroupService({
     isLocalApiAccount: isOpenAiGroupApiAccount,
+    async readBoundQuotaBelowReserve(sessionId, row, percent) {
+      if (row.agentDeviceId || row.remoteHostId || !row.providerId || !row.model) return undefined;
+      return readBoundSubscriptionBelowReserve(row.providerId, sessionId, row.model, percent, row.sdkSessionId);
+    },
     isLocalAccountPoolTurn,
     isLocalSubscriptionMultiAccountTurn,
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
@@ -13881,7 +13885,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       let providerGroupChecked = false;
       if (!deferPendingApply && !skipPrepareUnhealthySession && !signal?.aborted) {
         stage = 'direct-send:providerGroupBeforeSend';
-        providerGroupChecked = await runDirectSendProviderGroupBeforeSend({
+        providerGroupChecked = await runProviderGroupBeforeSend({
           providerGroupService,
           sessionId,
           signal,
@@ -23073,17 +23077,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           signal: options?.signal,
         });
       }
-      await providerGroupService?.beforeSend(sessionId, {
-        ...(options?.signal ? { signal: options.signal } : {}),
-        ...(scheduled ? { scheduled: true } : {}),
-        ...(options?.clientId ? { clientId: options.clientId } : {}),
+      await runProviderGroupBeforeSend({
+        providerGroupService,
+        sessionId,
+        signal: options?.signal,
+        scheduled,
+        clientId: options?.clientId,
         progress: (state) => agentInputCoordinatorHolder?.setProviderGroupSendReconnect(sessionId, state),
-      }).catch((error) => {
-        log.warn('provider group: pre-send check failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        if (quotaOrigin || error instanceof ProviderGroupMemberBlockedError) throw error;
+        rejectProbeFailure: !!quotaOrigin,
+        log,
       }).finally(() => {
         agentInputCoordinatorHolder?.setProviderGroupSendReconnect(sessionId, null);
       });
