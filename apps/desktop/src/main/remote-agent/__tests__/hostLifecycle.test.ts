@@ -2507,20 +2507,14 @@ describe('run closed while its native session is still starting', () => {
       drainingWindow.mcpPost = await tunnelStatus(`${start.tunnel.url}/mcp/cindy_helper`, {
         method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}',
       });
-      drainingWindow.wsClosedByHost = await new Promise<boolean>((resolve) => {
-        const socket = new WebSocket(`${start.tunnel.url.replace(/^http/, 'ws')}/t/${encodeURIComponent(start.tunnel.token)}/ws/exec-server`);
-        let opened = false;
-        const stillOpen = setTimeout(() => {
-          resolve(false);
-          socket.close();
-        }, 2_000);
-        socket.addEventListener('open', () => { opened = true; });
-        socket.addEventListener('close', () => {
-          clearTimeout(stillOpen);
-          resolve(opened);
-        });
-        socket.addEventListener('error', () => undefined);
-      });
+      const ws = { opened: false, closed: false };
+      const socket = new WebSocket(`${start.tunnel.url.replace(/^http/, 'ws')}/t/${encodeURIComponent(start.tunnel.token)}/ws/exec-server`);
+      socket.addEventListener('open', () => { ws.opened = true; });
+      socket.addEventListener('close', () => { ws.closed = true; });
+      socket.addEventListener('error', () => undefined);
+      drainingWindow.wsClosedByHost = await vi.waitFor(() => expect(ws.closed).toBe(true))
+        .then(() => ws.opened, () => false)
+        .finally(() => socket.close());
       throw new AgentStartupStoppedError(start.startupSignal?.reason ?? new Error('released'));
     });
     try {
