@@ -32,6 +32,7 @@ export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
 export type { IM } from './createIM.js';
+export { reactToMessageAutomatically } from './channelIM.js';
 export type {
   ChannelIM,
   TextChannelIM,

@@ -325,3 +325,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 同账号 Device Link 推送白名单追加既有内部推送通道 `git-context:pr-status-changed`（载荷为经 `withoutPrMetadata` 剥离后的 `PrStatusResult`）与 `git-context:pr-refs-changed`（载荷为 `{ sessionId }`），均归属 `sessions` 主题，并在派发前校验当前账号 `ownerStamp` 且严格排除跨账号 scoped peer 与共享任务访客。
 - Desktop 嵌入模式与 Node Host（含客户端模式本地窗口转发）同步接入两通道推送，由 `createPrStatusBroadcastGate` 按内容摘要去重，profile hold 期间不外发；Desktop 远控 `PrRefsContext` 与 Mobile `DeviceLinkContext` / `homeSessionPrStore` 收到后按账号与 `observedAt` 防倒退立即同步本地 PR 缓存、会话底部 PR 条与消息内 PR 插件卡。
 - 旧被控端不发送这两条推送时，新控制端继续沿用既有轮询与同屏插件卡联动同步；旧控制端不认识这两条推送通道时安全忽略，行为不变。自建中转按原通道透传，不新增 invoke 通道、relay 帧或数据库迁移。
+
+## 普通任务的跨电脑模型目录快照
+
+工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。

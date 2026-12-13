@@ -1776,7 +1776,15 @@ export function createMobileMakerTransport({
         assertFileReadActive(signal);
         if (!reference.ok)
           throw new Error(reference.message ?? "FILE_READ_FAILED");
-        if (fileIsCurrent()) fileReferences.set(referenceKey, reference.url);
+        if (fileIsCurrent()) {
+          fileReferences.delete(referenceKey);
+          fileReferences.set(referenceKey, reference.url);
+          while (fileReferences.size > 512) {
+            const oldest = fileReferences.keys().next().value;
+            if (oldest === undefined) break;
+            fileReferences.delete(oldest);
+          }
+        }
         return fetchMedia(reference.url, fetchOptions, fallback, options?.stream ?? false);
       },
       caps: (workdir) =>

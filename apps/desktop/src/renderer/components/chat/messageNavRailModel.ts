@@ -11,7 +11,6 @@ export interface NavRailEntry {
   >;
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;
-  isAutomation?: boolean;
   isAnswer?: boolean;
   responderName?: string;
   preview: string;
@@ -50,10 +49,41 @@ export const NAV_RAIL_MAX_TICKS = 50;
 
 export const NAV_RAIL_MIN_AVAIL_HEIGHT_PX = NAV_RAIL_MIN_ENTRIES * NAV_RAIL_TICK_PITCH_PX;
 
+export function isCollapsedAutomationUserMessage(
+  message: Pick<ChatMessage, 'automationOrigin' | 'hookSource' | 'content'>,
+  orca?: ReturnType<typeof parseOrcaCommunicationContent>,
+): boolean {
+  if (!isRealAutomationOrigin(message.automationOrigin) || message.hookSource) return false;
+  const parsed = orca === undefined ? parseOrcaCommunicationContent(message.content) : orca;
+  return !parsed;
+}
+
+export function collectPrevUserMessageTargets(
+  items: readonly { type: string; message?: ChatMessage }[],
+): { userMessageIds: string[]; previewById: Map<string, string> } {
+  const userMessageIds: string[] = [];
+  const previewById = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'message' || !item.message || item.message.role !== 'user') continue;
+    if (item.message.isSyntheticTrigger || isCollapsedAutomationUserMessage(item.message)) continue;
+    userMessageIds.push(item.message.clientId);
+    previewById.set(item.message.clientId, resolveUserDisplayText(item.message));
+  }
+  return { userMessageIds, previewById };
+}
+
 export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailEntry[] {
   const visibleReplies = new Map<string, string>();
   for (const message of messages) {
-    if (message.role !== 'user' || message.delivery === 'steer' || message.isSyntheticTrigger || message.systemCardType) continue;
+    if (
+      message.role !== 'user' ||
+      message.delivery === 'steer' ||
+      message.isSyntheticTrigger ||
+      message.systemCardType ||
+      isCollapsedAutomationUserMessage(message)
+    ) {
+      continue;
+    }
     const requestId = queuedAsyncQuestionReplyRequestId(message.clientId);
     if (requestId && !visibleReplies.has(requestId)) visibleReplies.set(requestId, message.clientId);
   }
@@ -124,6 +154,10 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         continue;
       }
       const orca = parseOrcaCommunicationContent(m.content);
+      if (isCollapsedAutomationUserMessage(m, orca)) {
+        closeAnswerTurn();
+        continue;
+      }
       const isOwn = isOwnQuestion(m, orca);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
@@ -147,7 +181,6 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
           orcaSource: orca?.orcaSource,
           isOwn,
           ...(requestId && { isAnswer: true }),
-          isAutomation: isRealAutomationOrigin(m.automationOrigin),
         });
         lastOwnsAnswers = true;
       }
@@ -406,7 +439,6 @@ export function planNavRailTickWidth(input: {
   distance: number | null;
   isActive: boolean;
   inView: boolean;
-  isAutomation?: boolean;
 }): string {
   void input;
   return 'w-[26px]';

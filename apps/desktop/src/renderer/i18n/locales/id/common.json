@@ -15373,6 +15373,13 @@
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
       "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "feishuReply": {
+        "reactions": "Reaksi emoji",
+        "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
+        "progressCard": "Kartu progres",
+        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres dan menerima hasil dalam pesan baru setelah tugas selesai.",
+        "saveFailed": "Gagal menyimpan. Coba lagi."
+      },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
       "sharedMemoryNote": "{{name}} memakai informasi dari sini dan dari percakapan lain secara bersamaan. Untuk memisahkan memori, gunakan Rekan lain.",
       "groups": {
@@ -16024,6 +16031,7 @@
             },
             "preparingImage": "🎨 Gambar sedang dicetak, tunggu sebentar ~",
             "preparingFile": "📦 Berkas sedang dikemas, segera terkirim ~",
+            "answerBelow": "Balasan di bawah 👇",
             "fileSentOne": "🎉 Berkas sudah terkirim, silakan diperiksa!",
             "filesSent_other": "🎉 Semua {{count}} berkas sudah terkirim ~",
             "filesSent_one": "🎉 {{count}} file terkirim~",
@@ -24160,7 +24168,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Mode kolaborasi",
+      "label": "Mode pembuatan anggota",
       "single": "Tunggal",
       "team": "Tim",
       "newHint": "Baru: atur beberapa anggota di berbagai komputer",
@@ -24179,7 +24187,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
-      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
+      "configurationUnavailable": "Model atau pengaturan anggota tidak lagi tersedia. Pilih kembali.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24224,8 +24232,8 @@
       "partial": "Sebagian tim sudah siap",
       "incomplete": "Pembuatan tim belum selesai",
       "count": "{{ready}} / {{total}} siap",
-      "readyWaiting": "Siap · Menunggu",
-      "readyWorking": "Siap · Mulai bekerja",
+      "readyWaiting": "Siap · Menunggu tugas",
+      "readyWorking": "Siap · Tugas pertama sudah dikirim",
       "readyQueued": "Siap · Tugas pertama masuk antrean",
       "failed": "Gagal dibuat: {{reason}}",
       "unconfirmed": "Belum dikonfirmasi: {{reason}}",
@@ -24235,7 +24243,13 @@
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
-      "taskComputer": "Komputer yang menjalankan tugas"
+      "taskComputer": "Komputer yang menjalankan tugas",
+      "append": {
+        "creating": "Menambahkan anggota",
+        "finished": "Anggota ditambahkan",
+        "partial": "Sebagian anggota ditambahkan",
+        "incomplete": "Penambahan anggota belum selesai"
+      }
     },
     "teamView": {
       "appendTitle": "Tambahkan anggota tim",
@@ -24246,10 +24260,7 @@
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
       "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
-      "onlyThisComputer": "Hanya komputer ini yang tersedia. Semua anggota berjalan di sini.",
-      "alreadyOnTeam": "Sudah di tim",
-      "appendTitle": "Tambahkan anggota tim",
-      "appendMembers_other": "Tambahkan {{count}} anggota",
+      "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
       "taskDirectory": "Direktori tugas",
       "followLeadProject": "Ikuti Lead",
@@ -24266,7 +24277,7 @@
         "new": "Tim tersimpan baru",
         "saveNew": "Simpan sebagai tim baru",
         "empty": "Belum ada tim tersimpan.",
-        "unavailable": "Komputer ini belum dapat menyimpan tim.",
+        "unavailable": "Tim tidak dapat disimpan di komputer yang menjalankan tugas.",
         "customized": "Disesuaikan",
         "save": "Simpan tim",
         "saved": "Tim sudah disimpan",
@@ -24287,7 +24298,7 @@
           "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi tim tersimpan saat komputer online.",
           "worktree": "Pilih cabang worktree yang tersedia."
         },
-        "blank": "Susunan kosong",
+        "blank": "Tim kosong",
         "modified": "Belum disimpan",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
@@ -24315,7 +24326,6 @@
       "removeComputer": "Hapus komputer {{name}}",
       "anotherComputer": "Gunakan komputer lain",
       "memberSettings": "Pengaturan anggota",
-      "planner": "Pengaturan tim",
       "engineAndModel": "Mesin dan model",
       "permission": "Izin",
       "memberPermissionLabel": "Izin: {{mode}}",
@@ -24333,7 +24343,7 @@
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
-      "close": "Tutup perencana tim"
+      "close": "Tutup jendela tim"
     },
     "createWorker": {
       "title": "Buat Worker baru",
@@ -24385,7 +24395,7 @@
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
-      "leadComputer": "Komputer Lead",
+      "leadComputer": "Komputer untuk tugas",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Perlu pembaruan",
       "executionDeviceHint": "Hanya menampilkan komputer dengan akun sama yang online dan mengaktifkan kontrol jarak jauh.",
@@ -24424,7 +24434,7 @@
       "copyIdentifier": "Salin ID Worker",
       "identifierCopied": "ID Worker disalin",
       "identifierCopyFailed": "Tidak bisa menyalin ID Worker.",
-      "deviceLabel": "Perangkat eksekusi",
+      "deviceLabel": "Dijalankan di",
       "modelLabel": "Model",
       "statusAwaiting": "Perlu tindakan",
       "status": {

@@ -15329,6 +15329,13 @@
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
       "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "feishuReply": {
+        "reactions": "絵文字リアクション",
+        "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
+        "progressCard": "進捗カード",
+        "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
+        "saveFailed": "保存できませんでした。もう一度お試しください。"
+      },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
       "sharedMemoryNote": "{{name}} はここでの情報と他の会話の情報をまとめて使います。記憶を分けたい場合は別の仲間を使ってください。",
       "groups": {
@@ -15962,6 +15969,7 @@
             },
             "preparingImage": "🎨 画像を現像中です。少々お待ちください〜",
             "preparingFile": "📦 ファイルを梱包中、まもなくお届けします〜",
+            "answerBelow": "回答は下にあります 👇",
             "fileSentOne": "🎉 ファイルをお届けしました。ご確認ください！",
             "filesSent_other": "🎉 {{count}} 件のファイルをすべてお届けしました〜",
             "emptyReply": "_(空の返信)_",
@@ -24060,7 +24068,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "コラボレーションモード",
+      "label": "メンバーの作成方法",
       "single": "単独",
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます",
@@ -24079,7 +24087,7 @@
       "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
-      "configurationUnavailable": "選択したモデルまたはコラボレーション設定を利用できません。",
+      "configurationUnavailable": "モデルまたはメンバーの設定は利用できません。選び直してください。",
       "title": "作成の進捗",
       "summary": "{{created}} / {{total}} 準備完了",
       "headingCreating": "作成中 {{created}} / {{total}}",
@@ -24090,7 +24098,7 @@
       "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
       "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
       "retry": "再試行",
-      "retryFailed": "作成できなかったメンバーを再試行",
+      "retryFailed": "作成に失敗したメンバーを再試行",
       "reconcile": "メンバー一覧を確認",
       "edit": "チームを編集",
       "background": "バックグラウンドで続行",
@@ -24102,8 +24110,8 @@
       "status": {
         "pending": "待機中",
         "creating": "作成中",
-        "created": "作成済み",
-        "not-created": "未作成",
+        "created": "準備完了",
+        "not-created": "作成失敗",
         "uncertain": "確認待ち",
         "not-started": "未開始"
       },
@@ -24124,18 +24132,24 @@
       "partial": "チームの一部が準備完了",
       "incomplete": "チームの作成が未完了",
       "count": "{{ready}} / {{total}} 人が準備完了",
-      "readyWaiting": "準備完了 · 待機中",
-      "readyWorking": "準備完了 · 作業を開始",
+      "readyWaiting": "準備完了 · タスクの割り当て待ち",
+      "readyWorking": "準備完了 · 最初のタスクを送信済み",
       "readyQueued": "準備完了 · 最初のタスクは順番待ち",
-      "failed": "作成できませんでした：{{reason}}",
+      "failed": "作成失敗：{{reason}}",
       "unconfirmed": "未確認：{{reason}}",
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "仲間のモデル",
       "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
       "viewProgress": "進捗を表示",
-      "retryFailed": "作成できなかったメンバーを再試行",
-      "taskComputer": "タスクを実行するコンピューター"
+      "retryFailed": "作成に失敗したメンバーを再試行",
+      "taskComputer": "タスクを実行するコンピューター",
+      "append": {
+        "creating": "メンバーを追加中",
+        "finished": "メンバーを追加しました",
+        "partial": "一部のメンバーを追加しました",
+        "incomplete": "メンバーの追加が完了しませんでした"
+      }
     },
     "teamView": {
       "appendTitle": "チームメンバーを追加",
@@ -24146,10 +24160,7 @@
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
-      "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
-      "alreadyOnTeam": "チームに参加済み",
-      "appendTitle": "チームメンバーを追加",
-      "appendMembers_other": "{{count}} 人を追加",
+      "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
       "followLeadProject": "Lead に従う",
@@ -24166,7 +24177,7 @@
         "new": "新しい保存済みチーム",
         "saveNew": "新しいチームとして保存",
         "empty": "保存済みチームはまだありません。",
-        "unavailable": "このコンピューターではチームを保存できません。",
+        "unavailable": "タスクを実行するコンピューターではチームを保存できません。",
         "customized": "カスタマイズ済み",
         "save": "チームを保存",
         "saved": "チーム保存済み",
@@ -24187,7 +24198,7 @@
           "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、保存済みチームをもう一度適用してください。",
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
-        "blank": "空の編成",
+        "blank": "空のチーム",
         "modified": "未保存",
         "restore": "保存済みチームの内容に戻す",
         "removeConfirmTitle": "保存済みチームを削除しますか？",
@@ -24199,7 +24210,7 @@
         "saveOptions": "保存オプション",
         "saveAsNew": "新しいチームとして保存"
       },
-      "templates": "共通テンプレート",
+      "templates": "テンプレート",
       "modifiedTemplate": "変更あり",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
@@ -24215,7 +24226,6 @@
       "removeComputer": "コンピューター {{name}} を削除",
       "anotherComputer": "別のコンピューターを使う",
       "memberSettings": "メンバー設定",
-      "planner": "チーム構成",
       "engineAndModel": "エンジンとモデル",
       "permission": "権限",
       "memberPermissionLabel": "権限：{{mode}}",
@@ -24233,7 +24243,7 @@
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
-      "close": "チーム編成を閉じる"
+      "close": "チームのウィンドウを閉じる"
     },
     "createWorker": {
       "title": "新しい Worker を作成",
@@ -24285,7 +24295,7 @@
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
-      "leadComputer": "Lead のコンピューター",
+      "leadComputer": "タスクを実行するコンピューター",
       "deviceOnline": "オンライン",
       "deviceNeedsUpdate": "要アップデート",
       "executionDeviceHint": "同じアカウントで、オンラインかつリモート操作が有効なコンピューターのみ表示します。",
@@ -24324,7 +24334,7 @@
       "copyIdentifier": "Worker ID をコピー",
       "identifierCopied": "Worker ID をコピーしました",
       "identifierCopyFailed": "Worker ID をコピーできませんでした。",
-      "deviceLabel": "実行デバイス",
+      "deviceLabel": "実行コンピューター",
       "modelLabel": "モデル",
       "statusAwaiting": "要対応",
       "status": {

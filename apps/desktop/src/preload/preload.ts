@@ -3004,6 +3004,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }): Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload> =>
       ipcRenderer.invoke('botImConnection:set-group-activation', payload),
+    setFeishuReplySetting: async (payload: import('../shared/botImConnection').FeishuReplySettingInput): Promise<import('../shared/botImConnection').BotImConnectionListPayload> => {
+      await ipcRenderer.invoke('botImConnection:set-feishu-reply-setting', payload);
+      return ipcRenderer.invoke('botImConnection:list');
+    },
     listDiscordChannels: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImDiscordChannelsPayload> =>

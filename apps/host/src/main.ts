@@ -189,6 +189,8 @@ import {
   broadcastSubscriptionAccountUsage,
   clearClaudeSubscriptionUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
+  peekClaudeSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readClaudeSubscriptionUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -220,7 +222,8 @@ import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/his
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
-import { createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
+import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
+import { createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -247,6 +250,8 @@ import { cleanExpiredSessionImageTransfers } from '../../desktop/src/main/cindy-
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main/git-snapshot/savepointCleanup.js';
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
+import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
+import { hostCatalogContext } from './agent/catalog.js';
 import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
 import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
@@ -1239,6 +1244,8 @@ function refreshByokOwner() {
     byokProjection?.setOwner(user.id, account.realm, user.orgId, owner.ownerGeneration);
   } else byokProjection?.setOwner(null, null, null, owner.ownerGeneration);
 }
+const modelOperation = createModelOperationScope();
+let receiverPorts: ReceiverPorts | null = null;
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
 
@@ -1397,13 +1404,21 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   byokProjection = createByokProjection(ownerId, credentials);
   refreshByokOwner();
   const providerSecrets = providerConfig.builtinStore;
+  const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
     readKey: () => providerSecrets.get('xd'),
-    writeKey: value => providerSecrets.set('xd', value),
+    writeKey: value => {
+      const check = modelOperation.current();
+      if (!check) return providerSecrets.set('xd', value);
+      modelKeyWriter.store('xd', value, () => { check(); modelKeyWriter.assertCurrent(); });
+      return true;
+    },
     request: (route, method) => {
       const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
-      return serverApi(route, { baseUrl, method, redactErrorDetails: true });
+      const beforeDispatch = modelOperation.current();
+      return serverApi(route, { baseUrl, method, redactErrorDetails: true, beforeDispatch,
+        authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
@@ -1413,6 +1428,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+  const webhookBase = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').webhookApiBaseUrl;
+  receiverPorts = webhookBase ? { ownerRoot: ownerScopedPath(dataDir, ownerId), credentials, logger: hostLog,
+    options: { local: false, remote: {
+      baseUrl: () => webhookBase, isSignedIn: () => account.authenticated && activeOwnerScopeKey() === pluginOwner,
+      getAccessToken: async () => currentSessionToken, refreshAccessToken: refreshAuthSession,
+      socketOptions: async url => ({ agent: await createHostWebSocketAgent(url) }),
+      fetch: (url, init, check) => hostOutbound.outboundFetch(url, init, check), logger: hostLog,
+    } },
+  } : null;
   await modelAccess.start();
   const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
     onUninstallSourceState: async (fromPart, context) => {
@@ -1487,7 +1511,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     } } : {}),
     readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
-    readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    readProviderViews: async snapshotOnly => snapshotOnly
+      ? providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? []
+      : (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
     persistUserMessage: async (id, message) => { await insertSessionMessage(id, { ...message, role: 'user' }); },
     wireSession: session => inputQueue.startPorts().bindSession(session.id, session),
@@ -1649,6 +1675,20 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
+    taskModels: async params => {
+      const id = params.callerSessionId;
+      const canRead = () => id && toolOwnerCurrent() && inputQueue.isActiveInputAccountScoped(id) && !isSessionSharedTaskActive(id);
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      const result = await orcaMcp.listTaskModels(params);
+      if (!result.ok || !params.overview) return result;
+      const selfDeviceId = currentDeviceId ?? undefined;
+      const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
+      const context = local ? await hostCatalogContext(params.overview, id,
+        await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota(),
+        { claude: peekClaudeSubscriptionUsageSnapshot, codex: peekCodexAccountUsageSnapshot }) : undefined;
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
+    },
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
@@ -2651,6 +2691,34 @@ eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
   }
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
+function readPluginSkillProjection(check?: () => void): SharedWiringServices['pluginSkillProjection'] {
+  if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
+  const ownerScope = activeOwnerScopeKey();
+  const manager = pluginManager;
+  try {
+    check?.();
+    return {
+      skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
+      resolveStoragePart: (identity) => {
+        if (
+          isAppSessionBoundaryPending() ||
+          activeOwnerScopeKey() !== ownerScope ||
+          pluginManager !== manager
+        ) {
+          return null;
+        }
+        try {
+          check?.();
+          return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+        } catch {
+          return null;
+        }
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
 const hostScheduler = createHostScheduler({
   maintenance,
   agentLocation: scheduleAgentLocation,
@@ -2659,32 +2727,7 @@ const hostScheduler = createHostScheduler({
   workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
-  resolvePluginSkillProjection: () => {
-    if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
-    const ownerScope = activeOwnerScopeKey();
-    const manager = pluginManager;
-    try {
-      return {
-        skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
-        resolveStoragePart: (identity) => {
-          if (
-            isAppSessionBoundaryPending() ||
-            activeOwnerScopeKey() !== ownerScope ||
-            pluginManager !== manager
-          ) {
-            return null;
-          }
-          try {
-            return manager.resolveConfirmedSkillProjectionStoragePart(identity);
-          } catch {
-            return null;
-          }
-        },
-      };
-    } catch {
-      return undefined;
-    }
-  },
+  resolvePluginSkillProjection: readPluginSkillProjection,
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
     captureBotCreation: async (_sourceSessionId, botId, assertOwner) => {
       assertOwner();
@@ -2923,6 +2966,8 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  retireMaintenance();
+  hostConfirmations?.retireDocuments();
   migrationProgress.finish();
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
@@ -3427,7 +3472,34 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
   });
 }
 
+const wiredMaintenance = createMaintenanceServices({
+  scheduler: hostScheduler, current: () => sessionControlAdmission?.current() ?? null,
+  holdGeneration: inputQueue.profileHoldGeneration, assertWritable: assertHostIpcWritable,
+  provisioning: () => hostWorktreeProvisioning, receiver: () => receiverPorts,
+});
+const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
+const releaseMaintenanceOwner = onAppSessionInvalidated(() => { retireMaintenance(); hostConfirmations?.retireDocuments(); });
+const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  captureMaintenance: wiredMaintenance.capture,
+  get pluginSkillProjection() {
+    const captured = wiredMaintenance.capture();
+    return captured ? readPluginSkillProjection(captured.assertCurrent) : undefined;
+  },
+  captureDocument(context) {
+    const lease = sessionControlAdmission?.current();
+    return lease && !hostWriteRefusal() ? hostConfirmations?.captureDocument(context, readSessionOwnerStamp, lease) ?? null : null;
+  },
+  get targetedConfirmations() { return wiredMaintenance.capture() ? hostConfirmations : null; },
+  get modelAccessSync() {
+    const captured = wiredMaintenance.capture();
+    const original = modelAccess;
+    if (!captured || !original) return null;
+    return modelOperation.capture(original.sync, () => {
+      captured.assertCurrent();
+      if (modelAccess !== original) throwIpcError('PRECONDITION_FAILED', 'Model service retired');
+    }, captured.deliver);
+  },
   admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
@@ -3918,12 +3990,16 @@ const serverDeps = {
   releaseAuthCaller: (caller: string) => { agentAuth?.releaseCaller(caller); hostConfirmations?.cancelCaller(caller); },
   connectController(caller: string, send: Parameters<NonNullable<typeof hostConfirmations>['connect']>[1]) {
     const disconnect = hostConfirmations?.connect(caller, send);
-    if (caller !== `local-api:${instanceId}`) return disconnect;
+    if (caller !== `local-api:${instanceId}`) return () => disconnect?.();
     const connection = Symbol();
     nativeEventConnections.add(connection);
-    return () => {
+    return Object.assign(() => {
       if (nativeEventConnections.delete(connection)) disconnect?.();
-    };
+    }, { registerDocument(document: string, sendToDocument: typeof send) {
+      const owner = readSessionOwnerStamp();
+      return owner && nativeEventConnections.has(connection)
+        ? disconnect?.registerDocument(document, owner, sendToDocument) ?? null : null;
+    } });
   },
   resolvePluginConfirmation: (caller: string, kind: 'confirm' | 'install', requestId: string, confirmed: boolean) =>
     hostConfirmations?.resolve(caller, kind, requestId, confirmed) ?? false,
@@ -4445,6 +4521,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
     startupResume.cancel();
+    receiverPorts = null;
+    await attempt(wiredMaintenance.retire);
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
     orca = null;
@@ -5920,6 +5998,8 @@ const stop = () => {
     stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
+      releaseMaintenanceOwner();
+      releaseMaintenanceHold();
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();

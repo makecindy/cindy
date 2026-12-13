@@ -633,7 +633,8 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
     expect(refreshHomeSessionPr.mock.calls[2]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     poll();
-    expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
+    expect(loadHomeSessionPr.mock.calls.map(args => args[6])).toEqual([false, false, false, true]);
+    expect(loadHomeSessionPr.mock.calls.every(args => typeof args[7]?.batchGenerationKey === 'string')).toBe(true);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
     expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce(); expect(stopInvalidation).toHaveBeenCalledOnce();
   });
