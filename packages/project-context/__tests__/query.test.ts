@@ -1,61 +1,69 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { runQuery } from '../src/commands/query.js';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { resolvePaths } from '../src/config.js';
 import { writeManifest } from '../src/manifest.js';
 
-vi.mock('../src/git.js', () => ({ findRepoRoot: async (cwd: string) => cwd }));
+test('matches repo-relative query paths with leading dot segments and retains explicit matches', (t) => {
+  const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), 'pctx-query-')));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  execFileSync('git', ['init', '--quiet'], { cwd, env });
+  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+  const query = (files: string[], ...args: string[]) =>
+    execFileSync(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx'), cli, 'query', '--files', files.join(','), ...args],
+      { cwd, env, encoding: 'utf8' },
+    ).trimEnd();
+  const { contextDir, manifestPath } = resolvePaths(cwd);
+  writeManifest(manifestPath, [
+    {
+      id: 'math',
+      type: 'module',
+      path: 'modules/math.md',
+      covers: ['packages/math/**'],
+      stale: true,
+      last_synced_commit: 'abc',
+    },
+    {
+      id: 'explicit',
+      type: 'concern',
+      path: 'concerns/explicit.md',
+      covers: ['[.]/specific/**', '[.][.]/outside/**', '/outside/**', 'C:/outside/**'],
+      stale: false,
+      last_synced_commit: 'abc',
+    },
+  ]);
 
-it('matches repo-relative query paths with leading dot segments and retains explicit matches', async () => {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'pctx-query-'));
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  try {
-    const { contextDir, manifestPath } = resolvePaths(cwd);
-    writeManifest(manifestPath, [
-      {
-        id: 'math',
-        type: 'module',
-        path: 'modules/math.md',
-        covers: ['packages/math/**'],
-        stale: true,
-        last_synced_commit: 'abc',
-      },
-      {
-        id: 'explicit',
-        type: 'concern',
-        path: 'concerns/explicit.md',
-        covers: ['[.]/specific/**', '[.][.]/outside/**', '/outside/**', 'C:/outside/**'],
-        stale: false,
-        last_synced_commit: 'abc',
-      },
-    ]);
-
-    const file = 'packages/math/src/add.ts';
-    const expected = {
-      ids: ['math'],
-      paths: [path.join(contextDir, 'modules', 'math.md')],
-      stale: ['math'],
-    };
-    for (const files of [
-      ['./' + file],
-      ['.\\packages\\math\\src\\add.ts'],
-      ['././' + file],
-      ['./' + file, file],
-    ]) {
-      expect(await runQuery({ cwd, files, format: 'json' })).toEqual(expected);
-    }
-    expect((await runQuery({ cwd, files: ['./specific/doc.md'] })).ids).toEqual(['explicit']);
-    const other = [
-      './../outside/doc.md',
-      './/outside/doc.md',
-      '.\\C:\\outside\\doc.md',
-      '.hidden/' + file,
-    ];
-    expect((await runQuery({ cwd, files: other })).ids).toEqual([]);
-  } finally {
-    log.mockRestore();
-    rmSync(cwd, { recursive: true, force: true });
+  const file = 'packages/math/src/add.ts';
+  const expected = {
+    ids: ['math'],
+    paths: [path.join(contextDir, 'modules', 'math.md')],
+    stale: ['math'],
+  };
+  for (const files of [
+    ['./' + file],
+    ['.\\packages\\math\\src\\add.ts'],
+    ['././' + file],
+    ['./' + file, file],
+  ]) {
+    assert.deepEqual(JSON.parse(query(files, '--format', 'json')), expected);
   }
+  assert.equal(query(['./specific/doc.md']), 'explicit');
+  const other = [
+    './../outside/doc.md',
+    './/outside/doc.md',
+    '.\\C:\\outside\\doc.md',
+    '.hidden/' + file,
+  ];
+  assert.equal(query(other), '');
 });

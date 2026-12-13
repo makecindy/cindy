@@ -14,7 +14,7 @@
     "start": "node dist/cli.js",
     "lint": "eslint src/",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node --import tsx --test \"__tests__/**/*.test.ts\"",
     "format": "prettier --write src/"
   },
   "dependencies": {
@@ -36,7 +36,6 @@
     "prettier": "^3.4.2",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.2.4",
     "typescript-eslint": "^8.0.0"
   }
 }
