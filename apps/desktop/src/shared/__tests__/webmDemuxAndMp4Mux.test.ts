@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   demuxWebm,
   webCodecsAudioCodecFor,
   webCodecsVideoCodecFor,
 } from '../webmDemuxCore.js';
 import { muxFaststartMp4 } from '../mp4MuxCore.js';
+import { transcodeWebmBytesToMp4 } from '../../capture-renderer/webmTranscode.js';
 
 function vintLength(value: number): Uint8Array {
   if (value < 0x7f) return Uint8Array.of(0x80 | value);
@@ -202,6 +203,59 @@ function findBoxBytes(container: Uint8Array, targetType: string): Uint8Array | n
   return null;
 }
 
+function buildCustomWebm(options: { audioCodecId?: string | null }): Uint8Array {
+  const ebmlHeader = ebmlEl(
+    [0x1a, 0x45, 0xdf, 0xa3],
+    ebmlEl([0x42, 0x82], asciiBytes('webm')),
+  );
+  const info = ebmlEl(
+    [0x15, 0x49, 0xa9, 0x66],
+    ebmlEl([0x2a, 0xd7, 0xb1], uintBytes(1_000_000, 4)),
+  );
+  const videoTrack = ebmlEl(
+    [0xae],
+    concat(
+      ebmlEl([0xd7], uintBytes(1, 1)),
+      ebmlEl([0x83], uintBytes(1, 1)),
+      ebmlEl([0x86], asciiBytes('V_VP8')),
+      ebmlEl([0xe0], concat(ebmlEl([0xb0], uintBytes(320, 2)), ebmlEl([0xba], uintBytes(240, 2)))),
+    ),
+  );
+  const trackEntries: Uint8Array[] = [videoTrack];
+  if (options.audioCodecId) {
+    trackEntries.push(
+      ebmlEl(
+        [0xae],
+        concat(
+          ebmlEl([0xd7], uintBytes(2, 1)),
+          ebmlEl([0x83], uintBytes(2, 1)),
+          ebmlEl([0x86], asciiBytes(options.audioCodecId)),
+          ebmlEl([0xe1], concat(ebmlEl([0xb5], float32Bytes(48_000)), ebmlEl([0x9f], uintBytes(2, 1)))),
+        ),
+      ),
+    );
+  }
+  const tracks = ebmlEl([0x16, 0x54, 0xae, 0x6b], concat(...trackEntries));
+  const blocks: Uint8Array[] = [
+    ebmlEl([0xe7], uintBytes(0, 2)),
+    ebmlEl([0xa3], simpleBlockPayload(1, 0, 0x80, Uint8Array.of(0x10, 0x20))),
+  ];
+  if (options.audioCodecId) {
+    blocks.push(ebmlEl([0xa3], simpleBlockPayload(2, 0, 0x80, Uint8Array.of(0x01, 0x02))));
+  }
+  const cluster = ebmlEl([0x1f, 0x43, 0xb6, 0x75], concat(...blocks));
+  const segment = ebmlEl([0x18, 0x53, 0x80, 0x67], concat(info, tracks, cluster));
+  return concat(ebmlHeader, segment);
+}
+
+function readChildBoxes(container: Uint8Array, headerSize = 8): Array<{ type: string; bytes: Uint8Array }> {
+  const payload = container.subarray(headerSize);
+  return readTopLevelBoxes(payload).map((span) => ({
+    type: span.type,
+    bytes: payload.subarray(span.offset, span.offset + span.size),
+  }));
+}
+
 describe('webmDemuxCore', () => {
   it('maps WebM video and audio codec IDs to WebCodecs strings', () => {
     expect(webCodecsVideoCodecFor('V_VP8')).toBe('vp8');
@@ -250,8 +304,19 @@ describe('webmDemuxCore', () => {
         [9, 10, 11],
       ]);
       expect(parsed.durationUs).toBe(200_000);
+      expect(parsed.hasUnsupportedAudioTrack).toBe(false);
     },
   );
+
+  it('flags unsupported audio codecs without treating them as silent video', () => {
+    const unsupported = demuxWebm(buildCustomWebm({ audioCodecId: 'A_FLAC' }));
+    expect(unsupported.audioTrack).toBeNull();
+    expect(unsupported.hasUnsupportedAudioTrack).toBe(true);
+
+    const silent = demuxWebm(buildCustomWebm({ audioCodecId: null }));
+    expect(silent.audioTrack).toBeNull();
+    expect(silent.hasUnsupportedAudioTrack).toBe(false);
+  });
 });
 
 describe('mp4MuxCore', () => {
@@ -303,6 +368,95 @@ describe('mp4MuxCore', () => {
     expect([...mp4.subarray(secondVideoOffset, secondVideoOffset + v1.byteLength)]).toEqual([...v1]);
   });
 
+  it('separates non-zero track start offsets into edts/elst without bloating sample stts deltas', () => {
+    const avcC = Uint8Array.of(
+      0x01, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x42, 0xe0, 0x1f,
+      0x01, 0x00, 0x02, 0x68, 0xce,
+    );
+    const delayedAudioMp4 = muxFaststartMp4({
+      video: {
+        width: 640,
+        height: 360,
+        avcC,
+        samples: [
+          { data: Uint8Array.of(1, 2), timestampUs: 0, durationUs: 40_000, isKey: true },
+          { data: Uint8Array.of(3, 4), timestampUs: 40_000, durationUs: 40_000, isKey: false },
+        ],
+      },
+      audio: {
+        sampleRate: 48_000,
+        channels: 2,
+        samples: [
+          { data: Uint8Array.of(5, 6), timestampUs: 1_000_000, durationUs: 20_000 },
+          { data: Uint8Array.of(7, 8), timestampUs: 1_020_000, durationUs: 20_000 },
+        ],
+      },
+    });
+
+    const moovSpan = readTopLevelBoxes(delayedAudioMp4)[1]!;
+    const moovBytes = delayedAudioMp4.subarray(moovSpan.offset, moovSpan.offset + moovSpan.size);
+    const moovChildren = readChildBoxes(moovBytes);
+    const mvhd = moovChildren.find((c) => c.type === 'mvhd')!.bytes;
+    expect(new DataView(mvhd.buffer, mvhd.byteOffset, mvhd.byteLength).getUint32(24, false)).toBe(1040);
+
+    const traks = moovChildren.filter((c) => c.type === 'trak').map((c) => c.bytes);
+    expect(traks).toHaveLength(2);
+    const videoChildren = readChildBoxes(traks[0]!);
+    expect(videoChildren.find((c) => c.type === 'edts')).toBeUndefined();
+
+    const audioChildren = readChildBoxes(traks[1]!);
+    const audioTkhd = audioChildren.find((c) => c.type === 'tkhd')!.bytes;
+    expect(new DataView(audioTkhd.buffer, audioTkhd.byteOffset, audioTkhd.byteLength).getUint32(28, false)).toBe(1040);
+    const audioEdts = audioChildren.find((c) => c.type === 'edts')?.bytes;
+    expect(audioEdts).toBeDefined();
+    const elst = findBoxBytes(audioEdts!, 'elst')!;
+    const elstView = new DataView(elst.buffer, elst.byteOffset, elst.byteLength);
+    expect(elstView.getUint32(12, false)).toBe(2);
+    expect(elstView.getUint32(16, false)).toBe(1000);
+    expect(elstView.getInt32(20, false)).toBe(-1);
+    expect(elstView.getUint32(28, false)).toBe(40);
+    expect(elstView.getInt32(32, false)).toBe(0);
+
+    const audioMdhd = findBoxBytes(traks[1]!, 'mdhd')!;
+    expect(new DataView(audioMdhd.buffer, audioMdhd.byteOffset, audioMdhd.byteLength).getUint32(24, false)).toBe(1920);
+    const audioStts = findBoxBytes(traks[1]!, 'stts')!;
+    const sttsView = new DataView(audioStts.buffer, audioStts.byteOffset, audioStts.byteLength);
+    expect(sttsView.getUint32(12, false)).toBe(1);
+    expect(sttsView.getUint32(16, false)).toBe(2);
+    expect(sttsView.getUint32(20, false)).toBe(960);
+
+    const delayedVideoMp4 = muxFaststartMp4({
+      video: {
+        width: 640,
+        height: 360,
+        avcC,
+        samples: [
+          { data: Uint8Array.of(1, 2), timestampUs: 500_000, durationUs: 40_000, isKey: true },
+          { data: Uint8Array.of(3, 4), timestampUs: 540_000, durationUs: 40_000, isKey: false },
+        ],
+      },
+      audio: {
+        sampleRate: 48_000,
+        channels: 2,
+        samples: [
+          { data: Uint8Array.of(5, 6), timestampUs: 0, durationUs: 20_000 },
+        ],
+      },
+    });
+    const moov2Span = readTopLevelBoxes(delayedVideoMp4)[1]!;
+    const traks2 = readChildBoxes(delayedVideoMp4.subarray(moov2Span.offset, moov2Span.offset + moov2Span.size))
+      .filter((c) => c.type === 'trak')
+      .map((c) => c.bytes);
+    const video2Edts = readChildBoxes(traks2[0]!).find((c) => c.type === 'edts')?.bytes;
+    expect(video2Edts).toBeDefined();
+    const video2Elst = findBoxBytes(video2Edts!, 'elst')!;
+    const video2ElstView = new DataView(video2Elst.buffer, video2Elst.byteOffset, video2Elst.byteLength);
+    expect(video2ElstView.getUint32(16, false)).toBe(500);
+    expect(video2ElstView.getInt32(20, false)).toBe(-1);
+    expect(video2ElstView.getUint32(28, false)).toBe(80);
+    expect(readChildBoxes(traks2[1]!).find((c) => c.type === 'edts')).toBeUndefined();
+  });
+
   it('rejects empty video sample lists', () => {
     expect(() =>
       muxFaststartMp4({
@@ -314,5 +468,110 @@ describe('mp4MuxCore', () => {
         },
       }),
     ).toThrow('MP4_NO_VIDEO_SAMPLES');
+  });
+});
+
+describe('webmTranscode audio fidelity guard', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubMockVideoWebCodecs(): void {
+    const avcC = Uint8Array.of(
+      0x01, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x42, 0xe0, 0x1f,
+      0x01, 0x00, 0x02, 0x68, 0xce,
+    );
+    class MockEncodedVideoChunk {
+      type: string;
+      timestamp: number;
+      duration?: number;
+      data: Uint8Array;
+      constructor(init: { type: string; timestamp: number; duration?: number; data: Uint8Array }) {
+        this.type = init.type;
+        this.timestamp = init.timestamp;
+        this.duration = init.duration;
+        this.data = init.data;
+      }
+    }
+    class MockVideoDecoder {
+      decodeQueueSize = 0;
+      private readonly onOutput: (frame: unknown) => void;
+      static async isConfigSupported() {
+        return { supported: true };
+      }
+      constructor(init: { output: (frame: unknown) => void }) {
+        this.onOutput = init.output;
+      }
+      configure() {}
+      decode(chunk: MockEncodedVideoChunk) {
+        this.onOutput({
+          codedWidth: 320,
+          codedHeight: 240,
+          displayWidth: 320,
+          displayHeight: 240,
+          timestamp: chunk.timestamp,
+          duration: chunk.duration ?? 40_000,
+          close() {},
+        });
+      }
+      async flush() {}
+      close() {}
+    }
+    class MockVideoEncoder {
+      encodeQueueSize = 0;
+      private readonly onOutput: (chunk: unknown, metadata?: unknown) => void;
+      static async isConfigSupported() {
+        return { supported: true };
+      }
+      constructor(init: { output: (chunk: unknown, metadata?: unknown) => void }) {
+        this.onOutput = init.output;
+      }
+      configure() {}
+      encode(frame: { timestamp: number; duration?: number }, opts?: { keyFrame?: boolean }) {
+        const bytes = Uint8Array.of(0x00, 0x00, 0x00, 0x02, 0x65, 0x88);
+        this.onOutput(
+          {
+            type: opts?.keyFrame ? 'key' : 'delta',
+            timestamp: frame.timestamp,
+            duration: frame.duration ?? 40_000,
+            byteLength: bytes.byteLength,
+            copyTo: (dest: Uint8Array) => dest.set(bytes),
+          },
+          { decoderConfig: { description: avcC } },
+        );
+      }
+      async flush() {}
+      close() {}
+    }
+    vi.stubGlobal('EncodedVideoChunk', MockEncodedVideoChunk);
+    vi.stubGlobal('VideoDecoder', MockVideoDecoder);
+    vi.stubGlobal('VideoEncoder', MockVideoEncoder);
+  }
+
+  it('rejects transcoding instead of silently producing a muted MP4 when audio decode/encode fails', async () => {
+    stubMockVideoWebCodecs();
+    vi.stubGlobal('AudioDecoder', class {
+      static async isConfigSupported() {
+        return { supported: false };
+      }
+    });
+    vi.stubGlobal('AudioEncoder', class {
+      static async isConfigSupported() {
+        return { supported: true };
+      }
+    });
+
+    await expect(transcodeWebmBytesToMp4(buildCustomWebm({ audioCodecId: 'A_OPUS' }))).rejects.toThrow(
+      'WEBCODECS_AUDIO_DECODE_UNSUPPORTED',
+    );
+    await expect(transcodeWebmBytesToMp4(buildCustomWebm({ audioCodecId: 'A_FLAC' }))).rejects.toThrow(
+      'WEBCODECS_AUDIO_DECODE_UNSUPPORTED',
+    );
+  });
+
+  it('succeeds for genuinely silent video-only WebM sources', async () => {
+    stubMockVideoWebCodecs();
+    const mp4 = await transcodeWebmBytesToMp4(buildCustomWebm({ audioCodecId: null }));
+    expect(readTopLevelBoxes(mp4).map((b) => b.type)).toEqual(['ftyp', 'moov', 'mdat']);
   });
 });

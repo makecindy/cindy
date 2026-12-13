@@ -8627,6 +8627,16 @@ export function MessagePayloadModal({
     ((payload.kind === "file" && payload.sourcePath) ||
       (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
   ) {
+    const platform = Platform?.OS ?? '';
+    const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
+    const isWebmMime =
+      payload.kind === "media" &&
+      typeof payload.media.mimeType === "string" &&
+      /^video\/webm(?:\s*;|$)/i.test(payload.media.mimeType.trim());
+    const videoCompat =
+      (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
+      videoCompatForPlatform(source, platform) ??
+      videoCompatForPlatform(payload.title, platform);
     return (
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
@@ -8638,16 +8648,6 @@ export function MessagePayloadModal({
           if (payload.preparedAudioSource && !forceRefresh) {
             return Promise.resolve(payload.preparedAudioSource);
           }
-          const platform = Platform?.OS ?? '';
-          const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
-          const isWebmMime =
-            payload.kind === "media" &&
-            typeof payload.media.mimeType === "string" &&
-            /^video\/webm(?:\s*;|$)/i.test(payload.media.mimeType.trim());
-          const videoCompat =
-            (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
-            videoCompatForPlatform(source, platform) ??
-            videoCompatForPlatform(payload.title, platform);
           return resolveAttachmentPreviewSource(
             payload,
             onResolveRemoteMedia,
@@ -8656,6 +8656,18 @@ export function MessagePayloadModal({
             videoCompat,
           );
         }}
+        resolveForShare={
+          videoCompat
+            ? (signal) =>
+                resolveAttachmentPreviewSource(
+                  payload,
+                  onResolveRemoteMedia,
+                  signal,
+                  false,
+                  undefined,
+                )
+            : undefined
+        }
       />
     );
   }

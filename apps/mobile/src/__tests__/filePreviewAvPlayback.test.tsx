@@ -297,4 +297,51 @@ describe('AvPreviewPage iOS WebM transcoding and retry lifecycle', () => {
     expect(host.querySelector('[data-testid="filePreview.retry"]')).toBeNull();
     expect(host.querySelector('[data-testid="filePreview.unsupportedDownload"]')).not.toBeNull();
   });
+
+  it('refreshes an expired signed URL without skipCache on first retry, then escalates to skipCache on second failure', async () => {
+    state.exportRemoteFile
+      .mockResolvedValueOnce({
+        url: 'https://cdn.example/expired.mp4',
+        mimeType: 'video/mp4',
+        size: 90_000,
+        expiresAt: new Date(Date.now() - 10_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        url: 'https://cdn.example/refreshed.mp4',
+        mimeType: 'video/mp4',
+        size: 90_000,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        url: 'https://cdn.example/reuploaded.mp4',
+        mimeType: 'video/mp4',
+        size: 90_000,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+
+    await act(async () => {
+      root.render(<Screen />);
+    });
+    expect(state.exportRemoteFile).toHaveBeenCalledTimes(1);
+
+    act(() => state.nativePlayer!.onError('403 expired'));
+    act(() => state.webPlayer!.onStatusChange?.({ type: 'xdt-media-player/status', state: 'error', error: '403' }));
+    const firstRetryBtn = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.retry"]');
+    expect(firstRetryBtn).not.toBeNull();
+    await act(async () => {
+      firstRetryBtn!.click();
+    });
+    expect(state.exportRemoteFile).toHaveBeenCalledTimes(2);
+    expect(state.exportRemoteFile.mock.calls[1]?.[0]).toMatchObject({ skipCache: false });
+
+    act(() => state.nativePlayer!.onError('still broken'));
+    act(() => state.webPlayer!.onStatusChange?.({ type: 'xdt-media-player/status', state: 'error', error: 'broken' }));
+    const secondRetryBtn = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.retry"]');
+    expect(secondRetryBtn).not.toBeNull();
+    await act(async () => {
+      secondRetryBtn!.click();
+    });
+    expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
+    expect(state.exportRemoteFile.mock.calls[2]?.[0]).toMatchObject({ skipCache: true });
+  });
 });

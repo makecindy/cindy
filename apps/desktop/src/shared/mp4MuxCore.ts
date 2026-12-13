@@ -145,6 +145,7 @@ function buildEsdsBox(audioSpecificConfig: Uint8Array): Uint8Array {
 }
 
 interface SampleTiming {
+  startOffsetUs: number;
   deltas: number[];
   totalTicks: number;
 }
@@ -154,19 +155,40 @@ function computeTrackTiming(
   timescale: number,
   fallbackDurationUs: number,
 ): SampleTiming {
+  const startOffsetUs = Math.max(0, samples[0]?.timestampUs ?? 0);
   const deltas: number[] = [];
   let cursorTicks = 0;
   for (let i = 0; i < samples.length; i += 1) {
-    const endUs =
+    const relStartUs = Math.max(0, samples[i].timestampUs - startOffsetUs);
+    const relEndUs =
       i + 1 < samples.length && samples[i + 1].timestampUs > samples[i].timestampUs
-        ? samples[i + 1].timestampUs
-        : samples[i].timestampUs + (samples[i].durationUs > 0 ? samples[i].durationUs : fallbackDurationUs);
-    const targetTicks = Math.round((endUs * timescale) / 1_000_000);
+        ? Math.max(relStartUs, samples[i + 1].timestampUs - startOffsetUs)
+        : relStartUs + (samples[i].durationUs > 0 ? samples[i].durationUs : fallbackDurationUs);
+    const targetTicks = Math.round((relEndUs * timescale) / 1_000_000);
     const delta = Math.max(1, targetTicks - cursorTicks);
     deltas.push(delta);
     cursorTicks += delta;
   }
-  return { deltas, totalTicks: Math.max(1, cursorTicks) };
+  return { startOffsetUs, deltas, totalTicks: Math.max(1, cursorTicks) };
+}
+
+function buildEdts(startOffsetMs: number, mediaDurationMs: number): Uint8Array | null {
+  if (startOffsetMs <= 0) return null;
+  const elst = fullBox(
+    'elst',
+    0,
+    0,
+    u32(2),
+    u32(startOffsetMs),
+    u32(0xffffffff),
+    u16(1),
+    u16(0),
+    u32(mediaDurationMs),
+    u32(0),
+    u16(1),
+    u16(0),
+  );
+  return box('edts', elst);
 }
 
 function buildStts(deltas: readonly number[]): Uint8Array {
@@ -221,10 +243,12 @@ function buildVideoTrack(
   avcC: Uint8Array,
   samples: readonly Mp4VideoSample[],
   timing: SampleTiming,
-  movieDurationMs: number,
+  startOffsetMs: number,
+  mediaDurationMs: number,
   offsets: readonly number[],
   useCo64: boolean,
 ): Uint8Array {
+  const trackDurationMs = startOffsetMs + mediaDurationMs;
   const tkhd = fullBox(
     'tkhd',
     0,
@@ -233,7 +257,7 @@ function buildVideoTrack(
     u32(0),
     u32(1),
     u32(0),
-    u32(movieDurationMs),
+    u32(trackDurationMs),
     new Uint8Array(8),
     u16(0),
     u16(0),
@@ -292,7 +316,8 @@ function buildVideoTrack(
   );
   const minf = box('minf', vmhd, buildDinf(), stbl);
   const mdia = box('mdia', mdhd, hdlr, minf);
-  return box('trak', tkhd, mdia);
+  const edts = buildEdts(startOffsetMs, mediaDurationMs);
+  return edts ? box('trak', tkhd, edts, mdia) : box('trak', tkhd, mdia);
 }
 
 function buildAudioTrack(
@@ -301,10 +326,12 @@ function buildAudioTrack(
   audioSpecificConfig: Uint8Array,
   samples: readonly Mp4AudioSample[],
   timing: SampleTiming,
-  movieDurationMs: number,
+  startOffsetMs: number,
+  mediaDurationMs: number,
   offsets: readonly number[],
   useCo64: boolean,
 ): Uint8Array {
+  const trackDurationMs = startOffsetMs + mediaDurationMs;
   const tkhd = fullBox(
     'tkhd',
     0,
@@ -313,7 +340,7 @@ function buildAudioTrack(
     u32(0),
     u32(2),
     u32(0),
-    u32(movieDurationMs),
+    u32(trackDurationMs),
     new Uint8Array(8),
     u16(0),
     u16(0),
@@ -367,7 +394,8 @@ function buildAudioTrack(
   );
   const minf = box('minf', smhd, buildDinf(), stbl);
   const mdia = box('mdia', mdhd, hdlr, minf);
-  return box('trak', tkhd, mdia);
+  const edts = buildEdts(startOffsetMs, mediaDurationMs);
+  return edts ? box('trak', tkhd, edts, mdia) : box('trak', tkhd, mdia);
 }
 
 export function muxFaststartMp4(input: Mp4MuxInput): Uint8Array {
@@ -377,17 +405,21 @@ export function muxFaststartMp4(input: Mp4MuxInput): Uint8Array {
 
   const hasAudio = Boolean(audio && audio.samples.length > 0);
   const videoTiming = computeTrackTiming(video.samples, VIDEO_TIMESCALE, 33_333);
-  const videoDurationMs = Math.max(1, Math.round((videoTiming.totalTicks * MOVIE_TIMESCALE) / VIDEO_TIMESCALE));
+  const videoStartOffsetMs = Math.round((videoTiming.startOffsetUs * MOVIE_TIMESCALE) / 1_000_000);
+  const videoMediaDurationMs = Math.max(1, Math.round((videoTiming.totalTicks * MOVIE_TIMESCALE) / VIDEO_TIMESCALE));
+  const videoTrackDurationMs = videoStartOffsetMs + videoMediaDurationMs;
 
   const audioSampleRate = hasAudio ? Math.max(8000, Math.round(audio!.sampleRate)) : 48000;
   const audioChannels = hasAudio ? Math.max(1, Math.min(8, Math.round(audio!.channels))) : 2;
   const audioTiming = hasAudio
     ? computeTrackTiming(audio!.samples, audioSampleRate, Math.round((1024 * 1_000_000) / audioSampleRate))
     : null;
-  const audioDurationMs = audioTiming
+  const audioStartOffsetMs = audioTiming ? Math.round((audioTiming.startOffsetUs * MOVIE_TIMESCALE) / 1_000_000) : 0;
+  const audioMediaDurationMs = audioTiming
     ? Math.max(1, Math.round((audioTiming.totalTicks * MOVIE_TIMESCALE) / audioSampleRate))
     : 0;
-  const movieDurationMs = Math.max(videoDurationMs, audioDurationMs);
+  const audioTrackDurationMs = audioTiming ? audioStartOffsetMs + audioMediaDurationMs : 0;
+  const movieDurationMs = Math.max(videoTrackDurationMs, audioTrackDurationMs);
   const audioConfig = hasAudio
     ? (audio!.audioSpecificConfig && audio!.audioSpecificConfig.byteLength > 0
       ? audio!.audioSpecificConfig
@@ -448,7 +480,17 @@ export function muxFaststartMp4(input: Mp4MuxInput): Uint8Array {
       u32(hasAudio ? 3 : 2),
     );
     const tracks: Uint8Array[] = [
-      buildVideoTrack(video.width, video.height, video.avcC, video.samples, videoTiming, videoDurationMs, videoOffsets, useCo64),
+      buildVideoTrack(
+        video.width,
+        video.height,
+        video.avcC,
+        video.samples,
+        videoTiming,
+        videoStartOffsetMs,
+        videoMediaDurationMs,
+        videoOffsets,
+        useCo64,
+      ),
     ];
     if (hasAudio && audioTiming && audioConfig) {
       tracks.push(
@@ -458,7 +500,8 @@ export function muxFaststartMp4(input: Mp4MuxInput): Uint8Array {
           audioConfig,
           audio!.samples,
           audioTiming,
-          audioDurationMs,
+          audioStartOffsetMs,
+          audioMediaDurationMs,
           audioOffsets,
           useCo64,
         ),

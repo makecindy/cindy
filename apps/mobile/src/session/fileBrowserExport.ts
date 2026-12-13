@@ -4,6 +4,7 @@ import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { isLocalAgentNetMediaReceipt } from "@/device-link/agentNetLocalMediaReceipt";
 import {
   clearCachedExportUpload,
+  clearCachedExportUrl,
   getCachedExportEntry,
   getCachedExportUpload,
   storeCachedExportUpload,
@@ -62,6 +63,10 @@ export async function exportRemoteFile(
   const ownerScope = deps.maker.fileBrowser.cacheScope ?? deps.deviceId;
   const scope = JSON.stringify([ownerScope, deps.stream === true ? "stream" : "file"]);
   let forceSkipCache = deps.skipCache === true;
+  if (deps.stream === true && forceSkipCache) {
+    clearCachedExportUrl(scope, workdir, relPath, mtimeMs, compat);
+    clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+  }
   if (deps.stream === true && !forceSkipCache) {
     const cached = getCachedExportEntry(scope, workdir, relPath, mtimeMs, compat);
     if (cached) {
@@ -79,7 +84,6 @@ export async function exportRemoteFile(
           throw new Error(i18n.t("files.export.leftPage"));
         }
         const localReceipt = isLocalAgentNetMediaReceipt(signed);
-        clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
         if (!localReceipt) {
           storeCachedExportUrl(
             scope,
@@ -218,6 +222,9 @@ export async function exportRemoteFile(
     const downloaded = await result.cacheDownload?.(signed.getUrl);
     const downloadedUri = downloaded && peerMediaUri(downloaded);
     if (downloadedUri) {
+      if (deps.stream === true) {
+        clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
+      }
       deps.deleteOssObject?.(result.ossKey);
       return {
         url: downloadedUri,
@@ -235,20 +242,17 @@ export async function exportRemoteFile(
       if (localReceipt) signed.protectLocalFile?.()?.();
       throw new Error(i18n.t("files.export.leftPage"));
     }
-    if (deps.stream === true) {
-      clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
-      if (!localReceipt) {
-        storeCachedExportUrl(
-          scope,
-          workdir,
-          relPath,
-          mtimeMs,
-          signed.getUrl,
-          signed.expiresAt,
-          compat,
-          result.mimeType,
-        );
-      }
+    if (deps.stream === true && !localReceipt) {
+      storeCachedExportUrl(
+        scope,
+        workdir,
+        relPath,
+        mtimeMs,
+        signed.getUrl,
+        signed.expiresAt,
+        compat,
+        result.mimeType,
+      );
     }
     return {
       url: signed.getUrl,

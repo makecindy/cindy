@@ -113,6 +113,10 @@ export async function fetchRemoteAbsFileToMedia(
   const ownerScope = `${owner.accountKey}\u0000${owner.generation}`;
   const key = `${ownerScope}\u0000${deps.deviceId}\u0000${absPath}\u0000${sshKey}\u0000${deps.stream === false ? 'file' : 'stream'}\u0000${kind}\u0000${compat}`;
   let forceSkipCache = deps.skipCache === true;
+  if (deps.stream !== false && forceSkipCache) {
+    cache.delete(key);
+    pendingUploads.delete(key);
+  }
   if (deps.stream !== false && !forceSkipCache) {
     const cached = lookupCache(key, Date.now());
     if (cached) return cached;

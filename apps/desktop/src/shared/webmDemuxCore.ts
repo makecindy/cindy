@@ -30,6 +30,7 @@ export interface DemuxedWebm {
   durationUs: number;
   videoTrack: WebmVideoTrack | null;
   audioTrack: WebmAudioTrack | null;
+  hasUnsupportedAudioTrack: boolean;
   videoPackets: WebmPacket[];
   audioPackets: WebmPacket[];
 }
@@ -410,6 +411,7 @@ export function demuxWebm(bytes: Uint8Array): DemuxedWebm {
   let infoDurationUnits = 0;
   let videoTrack: WebmVideoTrack | null = null;
   let audioTrack: WebmAudioTrack | null = null;
+  let sawUnsupportedAudioTrack = false;
   const videoPackets: WebmPacket[] = [];
   const audioPackets: WebmPacket[] = [];
 
@@ -517,6 +519,8 @@ export function demuxWebm(bytes: Uint8Array): DemuxedWebm {
                   ...(parsed.defaultDurationNs ? { defaultDurationNs: parsed.defaultDurationNs } : {}),
                   ...(parsed.codecPrivate ? { codecPrivate: parsed.codecPrivate } : {}),
                 };
+              } else {
+                sawUnsupportedAudioTrack = true;
               }
             }
           }
@@ -591,6 +595,7 @@ export function demuxWebm(bytes: Uint8Array): DemuxedWebm {
     durationUs,
     videoTrack,
     audioTrack,
+    hasUnsupportedAudioTrack: !audioTrack && sawUnsupportedAudioTrack,
     videoPackets,
     audioPackets,
   };

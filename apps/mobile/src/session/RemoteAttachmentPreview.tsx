@@ -52,6 +52,7 @@ export function RemoteAttachmentPreview(props: {
   name: string;
   mediaKind?: 'audio' | 'video';
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
 }) {
@@ -158,12 +159,14 @@ function RemoteAttachmentBody({
   name,
   mediaKind,
   resolve,
+  resolveForShare,
   onAudioPhaseChange,
   onClose,
 }: {
   name: string;
   mediaKind?: 'audio' | 'video';
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
 }) {
@@ -174,6 +177,8 @@ function RemoteAttachmentBody({
   const shareAbort = useRef<AbortController | null>(null);
   const resolver = useRef(resolve);
   resolver.current = resolve;
+  const shareResolver = useRef(resolveForShare);
+  shareResolver.current = resolveForShare;
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -270,21 +275,30 @@ function RemoteAttachmentBody({
     shareAbort.current = request;
     const work = (async () => {
       let uri = local;
+      let releaseShareSource: (() => void) | undefined;
       try {
+        let shareTarget = file;
+        const alreadyOriginalWebm = Boolean(file.mimeType && /^video\/webm(?:\s*;|$)/i.test(file.mimeType.trim()));
+        if (shareResolver.current && !alreadyOriginalWebm) {
+          shareTarget = await shareResolver.current(request.signal);
+          releaseShareSource = shareTarget.protectLocalFile?.();
+          uri = null;
+        }
         if (!uri)
           uri = await downloadRemoteMediaShareTemp(
-            file.url,
-            file.mimeType ?? "application/octet-stream",
+            shareTarget.url,
+            shareTarget.mimeType ?? "application/octet-stream",
             name,
             request.signal,
           );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         if (alive.current)
-          await Sharing.shareAsync(uri, { mimeType: file.mimeType });
+          await Sharing.shareAsync(uri, { mimeType: shareTarget.mimeType });
       } catch {
         if (alive.current) presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
       } finally {
         if (uri && uri !== local) remove(uri);
+        releaseShareSource?.();
         if (alive.current) setSharing(false);
         shareWork.current = null;
       }

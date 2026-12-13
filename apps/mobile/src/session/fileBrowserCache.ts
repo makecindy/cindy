@@ -387,6 +387,16 @@ export function storeCachedExportUpload(
   }
 }
 
+export function clearCachedExportUrl(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): void {
+  exportUrlMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
+}
+
 export function clearCachedExportUpload(
   deviceId: string,
   workdir: string,

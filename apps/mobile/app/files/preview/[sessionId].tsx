@@ -964,7 +964,8 @@ function AvPreviewPage({
   const [requestEpoch, setRequestEpoch] = useState(0);
   const requestedRef = useRef(false);
   const skipCacheNextRef = useRef(false);
-  const playbackRetriedRef = useRef(false);
+  const retryPhaseRef = useRef<'initial' | 'replayed' | 'refreshed_url'>('initial');
+  const resolvedAtRef = useRef(0);
   const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => releaseSourceRef.current?.(), []);
   const retryFetch = useCallback((forceRefresh = false) => {
@@ -974,18 +975,27 @@ function AvPreviewPage({
     setRequestEpoch((epoch) => epoch + 1);
   }, []);
   const retryPlayback = useCallback(() => {
-    if (!playbackRetriedRef.current && isResolvedMediaStillUsable(resolved)) {
-      playbackRetriedRef.current = true;
+    const usable = isResolvedMediaStillUsable(resolved);
+    if (usable && retryPhaseRef.current === 'initial') {
+      retryPhaseRef.current = 'replayed';
       setNativeFailed(false);
       setWebFailed(false);
       setPlaybackEpoch((epoch) => epoch + 1);
       return;
     }
+    const canRefreshWithoutSkipCache =
+      !usable && (retryPhaseRef.current !== 'refreshed_url' || Date.now() - resolvedAtRef.current > 30_000);
     releaseSourceRef.current?.();
     releaseSourceRef.current = undefined;
     setResolved(null);
     setNativeFailed(false);
     setWebFailed(false);
+    if (canRefreshWithoutSkipCache) {
+      retryPhaseRef.current = 'refreshed_url';
+      retryFetch(false);
+      return;
+    }
+    retryPhaseRef.current = 'initial';
     retryFetch(true);
   }, [resolved, retryFetch]);
   const handleNativePlaybackError = useCallback((detail: string) => {
@@ -1035,7 +1045,10 @@ function AvPreviewPage({
           return;
         }
         completed = true;
-        playbackRetriedRef.current = false;
+        resolvedAtRef.current = Date.now();
+        if (skipCache || retryPhaseRef.current !== 'refreshed_url') {
+          retryPhaseRef.current = 'initial';
+        }
         releaseSourceRef.current?.();
         releaseSourceRef.current = next.protectLocalFile?.();
         setNativeFailed(false);

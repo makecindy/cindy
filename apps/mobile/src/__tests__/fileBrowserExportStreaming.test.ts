@@ -205,4 +205,56 @@ describe('file browser playback and download', () => {
     expect(permRead).toHaveBeenCalledTimes(2);
     expect(permRead.mock.calls[1]?.[4]).toMatchObject({ skipCache: true });
   });
+
+  it('retains cached ossKey after presignGet succeeds so expired URLs refresh without re-uploading', async () => {
+    const readBytes = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ossKey: 'oss/retained-key',
+        mimeType: 'video/mp4',
+        size: 120_000,
+      })
+      .mockResolvedValueOnce({
+        ossKey: 'oss/forced-new-key',
+        mimeType: 'video/mp4',
+        size: 120_000,
+      });
+    const maker = { fileBrowser: { readBytes, cacheScope: 'refresh-scope' } } as any;
+    const presignGet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/v1.mp4',
+        expiresAt: new Date(Date.now() - 10_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/v2.mp4',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/v3.mp4',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+    const baseDeps = {
+      maker,
+      deviceId: 'refresh-dev',
+      stream: true,
+      videoCompat: 'mp4' as const,
+      openLink: vi.fn(async () => undefined),
+      presignGet,
+    };
+
+    const first = await exportRemoteFile(baseDeps, '/repo', 'clip.webm', 15);
+    expect(first.url).toBe('https://cdn.example/v1.mp4');
+    expect(readBytes).toHaveBeenCalledTimes(1);
+
+    const refreshed = await exportRemoteFile(baseDeps, '/repo', 'clip.webm', 15);
+    expect(refreshed.url).toBe('https://cdn.example/v2.mp4');
+    expect(readBytes).toHaveBeenCalledTimes(1);
+    expect(presignGet).toHaveBeenNthCalledWith(2, 'oss/retained-key');
+
+    const forced = await exportRemoteFile({ ...baseDeps, skipCache: true }, '/repo', 'clip.webm', 15);
+    expect(forced.url).toBe('https://cdn.example/v3.mp4');
+    expect(readBytes).toHaveBeenCalledTimes(2);
+    expect(readBytes.mock.calls[1]?.[4]).toMatchObject({ skipCache: true });
+  });
 });

@@ -226,9 +226,9 @@ async function transcodeVideoTrack(
 async function transcodeAudioTrack(
   track: WebmAudioTrack,
   packets: readonly WebmPacket[],
-): Promise<{ sampleRate: number; channels: number; audioSpecificConfig?: Uint8Array; samples: Mp4AudioSample[] } | undefined> {
-  if (typeof AudioDecoder !== 'function' || typeof AudioEncoder !== 'function' || !packets.length) {
-    return undefined;
+): Promise<{ sampleRate: number; channels: number; audioSpecificConfig?: Uint8Array; samples: Mp4AudioSample[] }> {
+  if (typeof AudioDecoder !== 'function' || typeof AudioEncoder !== 'function') {
+    throw new Error('WEBCODECS_AUDIO_UNAVAILABLE');
   }
   const decoderConfig: AudioDecoderConfig = {
     codec: track.codec,
@@ -237,7 +237,9 @@ async function transcodeAudioTrack(
     ...(track.codecPrivate ? { description: track.codecPrivate } : {}),
   };
   const decodeSupport = await AudioDecoder.isConfigSupported(decoderConfig).catch(() => null);
-  if (!decodeSupport?.supported) return undefined;
+  if (!decodeSupport?.supported) {
+    throw new Error(`WEBCODECS_AUDIO_DECODE_UNSUPPORTED:${track.codec}`);
+  }
 
   let encoder: AudioEncoder | null = null;
   let actualSampleRate = track.sampleRate;
@@ -313,13 +315,13 @@ async function transcodeAudioTrack(
   try {
     decoder.configure(decoderConfig);
     for (const packet of packets) {
-      if (fatalError) return undefined;
+      if (fatalError) throw fatalError;
       await waitForQueue(
         () => Math.max(decoder.decodeQueueSize, pendingAudio, encoder?.encodeQueueSize ?? 0),
         16,
         () => disposed || fatalError !== null,
       );
-      if (fatalError) return undefined;
+      if (fatalError) throw fatalError;
       decoder.decode(
         new EncodedAudioChunk({
           type: 'key',
@@ -331,17 +333,17 @@ async function transcodeAudioTrack(
     }
     await decoder.flush();
     await encodeChain;
-    if (fatalError || !encoder) return undefined;
+    if (fatalError) throw fatalError;
+    if (!encoder) throw new Error('WEBCODECS_NO_AUDIO_FRAMES');
     await (encoder as AudioEncoder).flush();
-    if (fatalError || !samples.length) return undefined;
+    if (fatalError) throw fatalError;
+    if (!samples.length) throw new Error('WEBCODECS_EMPTY_AAC_OUTPUT');
     return {
       sampleRate: actualSampleRate,
       channels: actualChannels,
       ...(audioSpecificConfig ? { audioSpecificConfig } : {}),
       samples,
     };
-  } catch {
-    return undefined;
   } finally {
     disposed = true;
     try { decoder.close(); } catch {}
@@ -357,6 +359,9 @@ export async function transcodeWebmBytesToMp4(inputBytes: Uint8Array): Promise<U
   const demuxed = demuxWebm(inputBytes);
   if (!demuxed.videoTrack || !demuxed.videoPackets.length) {
     throw new Error('WEBM_NO_VIDEO_TRACK');
+  }
+  if (demuxed.hasUnsupportedAudioTrack) {
+    throw new Error('WEBCODECS_AUDIO_DECODE_UNSUPPORTED');
   }
   const video = await transcodeVideoTrack(demuxed.videoTrack, demuxed.videoPackets);
   const audio =
