@@ -24654,6 +24654,7 @@
       "memberPermissionLabel": "Permissão: {{mode}}",
       "removeSelectedMember": "Remover este membro",
       "selectMember": "Selecione um membro para editar",
+      "addMemberToEdit": "Adicione um novo membro para editar as configurações dele",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique em uma área vazia para cancelar a seleção.",
       "startsImmediately": "Começa imediatamente",
       "companionUnavailable": "Amigo indisponível",

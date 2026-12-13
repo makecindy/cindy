@@ -24331,6 +24331,7 @@
       "memberPermissionLabel": "Izin: {{mode}}",
       "removeSelectedMember": "Hapus anggota ini",
       "selectMember": "Pilih anggota untuk diedit",
+      "addMemberToEdit": "Tambahkan anggota baru untuk mengedit pengaturannya",
       "selectMemberHint": "Ubah tugas, model, izin, proyek, dan komputer di sini. Klik area kosong di kanvas untuk membatalkan pilihan.",
       "startsImmediately": "Mulai segera",
       "companionUnavailable": "Rekan tidak tersedia",

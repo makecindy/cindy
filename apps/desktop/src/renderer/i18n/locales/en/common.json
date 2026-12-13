@@ -24371,6 +24371,7 @@
       "memberPermissionLabel": "Permission: {{mode}}",
       "removeSelectedMember": "Remove this member",
       "selectMember": "Select a member to edit",
+      "addMemberToEdit": "Add a new member to edit their settings",
       "selectMemberHint": "Edit the initial instructions, model, permissions, project, and computer here. Click an empty area on the canvas to clear the selection.",
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",

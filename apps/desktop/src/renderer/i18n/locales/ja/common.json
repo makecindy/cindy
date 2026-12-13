@@ -24231,6 +24231,7 @@
       "memberPermissionLabel": "権限：{{mode}}",
       "removeSelectedMember": "このメンバーを削除",
       "selectMember": "メンバーを選択して設定",
+      "addMemberToEdit": "新しいメンバーを追加して設定を編集",
       "selectMemberHint": "タスク、モデル、権限、プロジェクト、実行コンピューターを変更できます。キャンバスの空白をクリックすると選択を解除できます。",
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",

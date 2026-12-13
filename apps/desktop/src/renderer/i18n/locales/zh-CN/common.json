@@ -24234,6 +24234,7 @@
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除这个成员",
       "selectMember": "选择成员后可编辑设置",
+      "addMemberToEdit": "添加新成员后可编辑设置",
       "selectMemberHint": "点击空白处可取消选择。",
       "startsImmediately": "立即开始",
       "companionUnavailable": "伙伴暂不可用",

@@ -24654,6 +24654,7 @@
       "memberPermissionLabel": "Autorisation : {{mode}}",
       "removeSelectedMember": "Retirer ce membre",
       "selectMember": "Sélectionnez un membre à modifier",
+      "addMemberToEdit": "Ajoutez un nouveau membre pour modifier ses paramètres",
       "selectMemberHint": "Modifiez ici la tâche, le modèle, les autorisations, le projet et l’ordinateur. Cliquez dans une zone vide pour effacer la sélection.",
       "startsImmediately": "Démarre immédiatement",
       "companionUnavailable": "Ami indisponible",

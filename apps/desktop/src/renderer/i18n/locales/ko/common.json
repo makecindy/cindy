@@ -24231,6 +24231,7 @@
       "memberPermissionLabel": "권한: {{mode}}",
       "removeSelectedMember": "이 멤버 제거",
       "selectMember": "설정할 구성원을 선택하세요",
+      "addMemberToEdit": "새 구성원을 추가하면 설정을 편집할 수 있습니다",
       "selectMemberHint": "여기서 작업, 모델, 권한, 프로젝트와 실행 컴퓨터를 변경할 수 있습니다. 캔버스의 빈 공간을 클릭하면 선택이 해제됩니다.",
       "startsImmediately": "즉시 시작",
       "companionUnavailable": "동반자를 사용할 수 없음",

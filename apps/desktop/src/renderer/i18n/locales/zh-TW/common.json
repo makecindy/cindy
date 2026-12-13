@@ -24231,6 +24231,7 @@
       "memberPermissionLabel": "權限：{{mode}}",
       "removeSelectedMember": "移除這個成員",
       "selectMember": "選取一個成員，在這裡設定",
+      "addMemberToEdit": "新增成員後可編輯設定",
       "selectMemberHint": "你可以在這裡修改任務、模型、權限、專案和執行裝置。點選畫布空白處可取消選取。",
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",

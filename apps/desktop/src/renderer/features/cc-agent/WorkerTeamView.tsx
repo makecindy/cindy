@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { displayNameOfStoredModelId, getModel } from '@cindy/model-providers';
 import { Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
-import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -160,6 +160,7 @@ export function WorkerTeamView({
   const confirmingFavoriteRemoval = useRef(false);
   const favoriteRemovalTrigger = useRef<HTMLButtonElement | null>(null);
   const [addDeviceId, setAddDeviceId] = useState<string | null>();
+  const localAddTriggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContent, setDialogContent] = useState<HTMLDivElement | null>(null);
   const [autoAddPending, setAutoAddPending] = useState(false);
   const settlingVoiceRef = useRef(false);
@@ -312,6 +313,8 @@ export function WorkerTeamView({
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
+  const addCapacityBlockedReason = canAdd ? undefined : hardLimitWarning ?? t('orca.teamView.limitsUnavailable');
+  const showAppendEmptyState = count === 0 && (existingMembers?.length ?? 0) > 0;
   const limitsReady = limits !== null;
   const favoritesChecking = favorites.enabled && favorites.checkingAvailability;
   useEffect(() => {
@@ -720,6 +723,11 @@ export function WorkerTeamView({
     </div>
   );
 
+  const setAddMemberOpen = (deviceId: string | null, next: boolean) => {
+    setAutoAddPending(false);
+    setAddDeviceId((current) => next ? deviceId : current === deviceId ? undefined : current);
+  };
+
   const renderDevice = (device: WorkerTeamDevice | null) => {
     const deviceId = device?.deviceId ?? null;
     const name = device?.name ?? localName;
@@ -730,9 +738,7 @@ export function WorkerTeamView({
     const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
       description={device ? undefined : localDescription} />;
     const canAddHere = canAdd && (!device || (device.online && device.supported));
-    const blockedReason = !canAdd
-      ? hardLimitWarning ?? t('orca.teamView.limitsUnavailable')
-      : device ? deviceBlockedReason(device) : undefined;
+    const blockedReason = addCapacityBlockedReason ?? (device ? deviceBlockedReason(device) : undefined);
     const add = !progress && <TeamAddMember
       name={singleDevice ? localLabel : name}
       tile={singleDevice}
@@ -740,10 +746,8 @@ export function WorkerTeamView({
       description={subtitle}
       label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
       open={canAddHere && addDeviceId === deviceId}
-      onOpenChange={(next) => {
-        setAutoAddPending(false);
-        setAddDeviceId((current) => next ? deviceId : current === deviceId ? undefined : current);
-      }}
+      onOpenChange={(next) => setAddMemberOpen(deviceId, next)}
+      triggerRef={deviceId === null ? localAddTriggerRef : undefined}
       blockedReason={blockedReason}
       roles={roleChoices}
       companions={availableCompanions.filter((companion) => companion.deviceId === deviceId)}
@@ -1041,7 +1045,20 @@ export function WorkerTeamView({
                         <span aria-hidden className="flex h-12 w-12 items-center justify-center rounded-full border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
                           <Users size={22} />
                         </span>
-                        <h2 className="text-14 font-medium">{t('orca.teamView.selectMember')}</h2>
+                        <h2 className="text-14 font-medium">
+                          {t(showAppendEmptyState ? 'orca.teamView.addMemberToEdit' : 'orca.teamView.selectMember')}
+                        </h2>
+                        {showAppendEmptyState && (
+                          <DisabledTeamActionTip label={t('orca.teamView.addMember')} reason={addCapacityBlockedReason}>
+                            <Button type="button" size="sm" variant="secondary" className="disabled:pointer-events-none"
+                              aria-haspopup="dialog" aria-expanded={canAdd && addDeviceId === null} disabled={!canAdd} onClick={() => {
+                                localAddTriggerRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+                                setAddMemberOpen(null, true);
+                              }}>
+                              <Plus size={15} aria-hidden />{t('orca.teamView.addMember')}
+                            </Button>
+                          </DisabledTeamActionTip>
+                        )}
                       </div>
                     )}
                     {prepareAllMembers && cards.map(({ member }) => (
@@ -1305,7 +1322,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, blockedReason, onAddRole, onAddCompanion, portalContainer, tile,
+  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer, tile,
 }: {
   label: string;
   name: string;
@@ -1315,6 +1332,7 @@ function TeamAddMember({
   companions: readonly SelectableCompanion[];
   open: boolean;
   onOpenChange: (next: boolean) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
   blockedReason?: string;
   portalContainer: HTMLElement | null;
   tile: boolean;
@@ -1327,6 +1345,7 @@ function TeamAddMember({
       <DisabledTeamActionTip label={label} reason={blockedReason}>
         <PopoverTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="secondary"
             className={cn('w-full disabled:pointer-events-none',

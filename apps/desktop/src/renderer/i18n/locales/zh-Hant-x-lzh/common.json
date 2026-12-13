@@ -24231,6 +24231,7 @@
       "memberPermissionLabel": "權限：{{mode}}",
       "removeSelectedMember": "移除此成員",
       "selectMember": "擇一員以設之",
+      "addMemberToEdit": "添新員，乃可設之",
       "selectMemberHint": "於此改其任事、模型、權限、專案及所用之機。點空處，可釋所選。",
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暫不可用",

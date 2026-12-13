@@ -554,6 +554,27 @@ describe('team planner device layout', () => {
     expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
   });
 
+  it('opens the existing add menu from the settings pane when only existing members are present', async () => {
+    const user = userEvent.setup();
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} initiallyEmpty
+      existingMembers={[{ id: 'existing', name: 'Existing reviewer', executionDeviceId: null }]} />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const grid = within(screen.getByTestId('worker-team-local-grid'));
+    expect(settings.getByText('orca.teamView.addMemberToEdit')).toBeTruthy();
+    expect(settings.queryByText('orca.teamView.selectMember')).toBeNull();
+    expect(grid.queryByRole('button', { name: 'Existing reviewer' })).toBeNull();
+
+    const shortcut = settings.getByRole('button', { name: 'orca.teamView.addMember' });
+    await user.click(shortcut);
+    expect(grid.getByRole('button', { name: 'orca.teamView.addMember' }).getAttribute('aria-expanded')).toBe('true');
+    const picker = within(screen.getByRole('dialog', { name: 'orca.teamView.addMember' }));
+    await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(settings.queryByText('orca.teamView.addMemberToEdit')).toBeNull();
+    expect(settings.getByRole('button', { name: 'orca.teamView.changeRole' })).toBeTruthy();
+  });
+
   it('does not reopen automatically when an empty team first reaches the hard limit', async () => {
     const onSubmit = vi.fn();
     const planner = (limits: WorkerTeamLimits | null) => <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember initiallyEmpty />;
@@ -895,7 +916,8 @@ describe('team favorites', () => {
       await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
     }
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'One reviewer' }).disabled).toBe(false);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' }).disabled).toBe(false);
+    const canvas = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    expect(canvas.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' }).disabled).toBe(false);
     view.rerender(planner({ activeCount: 7, softLimit: 5, hardLimit: 10 }));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentReview' }).disabled).toBe(false);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Review team' }).disabled).toBe(false);
