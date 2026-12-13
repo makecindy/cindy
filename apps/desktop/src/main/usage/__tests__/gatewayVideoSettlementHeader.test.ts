@@ -32,6 +32,22 @@ describe('video settlement response projection', () => {
     });
   });
 
+  it.each(['', 'complete'])('keeps a pending binding only for successful creation with incomplete state %s', (state) => {
+    const headers = { ...pendingHeaders, 'X-Xindong-Settlement-State': state };
+    expect(readGatewayVideoBilling(response(headers, 202), 'creation')).toEqual({
+      mode: 'final', settlement: { ref: 'stable-ref', state: 'pending', currency: 'CNY' },
+    });
+    expect(readGatewayVideoBilling(response(headers, 202))).toEqual({ mode: 'final', settlement: null });
+    expect(readGatewayVideoBilling(response(headers, 500), 'creation')).toEqual({ mode: 'final', settlement: null });
+    expect(readGatewayVideoBilling(response(headers, 403), 'creation')).toEqual({ mode: 'unknown' });
+  });
+
+  it.each(['X-Xindong-Settlement-Ref', 'X-Xindong-Currency'])('requires a valid %s for an incomplete creation', (header) => {
+    expect(readGatewayVideoBilling(response({
+      ...pendingHeaders, 'X-Xindong-Settlement-State': '', [header]: '',
+    }, 202), 'creation')).toEqual({ mode: 'final', settlement: null });
+  });
+
   it('preserves exact decimal charged amount and uses ref separately from settlement id', () => {
     expect(readGatewayVideoBilling(response(completeHeaders))).toEqual({
       mode: 'final',

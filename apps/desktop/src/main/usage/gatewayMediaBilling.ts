@@ -67,7 +67,7 @@ export async function prepareGatewayMediaBilling(input: {
   };
   const record = async (response: Response): Promise<void> => {
     if (input.onVideoFinal) {
-      const projection = readGatewayVideoBilling(response);
+      const projection = readGatewayVideoBilling(response, 'creation');
       if (projection.mode === 'final') {
         await input.onVideoFinal(projection, videoTarget);
         return;

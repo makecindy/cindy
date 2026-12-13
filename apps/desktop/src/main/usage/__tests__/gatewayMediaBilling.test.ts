@@ -129,18 +129,22 @@ describe('Gateway media billing', () => {
     expect(mocks.schedulePush).toHaveBeenCalledExactlyOnceWith('schedule-1');
   });
 
-  it('hands final video billing to its settlement recorder without treating upstream cost or estimate as spend', async () => {
+  it.each([
+    { status: 500, settlementState: 'pending' },
+    { status: 202, settlementState: '' },
+    { status: 202, settlementState: 'complete' },
+  ])('hands final video creation ($status, $settlementState) to its recorder without treating estimates as spend', async ({ status, settlementState }) => {
     const onVideoFinal = vi.fn(async () => undefined);
     const db = { tx: mocks.tx } as unknown as DbClient;
     const record = await prepareGatewayMediaBilling({
       model: 'video-model', onVideoFinal, db, sessionId: 'session-1',
       estimatedBilling: () => ({ amount: 2, currency: 'CNY' }),
     });
-    const res = new Response(null, { status: 500, headers: {
+    const res = new Response(null, { status, headers: {
       'X-Nova-AIGateway-Billing': encode({ cost: 3 }),
       'X-Xindong-Billing-Mode': 'final',
       'X-Xindong-Settlement-Ref': 'stable-ref',
-      'X-Xindong-Settlement-State': 'pending',
+      'X-Xindong-Settlement-State': settlementState,
       'X-Xindong-Currency': 'CNY',
     } });
     mocks.owner = 'owner-b';

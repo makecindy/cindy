@@ -30,7 +30,10 @@ function decimalAmount(value: string | null): string | null {
   return value;
 }
 
-export function readGatewayVideoBilling(response: Pick<Response, 'status' | 'headers'>): GatewayVideoBillingProjection {
+export function readGatewayVideoBilling(
+  response: Pick<Response, 'status' | 'headers'>,
+  source: 'lookup' | 'creation' = 'lookup',
+): GatewayVideoBillingProjection {
   if (response.status === 401 || response.status === 403) return { mode: 'unknown' };
   const { headers } = response;
   const mode = headers.get('X-Xindong-Billing-Mode');
@@ -39,13 +42,15 @@ export function readGatewayVideoBilling(response: Pick<Response, 'status' | 'hea
   const state = headers.get('X-Xindong-Settlement-State');
   const currency = headers.get('X-Xindong-Currency');
   if (!ref || (currency !== 'CNY' && currency !== 'USD')) return { mode: 'final', settlement: null };
-  if (state === 'pending') return { mode: 'final', settlement: { ref, currency, state } };
-  if (state !== 'complete') return { mode: 'final', settlement: null };
+  const pending: GatewayVideoSettlement = { ref, currency, state: 'pending' };
+  if (state === 'pending') return { mode: 'final', settlement: pending };
+  const incomplete = source === 'creation' && response.status >= 200 && response.status < 300 ? pending : null;
+  if (state !== 'complete') return { mode: 'final', settlement: incomplete };
   const chargedAmount = decimalAmount(headers.get('X-Xindong-Charged-Amount'));
   const settlementId = opaqueHeader(headers, 'X-Xindong-Settlement-Id');
   const outcome = opaqueHeader(headers, 'X-Xindong-Settlement-Outcome');
   if (chargedAmount === null || !settlementId || !outcome) {
-    return { mode: 'final', settlement: null };
+    return { mode: 'final', settlement: incomplete };
   }
   return { mode: 'final', settlement: { ref, state, settlementId, chargedAmount, currency, outcome } };
 }
