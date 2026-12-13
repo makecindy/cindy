@@ -2742,6 +2742,7 @@ function renderWorkGroupChild(
     subagentModelByToolUseId: ReadonlyMap<string, string>;
     userTurnUsageDetailsByAssistantId: ReadonlyMap<string, TurnUsageDetails>;
     buddyLetterReplyTargets?: ReadonlyMap<string, BuddyLetterReplyTarget>;
+    simplifiedBotConversation?: boolean;
   },
   highlightClientId?: string | null,
 ): ReactNode {
@@ -2801,6 +2802,7 @@ function renderWorkGroupChild(
         continuationInFlightProjectionCapability={props.continuationInFlightProjectionCapability}
         localFileRefs={props.localFileRefs}
         buddyLetterReplyTarget={props.buddyLetterReplyTargets?.get(item.message.clientId)}
+        simplifiedBotConversation={props.simplifiedBotConversation}
       />
     </div>
   );
@@ -6459,6 +6461,7 @@ export function MessageStream({
       subagentModelByToolUseId,
       userTurnUsageDetailsByAssistantId,
       buddyLetterReplyTargets: buddyReplyTargets,
+      simplifiedBotConversation,
     }),
     [
       pluginUi,
@@ -6485,6 +6488,7 @@ export function MessageStream({
       subagentModelByToolUseId,
       userTurnUsageDetailsByAssistantId,
       buddyReplyTargets,
+      simplifiedBotConversation,
     ],
   );
 

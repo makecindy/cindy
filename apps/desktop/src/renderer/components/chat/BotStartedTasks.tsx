@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePrStatuses } from '@/contexts/PrRefsContext';
+import { usePrActions, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -702,10 +702,15 @@ export function pickSessionPrLink(
 }
 
 function SessionPrChip({ sessionId }: { sessionId?: string }) {
-  const { successfulStatuses, fetchStatusesForSession } = usePrStatuses(sessionId ?? '');
+  const target = parseLinkedSessionTarget(sessionId);
+  const bareSessionId = target?.sessionId ?? sessionId ?? '';
+  const deviceId = target?.deviceId;
+  const { successfulStatuses } = usePrStatuses(bareSessionId);
+  const { registerPrConsumer } = usePrActions();
   useEffect(() => {
-    if (sessionId) fetchStatusesForSession(sessionId);
-  }, [sessionId, fetchStatusesForSession]);
+    if (!bareSessionId) return;
+    return registerPrConsumer(bareSessionId, deviceId);
+  }, [bareSessionId, deviceId, registerPrConsumer]);
   const pr = pickSessionPrLink(successfulStatuses);
   if (!pr) return null;
   return (

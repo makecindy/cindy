@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const prMocks = vi.hoisted(() => ({
+  successfulStatuses: new Map<string, unknown>(),
+  registerPrConsumer: vi.fn((_sessionId: string, _deviceId?: string) => () => undefined),
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'pr-chip-test' } }),
+  useOptionalAuthDeviceId: () => undefined,
+}));
+vi.mock('@/contexts/PrRefsContext', () => ({
+  usePrStatuses: () => ({
+    successfulStatuses: prMocks.successfulStatuses,
+    statuses: prMocks.successfulStatuses,
+    refreshError: false,
+    fetchStatusesForSession: vi.fn(),
+  }),
+  usePrActions: () => ({
+    registerPrConsumer: prMocks.registerPrConsumer,
+    fetchStatusesForSession: vi.fn(),
+    ensurePrStatus: vi.fn(),
+    invalidateRemotePrRefs: vi.fn(),
+  }),
+}));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import { BotBuddyReplyPill } from '../BotStartedTasks';
+import type { PrStatusResult } from '@/lib/gitContext.types';
+
+function renderPill(sessionId: string) {
+  return render(
+    <MemoryRouter>
+      <BotBuddyReplyPill
+        senderSessionId={sessionId}
+        senderTitle="Sender task"
+        preview="回信第一行"
+        expanded={false}
+        onToggle={() => undefined}
+      />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  prMocks.successfulStatuses = new Map();
+  prMocks.registerPrConsumer.mockReset();
+  prMocks.registerPrConsumer.mockImplementation(() => () => undefined);
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('SessionPrChip', () => {
+  it('registers a PR consumer for the bare sender session and shows the chip once statuses load late', () => {
+    const { rerender } = renderPill('device-9::sender-1');
+    expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-1', 'device-9');
+    expect(screen.queryByRole('link')).toBeNull();
+
+    prMocks.successfulStatuses = new Map<string, PrStatusResult>([
+      ['k1', {
+        ok: true, owner: 'cyancity', repo: 'cindy', prNumber: 42, status: 'open',
+        title: 'PR 42', htmlUrl: 'https://github.com/cyancity/cindy/pull/42',
+        branch: 'feat/x', unresolvedCount: 0,
+      }],
+    ]);
+    rerender(
+      <MemoryRouter>
+        <BotBuddyReplyPill
+          senderSessionId="device-9::sender-1"
+          senderTitle="Sender task"
+          preview="回信第一行"
+          expanded={false}
+          onToggle={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+
+    const link = screen.getByRole('link');
+    expect(link.getAttribute('href')).toBe('https://github.com/cyancity/cindy/pull/42');
+    expect(link.textContent).toContain('#42');
+  });
+
+  it('releases the PR consumer on unmount', () => {
+    const unsubscribe = vi.fn();
+    prMocks.registerPrConsumer.mockImplementation(() => unsubscribe);
+    const { unmount } = renderPill('sender-2');
+    expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-2', undefined);
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no chip while the sender session has no successful PR status', () => {
+    renderPill('sender-3');
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+});
