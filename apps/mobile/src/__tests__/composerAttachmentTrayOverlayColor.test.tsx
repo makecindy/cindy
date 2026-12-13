@@ -102,7 +102,7 @@ vi.mock("lucide-react-native", async () => {
     (name: string) =>
     ({ color }: { color: string }) =>
       createElement("i", { "data-testid": name, "data-color": color });
-  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
+  return { Clock: icon("clock"), Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
 });
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -154,6 +154,23 @@ const colorOf = (selector: string) =>
   host.querySelector(selector)?.getAttribute("data-color");
 
 describe("composer attachment tray overlay foreground", () => {
+  it("keeps pending items still during send and restores upload indicators on return to editing", () => {
+    const render = (sending: boolean) => act(() => root.render(
+      <ComposerAttachmentTray
+        attachments={[]} previews={{}} testIDPrefix="t"
+        pendingUploads={[pending("photo"), { ...pending("document"), kind: "file" }, pending("failed", true)]}
+        pastePlaceholderCount={1} sending={sending}
+        onPreview={() => {}} onPreviewPending={() => {}} onRemove={() => {}}
+      />,
+    ));
+    render(true);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-testid="clock"]')).toHaveLength(3);
+    expect(host.querySelector('[data-testid="t.attachmentPendingRetryButton"]')).not.toBeNull();
+    render(false);
+    expect(host.querySelectorAll('[data-testid="spinner"]')).toHaveLength(3);
+  });
+
   it.each(["light", "dark"])(
     "preserves named file chips through upload completion in %s mode",
     (mode) => {

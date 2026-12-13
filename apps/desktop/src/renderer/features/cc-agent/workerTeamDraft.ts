@@ -34,9 +34,19 @@ export interface WorkerTeamExistingMember {
   name: string;
   executionDeviceId: string | null;
   agent?: CreateWorkerForm['agent'];
+  agentDeviceId?: string;
+  providerId?: string;
+  modelId?: string;
   modelLabel?: string;
+  effort?: string | null;
   projectLabel?: string;
+  projectPath?: string;
   avatar?: BotAvatarProps['bot'];
+}
+
+export interface WorkerTeamAppend {
+  id: string;
+  existingMembers: readonly WorkerTeamExistingMember[];
 }
 
 export interface WorkerTeamCanvas {
