@@ -365,6 +365,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
   }
 
+  async function canPrecheckBusyPrWatch(schedule: Schedule): Promise<boolean> {
+    return await _promptRunner?.canPrecheckBusyPrWatch(schedule) ?? false;
+  }
+
   function getSchedulerIfInitialized(): Scheduler | null {
     return _scheduler;
   }
@@ -413,5 +417,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

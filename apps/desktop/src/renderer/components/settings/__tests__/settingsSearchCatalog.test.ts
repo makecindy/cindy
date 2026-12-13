@@ -646,24 +646,34 @@ describe('settings search catalog', () => {
     expect(ids()).not.toContain('imBot.cindy');
   });
 
-  it('hides app behavior entries in a managed cloud instance', () => {
+  it.each(['linux', 'win32', 'darwin'])('hides app behavior and away sections on managed %s instances', (platform) => {
     const ids = (managedCloudInstance?: boolean) =>
       buildSettingsSearchDocuments(t, TAB_IDS, {
-        platform: 'linux',
-        region: 'cn',
-        mode: 'cloud',
-        membershipKind: 'personal',
+        ...searchContext,
+        platform,
+        osRelease: '24.0.0',
+        linuxTrayCardAvailable: true,
         managedCloudInstance,
-      }).map(({ entry }) => entry.id);
-    for (const id of [
+      })
+        .filter(({ entry }) => ['settings-window-behavior', 'settings-away-from-computer'].includes(entry.fallbackTargetId ?? entry.targetId))
+        .map(({ entry }) => entry.id);
+    const desktop = ids(false);
+    expect(ids()).toEqual(desktop);
+    expect(desktop).toEqual(expect.arrayContaining([
+      'general.windowBehavior',
+      'general.awayFromComputer',
       'settings.devices.keepAwake',
-      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.loginItem.label',
       'settings.windowBehavior.swallowActivationClickLabel',
-    ]) {
-      expect(ids()).toContain(id);
-      expect(ids(false)).toContain(id);
-      expect(ids(true)).not.toContain(id);
-    }
+      ...(platform === 'darwin'
+        ? ['settings.windowBehavior.menubar.label', 'settings.windowBehavior.awayGuard.shortcut.label']
+        : ['settings.windowBehavior.closeBehavior.label']),
+      ...(platform === 'win32'
+        ? ['settings.windowBehavior.trayCard.label']
+        : ['settings.awayFromComputer.mode.system', 'settings.windowBehavior.awayGuard.label', 'settings.windowBehavior.awayGuard.delay.label']),
+      ...(platform === 'linux' ? ['settings.windowBehavior.linuxTrayCard.label'] : []),
+    ]));
+    expect(ids(true)).toEqual([]);
   });
 
   it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {
