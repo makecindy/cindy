@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
-import { catalogQuota } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
+import { catalogPoolAccounts, catalogQuota } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
 import { describeModelCatalog } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -97,6 +97,28 @@ test('separates server quota, daily guidance, personal money and missing balance
   const wallet = read({ wallet: { currency: 'USD', available: 38, observedAtMs: now, promoExpiry: { expiresAtMs: now + 1 } } });
   assert.equal([...wallet.pools.values()][0].reset_at, null);
   assert.doesNotMatch(JSON.stringify([...wallet.pools.values()]), /token/i);
+});
+
+test('remote quota preserves balances and windows only for eligible accounts', () => {
+  const pos = { provider: 'acp-plugin:fixture', device: 'remote', agent: 'acp', model: 'Neon', label: 'Neon' };
+  const balances = [{ currency: 'USD', amount: 8 }];
+  const windows = [window(300, 80)];
+  const account = { id: 'ready', status: 'ready', paused: false, windows, balances };
+  const pool = { deviceId: pos.device, providerId: pos.provider, accounts: [
+    account,
+    { ...account, id: 'balance-only', status: 'limited', windows: [], balances: [{ currency: 'CNY', amount: 13 }] },
+    { ...account, id: 'paused', paused: true },
+    { ...account, id: 'signed-out', status: 'signed-out' },
+    { ...account, id: 'other-model', routingModelIds: ['Opus'] },
+  ] };
+  const read = catalogQuota([], { now, accounts: () => null, remote: source => catalogPoolAccounts(pool, source.model) });
+  const facts = [...read(pos).pools.values()];
+  assert.deepEqual(facts.map(entry => [entry.state, entry.unit, entry.remaining]), [
+    ['ready', 'percent', 20], ['ready', 'USD', 8], ['limited', 'CNY', 13],
+    ['paused', undefined, undefined], ['signed-out', undefined, undefined],
+  ]);
+  assert.equal(facts[0].account_ref, facts[1].account_ref);
+  assert.equal(facts[0].reset_at, now + 18_000_000);
 });
 
 test('project activity reads usage metadata only and excludes shared, private and expired rows', async () => {

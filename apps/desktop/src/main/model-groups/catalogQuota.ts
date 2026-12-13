@@ -21,6 +21,14 @@ export interface AccountReading {
   scope?: string;
 }
 
+export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string): AccountReading[] {
+  return pool.accounts.filter(account => !account.routingModelIds || account.routingModelIds.includes(model)).map(account => {
+    const usable = !account.paused && (account.status === 'ready' || account.status === 'limited');
+    return { id: account.id, state: account.paused ? 'paused' : account.status, payg: account.payAsYouGo,
+      windows: usable ? account.windows : [], balances: usable ? account.balances : undefined };
+  });
+}
+
 export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSummary): AccountReading[] | null {
   const live = listPluginEnginePoolSources(s.provider, s.model);
   return live?.map(a => {

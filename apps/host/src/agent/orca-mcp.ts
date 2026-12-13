@@ -33,6 +33,7 @@ import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../.
 import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
+import { assertHostProductTaskSupported } from './send-preflight.js';
 
 interface OrcaMcpPorts {
   orca: HostOrca;
@@ -345,11 +346,14 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
   orca.bindRestoredReportAcceptance(bridge.prepareLeadReportAcceptance);
   const listTaskModels: OrcaMcpDeps['listAvailableModels'] = async params => {
     const id = params.callerSessionId;
+    const check = orca.captureAuthority();
     const row = id && await getSessionRowSnapshotStrict(id);
     if (!id || !row || row.status !== 'active' || row.source === 'shared' || row.source === 'plugin' || row.source === 'plugin-page')
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
-    const check = orca.captureAuthority();
-    await orca.assertOrcaTaskExecution(id, row);
+    if (row.agentDeviceId || row.remoteHostId)
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task execution is on another host' };
+    assertHostProductTaskSupported(row.source);
+    await orca.assertLocalExecution(id, row);
     check();
     const result = await listModels(params, true);
     check();

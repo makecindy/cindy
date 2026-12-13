@@ -8,7 +8,7 @@ import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
 import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
 import { catalogActivity, catalogDefaults } from './catalogActivity.js';
-import { catalogQuota, pluginAccounts } from './catalogQuota.js';
+import { catalogPoolAccounts, catalogQuota, pluginAccounts } from './catalogQuota.js';
 import type { CatalogContext, CatalogQuery } from './modelCatalog.js';
 import { readModelGroupsConfig } from './store.js';
 
@@ -34,10 +34,7 @@ export async function desktopCatalogContext(query: CatalogQuery, sessionId: stri
         if (!latest || latest.stale || now - latest.builtAtMs > 300_000 || isAccessRevokedByPeer(s.device)
           || !locations.some(location => location.agentDeviceId === s.device)) return null;
         const pool = latest.routing?.pools.find(p => p.deviceId === s.device && p.providerId === s.provider);
-        if (pool) return pool.accounts.filter(a => !a.routingModelIds || a.routingModelIds.includes(s.model)).map(a => ({
-          id: a.id, state: a.paused ? 'paused' : a.status, payg: a.payAsYouGo,
-          windows: !a.paused && (a.status === 'ready' || a.status === 'limited') ? a.windows : [],
-        }));
+        if (pool) return catalogPoolAccounts(pool, s.model);
         const source = latest.routing?.subscriptions.find(item => !item.shared && !item.pooled && item.device?.id === s.device
           && item.providerId === s.provider && item.lastSeenAtMs == null && (!item.routingAgent || item.routingAgent === s.agent));
         return source && !source.codexBuckets ? [{ id: 'default', updated: source.updatedAtMs, state: 'remote_snapshot',
