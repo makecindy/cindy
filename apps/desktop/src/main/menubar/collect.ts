@@ -621,7 +621,7 @@ export function codexSource(
     ...(onlyExpired ? { quotaReadStatus: 'stale' as const } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
-    ...(credits ? { creditsObservedAtMs: creditsSource?.updatedAt ?? null } : {}),
+    ...(credits ? { codexAccountObservedAtMs: creditsSource?.updatedAt ?? null } : {}),
     prepaidUsd: null,
     updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
@@ -725,6 +725,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
     return {
       ...source,
       localPoolAccountId: account.id,
+      ...(source.family === 'codex' ? { codexAccountObservedAtMs: account.usageUpdatedAt ?? null } : {}),
       id: account.id === 'default' ? provider.id : `${provider.id}:account:${account.id}`,
       account: identity,
       ...(label ? { label } : {}),

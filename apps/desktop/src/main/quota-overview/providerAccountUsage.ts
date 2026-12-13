@@ -1,16 +1,19 @@
 import { GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
 import { providerQuotaBalance, publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
 import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
-import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
+import { confirmedCodexBucketObservation, SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
 import { isLiveQuotaWindow, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput } from '../menubar/snapshot.js';
 
 function quotaObservationTimes(source: MenubarSubscriptionInput, liveWindows: readonly MenubarWindowInput[]) {
   if (source.family !== 'codex') return [source.updatedAtMs];
-  const times = liveWindows.map(window => window.observedAtMs === undefined ? source.updatedAtMs : window.observedAtMs);
+  const bucketObservedAt = (at: number | null | undefined) => source.pooled
+    ? confirmedCodexBucketObservation(at, source.codexAccountObservedAtMs)
+    : at === undefined ? source.updatedAtMs : at;
+  const times = liveWindows.map(window => bucketObservedAt(window.observedAtMs));
   if (source.credits !== null || source.creditsUnlimited) {
-    times.push(source.creditsObservedAtMs === undefined ? source.updatedAtMs : source.creditsObservedAtMs);
+    times.push(source.codexAccountObservedAtMs === undefined ? source.updatedAtMs : source.codexAccountObservedAtMs);
   }
-  return times.length ? times : [source.updatedAtMs];
+  return times.length ? times : [bucketObservedAt(source.updatedAtMs)];
 }
 
 export function projectProviderAccountUsage(
@@ -59,9 +62,11 @@ export function projectProviderAccountUsage(
       : source.family === 'grok' ? ADAPTIVE_QUOTA_TIERS.xaiSubscription.idleThrottleMs
       : source.family === 'plugin' ? ADAPTIVE_QUOTA_TIERS.pluginHarness.idleThrottleMs
       : ADAPTIVE_QUOTA_TIERS.officialProviderApi.idleThrottleMs;
-    const observed = quotaObservationTimes(source, liveWindows).filter((at): at is number => at !== null && Number.isSafeInteger(at) && at > 0);
+    const times = quotaObservationTimes(source, liveWindows);
+    const observed = times.filter((at): at is number => at !== null && Number.isSafeInteger(at) && at > 0);
     const updatedAtMs = observed.reduce<number | null>((latest, at) => Math.max(latest ?? 0, at), null);
-    const oldReading = observed.some(at => nowMs - at >= maxAgeMs);
+    const oldReading = observed.some(at => nowMs - at >= maxAgeMs)
+      || (source.family === 'codex' && source.pooled && observed.length < times.length);
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
       || (!measured && (windows.length < allWindows.length || liveBalances.length < quotaBalances.length || unlimitedExpired))) status = 'stale';

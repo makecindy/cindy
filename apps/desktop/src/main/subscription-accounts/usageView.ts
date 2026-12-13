@@ -2,6 +2,11 @@ import type { SubscriptionAccountUsage, SubscriptionProvider } from '../../share
 
 export const SUBSCRIPTION_USAGE_TTL_MS = 180_000;
 
+export function confirmedCodexBucketObservation(bucketAt?: number | null, readAt?: number | null): number | null {
+  return typeof bucketAt === 'number' && Number.isFinite(bucketAt) && bucketAt > 0
+    && typeof readAt === 'number' && Number.isFinite(readAt) && bucketAt <= readAt ? bucketAt : null;
+}
+
 export function subscriptionUsageView(input: {
   providerId: string;
   provider: SubscriptionProvider;
@@ -38,9 +43,7 @@ export function subscriptionUsageView(input: {
     }
   }
   for (const [id, bucket] of Object.entries(usage?.codex?.buckets ?? {})) {
-    const bucketAt = timestamp(bucket.updatedAt);
-    const readAt = timestamp(input.updatedAt);
-    const observedAt = bucketAt !== null && readAt !== null && bucketAt <= readAt ? bucketAt : null;
+    const observedAt = confirmedCodexBucketObservation(bucket.updatedAt, input.updatedAt);
     for (const key of ['primary', 'secondary'] as const) {
       const window = bucket[key];
       if (window) add(`${id}:${key}`, window.usedPercent, window.windowMinutes, window.resetsAt, observedAt);

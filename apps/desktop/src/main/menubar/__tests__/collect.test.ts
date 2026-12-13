@@ -1111,6 +1111,39 @@ describe('collectMenubarInputs', () => {
     })),
   };
 
+  it.each([NOW - 1000, undefined])('keeps a partially updated Codex bucket stale after a full read at %s', usageUpdatedAt => {
+    const usage = { codex: { credits: null, buckets: { codex: {
+      limitId: 'codex', limitName: null, updatedAt: NOW,
+      primary: { usedPercent: 10, windowMinutes: 300, resetsAt: nowSec + 60 },
+      secondary: { usedPercent: 65, windowMinutes: 10_080, resetsAt: nowSec + 3600 },
+    } } } };
+    const project = (readAt?: number, nowMs = NOW) => projectProviderAccountUsage(subscriptionPoolSources(provider({ id: pool.providerId }), {
+      ...pool, accounts: [{ ...pool.accounts[0], usage, usageUpdatedAt: readAt }],
+    }, NOW), pool.providerId, nowMs).accounts[0];
+    expect(project(usageUpdatedAt)).toMatchObject({ status: 'stale', updatedAtMs: null,
+      windows: [{ usedPercent: 10 }, { usedPercent: 65 }] });
+    expect(project(NOW)).toMatchObject({ status: 'available', updatedAtMs: NOW });
+    expect(project(usageUpdatedAt, NOW + 3_600_000)).toMatchObject({ status: 'stale', updatedAtMs: null, windows: [] });
+  });
+
+  it('keeps the last confirmed Codex observation when a partially updated scoped bucket expires', () => {
+    const stableBucket = { limitId: 'codex', limitName: null, updatedAt: NOW - 2000, primary: null,
+      secondary: { usedPercent: 30, windowMinutes: 10_080, resetsAt: nowSec + 3600 } };
+    const usage = { codex: { credits: null, buckets: { codex: stableBucket,
+      spark: { ...stableBucket, limitId: 'spark', updatedAt: NOW,
+        secondary: { usedPercent: 65, windowMinutes: 10_080, resetsAt: nowSec + 1 } },
+    } } };
+    const sources = subscriptionPoolSources(provider({ id: pool.providerId }), {
+      ...pool, accounts: [{ ...pool.accounts[0], usage, usageUpdatedAt: NOW - 1000 }],
+    }, NOW);
+    expect(projectProviderAccountUsage(sources, pool.providerId, NOW).accounts[0]).toMatchObject({
+      status: 'stale', updatedAtMs: stableBucket.updatedAt, windows: [{ usedPercent: 30 }, { usedPercent: 65 }],
+    });
+    expect(projectProviderAccountUsage(sources, pool.providerId, NOW + 1000).accounts[0]).toMatchObject({
+      status: 'available', updatedAtMs: stableBucket.updatedAt, windows: [{ usedPercent: 30 }],
+    });
+  });
+
   it.each([
     { balance: '0', unlimited: false, amount: 0, creditsAt: NOW - 600_000 },
     { balance: '21', unlimited: false, amount: 21, creditsAt: NOW - 600_000 },
