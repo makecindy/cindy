@@ -3,7 +3,8 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
 import type { WorkerExecutionDevice, WorkerInfo } from './hooks/workerProjectionStore';
-import { shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayName, shouldShowWorkerLabel } from './workerLabel';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
 export type WorkerArchiveConfirm = (options: ConfirmOptions) => Promise<boolean>;
 
@@ -14,16 +15,16 @@ export function workerDeviceName(
   return device.deviceName ?? t('orca.rolePill.unknownDevice');
 }
 
-export function getWorkerArchiveDisplayName(worker: WorkerInfo): string {
-  return shouldShowWorkerLabel(worker.role, worker.label)
+export function getWorkerArchiveDisplayName(worker: WorkerInfo, t: TFunction): string {
+  return !worker.bot?.name && !BUILTIN_WORKER_ROLES.includes(worker.role) && shouldShowWorkerLabel(worker.role, worker.label)
     ? `${worker.role} #${worker.label}`
-    : worker.role;
+    : getWorkerDisplayName(worker, t);
 }
 
 export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction, target: WorkerInfo) {
   return confirm({
     title: t('newChat.collaboration.archiveWorkerConfirmTitleName', {
-      name: getWorkerArchiveDisplayName(target),
+      name: getWorkerArchiveDisplayName(target, t),
       defaultValue: 'Archive worker {{name}}?',
     }),
     description: target.executionDevice

@@ -50,7 +50,8 @@ import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePlug
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayName, shouldShowWorkerLabel } from './workerLabel';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
 
@@ -527,7 +528,7 @@ function WorkerMenuRows({
 }
 
 function WorkerMenuRow({
-  worker, compact, current, kind, label, onSelect, onArchive, onEdit,
+  worker, compact, current, kind, label: duplicateLabel, onSelect, onArchive, onEdit,
 }: {
   worker: WorkerInfo;
   compact: boolean;
@@ -539,6 +540,10 @@ function WorkerMenuRow({
   onEdit?: (workerId: string) => void;
 }) {
   const { t } = useTranslation();
+  const displayName = getWorkerDisplayName(worker, t);
+  const builtinRole = BUILTIN_WORKER_ROLES.includes(worker.role);
+  const label = builtinRole ? null : duplicateLabel;
+  const identifier = builtinRole ? worker.label : label;
   const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
   const unavailableLabel = offline ? t('orca.rolePill.deviceUnreachable') : null;
@@ -551,7 +556,7 @@ function WorkerMenuRow({
   ) : modelLine);
   const hasMetadata = Boolean(project || deviceName || summary);
   const isError = kind === 'error';
-  const ariaName = label ? `${worker.role} #${label}` : worker.role;
+  const ariaName = label ? `${displayName} #${label}` : displayName;
   const editLabel = t('orca.rolePill.editWorkerAria', { name: ariaName });
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: ariaName });
   const [identifierBase, identifierSuffix = ''] = label?.split(/(-\d+)$/) ?? [];
@@ -590,20 +595,20 @@ function WorkerMenuRow({
       observer.disconnect();
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [worker.role, label, project?.name, deviceName, model, effort, unavailableLabel]);
+  }, [displayName, label, project?.name, deviceName, model, effort, unavailableLabel]);
 
   return (
     <div className="group/worker relative">
       <Tip
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
-          <div>{worker.role}</div>
-          {label && <div>#{label}</div>}
+          <div>{displayName}</div>
+          {identifier && <div>#{identifier}</div>}
           {project && <WorkerLocationLine icon={Folder}><span>{project.name}</span></WorkerLocationLine>}
           {deviceName && <WorkerLocationLine icon={Monitor}><span>{deviceName}</span></WorkerLocationLine>}
           {(unavailableLabel || modelLine) && <div>{unavailableLabel ?? modelLine}</div>}
           {project && project.path !== project.name && <div>{project.path}</div>}
         </div>}
-        controlledOpen={clipped && !actionHovered ? undefined : false}
+        controlledOpen={(clipped || (builtinRole && identifier)) && !actionHovered ? undefined : false}
         resetHoverOnControlChange
         side="left"
         delay={650}
@@ -621,7 +626,7 @@ function WorkerMenuRow({
               'min-h-[18px] truncate text-13 font-medium leading-[1.4] text-[var(--text-primary)]',
               compact && compactActionMargin,
             )}>
-              {worker.role}
+              {displayName}
             </span>
             {label && (
               <span className="flex min-w-0">
@@ -1061,8 +1066,10 @@ function WorkerTab({
   const cardHovered = useRef(false);
   const returningFocus = useRef(false);
   const detailsId = useId();
-  const label = duplicateRole || shouldShowWorkerLabel(worker.role, worker.label) ? worker.label : null;
-  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker) });
+  const displayName = getWorkerDisplayName(worker, t);
+  const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
+    ? worker.label : null;
+  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, t) });
   const copyLabel = t('orca.rolePill.copyIdentifier');
   const isError = attentionKind === 'error';
   const unreachable = worker.executionDevice?.reachable === false;
@@ -1169,7 +1176,7 @@ function WorkerTab({
               compact
             />
             <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.bot?.name ?? worker.role}
+              {displayName}
             </span>
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1235,7 +1242,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.bot?.name ?? worker.role}
+          {displayName}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1745,7 +1752,9 @@ export function RolePillDropdown({
           isError={currentAttention === 'error'}
           compact
         />
-        <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">{worker.role}</span>
+        <span className="min-w-0 truncate font-medium text-[var(--text-primary)]" title={worker.label || undefined}>
+          {getWorkerDisplayName(worker, t)}
+        </span>
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (
           <ChevronUp size={11} className="text-[var(--text-tertiary)]" />

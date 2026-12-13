@@ -9,11 +9,17 @@ import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
-const confirm = vi.hoisted(() => vi.fn(async (_opts: { description: string }) => false));
+const confirm = vi.hoisted(() => vi.fn(async (_opts: { title: string; description: string }) => false));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { name?: string }) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'newChat.collaboration.archiveWorkerConfirmTitleName') return `归档 Worker ${values?.name}？`;
+      return key;
+    },
+  }),
 }));
 
 vi.mock('@/hooks/useAppShortcut', () => ({
@@ -58,6 +64,52 @@ describe('RolePillDropdown worker on another computer', () => {
   afterEach(() => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it.each(['0', '1'])('shows the same localized member name with team mode %s', async (flag) => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    confirm.mockClear();
+    const developer = worker({
+      role: 'developer',
+      label: 'developer-2',
+      executionDevice: { deviceId: 'studio', remoteSessionId: 'task-studio', deviceName: 'Mac Studio', reachable: false, workingDir: null },
+    });
+    const buddy = worker({
+      workerId: 'worker-buddy',
+      sessionId: 'proxy-buddy',
+      role: 'developer',
+      label: 'developer-3',
+      bot: { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' },
+    });
+    const custom = worker({ workerId: 'worker-custom', sessionId: 'proxy-custom', role: '调研', label: 'researcher' });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, buddy, custom]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={3}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const trigger = screen.getByRole('button', { name: '开发 2' });
+    expect(screen.getByRole('button', { name: '审阅伙伴' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '调研' })).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      fireEvent(trigger, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(within(screen.getByRole('dialog', { name: '开发 2' })).getByText('#developer-2')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'orca.rolePill.archiveWorkerAria' })[0]!);
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: '归档 Worker 开发 2？',
+      description: 'orca.rolePill.archiveRemoteWorkerConfirmDesc',
+    })));
   });
 
   it('lists the remote project, execution device and model on separate lines', async () => {
