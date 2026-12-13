@@ -86,6 +86,7 @@ export default {
         await remote.getByText(await ui.t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: 'Mac Studio' }), { exact: true }).waitFor();
         await ui.capture('archive-confirmation');
         await remote.getByRole('button', { name: confirmText, exact: true }).click();
+        await page.waitForFunction(() => document.querySelectorAll('[data-existing-team-member]').length === 1);
         await roster.filter({ hasText: '调研' }).waitFor({ state: 'detached' });
         assert.equal(await roster.count(), 1);
         assert.equal(await single.isEnabled(), true);
