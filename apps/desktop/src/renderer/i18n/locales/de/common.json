@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Beende die ältere Version von Cindy vollständig. Falls die Übergabe weiterhin nicht gelingt, starte den Computer neu und versuche es erneut.",
+    "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
+    "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
+    "WRITER_STILL_RUNNING": "Ein anderer Cindy-Prozess verwendet dieses Profil. Beende ihn vollständig und versuche es erneut.",
+    "HANDOVER_UNVERIFIED": "Cindy konnte die Übergabe nicht bestätigen. Schließe die ältere App und prüfe den Profilordner, bevor du es erneut versuchst."
+  },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
     "note": "Scanne den QR-Code oder öffne die Google-Seite. Sobald Antigravity den Zugriff bestätigt, wird die Aufgabe fortgesetzt.",

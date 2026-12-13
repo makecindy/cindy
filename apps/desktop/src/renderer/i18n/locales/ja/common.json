@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "古いバージョンの Cindy を完全に終了してください。それでも引き継ぎが完了しない場合は、コンピュータを再起動してからもう一度お試しください。",
+    "WRITER_UPGRADE_REQUIRED": "Cindy を更新してから、もう一度開いてこのプロファイルを使用してください。",
+    "HOST_PROFILE_ADOPTED": "このプロファイルは Cindy バックグラウンドサービスに切り替わりました。古いデスクトップアプリを閉じ、更新された Cindy クライアントを開いてください。",
+    "WRITER_STILL_RUNNING": "別の Cindy プロセスがこのプロファイルを使用しています。完全に終了してから、もう一度お試しください。",
+    "HANDOVER_UNVERIFIED": "引き継ぎを確認できませんでした。古いアプリを閉じ、プロファイルの場所を確認してからもう一度お試しください。"
+  },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
     "note": "QR コードをスキャンするか、Google のページを開いて確認してください。Antigravity がアクセスを確認すると、タスクが再開します。",
