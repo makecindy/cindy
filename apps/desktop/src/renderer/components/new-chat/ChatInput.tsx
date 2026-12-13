@@ -744,6 +744,7 @@ interface ChatInputProps {
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
   middleToolbarSlot?: ReactNode;
+  leadTeamEntry?: ReactNode;
   draftTeam?: { label: string; membersLabel: string; sendLabel: string; notice?: string; onEdit: () => void };
   compactMiddleToolbarSlot?: ReactNode;
   topSlot?: React.ReactNode;
@@ -1040,6 +1041,7 @@ export function ChatInput({
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
+  leadTeamEntry,
   draftTeam,
   compactMiddleToolbarSlot,
   topSlot,
@@ -9230,6 +9232,7 @@ export function ChatInput({
                   {modelSelector}
                 </div>
                 ) : null}
+                {leadTeamEntry}
                 {draftTeam && (
                   <Button size="xs" variant="secondary" className="px-2 text-12" onClick={draftTeam.onEdit}>
                     {draftTeam.label}

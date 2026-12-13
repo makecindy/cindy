@@ -20,6 +20,8 @@ import { createOrcaEnableRequest } from '../../../src/renderer/features/cc-agent
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
 import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
 import type { OrcaActiveTeamCreationState, OrcaMemberCreationQueueSnapshot } from '../../../src/renderer/features/cc-agent/orcaMemberCreationQueue';
+import { OrcaLeadComposerTeam } from '../../../src/renderer/features/cc-agent/OrcaLeadComposerTeam';
+import { useWorkerProjection, useWorkerProjectionOwner } from '../../../src/renderer/features/cc-agent/hooks/workerProjectionStore';
 import { OrcaWorkerPanel } from '../../../src/renderer/features/cc-agent/OrcaWorkerPanel';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../src/shared/orca-worker-project';
@@ -361,8 +363,46 @@ const appendFavorite: OrcaSavedTeam = {
   })),
 };
 
-function AppendTeamFixture() {
-  return <div data-ui-page-control>
+function LeadComposerTeamFixture({ sidebarOpen }: { sidebarOpen: boolean }) {
+  const leadSessionId = 'fixture-lead';
+  useWorkerProjectionOwner(leadSessionId);
+  const roster = useWorkerProjection(leadSessionId);
+  const attachments = useAttachments(leadSessionId);
+  return (
+    <main data-testid="fixture-lead-composer" className="flex h-screen flex-row bg-content-area">
+      <section className="flex min-w-0 flex-1 flex-col justify-between">
+        <h1 className="px-6 pt-5 text-base font-medium">发布前检查</h1>
+        <div className="mx-auto w-full max-w-[900px] px-6 pb-6">
+          <ChatInput
+            attachmentState={attachments}
+            initialWorkingDir={lead.directory}
+            runtimeAgentKind="codex"
+            vendorKey="codex"
+            initialModel="fixture-model"
+            initialProviderId={provider.id}
+            showFolderPicker={false}
+            disableAutofocus
+            onSend={forbid('send from Lead composer')}
+            leadTeamEntry={<OrcaLeadComposerTeam
+              leadSessionId={leadSessionId}
+              leadTitle="发布前检查"
+              deviceId={null}
+              roster={roster}
+              leadModel={{ agent: 'codex', model: 'fixture-model', providerId: provider.id }}
+              leadPermissionMode="auto"
+            />}
+          />
+        </div>
+      </section>
+      {sidebarOpen && <aside data-testid="fixture-collaboration-sidebar" className="w-[360px] border-l border-border">
+        <AppendTeamFixture control={false} />
+      </aside>}
+    </main>
+  );
+}
+
+function AppendTeamFixture({ control = true }: { control?: boolean }) {
+  return <div data-ui-page-control={control || undefined}>
     <OrcaWorkerPanel leadSessionId="fixture-lead" leadTaskTitle="发布前检查"
       deviceId={null} agentDeviceId={null} viewVisible
       leadModel={{ agent: 'codex', model: 'fixture-model', providerId: 'fixture-codex' }}
@@ -440,7 +480,7 @@ void mountPage({
     const teamEntry = ctx.page === 'orca-team-enable';
     const draftProjects = ctx.page === 'orca-new-task-worker-project';
     const appendEntry = teamEntry && ctx.case.startsWith('append-');
-    if (appendEntry) {
+    if (appendEntry && (!ctx.case.startsWith('append-composer') || ctx.case === 'append-composer-open')) {
       const url = new URL(window.location.href);
       url.searchParams.set('sidebarWindow', '1');
       window.history.replaceState(null, '', url);
@@ -524,7 +564,7 @@ void mountPage({
             }
           : forbid('maker.enableOrca'),
       },
-      ...(ctx.case === 'new-task' ? { voiceInput: {
+      ...(ctx.case === 'new-task' || ctx.case.startsWith('append-composer') ? { voiceInput: {
         getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
         onDataChanged: subscription('voice'),
         onEvent: subscription('voiceSession'),
@@ -581,7 +621,7 @@ void mountPage({
         orcaWorkflows: {
           ...(teamEntry || draftProjects ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': appendEntry ? appendWorkers : teamWorkers }),
-            getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
+            getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ctx.case === 'append-composer-limit' ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
             getByLeadSession: async () => null,
             createWorker: async ({ label, role, workerPermissionMode, initialTask }: { label: string; role: string; workerPermissionMode?: string; initialTask?: string }) => {
               if (appendEntry) {
@@ -637,6 +677,9 @@ void mountPage({
     };
   },
   render: (ctx) => {
+    if (ctx.page === 'orca-team-enable' && ctx.case.startsWith('append-composer')) {
+      return <LeadComposerTeamFixture sidebarOpen={ctx.case === 'append-composer-open'} />;
+    }
     if (ctx.page === 'orca-team-enable' && ctx.case.startsWith('append-')) return <AppendTeamFixture />;
     if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
       return <V5ComparisonFixture scenario={ctx.case} />;

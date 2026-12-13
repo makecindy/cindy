@@ -214,6 +214,8 @@ export interface CreateWorkerPopoverProps {
   leadSessionId?: string;
   open: boolean;
   openInSingleMode?: boolean;
+  forceInitialTeamMode?: boolean;
+  teamModeLockReason?: string;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
   title?: string;
@@ -318,6 +320,8 @@ function CreateWorkerPopoverForm({
   leadSessionId,
   open,
   openInSingleMode = false,
+  forceInitialTeamMode = false,
+  teamModeLockReason,
   onClose,
   onCreate,
   title,
@@ -453,7 +457,7 @@ function CreateWorkerPopoverForm({
         } else setTeamDraft(editDraft);
       }
       const hasDraft = restored && Boolean(restored.draft?.members.length || restored.unsavedDraft?.length || restored.favoriteDrafts?.size);
-      setTeamSelected(Boolean(editDraft || (!openInSingleMode && hasDraft)));
+      setTeamSelected(Boolean(forceInitialTeamMode || editDraft || (!openInSingleMode && hasDraft)));
       setShowPermissionConflicts(false);
     } else {
       setTeamSelected(false);
@@ -461,7 +465,7 @@ function CreateWorkerPopoverForm({
       setPreparedMembers(new Map());
       setShowPermissionConflicts(false);
     }
-  }, [editDraft, open, openInSingleMode, teamAvailable, isNewTaskTeam, appendTeamId, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
+  }, [editDraft, forceInitialTeamMode, open, openInSingleMode, teamAvailable, isNewTaskTeam, appendTeamId, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
   useEffect(() => {
     if (!open || !teamDraftScope || appendTeamId) return;
     return () => {
@@ -2543,8 +2547,8 @@ function CreateWorkerPopoverForm({
           submitHint={teamEnable?.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
           headerControls={(afterVoice) => <OrcaTeamModeSwitch
             team
-            disabled={teamProgress?.running}
-            disabledReason={teamProgress?.running ? t('orca.teamMode.creatingHint') : undefined}
+            disabled={teamProgress?.running || !!teamModeLockReason}
+            disabledReason={teamProgress?.running ? t('orca.teamMode.creatingHint') : teamModeLockReason}
             onChange={(next) => afterVoice(() => {
               if (teamProgress) {
                 if (!next && !teamProgress.running) teamProgress.onSwitchToSingle();
