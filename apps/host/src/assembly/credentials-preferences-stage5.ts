@@ -49,21 +49,12 @@ export function createCredentialsPreferences<Settings>(ports: CredentialsPrefere
     return oauth.logout(provider, lease);
   }
   const task = createTaskWriteRecovery(ports.tasks);
-  function local(lease: CredentialLease) {
-    checkCredentialLease(lease);
-    if (lease.caller !== 'window') throw new Error('Local task UI required');
-  }
   return {
     'safe-storage-store': files.store,
     'safe-storage-remove': files.remove,
-    'analytics:legal-terms-accept': (lease: CredentialLease) => ports.withPreferenceWriter(() => {
-      const check = () => local(lease);
-      acceptLegalTerms(LEGAL_TERMS_VERSION, ports.terms, check);
-      check();
-      ports.broadcastSettings();
-      check();
-      return ports.settings();
-    }),
+    'analytics:legal-terms-accept': (lease: LocalWindowLease) => ports.withPreferenceWriter(() =>
+      acceptWindowTerms(lease, check => acceptLegalTerms(LEGAL_TERMS_VERSION, ports.terms, check),
+        () => ports.broadcastSettings(), () => ports.settings())),
     'maker:lsp-mode:set': (lease: CredentialLease, enabled: boolean) => ports.withPreferenceWriter(() => {
       const check = () => local(lease);
       check();
@@ -86,9 +77,41 @@ export function createCredentialsPreferences<Settings>(ports: CredentialsPrefere
       local(lease);
       return oauth.captureCancel('xai', lease)();
     },
-    'maker:get-plugin-write-access-recovery': (lease: CredentialLease, id: unknown) => task(id, false, () => local(lease)),
-    'maker:retry-plugin-write-access': (lease: CredentialLease, id: unknown) => task(id, true, () => local(lease)),
+    'maker:get-plugin-write-access-recovery': (lease: LocalWindowLease, id: unknown) => recoverWindowTask(task, lease, id, false),
+    'maker:retry-plugin-write-access': (lease: LocalWindowLease, id: unknown) => recoverWindowTask(task, lease, id, true),
     'maker:llamacpp:files': (lease: CredentialLease, repo: unknown) => listLlamaRepositoryFiles(repo,
       (name, signal) => resolveHfRepository(name, signal, ports.metadata), () => local(lease), lease.signal),
   };
+}
+
+type LocalWindowLease = CredentialLease & { assertDelivery?(): void };
+
+function local(lease: CredentialLease) {
+  checkCredentialLease(lease);
+  if (lease.caller !== 'window') throw new Error('Local task UI required');
+}
+
+function delivery(lease: LocalWindowLease) {
+  if (!lease.assertDelivery) return undefined;
+  return () => {
+    lease.signal.throwIfAborted();
+    if (!lease.document || lease.caller !== 'window') throw new Error('Local task UI required');
+    lease.assertDelivery!();
+  };
+}
+
+export function acceptWindowTerms<T>(lease: LocalWindowLease, accept: (check: () => void) => void,
+  notify: () => void, snapshot: () => T) {
+  const check = () => local(lease);
+  const deliver = delivery(lease) ?? check;
+  accept(check);
+  deliver();
+  notify();
+  deliver();
+  return snapshot();
+}
+
+export function recoverWindowTask(task: ReturnType<typeof createTaskWriteRecovery>, lease: LocalWindowLease,
+  id: unknown, retry: boolean) {
+  return task(id, retry, () => local(lease), delivery(lease));
 }
