@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
@@ -58,9 +59,10 @@ function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['pr
 }
 
 export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
-  leadTitle, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
+  leadTitle, appending = false, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
 }: {
   leadTitle?: string;
+  appending?: boolean;
   onBackground: () => void;
   onClose: () => void;
   onEscape: () => void;
@@ -136,7 +138,9 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
             <span className="shrink-0">{memberStatus.get(id)}</span>
           </div>
           {failure && <p className={progress.status === 'not-created' ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]'}>
-            {getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
+            {appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
+              ? t('orca.teamProgress.configurationUnavailable')
+              : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
           </p>}
           {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
             <p className="text-[var(--warning-fg)]">

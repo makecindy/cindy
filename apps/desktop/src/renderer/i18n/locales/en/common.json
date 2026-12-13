@@ -24203,6 +24203,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
+      "configurationUnavailable": "The selected model or collaboration settings are unavailable.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24261,6 +24262,14 @@
       "taskComputer": "Computer running this session"
     },
     "teamView": {
+      "appendTitle": "Add team members",
+      "existingCount_one": "{{count}} on team",
+      "existingCount_other": "{{count}} on team",
+      "alreadyOnTeam": "Already on team",
+      "appendCount_one": "{{count}} to add",
+      "appendCount_other": "{{count}} to add",
+      "appendMembers_one": "Add {{count}} member",
+      "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
       "anotherComputerHint": "Choose a computer for another member",
@@ -24334,6 +24343,7 @@
       "invalidMember": "Check the highlighted member’s settings.",
       "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
+      "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",

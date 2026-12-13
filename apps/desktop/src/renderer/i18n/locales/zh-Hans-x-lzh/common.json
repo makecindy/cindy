@@ -24066,6 +24066,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所选模型或协同设定已不可用。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24124,6 +24125,11 @@
       "taskComputer": "任务所在之机"
     },
     "teamView": {
+      "appendTitle": "为团队增员",
+      "alreadyOnTeam": "已在团队",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待增 {{count}} 人",
+      "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
@@ -24197,6 +24203,7 @@
       "invalidMember": "请察所标之成员设置。",
       "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
+      "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",

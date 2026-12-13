@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Columns2, X } from 'lucide-react';
@@ -13,19 +13,29 @@ import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { toast } from '@/lib/toast';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { CCAgentSessionView } from './CCAgentSessionView';
 import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
+import { useOrcaTeamEnableRun } from './OrcaTeamEnableDialog';
+import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
+import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { requestCreateOrcaMember } from './orcaMemberCreation';
+import { readOrcaCreationRoster, rosterTeamId } from './orcaMemberCreationState';
+import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
+import type { WorkerTeamAppend } from './workerTeamDraft';
+import { snapshotWorkerTeamAppend } from './workerTeamAppend';
 import { subscribeNewWorkerShortcut } from './lib/newWorkerShortcut';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 export interface OrcaWorkerPanelProps {
   leadSessionId: string;
+  leadTaskTitle?: string;
   leadBotId?: string | null;
   deviceId?: string | null;
   agentDeviceId?: string | null;
@@ -78,6 +88,7 @@ function sameVisibleSessionPayload(
 
 export function OrcaWorkerPanel({
   leadSessionId,
+  leadTaskTitle,
   leadBotId,
   deviceId,
   agentDeviceId,
@@ -172,8 +183,34 @@ export function OrcaWorkerPanel({
     deviceId !== undefined &&
     (!editingRemote || editCapabilities.capabilities?.supportsOrcaWorkerUpdate === true);
 
-  const handleOpenCreate = useCallback(async () => {
+  const teamProgressViewId = useId();
+  const { run, viewing, blockingRun } = useOrcaTeamEnableRun(leadSessionId, teamProgressViewId);
+  const appendAllowed = deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')
+    && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled();
+  const [appendEntry, setAppendEntry] = useState<{
+    leadSessionId: string;
+    deviceId: typeof deviceId;
+    owner: DataOwnerGeneration;
+    result: WorkerTeamAppend;
+  } | null>(null);
+  const leadTitle = leadTaskTitle || t('ccAgent.common.unnamedSession');
+  const appendTeam = appendAllowed && !blockingRun && appendEntry?.leadSessionId === leadSessionId
+    && appendEntry.deviceId === deviceId && isDataOwnerGenerationCurrent(appendEntry.owner) ? appendEntry.result : undefined;
+  const currentAppendRoute = useRef({ leadSessionId, deviceId });
+  currentAppendRoute.current = { leadSessionId, deviceId };
+
+  const openCreateRevision = useRef(0);
+  const [preferSingle, setPreferSingle] = useState(false);
+  useLayoutEffect(() => () => { openCreateRevision.current += 1; }, []);
+
+  const openCreate = useCallback(async (isActive: () => boolean = () => true, fromShortcut = false, single = fromShortcut) => {
+    const revision = ++openCreateRevision.current;
+    const owner = getDataOwnerGeneration();
     const result = await refreshCreationState();
+    const isCurrent = () => revision === openCreateRevision.current && isActive() && isDataOwnerGenerationCurrent(owner)
+      && currentAppendRoute.current.leadSessionId === leadSessionId && currentAppendRoute.current.deviceId === deviceId;
+    if (!isCurrent()) return;
+
     if (result.status !== 'applied') {
       toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
       return;
@@ -181,9 +218,42 @@ export function OrcaWorkerPanel({
     const activeCount = result.workers.filter((worker) =>
       isActiveWorkerStatus(worker.status),
     ).length;
-    if (result.hardLimit !== null && activeCount >= result.hardLimit) return;
+    if (result.hardLimit === null ? fromShortcut : activeCount >= result.hardLimit) return;
+    const currentRoster = !appendAllowed ? null : result.workers.length
+      ? { teamId: rosterTeamId(leadSessionId, result.workers), workers: result.workers }
+      : await readOrcaCreationRoster(leadSessionId, deviceId, { confirmEmptyTeam: true });
+    if (!isCurrent()) return;
+    const appendSnapshot = currentRoster?.teamId
+      ? snapshotWorkerTeamAppend(currentRoster.teamId, currentRoster.workers, deviceId ?? null, t)
+      : null;
+    setAppendEntry(appendSnapshot ? { leadSessionId, deviceId, owner, result: appendSnapshot } : null);
+    setPreferSingle(single);
     setCreateOpen(true);
-  }, [refreshCreationState, setCreateOpen, t]);
+  }, [appendAllowed, deviceId, leadSessionId, refreshCreationState, setCreateOpen, t]);
+
+  useEffect(() => () => orcaTeamEnableRuns.background(teamProgressViewId), [teamProgressViewId]);
+  useLayoutEffect(() => {
+    if (!viewVisible) orcaTeamEnableRuns.background(teamProgressViewId);
+  }, [teamProgressViewId, viewVisible]);
+  const background = () => orcaTeamEnableRuns.background(teamProgressViewId);
+  const progress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
+    appending: true,
+    onBackground: background,
+    onClose: background,
+    onEscape: background,
+    onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, teamProgressViewId); },
+    onSwitchToSingle: () => {
+      if (!run || isTeamEnableRunBlocking(run)) return;
+      background();
+      void openCreate(undefined, false, true);
+    },
+  });
+  const activeAppendTeam = viewing ? run?.appendTeam : appendTeam;
+  const closeCreate = () => {
+    openCreateRevision.current += 1;
+    setCreateOpen(false);
+    setAppendEntry(null);
+  };
 
   const handleOpenSettings = useCallback(() => {
     navigate('/settings?section=collaboration');
@@ -206,23 +276,14 @@ export function OrcaWorkerPanel({
     let active = true;
     const unsubscribe = subscribeNewWorkerShortcut(async (targetLeadId) => {
       if (targetLeadId && targetLeadId !== leadSessionId) return false;
-      const result = await refreshCreationState();
-      if (!active) return true;
-      if (result.status !== 'applied') {
-        toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
-        return true;
-      }
-      const activeCount = result.workers.filter((worker) =>
-        isActiveWorkerStatus(worker.status),
-      ).length;
-      if (result.hardLimit !== null && activeCount < result.hardLimit) setCreateOpen(true);
+      await openCreate(() => active, true);
       return true;
     }, leadSessionId);
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [leadSessionId, refreshCreationState, setCreateOpen, t, viewVisible]);
+  }, [leadSessionId, openCreate, viewVisible]);
 
   useEffect(() => {
     if (!isAgentIslandSupported()) return;
@@ -258,7 +319,7 @@ export function OrcaWorkerPanel({
           softLimit={softLimit}
           hardLimit={hardLimit}
           onSwitchFocus={handleSwitchFocus}
-          onOpenCreate={() => void handleOpenCreate()}
+          onOpenCreate={() => void openCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
           onArchiveWorker={handleArchiveWorker}
@@ -441,9 +502,31 @@ export function OrcaWorkerPanel({
       </div>
       <CreateWorkerPopover
         leadSessionId={leadSessionId}
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        open={createOpen && !viewing}
+        openInSingleMode={preferSingle || !appendTeam}
+        onClose={closeCreate}
         onCreate={handleCreateWorker}
+        appendTeam={activeAppendTeam}
+        teamProgress={progress}
+        favoritesContext={activeAppendTeam ? {
+          leadSessionId,
+          leadIsOnCurrentComputer: deviceId === null,
+          capabilities: null,
+        } : undefined}
+        teamEnable={appendTeam ? {
+          leadName: leadTitle,
+          onSubmit: (members, draft, canvas) => {
+            const started = orcaTeamEnableRuns.start({
+              leadSessionId,
+              leadDeviceId: deviceId ?? undefined,
+              expectedTeamId: appendTeam.id,
+              members,
+              append: requestCreateOrcaMember,
+            }, draft, undefined, { viewId: teamProgressViewId, canvas, leadTitle, appendTeam });
+            if (started) closeCreate();
+            return Boolean(started);
+          },
+        } : undefined}
         deviceId={deviceId ?? undefined}
         sshRemote={sshRemote}
         executionDevicesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}

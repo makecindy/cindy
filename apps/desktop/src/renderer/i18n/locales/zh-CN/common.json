@@ -24066,6 +24066,7 @@
       "firstMessageSent": "第一句话已发给 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所选模型或协同配置已不可用。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正在创建 {{created}} / {{total}}",
@@ -24124,6 +24125,14 @@
       "taskComputer": "任务所在电脑"
     },
     "teamView": {
+      "appendTitle": "添加团队成员",
+      "existingCount_one": "已有 {{count}} 人",
+      "existingCount_other": "已有 {{count}} 人",
+      "alreadyOnTeam": "已在团队",
+      "appendCount_one": "待追加 {{count}} 人",
+      "appendCount_other": "待追加 {{count}} 人",
+      "appendMembers_one": "追加 {{count}} 人",
+      "appendMembers_other": "追加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
       "anotherComputerHint": "点一台，把成员放过去",
@@ -24197,6 +24206,7 @@
       "invalidMember": "请检查标出的成员设置。",
       "permissionConflict": "这位成员的权限会受同批其他成员的选择影响，请明确选择权限。",
       "limitsUnavailable": "暂时无法读取团队人数上限。",
+      "applyHardLimit": "套用后会超过 {{count}} 人上限。有名额时可逐个添加，也可以先归档现有成员腾出名额。",
       "hardLimit": "已达到 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "更改 {{name}} 的角色",

@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { OrcaSavedTeam } from '@cindy/maker-shared/orca-saved-teams';
 import type { ProviderView } from '@cindy/model-providers';
 import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -19,6 +20,7 @@ import { createOrcaEnableRequest } from '../../../src/renderer/features/cc-agent
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
 import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
 import type { OrcaActiveTeamCreationState, OrcaMemberCreationQueueSnapshot } from '../../../src/renderer/features/cc-agent/orcaMemberCreationQueue';
+import { OrcaWorkerPanel } from '../../../src/renderer/features/cc-agent/OrcaWorkerPanel';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../src/shared/orca-worker-project';
 import { startNewTaskTeam } from '../../../src/renderer/features/cc-agent/startNewTaskTeam';
@@ -86,6 +88,7 @@ const buddies = [
 
 let submitted: CreateWorkerForm | null = null;
 let submittedTeam: readonly { form: CreateWorkerForm }[] = [];
+const appendWrites: Array<{ label: string; workerPermissionMode?: string; initialTask?: string }> = [];
 const teamWorkers: Array<{ id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }> = [];
 const firstReceipt = Promise.withResolvers<void>();
 const newTaskDeviceDirectory = Promise.withResolvers<{ devices: DeviceLinkDeviceView[] }>();
@@ -107,6 +110,7 @@ Object.assign(window, {
   collabStart: {
     submitted: () => submitted,
     submittedTeam: () => submittedTeam,
+    appendWrites: () => [...appendWrites],
     remoteRoleCalls: () => remoteRoleCalls,
     releaseTeamFirst: () => firstReceipt.resolve(),
     teamMembers: () => teamWorkers.map(({ label }) => label),
@@ -337,6 +341,35 @@ function NewTaskTeamFixture() {
   </>;
 }
 
+const appendExistingWorkers = ['developer', 'researcher'].map((role, index) => ({
+  id: `existing-${role}`, sessionId: `task-existing-${role}`, teamId: 'fixture-current-team', leadSessionId: 'fixture-lead',
+  role: index === 0 ? role : '调研', label: role, status: 'idle' as const, focused: index === 0,
+  session: { agentKind: 'codex', model: 'fixture-model', providerId: 'fixture-codex' },
+  ...(index === 1 ? { executionDevice: {
+    deviceId: 'studio', remoteSessionId: 'studio-researcher', deviceName: 'Mac Studio',
+    reachable: true, workingDir: '/projects/design-system',
+  } } : {}),
+}));
+const appendFavorite: OrcaSavedTeam = {
+  id: 'fixture-release-team',
+  name: '交付前检查',
+  createdAt: 100,
+  revision: 1,
+  members: ['developer', 'tester'].map(role => ({
+    role, agent: 'codex' as const, model: 'fixture-model', effort: 'high',
+    providerId: 'fixture-codex', followsWorkerPermissionDefault: true as const,
+  })),
+};
+
+function AppendTeamFixture() {
+  return <div data-ui-page-control>
+    <OrcaWorkerPanel leadSessionId="fixture-lead" leadTaskTitle="发布前检查"
+      deviceId={null} agentDeviceId={null} viewVisible
+      leadModel={{ agent: 'codex', model: 'fixture-model', providerId: 'fixture-codex' }}
+      leadPermissionMode="auto" />
+  </div>;
+}
+
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(scenario !== 'team-enable');
@@ -406,6 +439,12 @@ void mountPage({
   host: (ctx) => {
     const teamEntry = ctx.page === 'orca-team-enable';
     const draftProjects = ctx.page === 'orca-new-task-worker-project';
+    const appendEntry = teamEntry && ctx.case.startsWith('append-');
+    if (appendEntry) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('sidebarWindow', '1');
+      window.history.replaceState(null, '', url);
+    }
     if ((teamEntry || draftProjects) && !crypto.randomUUID) {
       Object.defineProperty(crypto, 'randomUUID', { value: () => {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -415,10 +454,13 @@ void mountPage({
         return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
       } });
     }
-    let rejectReviewer = teamEntry && ctx.case === 'partial';
+    const appendWorkers = [...appendExistingWorkers];
+    const pausedAppend = Promise.withResolvers<void>();
+    let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
+    let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || ctx.case === 'new-task') {
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || ctx.case === 'new-task' || appendEntry) {
       setDataOwnerGeneration('fixture-owner');
     }
     const owner = getDataOwnerGeneration();
@@ -437,14 +479,20 @@ void mountPage({
         ? { ...lead, directory: '/projects/gone', baseRepo: null, branch: null, exists: false }
         : lead;
     return {
+      ...(appendEntry ? { orcaSavedTeams: {
+        get: async () => ({ ok: true, snapshot: { revision: 1, favorites: [appendFavorite], legacyImport: null }, canImport: false }),
+        apply: forbid('save an append plan'),
+        onChanged: subscription('savedTeams'),
+      } } : {}),
       workerPrefsOwnerScopeKey: () => '0123456789abcdef0123',
       workerPermissionPreference: async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
         if (request?.kind === 'reset') {
+          if (appendEntry) throw new Error('Append must not reset Worker permission preferences');
           if (ctx.case === 'permission-default-unavailable') throw new Error('[PRECONDITION_FAILED] Worker preferences window is not ready');
           if (!request.confirmedFullAccess) throw new Error('Full access confirmation required');
           setWorkerPermissionModePreference(null, owner.dataOwnerId);
         }
-        return { defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner.dataOwnerId) };
+        return { defaultMode: appendEntry ? 'auto' : 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner.dataOwnerId) };
       },
       ...(draftProjects ? {
         fsBrowse: { statPath: async (directory: string) => ({ kind: 'dir' as const, resolvedPath: directory }) },
@@ -455,7 +503,7 @@ void mountPage({
       } : {}),
       maker: {
         ...(draftProjects ? { plugins: { getState: async () => ({ effectiveEnabled: true }) } } : {}),
-        getCapabilities: async () => ctx.case === 'new-task'
+        getCapabilities: async () => ctx.case === 'new-task' || appendEntry
           ? { ...capabilities, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true }
           : capabilities,
         listAvailableAgents: async () => ['codex'],
@@ -532,10 +580,30 @@ void mountPage({
         } : {}),
         orcaWorkflows: {
           ...(teamEntry || draftProjects ? {
-            listWorkersByLeads: async () => ({ 'fixture-lead': teamWorkers }),
-            getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+            listWorkersByLeads: async () => ({ 'fixture-lead': appendEntry ? appendWorkers : teamWorkers }),
+            getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
             getByLeadSession: async () => null,
-            createWorker: async ({ label }: { label: string }) => {
+            createWorker: async ({ label, role, workerPermissionMode, initialTask }: { label: string; role: string; workerPermissionMode?: string; initialTask?: string }) => {
+              if (appendEntry) {
+                appendWrites.push({ label, workerPermissionMode, initialTask });
+                if (ctx.case === 'append-creating') await pausedAppend.promise;
+                if (role === 'developer' && rejectDeveloper) {
+                  rejectDeveloper = false;
+                  throw new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing}`);
+                }
+                if (label === 'reviewer' && rejectReviewer) {
+                  rejectReviewer = false;
+                  throw new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing}`);
+                }
+                const workerId = `worker-${label}`;
+                const workerSessionId = `session-${label}`;
+                appendWorkers.push({
+                  id: workerId, sessionId: workerSessionId, teamId: 'fixture-current-team', leadSessionId: 'fixture-lead',
+                  role, label, status: 'idle', focused: false,
+                  session: { agentKind: 'codex', model: 'fixture-model', providerId: 'fixture-codex' },
+                });
+                return { workerId, workerSessionId, dispatched: false };
+              }
               if (label === 'reviewer' && rejectReviewer) {
                 rejectReviewer = false;
                 throw new Error('[NO_PROVIDER_FOR_AGENT] Missing model source');
@@ -569,6 +637,7 @@ void mountPage({
     };
   },
   render: (ctx) => {
+    if (ctx.page === 'orca-team-enable' && ctx.case.startsWith('append-')) return <AppendTeamFixture />;
     if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
       return <V5ComparisonFixture scenario={ctx.case} />;
     }

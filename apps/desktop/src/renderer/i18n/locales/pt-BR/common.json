@@ -24481,6 +24481,7 @@
       "teamCount_other": "Equipe · {{count}} membros"
     },
     "teamProgress": {
+      "configurationUnavailable": "O modelo selecionado ou as configurações de colaboração não estão disponíveis.",
       "title": "Progresso da criação",
       "summary": "{{created}} / {{total}} prontos",
       "headingCreating": "Criando {{created}} / {{total}}",
@@ -24539,6 +24540,17 @@
       "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
+      "appendTitle": "Adicionar membros à equipe",
+      "alreadyOnTeam": "Já faz parte da equipe",
+      "existingCount_one": "{{count}} na equipe",
+      "appendCount_one": "{{count}} a adicionar",
+      "appendMembers_one": "Adicionar {{count}} membro",
+      "existingCount_many": "{{count}} na equipe",
+      "appendCount_many": "{{count}} a adicionar",
+      "appendMembers_many": "Adicionar {{count}} membros",
+      "existingCount_other": "{{count}} na equipe",
+      "appendCount_other": "{{count}} a adicionar",
+      "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
       "anotherComputerHint": "Escolha um computador para adicionar um membro",
@@ -24614,6 +24626,7 @@
       "invalidMember": "Verifique as configurações do membro destacado.",
       "permissionConflict": "As permissões escolhidas para outros membros deste lote podem alterar a permissão deste membro. Escolha uma permissão para ele.",
       "limitsUnavailable": "O limite de membros está indisponível.",
+      "applyHardLimit": "Aplicar esta opção excederia o limite de {{count}} membros. Adicione um de cada vez se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Alterar a função de {{name}}",
