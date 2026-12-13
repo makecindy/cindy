@@ -1,33 +1,25 @@
 import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
-import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
 import { COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import { resolveTeammateStatus, TEAMMATE_STATUS_ORDER, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
-import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { answerKey, describePermissionAction, encodeMultiSelectAnswer, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
 import type { PluginCompanionAdapter } from '../cindy-brain/pluginCompanionSlot.js';
 import type {
   PluginCompanion, PluginCompanionAnswer, PluginCompanionHistory, PluginCompanionInteraction, PluginCompanionInteractionDetail, PluginCompanionInteractionKind,
-  PluginCompanionMessage, PluginCompanionReply,
+  PluginCompanionMessage,
 } from '../../shared/pluginCompanions.js';
 import type { BotReadIdentity } from '../../shared/botReadStateStorage.js';
-import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { isSingleBotAvatarGrapheme } from '../../shared/botAvatarValue.js';
-import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
-import { listBotRemoteResourceSources, mergeHostReadPositions, type BotRemoteResourceSource } from '../localDb/ipc/bots.js';
-import { visibleBotRemoteResourceSources } from '../localDb/ipc/botRemoteResourceProjection.js';
+import { listBotRemoteResourceSources, mergeHostReadPositions } from '../localDb/ipc/bots.js';
 import { rosterBotActivityCandidates } from '../localDb/ipc/botRemoteResourceProvider.js';
 import { companionHomes } from '../companion-cloud/homes.js';
-import { readLatestMirrorRows, readMirrorRowsBefore } from '../companion-cloud/host.js';
-import { mirrorMessageText, type CompanionMirrorRow } from '../companion-cloud/mirror.js';
 import { companionAvatarThumbnail } from '../agent-island/companionIdentity.js';
 import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
+import {
+  companionInteractionKind, createCompanionLiveLocalCore, interactionRef, PLUGIN_COMPANION_MESSAGE_MAX, PLUGIN_COMPANION_REPLY_MAX, type CompanionView,
+} from './companionLiveLocalCore.js';
 
-export const PLUGIN_COMPANION_REPLY_MAX = 8000;
 export { PLUGIN_COMPANION_HISTORY_MAX } from './companionLiveReadCore.js';
-export const PLUGIN_COMPANION_MESSAGE_MAX = 2000;
-const MIRROR_PAGE_ROWS = 100;
+export { companionInteractionKind, PLUGIN_COMPANION_MESSAGE_MAX, PLUGIN_COMPANION_REPLY_MAX } from './companionLiveLocalCore.js';
 export const REMOTE_COMPANION_CACHE_MS = 800;
 export const REMOTE_COMPANION_READ_TIMEOUT_MS = 4000;
 const MAX_REMOTE_COMPANIONS = 200;
@@ -38,15 +30,12 @@ export const PLUGIN_COMPANION_CONFIRM_MAX = 1200;
 const WHOLE_ARGUMENTS_MAX = 500;
 const RESOLVE_INTERACTION_CHANNEL = 'maker:resolve-interaction';
 const PENDING_INTERACTIONS_CHANNEL = 'maker:get-pending-interactions';
-const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set([...OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES, 'ghost_contribution_submit', 'ghost_cancel_plugin_review']);
 
 const unavailable = (): never => { throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' }); };
 const notReady = (): never => { throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' }); };
 const invalid = (): never => { throw Object.assign(new Error('INVALID_PARAMS'), { code: 'INVALID_PARAMS' }); };
 const busy = (): never => { throw Object.assign(new Error('TASK_BUSY'), { code: 'TASK_BUSY' }); };
 const allowInCindy = (): never => { throw Object.assign(new Error('ALLOW_IN_CINDY'), { code: 'ALLOW_IN_CINDY' }); };
-const hash = (...parts: string[]) => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 32);
-const interactionRef = (sessionId: string, requestId: string) => hash(sessionId, requestId);
 const errorCode = (error: unknown) => {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : error instanceof Error ? /^\[([A-Z_]+)\]/.exec(error.message)?.[1] ?? '' : '';
@@ -57,16 +46,6 @@ const text = (value: unknown, max = MAX_TEXT) => typeof value === 'string' ? Arr
 const time = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 const STATUSES: ReadonlySet<string> = new Set(TEAMMATE_STATUS_ORDER);
 const KINDS: ReadonlySet<string> = new Set<PluginCompanionInteractionKind>(['question', 'permission', 'plan', 'other']);
-
-export function companionInteractionKind(raw: unknown): PluginCompanionInteractionKind {
-  const request = record(raw);
-  if (request.kind === 'ask_user_question') return normalizeAskQuestions(request.questions).length ? 'question' : 'other';
-  if (request.kind === 'plan_review') return typeof request.plan === 'string' ? 'plan' : 'other';
-  if (request.kind !== 'permission') return 'other';
-  if (record(request.metadata).hostOwnedConfirmation !== undefined) return 'other';
-  const tool = typeof request.toolName === 'string' ? request.toolName : '';
-  return !tool || OWNER_ONLY_TOOLS.has(tool) || OWNER_ONLY_TOOLS.has(tool.split('__').pop() ?? '') ? 'other' : 'permission';
-}
 
 function permissionShownWhole(action: string, input: unknown): boolean {
   if (action === 'command' || action === 'file-read') return true;
@@ -156,12 +135,6 @@ export interface PluginCompanionHostDeps {
   now?: () => number;
 }
 
-interface CompanionView {
-  companions: PluginCompanion[];
-  sessions: Record<string, string>;
-  conversations: Record<string, string>;
-}
-
 interface RemoteHomeView extends CompanionView {
   reachable: boolean;
   live: boolean;
@@ -238,103 +211,12 @@ function parseTeammateList(value: unknown, deviceName: string | null): Companion
 
 export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
   const now = deps.now ?? Date.now;
-  const localSources = async (guard: () => void) => {
-    const sources = visibleBotRemoteResourceSources(await listBotRemoteResourceSources());
-    guard();
-    return sources.filter(source => companionHomes.isHomeHere(source.id));
-  };
-  const localSource = async (companionId: string, guard: () => void): Promise<BotRemoteResourceSource> =>
-    (await localSources(guard)).find(source => source.id === companionId) ?? unavailable();
-
-  const interactionsOf = (activity: SessionActivitySnapshot | undefined): Array<PluginCompanionInteraction & { sessionId: string }> => {
-    if (activity?.phase !== 'needs-interaction') return [];
-    return deps.pending(activity.sessionId).flatMap(({ request }) => {
-      const summary = summarizeInteraction(request);
-      if (!summary?.interactionId) return [];
-      return [{ ref: interactionRef(activity.sessionId, summary.interactionId), kind: companionInteractionKind(request), title: summary.summary, sessionId: activity.sessionId }];
-    });
-  };
-
-  const localView = async (guard: () => void): Promise<CompanionView> => {
-    const sources = await localSources(guard);
-    const candidates = await rosterBotActivityCandidates(sources);
-    guard();
-    const view: CompanionView = { companions: [], sessions: {}, conversations: {} };
-    for (const source of sources) {
-      const live = candidates.get(source.id) ?? [];
-      const activity = live[0];
-      const interactions = live.flatMap(interactionsOf);
-      for (const interaction of interactions) view.sessions[interaction.ref] = interaction.sessionId;
-      if (source.canonicalSessionId) view.conversations[source.id] = source.canonicalSessionId;
-      view.companions.push({
-        id: source.id,
-        name: source.name,
-        description: source.description,
-        home: { isSelf: true, online: true, deviceName: null },
-        status: resolveTeammateStatus({ activities: [activity], unread: source.needsAttention }),
-        activity: {
-          phase: activity?.phase ?? 'idle',
-          workingPhase: activity?.workingPhase ?? null,
-          summary: activity?.currentActionSummary ?? null,
-          startedAt: activity?.startedAtMs ?? null,
-          lastActivityAt: activity?.lastActivityAtMs ?? null,
-        },
-        interactions: interactions.map(({ ref, kind, title }) => ({ ref, kind, title })),
-        lastReplyAt: source.lastReplyAt ?? null,
-      });
-    }
-    return view;
-  };
-
-  async function* conversationRows(sessionId: string, clearedAt: number | null, guard: () => void): AsyncGenerator<CompanionMirrorRow> {
-    let page = await readLatestMirrorRows(sessionId, MIRROR_PAGE_ROWS);
-    for (;;) {
-      guard();
-      for (const row of page) {
-        if (clearedAt != null && row.createdAt <= clearedAt) return;
-        yield row;
-      }
-      if (page.length < MIRROR_PAGE_ROWS) return;
-      const last = page[page.length - 1]!;
-      page = await readMirrorRowsBefore(sessionId, { createdAt: last.createdAt, id: last.id }, MIRROR_PAGE_ROWS);
-    }
-  }
-
-  const localReply = async (companionId: string, guard: () => void): Promise<PluginCompanionReply | null> => {
-    const source = await localSource(companionId, guard);
-    const sessionId = source.canonicalSessionId ?? unavailable();
-    await deps.flushMessages();
-    guard();
-    const db = getCurrentDbClientSnapshot()?.client.drizzle ?? notReady();
-    const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    for await (const row of conversationRows(sessionId, session?.clearedAt ?? null, guard)) {
-      if (row.role !== 'assistant') continue;
-      const replyText = mirrorMessageText(row, { placeholders: false });
-      if (!replyText) continue;
-      const chars = Array.from(replyText);
-      return { text: chars.slice(0, PLUGIN_COMPANION_REPLY_MAX).join(''), createdAt: row.createdAt, truncated: chars.length > PLUGIN_COMPANION_REPLY_MAX };
-    }
-    return null;
-  };
-
-  const localHistory = async (companionId: string, limit: number, guard: () => void): Promise<PluginCompanionHistory> => {
-    const source = await localSource(companionId, guard);
-    const sessionId = source.canonicalSessionId ?? unavailable();
-    await deps.flushMessages();
-    guard();
-    const db = getCurrentDbClientSnapshot()?.client.drizzle ?? notReady();
-    const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    const messages: PluginCompanionMessage[] = [];
-    let more = false;
-    for await (const row of conversationRows(sessionId, session?.clearedAt ?? null, guard)) {
-      const text = mirrorMessageText(row);
-      if (!text || (row.role !== 'user' && row.role !== 'assistant')) continue;
-      if (messages.length === limit) { more = true; break; }
-      const chars = Array.from(text);
-      messages.push({ role: row.role, text: chars.slice(0, PLUGIN_COMPANION_MESSAGE_MAX).join(''), createdAt: row.createdAt, truncated: chars.length > PLUGIN_COMPANION_MESSAGE_MAX });
-    }
-    return { messages: messages.reverse(), more };
-  };
+  const { localSources, localView, localReply, localHistory } = createCompanionLiveLocalCore({
+    listSources: () => listBotRemoteResourceSources(),
+    candidates: sources => rosterBotActivityCandidates(sources),
+    pending: sessionId => deps.pending(sessionId),
+    flushMessages: () => deps.flushMessages(),
+  });
 
   const remoteActors = (exclude: ReadonlySet<string>) => {
     const view = companionHomes.snapshot();

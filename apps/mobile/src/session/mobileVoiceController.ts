@@ -24,6 +24,7 @@ import {
   type VoiceTimelineEvent,
 } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
+import { mobileDebugEnabled } from '@/debug/mobileDebugLog';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
@@ -53,6 +54,7 @@ import {
   createMobileVoiceTimelineRecorder,
   logMobileVoice,
   shortRunId,
+  tryMobileVoiceDiagnostics,
 } from '@/session/mobileVoiceDiagnostics';
 
 type StartRealtimeAudio = (options: {
@@ -122,6 +124,8 @@ type MobileVoiceControllerOptions = {
 type MobileVoiceInputHistorySource = readonly string[] | (() => readonly string[] | undefined);
 
 const PARTIAL_DRAFT_PUBLISH_INTERVAL_MS = 80;
+const LEADING_ZERO_SCAN_LIMIT_MS = 2_000;
+const MAX_DIAGNOSTIC_SAMPLE_RATE = 192_000;
 
 export function createMobileVoiceControllerSession(
   options: MobileVoiceControllerOptions,
@@ -181,6 +185,9 @@ export function createMobileVoiceControllerSession(
   const currentRunPhase = (): typeof runPhase => runPhase;
   const captureTornDown = (): boolean => runPhase === 'stopping' || runPhase === 'cancelled' || runPhase === 'failed';
   let captureLive = false;
+  let captureLiveSampleAt = 0;
+  let leadingZeroPcmMs = 0;
+  let leadingZeroPending = false;
   let listeningPendingCaptureLive = false;
   let soundDetected = false;
   const soundDetector = new RecordingSoundDetector();
@@ -287,6 +294,11 @@ export function createMobileVoiceControllerSession(
   };
 
   const notifyReadyForStartCue = (): void => {
+    if (process.env.EXPO_OS === 'ios' && options.onReadyForStartCue) {
+      tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture start cue ready', {
+        runId: runTag(), elapsedMs: Date.now() - runStartedAt, captureLive,
+      }));
+    }
     try {
       options.onReadyForStartCue?.();
     } catch {
@@ -303,6 +315,7 @@ export function createMobileVoiceControllerSession(
   const markCaptureLive = (trace: AudioTrace, timestampSource?: 'hardware' | 'delivery'): void => {
     if (captureLive) return;
     captureLive = true;
+    captureLiveSampleAt = trace.capturedAt;
     logMobileVoice('debug', 'capture live', {
       runId: runTag(), elapsedMs: Date.now() - runStartedAt,
       timestampSource: timestampSource ?? 'delivery',
@@ -314,6 +327,33 @@ export function createMobileVoiceControllerSession(
     if (listeningPendingCaptureLive && state === 'listening') {
       listeningPendingCaptureLive = false;
       options.onStateChanged?.('listening');
+    }
+  };
+
+  const finishLeadingZeroScan = (scanCapped: boolean): void => {
+    leadingZeroPending = false;
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture leading digital silence', {
+      runId: runTag(), leadingZeroPcmMs, scanCapped,
+    }));
+  };
+
+  const observeLeadingZeroPcm = (chunk: MobileRealtimeAudioChunk): void => {
+    const sampleRate = chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000;
+    if (!Number.isFinite(sampleRate) || sampleRate <= 0 || sampleRate > MAX_DIAGNOSTIC_SAMPLE_RATE) {
+      leadingZeroPending = false;
+      return;
+    }
+    const remainingSamples = Math.round((LEADING_ZERO_SCAN_LIMIT_MS - leadingZeroPcmMs) * sampleRate / 1000);
+    const limit = Math.min(Math.floor(chunk.pcm16.byteLength / Int16Array.BYTES_PER_ELEMENT), remainingSamples);
+    const samples = new Int16Array(chunk.pcm16, 0, limit);
+    let zeroSamples = 0;
+    while (zeroSamples < limit && samples[zeroSamples] === 0) zeroSamples++;
+    leadingZeroPcmMs += zeroSamples * 1000 / sampleRate;
+    if (zeroSamples === remainingSamples) {
+      leadingZeroPcmMs = LEADING_ZERO_SCAN_LIMIT_MS;
+      finishLeadingZeroScan(true);
+    } else if (zeroSamples < limit) {
+      finishLeadingZeroScan(false);
     }
   };
 
@@ -496,6 +536,8 @@ export function createMobileVoiceControllerSession(
       submittedTextForLearning = null;
       pendingPreRefinedSubmission = null;
       captureLive = false;
+      leadingZeroPcmMs = 0;
+      leadingZeroPending = process.env.EXPO_OS === 'ios' && (__DEV__ || mobileDebugEnabled());
       listeningPendingCaptureLive = false;
       soundDetected = false;
       soundDetector.reset();
@@ -527,8 +569,19 @@ export function createMobileVoiceControllerSession(
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
             audioLevels.append(chunk.pcm16, chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
             if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
-            if (!soundDetected && soundDetector.append(chunk.pcm16)) soundDetected = true;
+            const firstSound = !soundDetected && soundDetector.append(chunk.pcm16);
+            if (firstSound) soundDetected = true;
             if (runPhase === 'running') markCaptureLive(chunk.trace, chunk.timestampSource);
+            if (firstSound && captureLive && process.env.EXPO_OS === 'ios') {
+              tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture first sound', {
+                runId: runTag(),
+                soundAfterCaptureLiveMs: Math.max(0, chunk.trace.capturedAt - captureLiveSampleAt),
+                timestampSource: chunk.timestampSource ?? 'delivery',
+              }));
+            }
+            if (leadingZeroPending && captureLive && !tryMobileVoiceDiagnostics(() => observeLeadingZeroPcm(chunk))) {
+              leadingZeroPending = false;
+            }
             controller.appendAudio(chunk.pcm16, chunk.trace);
           },
           onError: (error) => {
@@ -584,6 +637,7 @@ export function createMobileVoiceControllerSession(
       });
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
       await stopNativeCapture();
+      if (leadingZeroPending && leadingZeroPcmMs > 0) finishLeadingZeroScan(false);
       if (currentRunPhase() === 'stopping' && !soundDetected && !soundDetector.hasSound && !voiceInsertion) {
         logMobileVoice('info', 'silent recording ended without ASR finalization', {
           runId: runTag(),

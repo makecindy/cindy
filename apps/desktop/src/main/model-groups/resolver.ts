@@ -200,10 +200,10 @@ function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel |
   return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
-export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string): boolean {
+export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string, scopeId?: string): boolean {
   const family = claudeModelFamily(modelId) ?? claudeModelFamily(modelName);
-  if (family) return scopedWindowBelongsToFamily({ modelId: null, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
-  return modelName.toLowerCase().includes(scopedTo.toLowerCase());
+  if (family) return scopedWindowBelongsToFamily({ modelId: scopeId, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
+  return Boolean(scopedTo) && modelName.toLowerCase().includes(scopedTo.toLowerCase());
 }
 
 export function filterAcpQuotaWindowsForModel(

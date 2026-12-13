@@ -5,7 +5,7 @@ import {
 } from 'expo-modules-core';
 import type { AudioTrace } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
-import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
+import { logMobileVoice, tryMobileVoiceDiagnostics, type MobileVoiceDiagnosticPort } from '@/session/mobileVoiceDiagnostics';
 
 export type MobileRealtimeAudioChunk = {
   pcm16: ArrayBuffer;
@@ -44,7 +44,18 @@ type NativePlaybackFinishedEvent = {
   playedMs: number;
 };
 
+type NativeCaptureRouteChange = {
+  captureId: string;
+  reason?: number;
+  previousInputPortTypes?: string[];
+  previousOutputPortTypes?: string[];
+  routeInputPortTypes: string[];
+  routeOutputPortTypes: string[];
+  afterSessionActivationMs?: number;
+};
+
 type NativeRealtimeAudioModule = {
+  supportsRouteDiagnostics?(): boolean;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -55,6 +66,17 @@ type NativeRealtimeAudioModule = {
   }): Promise<{
     backend?: 'ios-native' | 'android-native';
     inputPortTypes: string[];
+    routeInputs?: MobileVoiceDiagnosticPort[];
+    routeOutputs?: MobileVoiceDiagnosticPort[];
+    beforeCategoryInputs?: MobileVoiceDiagnosticPort[];
+    beforeCategoryOutputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationInputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationOutputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationAvailableInputs?: MobileVoiceDiagnosticPort[];
+    availableInputPortTypes?: string[];
+    setCategoryMs?: number;
+    setActiveMs?: number;
+    captureStartMs?: number;
     inputSampleRate: number;
     inputChannels: number;
     ioBufferDurationMs?: number;
@@ -82,6 +104,7 @@ type NativeRealtimeAudioModule = {
 type NativeRealtimeAudioEvents = {
   onAudioChunk: (event: NativeAudioChunkEvent) => void;
   onAudioError: (event: NativeAudioErrorEvent) => void;
+  onCaptureRouteChange: (event: NativeCaptureRouteChange) => void;
   onPlaybackLevel: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished: (event: NativePlaybackFinishedEvent) => void;
 };
@@ -269,13 +292,34 @@ async function startCustomNativeRealtimeAudio(
     void stopCapture(undefined, false).catch(() => undefined);
     options.onError?.(error);
   };
+  const diagnosticPorts = (ports: MobileVoiceDiagnosticPort[] | undefined) =>
+    Array.isArray(ports) ? ports.map(({ portType, hasHardwareVoiceCallProcessing, isSpatialAudioEnabled, channelCount }) => ({
+      portType: typeof portType === 'string' ? portType : 'unknown',
+      ...(typeof hasHardwareVoiceCallProcessing === 'boolean' ? { hasHardwareVoiceCallProcessing } : {}),
+      ...(typeof isSpatialAudioEnabled === 'boolean' ? { isSpatialAudioEnabled } : {}),
+      ...(typeof channelCount === 'number' ? { channelCount } : {}),
+    })) : undefined;
   const logCaptureInput = (
     input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>,
-  ): void => {
+  ) => tryMobileVoiceDiagnostics(() => {
+    const routeFields = {
+      routeInputs: diagnosticPorts(input?.routeInputs),
+      routeOutputs: diagnosticPorts(input?.routeOutputs),
+      beforeCategoryInputs: diagnosticPorts(input?.beforeCategoryInputs),
+      beforeCategoryOutputs: diagnosticPorts(input?.beforeCategoryOutputs),
+      beforeActivationInputs: diagnosticPorts(input?.beforeActivationInputs),
+      beforeActivationOutputs: diagnosticPorts(input?.beforeActivationOutputs),
+      beforeActivationAvailableInputs: diagnosticPorts(input?.beforeActivationAvailableInputs),
+    };
     logMobileVoice('debug', 'capture input', {
       backend: input?.backend ?? 'ios-native',
       ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
       inputPortTypes: input?.inputPortTypes ?? ['unknown'],
+      ...Object.fromEntries(Object.entries(routeFields).filter(([, ports]) => ports !== undefined)),
+      ...(input?.availableInputPortTypes === undefined ? {} : { availableInputPortTypes: input.availableInputPortTypes }),
+      ...(input?.setCategoryMs === undefined ? {} : { setCategoryMs: input.setCategoryMs }),
+      ...(input?.setActiveMs === undefined ? {} : { setActiveMs: input.setActiveMs }),
+      ...(input?.captureStartMs === undefined ? {} : { captureStartMs: input.captureStartMs }),
       inputSampleRate: input?.inputSampleRate,
       inputChannels: input?.inputChannels,
       ...(input?.ioBufferDurationMs === undefined ? {} : {
@@ -284,7 +328,7 @@ async function startCustomNativeRealtimeAudio(
         engineStartedAt: input.engineStartedAt,
       }),
     });
-  };
+  });
   const scheduleFirstChunkWatchdog = (delayMs: number): void => {
     clearFirstChunkTimer();
     if (stoppingRequested || currentCaptureDeliveredChunk) return;
@@ -339,6 +383,22 @@ async function startCustomNativeRealtimeAudio(
       if (event.captureId !== undefined && !sessionCaptureIds.has(event.captureId)) return;
       reportFailure(new Error(event.message));
     }));
+    tryMobileVoiceDiagnostics(() => {
+      if (!binding.module.supportsRouteDiagnostics?.()) return;
+      subscriptions.push(binding.module.addListener('onCaptureRouteChange', event => {
+        tryMobileVoiceDiagnostics(() => {
+          if (stoppingRequested || event.captureId !== activeCaptureId) return;
+          logMobileVoice('debug', 'capture route changed', {
+            ...(event.reason === undefined ? {} : { reason: event.reason }),
+            ...(event.previousInputPortTypes === undefined ? {} : { previousInputPortTypes: event.previousInputPortTypes }),
+            ...(event.previousOutputPortTypes === undefined ? {} : { previousOutputPortTypes: event.previousOutputPortTypes }),
+            routeInputPortTypes: event.routeInputPortTypes,
+            routeOutputPortTypes: event.routeOutputPortTypes,
+            ...(event.afterSessionActivationMs === undefined ? {} : { afterSessionActivationMs: event.afterSessionActivationMs }),
+          });
+        });
+      }));
+    });
     const input = await binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
