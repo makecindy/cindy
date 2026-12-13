@@ -223,6 +223,38 @@ describe('createWorktree naming authority', () => {
     }
   });
 
+  it.each(['tracked', 'unverified', 'cleanup', 'mixed-error', 'missing-selection'] as const)(
+    'does not treat a pathspec error as proof of an empty checkout: %s',
+    async (scenario) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const sessionId = `checkout-proof-${scenario}`;
+      const stderr = "error: pathspec '.' did not match any file(s) known to git";
+      const failure = new GitExecError({
+        args: ['checkout'], exitCode: 1, stdout: '', cleanupUnconfirmed: scenario === 'cleanup',
+        stderr: scenario === 'mixed-error' ? `${stderr}\nerror: permission denied` : stderr,
+      });
+      const probeFailure = new Error('invalid HEAD');
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'checkout' && args.includes('.')) throw failure;
+        if (args[0] === 'ls-tree' && args.includes('-z')) {
+          if (scenario === 'unverified') throw probeFailure;
+          const stdout = scenario === 'tracked' ? 'file\0' : scenario === 'missing-selection' ? '.sivi\0' : '';
+          return { stdout, stderr: '' };
+        }
+        return previousGit(args, ...rest);
+      });
+      const created = await manager.createWorktree(
+        { sessionId, baseRepo, name: scenario, sourceBranch: 'main' }, { trackBackgroundCheckout: true },
+      );
+      expect(created.ok).toBe(true);
+      await manager.awaitBackgroundCheckout(sessionId);
+      await expect(manager.ensureBackgroundCheckoutReady(sessionId)).rejects.toBe(scenario === 'unverified' ? probeFailure : failure);
+      expect(storeMap.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(scenario === 'cleanup' ? 0 : 1);
+    },
+  );
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;

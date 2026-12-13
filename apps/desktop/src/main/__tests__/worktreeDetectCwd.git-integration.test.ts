@@ -447,7 +447,50 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
+it.each([
+  { files: [], awaitFullCheckout: true },
+  { files: ['.claude/rule', '.sivi/setting'], awaitFullCheckout: true },
+  { files: ['.claude/rule', '.sivi/setting'], awaitFullCheckout: false },
+  { files: ['.sivi/setting', 'src/file'], awaitFullCheckout: false },
+  { files: ['.claude/rule'], awaitFullCheckout: false, failHook: true },
+])('checks readiness for $files (synchronous=$awaitFullCheckout)', async ({ files, awaitFullCheckout, failHook }) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-scope-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(fixture, 'init', '-b', 'main');
+  for (const file of files) {
+    const target = path.join(fixture, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, file);
+  }
+  await git(fixture, 'add', '-f', '.');
+  await git(fixture, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'init');
+  if (failHook) {
+    const hook = path.join(fixture, '.git', 'hooks', 'post-checkout');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(hook, '#!/bin/sh\necho ran > hook-ran\nexit 1\n', { mode: 0o755 });
+  }
+  const sessionId = 'checkout-scope';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: 'scope', sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: !awaitFullCheckout },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+  if (failHook) {
+    expect(await fs.readFile(path.join(created.meta.path, 'hook-ran'), 'utf8')).toBe('ran\n');
+    await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('pathspec');
+    expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+    return;
+  }
+  await ensureBackgroundCheckoutReady(sessionId);
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBeUndefined();
+  expect(await git(created.meta.path, 'ls-files')).toBe(files.join('\n'));
+  for (const file of files) expect(await fs.readFile(path.join(created.meta.path, file), 'utf8')).toBe(file);
+}, 30_000);
+
+it.each([false, true])('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt (empty=%s)', async (empty) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const repo = path.join(fixture, 'repo');
@@ -457,10 +500,12 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   await git(repo, 'init', '-b', 'main');
   await git(repo, 'config', 'user.name', 'Test');
   await git(repo, 'config', 'user.email', 'test@example.com');
-  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
-  await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
-  await git(repo, 'add', 'AGENTS.md', 'marker.txt');
-  await git(repo, 'commit', '-m', 'init');
+  if (!empty) {
+    await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
+    await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
+    await git(repo, 'add', 'AGENTS.md', 'marker.txt');
+  }
+  await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
   const { createWorktree, ensureBackgroundCheckoutReady } = await import('../worktree/WorktreeManager');
   const created = await createWorktree(
@@ -469,7 +514,7 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
-  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+  if (!empty) expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
 
   const read = Promise.withResolvers<string>();
   const logger: Logger = {
@@ -489,7 +534,8 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
         reply({ sessionId: 'deferred-fixture-session' });
       }
       if (method === 'session/prompt') {
-        void fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8').then((content) => {
+        const contentAtPrompt = empty ? git(pluginCwd, 'ls-files') : fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8');
+        void contentAtPrompt.then((content) => {
           read.resolve(content);
           reply({ stopReason: 'end_turn' });
         }, read.reject);
@@ -518,7 +564,8 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   try {
     await ensureBackgroundCheckoutReady('local-acp-deferred');
     await session.send({ type: 'user', content: 'Read marker.txt' });
-    await expect(read.promise).resolves.toBe('deferred full checkout content');
+    await expect(read.promise).resolves.toBe(empty ? '' : 'deferred full checkout content');
+    expect(metadata.get('local-acp-deferred')?.backgroundCheckoutPending).toBeUndefined();
   } finally {
     await session.close();
   }
