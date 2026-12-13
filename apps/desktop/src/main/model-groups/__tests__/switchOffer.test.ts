@@ -809,16 +809,22 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
-  it('returns the saved candidate when switching accounts within a route without a display account', async () => {
+  it('returns the saved candidate after replacing the actual task account within a route', async () => {
     const sessionId = 'same-group';
     const selection = { type: 'route' as const, id: 'r1' };
     const target = { ...CANDIDATES[0]!, accountId: 'second' };
     const previous = modelGroupCandidateKey({ ...target, accountId: 'first' });
     expect(bindModelGroupSession(sessionId, selection, previous)).toBe(true);
+    let pinned = 'first';
     const handlers = createModelGroupHandlers({
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
       runtime: () => { throw new Error('Unexpected runtime lookup'); },
-      readTaskAccount: () => undefined, routeNotePorts: {} as never, readSessionTarget: async () => ROW,
+      readTaskAccount: () => pinned, routeNotePorts: {} as never, readSessionTarget: async () => ROW,
+      pinLocalSource: (_id, request) => {
+        if (!request.replace || !request.accountId) return false;
+        pinned = request.accountId;
+        return true;
+      },
     });
     await expect(handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true })).resolves.toEqual({
       deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey(target),

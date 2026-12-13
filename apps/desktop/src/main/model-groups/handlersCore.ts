@@ -59,7 +59,7 @@ export interface ModelGroupHandlersPorts {
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
-  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string; replace?: true }): Promise<boolean> | boolean;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
 
@@ -325,16 +325,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           if (saved && saved.kind !== 'manual' && !canceled) return;
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
-        if (!agentDeviceId && ports.pinLocalSource) {
-          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
-        }
+        const pinned = !agentDeviceId && await ports.pinLocalSource?.(sessionId, {
+          providerId, ...(accountId ? { accountId } : {}), ...(confirm && accountId ? { replace: true } : {}),
+        });
         if (!confirm) return;
         assertCurrent();
         if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
         const entry = readModelGroupSessionBinding(sessionId, { repair: false });
         if (!entry || entry.pickedKey !== pickedKey) return;
-        const pinned = accountId && ports.readTaskAccount(sessionId, providerId);
-        if (pinned && pinned !== accountId) return;
+        if (accountId && (pinned !== true || ports.readTaskAccount(sessionId, providerId) !== accountId)) return;
         return {
           deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
           ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),

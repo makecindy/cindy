@@ -40,6 +40,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
 import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
@@ -921,6 +922,26 @@ test('Host session reads and binding updates both project the live account for a
   await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
   assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
   assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+});
+
+test('Host confirms only an account applied to the task, including replacement', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const sessionId = 'account-replacement';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const selection = { type: 'route' as const, id: ROUTE_ID };
+  const bind = (accountId: string) => h.groups!.handlers.bindSession({
+    sessionId, selection, route: { ...target, accountId }, confirmBinding: true,
+  });
+  assert.equal(await bind('removed'), undefined);
+  await writeAccountBindings([`task:${sessionId}`], 'openai', 'previous');
+  assert.deepEqual(await bind('default'), {
+    deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey({ ...target, accountId: 'default' }),
+  });
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
 });
 
 test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {
