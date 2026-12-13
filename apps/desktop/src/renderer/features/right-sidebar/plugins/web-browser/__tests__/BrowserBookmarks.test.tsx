@@ -102,6 +102,40 @@ it.each(['{Enter}', ' '])('preserves keyboard focus after saving with %s', async
   await waitFor(() => expect(document.activeElement).toBe(savedStar));
 });
 
+it.each([
+  { shortcut: '{Shift>}{F10}{/Shift}', close: 'escape' },
+  { shortcut: '{ContextMenu}', close: 'save' },
+  { shortcut: '{ContextMenu}', close: 'outside' },
+] as const)('handles tile focus when closing by $close', async ({ shortcut, close }) => {
+  const user = userEvent.setup();
+  const navigate = vi.fn();
+  render(<BrowserChrome {...props} />);
+  await user.click(button('add'));
+  render(<><BookmarkStartPage onNavigate={navigate} /><button type="button">Outside</button></>);
+  const tile = screen.getByRole('button', { name: 'Example' });
+  act(() => tile.focus());
+
+  await user.keyboard(shortcut);
+  const input = await screen.findByRole('textbox');
+  expect(document.activeElement).toBe(input);
+
+  if (close === 'save') {
+    await user.clear(input);
+    await user.type(input, 'Renamed{Enter}');
+  } else if (close === 'escape') {
+    await user.keyboard('{Escape}');
+  } else {
+    await user.click(screen.getByRole('button', { name: 'Outside' }));
+  }
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByRole('button', { name: close === 'save' ? 'Renamed' : 'Example' })).toBe(tile);
+  expect(document.activeElement).toBe(close === 'outside'
+    ? screen.getByRole('button', { name: 'Outside' })
+    : tile);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 it('opens a saved site through More and isolates it across accounts', async () => {
   vi.stubGlobal('CSS', { escape: (value: string) => value });
   const navigate = vi.fn();

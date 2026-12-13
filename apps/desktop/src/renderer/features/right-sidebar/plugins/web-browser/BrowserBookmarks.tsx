@@ -10,7 +10,7 @@ import {
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 
 import { bookmarkUrl, useBrowserBookmarks, type BrowserBookmark } from './useBrowserBookmarks';
@@ -51,7 +51,6 @@ function BookmarkEditor({
 }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
-  const Anchor = trigger ? PopoverTrigger : PopoverAnchor;
   const [name, setName] = useState(item.title);
   const [saving, setSaving] = useState(false);
 
@@ -70,7 +69,7 @@ function BookmarkEditor({
         else onClose();
       }}
     >
-      <Anchor asChild>{children}</Anchor>
+      <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
         align="end"
         className="p-3"
@@ -208,11 +207,14 @@ function BookmarkTile({
   const [open, setOpen] = useState(false);
   return (
     <BookmarkEditor item={item} edit={edit} open={open} onClose={() => setOpen(false)}>
-      <Tip text={item.title} disabled={open} side="bottom">
+      <Tip text={item.title} controlledOpen={open ? false : undefined} resetHoverOnControlChange side="bottom">
         <button
           type="button"
           className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-3 text-left text-13 hover:bg-sidebar-item-hover active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          onClick={() => onNavigate(item.url)}
+          onClick={(event) => {
+            event.preventDefault();
+            onNavigate(item.url);
+          }}
           onKeyDown={(event) => {
             if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
               event.preventDefault();
