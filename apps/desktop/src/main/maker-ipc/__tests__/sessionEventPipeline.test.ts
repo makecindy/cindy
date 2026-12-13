@@ -3604,6 +3604,7 @@ describe('usage through the production event pipeline', () => {
     let release!: (value: unknown) => void;
     effects.fn('getGatewayModelPricing').mockReturnValue(new Promise(resolve => { release = resolve; }));
     effects.fn('getGatewayModelPricingForModel').mockClear();
+    effects.fn('getReferenceModelPricing').mockClear();
     effects.fn('broadcastSessionTokens').mockClear();
     effects.fn('rebroadcastTodaySpend').mockClear();
     try {
@@ -3616,12 +3617,64 @@ describe('usage through the production event pipeline', () => {
       expect(replayWrites).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       expect(effects.fn('getGatewayModelPricing')).toHaveBeenCalledTimes(1);
       expect(effects.fn('getGatewayModelPricingForModel')).not.toHaveBeenCalled();
+      expect(effects.fn('getReferenceModelPricing')).not.toHaveBeenCalled();
       expect(effects.fn('broadcastSessionTokens')).not.toHaveBeenCalled();
       expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalledTimes(mode === 'recover' ? 1 : 0);
       if (mode === 'recover') expect(replayWrites).toHaveBeenLastCalledWith('usage.recordPiUsage', [expect.objectContaining({
         amount: expect.any(Number), actualCost: true, day: '2020-01-01', receiptId: 'pi:recover',
       })]);
     } finally { clearCurrentDbClient(db); await flushSessionPiTurnUsage(); }
+  });
+
+  it('reuses one reference pricing snapshot per recovery pass and yields during large unpriceable backlogs', async () => {
+    vi.useRealTimers();
+    const h = harness();
+    pricing(false);
+    effects.fn('getReferenceModelPricing').mockReturnValue({});
+    effects.fn('getCodexProviderSubscriptionValuePrice').mockReturnValue(undefined);
+    effects.fn('getSubscriptionDirectValuePrice').mockReturnValue(undefined);
+    effects.fn('getModelPriceQuote').mockReturnValue(undefined);
+    const writes = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    h.emit(event('account_usage', { usage: { settlementId: 'sub-backlog', receipts: [
+      { ...segment, model: 'chatgpt/unpriced-codex-model', id: 'pi:sub-unpriced', recordedAt: Date.now() },
+    ] } }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    const savedPayload = writes.mock.calls[0][1][0].pricingPayload!;
+    await h.dispose();
+
+    const allRows = Array.from({ length: 120 }, (_, index) => ({
+      rowId: index + 1,
+      sessionId: 'task',
+      settlementId: `sub-backlog-${index}`,
+      receiptId: 'pi:sub-unpriced',
+      payload: savedPayload,
+    }));
+    const replayWrites = vi.fn(async (_name: string, _rows: PiUsageWrite[]) => ({ changed: true }));
+    const query = vi.fn(async (_sql: string, params: number[]) =>
+      allRows.filter(row => row.rowId > params[0]).slice(0, 100));
+    const db = { tx: replayWrites, query, queryOne: async () => null } as unknown as DbClient;
+    effects.fn('getGatewayModelPricing').mockResolvedValue({});
+    effects.fn('getReferenceModelPricing').mockClear();
+    setCurrentDbClient(db, 'pi-backlog-owner');
+    let settled = false;
+    let yieldedDuringRecovery = false;
+    try {
+      const recovery = retryPendingPiUsageReceipts().then(() => { settled = true; });
+      const probe = new Promise<void>(resolve => {
+        setImmediate(() => {
+          if (!settled) yieldedDuringRecovery = true;
+          resolve();
+        });
+      });
+      await Promise.all([recovery, probe]);
+      expect(effects.fn('getReferenceModelPricing')).toHaveBeenCalledTimes(1);
+      expect(yieldedDuringRecovery).toBe(true);
+      expect(replayWrites).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient(db);
+      await flushSessionPiTurnUsage();
+    }
   });
 
   it.each(['priced', 'missing-write-price', 'legacy-summary'] as const)(
@@ -5864,6 +5917,99 @@ it('reports only a top-level product safety refusal to the teammate receipt hand
     h.emit(event('error', data));
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
   } finally { await h.dispose(); }
+});
+
+it('captures childTaskFailure once for terminal model/quota failures, skips paired done tails, and suppresses false reports when retry succeeds', async () => {
+  const h = harness(undefined, 'claude-code');
+  const gate = createDeferredProductTurnFailureGate();
+  const failedTails = new Map<string, number>();
+  Object.assign(h.dependencies, {
+    autoResumeBookkeeping: {
+      ...h.deps.autoResumeBookkeeping,
+      noteFailedTurnCompletionTail: (id: string, gen: number) => {
+        failedTails.set(id, gen);
+      },
+      consumeFailedTurnCompletionTail: (id: string, gen?: number) => {
+        if (gen === undefined || failedTails.get(id) !== gen) return false;
+        failedTails.delete(id);
+        return true;
+      },
+    },
+    deferUnsuccessfulProductTurn: (owner: Parameters<typeof gate.defer>[0]) => gate.defer(owner),
+  });
+  try {
+    h.emit(event('error', { reason: 'provider_quota_limit', message: 'Quota exhausted', isTerminal: true }, { sessionTurnGeneration: 1 }));
+    h.emit(event('done', { is_error: true, result: 'Quota exhausted' }, { sessionTurnGeneration: 1 }));
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledWith(
+      'task',
+      expect.objectContaining({
+        sessionId: 'task',
+        childTaskFailure: { kind: 'quota-exceeded' },
+      }),
+    );
+
+    h.deps.onUnsuccessfulProductTurn.mockClear();
+    h.deps.onSuccessfulProductTurn.mockClear();
+    h.emit(event('done', { raw: { id: 't2', status: 'failed' }, error: { message: 'model_not_found' } }, { source: 'codex', sessionTurnGeneration: 2 }));
+    expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).toHaveBeenCalledWith(
+      'task',
+      expect.objectContaining({
+        sessionId: 'task',
+        childTaskFailure: { kind: 'model-unavailable' },
+      }),
+    );
+
+    h.deps.onUnsuccessfulProductTurn.mockClear();
+    h.deps.onSuccessfulProductTurn.mockClear();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { sdkError: 'model_not_found', message: 'Model unavailable', isTerminal: true }, { sessionTurnGeneration: 3 }));
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(gate.pending('task')).toEqual(
+      expect.objectContaining({ childTaskFailure: { kind: 'model-unavailable' } }),
+    );
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+    h.emit(event('done', { result: 'Recovered after retry' }, { sessionTurnGeneration: 4 }));
+    expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+  } finally {
+    await h.dispose();
+  }
+});
+
+it('preserves childTaskFailure and originalExecution across deferred recovery failure and rebind', async () => {
+  const h = harness(undefined, 'claude-code');
+  const gate = createDeferredProductTurnFailureGate();
+  Object.assign(h.dependencies, {
+    deferUnsuccessfulProductTurn: (owner: Parameters<typeof gate.defer>[0]) => gate.defer(owner),
+  });
+  const replacement = {
+    ...h.session,
+    instanceId: 'replacement-instance',
+    getTurnGeneration: () => 0,
+  } as unknown as Session;
+  try {
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { reason: 'provider_quota_limit', message: 'Quota exhausted', isTerminal: true }, { sessionTurnGeneration: 1 }));
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    gate.rebindSession('task', replacement);
+    const settledOwners: unknown[] = [];
+    expect(
+      gate.settle('task', (owner) => owner.session === replacement, (owner) => {
+        settledOwners.push(owner);
+      }),
+    ).toBe(true);
+    expect(settledOwners).toHaveLength(1);
+    expect(settledOwners[0]).toMatchObject({
+      session: replacement,
+      childTaskFailure: { kind: 'quota-exceeded' },
+      originalExecution: { instanceId: h.session.instanceId, generation: 1 },
+    });
+  } finally {
+    await h.dispose();
+  }
 });
 
 describe('auto-resume turn-ended marker hold', () => {

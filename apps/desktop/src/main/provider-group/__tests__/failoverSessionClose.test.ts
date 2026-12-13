@@ -318,7 +318,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       leaseResults.push(lease);
       return lease;
     },
-    isLeaseCurrent: (sessionId: string, lease: object) => coordinator.isUsageLimitRecoveryLeaseCurrent(sessionId, lease),
+    isLeaseCurrent: (sessionId: string, lease: object) => coordinator.isRecoveryLeaseCurrent(sessionId, lease),
     rearmContinue: (sessionId: string, lease: object, resumeAt: number | null) =>
       coordinator.rearmUsageLimitWait(sessionId, lease, resumeAt),
     cancelContinue: (sessionId: string, token: number) => {

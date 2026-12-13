@@ -48,6 +48,10 @@ const preloadSourcePath = resolve(__dirname, '..', '..', 'preload', 'preload.ts'
 const preloadSource = readFileSync(preloadSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const useOrcaWorkerSelectionSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts');
 const useOrcaWorkerSelectionSource = readFileSync(useOrcaWorkerSelectionSourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const workerArchiveSource = readFileSync(
+  resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'workerArchive.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
 describe('sendToSession ordering', () => {
   it('guards Cindy Make direct sends without reentering the session send lock', () => {
@@ -1062,7 +1066,8 @@ describe('sendToSession ordering', () => {
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:acknowledge-done', {");
     expect(workerAdapterBlock).toContain('archiveWorker: (leadSessionId: string, workerId: string)');
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:archive', { leadSessionId, workerId })");
-    expect(useOrcaWorkerSelectionSource).toMatch(
+    expect(useOrcaWorkerSelectionSource).toContain('archiveOrcaWorker(leadSessionId, workerId, refresh)');
+    expect(workerArchiveSource).toMatch(
       /orcaWorkflowsFor\(leadSessionId\)\s*\.archiveWorker\(leadSessionId, workerId\)/,
     );
   });

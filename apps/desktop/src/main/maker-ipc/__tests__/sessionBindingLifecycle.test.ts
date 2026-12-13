@@ -120,6 +120,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
       order.push('cancel-goal');
     }),
   };
+  const clearDeferredProductTurnFailure = vi.fn(() => { order.push('unregister'); });
   const deps = {
     log: { warn: vi.fn() },
     restoreInteractionListener: vi.fn<(session: S) => void>(() => {
@@ -153,7 +154,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
       isRehydrateCloseSuppressed: () => false,
       getProviderGroupSwitchHoldId: () => null,
       hasPendingProviderGroupContinuation: () => false,
-      clearDeferredProductTurnFailure: () => { order.push('unregister'); },
+      clearDeferredProductTurnFailure,
     })),
     finalizeClosedSession: vi.fn((_session: S, captured: typeof context) => {
       finalizeSessionClose(captured.settlesDirectAbort, finalActions);
@@ -173,7 +174,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
     }
     return registration;
   }
-  return { lifecycle, deps, bind, actions, finalActions, context, order };
+  return { lifecycle, deps, bind, actions, finalActions, clearDeferredProductTurnFailure, context, order };
 }
 
 describe('Desktop Session binding lifecycle', () => {
@@ -370,6 +371,9 @@ describe('close/rebuild input policy', () => {
       });
       expect(h.actions.resetAutoResume).toHaveBeenCalledTimes(preserveRetry ? 0 : 1);
       expect(h.actions.preserveAutoResume).toHaveBeenCalledTimes(preserveRetry ? 1 : 0);
+      expect(h.clearDeferredProductTurnFailure).toHaveBeenCalledExactlyOnceWith(
+        session.id, session, { preserveRecovery: preserveRetry },
+      );
       expect(h.actions.cleanupRuntimeState).toHaveBeenCalledOnce();
       expect(h.lifecycle.getSession(session.id)).toBe(replacement);
     },

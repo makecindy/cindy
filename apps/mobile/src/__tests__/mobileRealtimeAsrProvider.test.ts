@@ -1933,7 +1933,7 @@ describe('mobileRealtimeAsrProvider', () => {
     await runScenario('hello', 'hello', 'hello', 'hello hello');
   });
 
-  it('forwards personal dictionary hotwords and recent context to Qwen, OpenAI, and Volcengine mobile providers', async () => {
+  it('forwards dictionary hotwords to Qwen/OpenAI and adds dialog context for Volcengine mobile providers', async () => {
     const hints = {
       hotwords: ['PostgreSQL', 'Cindy'],
       recentContext: ['排查线上数据库'],
@@ -1948,8 +1948,18 @@ describe('mobileRealtimeAsrProvider', () => {
     );
     expect((qwenUpdate.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription).toEqual({
       language: 'zh',
-      corpus: { text: 'PostgreSQL, Cindy\n排查线上数据库' },
+      corpus: { text: 'PostgreSQL, Cindy' },
     });
+
+    const qwenHistoryOnly = buildSessionUpdateMessage(
+      'qwen3-asr-flash-realtime',
+      'zh-CN',
+      16000,
+      'qwen-asr-server-vad',
+      { hotwords: [], recentContext: ['排查线上数据库'] },
+    );
+    expect((qwenHistoryOnly.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription)
+      .toEqual({ language: 'zh' });
 
     const openAiUpdate = buildSessionUpdateMessage(
       'gpt-4o-transcribe',
