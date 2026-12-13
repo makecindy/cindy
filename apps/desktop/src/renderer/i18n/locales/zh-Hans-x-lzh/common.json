@@ -24508,6 +24508,7 @@
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
     },
+    "wakeByMessage": "此端尚不可径唤目标。发一言即可续行。",
     "wake": "唤醒目标",
     "networkResumeNotice": "网络已复，续推目标"
   },
