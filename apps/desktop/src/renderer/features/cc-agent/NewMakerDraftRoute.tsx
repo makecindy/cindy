@@ -6743,7 +6743,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
-            || (!modelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute))
+            || (!modelGroupOwner && isExcludedDraftFallback(providers, { ...sendBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
           )) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
             return;
@@ -8411,7 +8411,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         if (goalModelGroup && !routedTo && !effectiveRemoteHostId && (
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
-          || (!goalModelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute))
+          || (!goalModelGroupOwner && isExcludedDraftFallback(providers, { ...goalBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
         )) {
           throw new Error(t('newChat.modelSelector.source.emptyTitle'));
         }

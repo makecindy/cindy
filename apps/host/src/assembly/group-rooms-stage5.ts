@@ -22,6 +22,7 @@ interface RoomAuthority {
   readonly ownerId: string;
   readonly ownerGeneration: number;
   readonly holdGeneration: number;
+  readonly profileHeld?: boolean;
   readonly db: DbClient;
   readonly lease: AdmissionLease | null;
 }
@@ -50,11 +51,12 @@ function captureRoomWriter(source: GroupRoomAuthoritySource, admission: 'write' 
   };
   const checkReceipt = () => {
     readCurrent();
-    if (lease.assertDeliveryCurrent) lease.assertDeliveryCurrent();
+    if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
     else lease.assertCurrent();
   };
   const canFinalize = () => {
-    if (readCurrent().holdGeneration !== holdGeneration) {
+    const live = readCurrent();
+    if (live.profileHeld || live.holdGeneration !== holdGeneration) {
       checkReceipt();
       return false;
     }
@@ -69,7 +71,7 @@ function captureRoomWriter(source: GroupRoomAuthoritySource, admission: 'write' 
 export type LocalRoomRuntime = Omit<LocalGroupRoomPorts, 'db' | 'readGroup' | 'readMembers' | 'latestMessages'>;
 
 export function assembleLocalGroupRooms(source: GroupRoomAuthoritySource, makeRuntime: (check: () => void) => LocalRoomRuntime) {
-  const { db, check } = captureRoomWriter(source);
+  const { db, check, canFinalize } = captureRoomWriter(source);
   return createLocalGroupRoomCommands({
     ...makeRuntime(check), db: () => db,
     async readGroup(room) {
@@ -89,7 +91,7 @@ export function assembleLocalGroupRooms(source: GroupRoomAuthoritySource, makeRu
         .from(botGroupMessages).where(eq(botGroupMessages.groupId, room)).orderBy(desc(botGroupMessages.sequence)).limit(1);
       return { latest };
     },
-  }, check);
+  }, check, canFinalize);
 }
 
 export function assembleGroupBotLifecycle(source: GroupRoomAuthoritySource, makePorts: (check: () => void) => Omit<BotLifecycleCorePorts, 'db'>) {
@@ -146,6 +148,7 @@ export function assembleCloudGroupRounds(source: GroupRoomAuthoritySource,
   };
 }
 
+type NativeAuthority = ChatAuthority & { readonly revision?: string; assertDeliveryCurrent?(room?: string): void };
 type NativeEntry = Pick<ReturnType<typeof createHostGroupEntry>, 'nativeGroupCommands'>;
 type NativeCommand = Exclude<keyof ReturnType<NativeEntry['nativeGroupCommands']>, 'assertReceipt' | 'hasReceipt'>;
 
@@ -153,7 +156,7 @@ const nativeReceipts = new ChatOperationReceipts();
 
 export function assembleNativeGroupRooms(source: GroupRoomAuthoritySource, getEntry: () => NativeEntry | null | undefined) {
   function bind(command: NativeCommand) {
-    return async (args: readonly unknown[], ctx: HostIpcHandlerContext, authority: ChatAuthority) => {
+    return async (args: readonly unknown[], ctx: HostIpcHandlerContext, authority: NativeAuthority) => {
       const document = ctx.callerDocument;
       if (ctx.caller !== 'local' || !document || !ctx.assertCallerAuthorized)
         throwIpcError('PERMISSION_DENIED', 'Original group document required');
@@ -173,15 +176,25 @@ export function assembleNativeGroupRooms(source: GroupRoomAuthoritySource, getEn
           authority.requestId !== requestId || receiptLifetime.aborted || authority.receiptLifetime !== receiptLifetime)
           throwIpcError('PRECONDITION_FAILED', 'Original group authorization expired');
         authority.assertReadable(room);
-        authority.assertWritable(room);
+        if (typeof authority.assertDeliveryCurrent === 'function') authority.assertDeliveryCurrent(room);
+        else authority.assertWritable(room);
         writer.checkReceipt();
       };
-      const commands = entry.nativeGroupCommands({ ...writer, signal, checkReceipt });
+      const check = () => {
+        if (typeof authority.assertDeliveryCurrent === 'function') authority.assertWritable(room);
+        writer.check();
+      };
+      const commands = entry.nativeGroupCommands({ ...writer, check, signal, checkReceipt });
       ctx.registerReplyCheck?.(() => {
         try { commands.assertReceipt(); return true; } catch { return false; }
       });
-      const stages = nativeReceipts.stages({ ...authority, receiptLifetime, principal: JSON.stringify([writer.physicalProfile, writer.ownerId,
-        writer.ownerGeneration, principal]) }, requestId, 'native-group', [command, input, scope, document]);
+      const receiptOwner = { ...authority, receiptLifetime, principal: JSON.stringify([writer.physicalProfile,
+        writer.ownerId, writer.ownerGeneration, principal]) };
+      const digestInput = [command, input, scope, document, authority.revision];
+      const byRequest = nativeReceipts.stages(receiptOwner, requestId, 'native-group', digestInput);
+      const stages = command === 'reply' && input && typeof input === 'object' && 'clientId' in input &&
+        typeof input.clientId === 'string' && input.clientId
+        ? nativeReceipts.stages(receiptOwner, input.clientId, 'native-thread-reply', digestInput) : byRequest;
       let stage = stages.get('result');
       if (!stage) {
         const result = Promise.resolve().then(async () => commands[command](input, scope)).catch(error => {

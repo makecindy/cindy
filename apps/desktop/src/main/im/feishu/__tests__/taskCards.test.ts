@@ -256,6 +256,22 @@ it('reports a personal app permission hint only on a confirmed CardKit refusal',
   }
 });
 
+it('uses the app that received the CardKit refusal and omits identity if the binding changes', async () => {
+  const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
+  const app = { appId: 'cli_0123456789abcdef', service: 'lark' as const };
+  const error = new FeishuApiError({ code: 99991672, msg: 'https://untrusted.example', missingCardWritePermission: true });
+  for (const current of [app, { ...app, appId: 'cli_abcdef0123456789' }]) {
+    const linkApp = vi.fn().mockReturnValueOnce(app).mockReturnValue(current);
+    const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error), getCardSetupApp: linkApp },
+      { chatId: 'room' }, {}, req, async () => {}, () => {}, [], 1);
+    await expect(operation).rejects.toMatchObject({
+      message: 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+      appId: current === app ? app.appId : undefined,
+      service: current === app ? 'lark' : undefined,
+    });
+  }
+});
+
 it.each([['oc_room', null], ['om_root', 'om_root']])('returns the final to its original group lane %s', async (root, threadId) => {
   const sender = createCardReplySender();
   const record = { route: { ...route, channel: 'official' as const, conversation: `feishu:topic:cli_test:oc_room:${root}:alice:g1` } };

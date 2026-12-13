@@ -5645,6 +5645,7 @@ it('publishes a direct report terminal while the provider send is unresolved', a
   const claim = vi.fn(() => true);
   const recover = vi.fn();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
     emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
     getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
@@ -6073,6 +6074,7 @@ describe('auto-resume turn-ended marker hold', () => {
         markTurnEndedAfterPersistDrain: endAfterDrain,
       });
       const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
         emitProjection: ({ sessionId }) => holds.reconcileHeldTurnEndForAutoResume(sessionId),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
