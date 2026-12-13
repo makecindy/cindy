@@ -32,7 +32,9 @@ vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
 }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => isolated.managed ? {} : null }));
 vi.mock('../../logger.js', () => ({ createLogger: () => isolated.logger }));
-vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger } }));
+vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger }, createMakerLogger: () => isolated.logger }));
+vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => undefined }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => { throw new Error('Unexpected provider service'); } }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(isolated.generation),
   peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: isolated.owner, generation: isolated.generation }),
@@ -306,6 +308,19 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     await personalizationService.save({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, '实例窗口里刚改的', request.expectedRevision, () => {});
     expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
     expect((await readPersonalization())).toMatchObject({ status: 'ready', value: { userPrompt: '实例窗口里刚改的' } });
+  });
+
+  it('保存请求到达主进程存储前正文变化时，仍以冲突返回且保留新值', async () => {
+    const request = await change('personalization', { set: { userPrompt: '控制端修改' } });
+    const save = personalizationService.save.bind(personalizationService);
+    const spy = vi.spyOn(personalizationService, 'save').mockImplementationOnce(async (...args) => {
+      await save(args[0], '实例窗口修改', args[2], args[3]);
+      return save(...args);
+    });
+    try {
+      expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
+      expect(await readPersonalization()).toMatchObject({ status: 'ready', value: { userPrompt: '实例窗口修改' } });
+    } finally { spy.mockRestore(); }
   });
 
   it('启动从实例窗口读正文，拒绝控制端副本；生成上下文保持尾部拼接，旧任务不热改', async () => {

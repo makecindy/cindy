@@ -83,6 +83,7 @@ export interface ModelGroupRecoveryRequest {
   manual?: true;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
@@ -224,6 +225,9 @@ export async function computeModelGroupSwitchOffer(
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
+      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSameEngine(candidate, current)) {
+        return { ...candidate, off: true };
+      }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
       const sameGroup = groupExhausted
@@ -266,6 +270,7 @@ export async function computeModelGroupSwitchOffer(
     contextTokens: row.contextTokens,
     context,
     manual: !recovery || recovery.manual,
+    preferBuiltIn: recovery?.turnPolicyUnsupported,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
   if (!picked || picked.index === null) return null;

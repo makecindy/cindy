@@ -108,3 +108,15 @@ describe('userPromptStore legacy migration', () => {
     finally { read.mockRestore(); }
   });
 });
+
+describe('userPromptStore conditional saves', () => {
+  it('rejects a stale save and refreshes the prompt written by another window', async () => {
+    setDataOwnerGeneration('owner-a');
+    setUserPromptOwner('owner-a');
+    await ensureUserPromptReady();
+    vi.mocked(window.electronAPI.personalization.get).mockResolvedValueOnce({ initialized: true, userPrompt: 'other window', revision: 'r2', acceptsLegacy: false });
+    vi.mocked(window.electronAPI.personalization.save).mockRejectedValueOnce(new Error('Personalization changed; reload and retry'));
+    await expect(setUserPrompt('my draft', 'saved')).rejects.toThrow('Personalization changed');
+    expect(getUserPrompt()).toBe('other window');
+  });
+});

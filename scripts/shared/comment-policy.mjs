@@ -22,6 +22,7 @@ const SKIP_PREFIXES = [
   'apps/android-platform-tools-bin/',
   'apps/pi-bin/',
   'packages/opencli-vendor/',
+  'tools/pi/updates/',
   'dependency-patches/',
   'prototypes/',
 ];

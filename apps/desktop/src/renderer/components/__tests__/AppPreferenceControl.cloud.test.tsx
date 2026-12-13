@@ -37,7 +37,7 @@ beforeEach(() => {
     windowBehavior: { setSwallowActivationClick: setSwallow },
   } });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('AppPreferenceControl', () => {
   it('reports the sidebar, Feishu, activation click and network diagnostics preferences', async () => {

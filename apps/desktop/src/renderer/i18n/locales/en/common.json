@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
+    "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
+    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+  },
   "antigravityVerification": {
     "title": "Verify your Google account",
     "note": "Scan the code or open the Google page. This session continues when Antigravity confirms access.",
@@ -2536,6 +2543,19 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "limitedAppearance": {
+        "label": "Interface effects",
+        "mascot": "Holiday cat",
+        "options": {
+          "off": "None",
+          "christmas": "White Christmas"
+        },
+        "menu": {
+          "hideMascot": "Hide cat",
+          "closeAll": "Turn everything off",
+          "openSettings": "Open appearance settings"
+        }
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -11060,10 +11080,12 @@
         "stars_one": "{{count}} star",
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
+        "howWasIt": "How did it go?",
+        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
-        "action": "Review",
+        "action": "Write a review",
         "distribution": "Rating distribution",
         "open": "Review plugin",
         "collapse": "Hide review",
@@ -14012,6 +14034,7 @@
       "mask": {
         "toolAccess": "Tool access",
         "catchup": {
+          "mentionedYou": "Mentioned you",
           "title": "Mentions of me",
           "me": "Me",
           "markAll": "Mark all as read",
@@ -18690,6 +18713,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
@@ -20772,6 +20796,7 @@
         "delete": "Delete",
         "pin": "Pin",
         "unpin": "Unpin",
+        "markAsUnread": "Mark as unread",
         "muteNotifications": "Mute notifications",
         "unmuteNotifications": "Allow notifications",
         "archived": "Archive",
