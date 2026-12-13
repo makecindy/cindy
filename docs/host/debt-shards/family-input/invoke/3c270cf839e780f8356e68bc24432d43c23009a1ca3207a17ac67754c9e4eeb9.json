@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:input:merge",
+  "row": "| `maker:input:merge` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

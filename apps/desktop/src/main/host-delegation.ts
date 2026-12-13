@@ -2,8 +2,10 @@ import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/off
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { request as requestHttp } from 'undici';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
@@ -63,9 +65,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
+      const url = `${config.baseUrl}${path}`;
+      const init = {
+        method: 'POST' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -73,7 +75,15 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
         },
         body: JSON.stringify(body ?? null),
-      });
+      };
+      const headersTimeout = path === '/api/project-info/desktop-set'
+        ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [(body as { input?: unknown })?.input])
+        : undefined;
+      const response = headersTimeout
+        ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
+            status: statusCode, ok: statusCode >= 200 && statusCode < 300, text: () => body.text(),
+          }))
+        : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
