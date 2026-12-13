@@ -1047,6 +1047,8 @@ async function downloadToFile(
     } catch (error) {
       clearTimeout(watchdog);
       clearTimeout(startWatchdog);
+      if (!controller.signal.aborted) controller.abort();
+      await resp.body.cancel().catch(() => undefined);
       if (scope) await stage?.discard();
       else await rm(partPath, { force: true }).catch(() => undefined);
       throw error;

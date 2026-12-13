@@ -1,4 +1,4 @@
-import { pinDirectory } from '../utils/pinnedDirectory.js';
+import { pinDirectory, publishPinnedSibling, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { lstatSync, realpathSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
@@ -101,11 +101,26 @@ export async function openTransferStage(file: string, directory: () => void) {
     try { verify(); } catch (error) { await discard(); throw error; }
     return {
       handle, verify, release, discard,
-      async publish(target: string) {
+      async publish(target: string, options?: { replace?: boolean }) {
         if (released || path.dirname(target) !== parent) denied();
         verify();
-        await fs.rename(pinned, path.join(pin.path, path.basename(target)));
-        release();
+        const destination = path.join(pin.path, path.basename(target));
+        if (options?.replace) {
+          await replacePinnedSibling(pinned, destination, own.ino, false);
+          release();
+          return;
+        }
+        try {
+          await publishPinnedSibling(pinned, destination, own.ino);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') denied();
+          throw error;
+        }
+        try {
+          if (process.platform !== 'win32') await fs.unlink(pinned);
+        } finally {
+          release();
+        }
       },
     };
   } catch (error) {

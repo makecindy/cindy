@@ -87,17 +87,20 @@ export interface FilePeerPorts {
 
 function protect(guard: TransferGuard | undefined, signal?: AbortSignal) {
   if (!guard) return;
-  const deliver = () => {
-    signal?.throwIfAborted();
+  const cancel = () => {
     guard.signal?.throwIfAborted();
     guard.assertDeliveryCurrent();
+  };
+  const deliver = () => {
+    signal?.throwIfAborted();
+    cancel();
   };
   const write = () => {
     deliver();
     guard.assertCurrent();
   };
   write();
-  return { write, deliver };
+  return { write, deliver, cancel };
 }
 
 export function createFilePeerCore(ports: FilePeerPorts) {
@@ -158,7 +161,7 @@ interface Sink {
   size: number;
   offset: number;
   busy: boolean;
-  access?: ReturnType<typeof protect>;
+  access?: Pick<NonNullable<ReturnType<typeof protect>>, 'write' | 'deliver'>;
   reportProgress(): void;
 }
 interface Outgoing {
@@ -1584,7 +1587,7 @@ async function tryUploadPeerAttachment(
         async (offset, length) => (await read(offset, length)).toString('base64'),
         async (request, timeoutMs, body) => {
           check();
-          if (request.op === 'cancel') access?.deliver();
+          if (request.op === 'cancel') access?.cancel();
           else access?.write();
           const send = (r: Record<string, unknown>) =>
             command({
@@ -1596,13 +1599,17 @@ async function tryUploadPeerAttachment(
                 channel: FILE_PEER_CHANNEL,
                 args: [{ action: 'attachment', connection: out.remote, request: r }],
               }),
-            }, r.op === 'cancel' ? access?.deliver : access?.write);
+            }, r.op === 'cancel' ? access?.cancel : access?.write);
           const sent = send(request);
-          if (!access && request.op === 'begin')
+          if (request.op === 'begin')
             void sent
               .then((raw) => {
                 const ticket = signal?.aborted ? JSON.parse(raw!)?.result?.ticket : undefined;
-                if (typeof ticket === 'string') return send({ op: 'cancel', ticket });
+                if (typeof ticket === 'string') {
+                  check();
+                  access?.cancel();
+                  return send({ op: 'cancel', ticket });
+                }
               })
               .catch(() => {});
           const response = JSON.parse((await untilAborted(sent, signal))!);

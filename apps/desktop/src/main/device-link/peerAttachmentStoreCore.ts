@@ -80,7 +80,7 @@ export function createPeerAttachmentStore(
         await fs.writeFile(stage.handle, JSON.stringify(entry));
         await stage.handle.close();
         check();
-        await stage.publish(manifest);
+        await stage.publish(manifest, { replace: true });
       } catch (error) {
         await stage.discard();
         throw error;

@@ -7,7 +7,7 @@ import { createFilePeerCore } from '../filePeerCore.js';
 import { writePeerBlock } from '../filePeerIngressCore.js';
 import { createMediaTransfer } from '../mediaTransfer.js';
 import { createPeerAttachmentStore } from '../peerAttachmentStoreCore.js';
-import { createRemoteAttachmentCore, parseRemoteAttachmentRef } from '../remoteAttachmentCore.js';
+import { createRemoteAttachmentCore, openTransferStage, parseRemoteAttachmentRef, pinTransferEntry } from '../remoteAttachmentCore.js';
 
 const bytes = Buffer.from('hello');
 const integrity = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -228,4 +228,121 @@ it('does not send a queued block after a progress callback revokes writing', asy
     f.write, () => { f.state.held = true; }, false, f.deliver,
   )).rejects.toThrow('HELD');
   expect(ops).toEqual(['begin', 'write', 'cancel']);
+});
+
+it('rejects guarded destination publication atomically without overwriting an existing file', async () => {
+  const f = fixture();
+  const targetDir = path.join(root, 'race');
+  await fs.mkdir(targetDir);
+  const dest = path.join(targetDir, 'blob');
+  const directory = pinTransferEntry(targetDir, true);
+  const first = await openTransferStage(dest + '.first.part', directory);
+  const second = await openTransferStage(dest + '.second.part', directory);
+  try {
+    await fs.writeFile(first.handle, 'first-payload');
+    await first.handle.close();
+    await fs.writeFile(second.handle, 'second-payload');
+    await second.handle.close();
+    await first.publish(dest);
+    await expect(second.publish(dest)).rejects.toThrow('FILE_PEER_DENIED');
+    await second.discard();
+    expect(await fs.readFile(dest, 'utf8')).toBe('first-payload');
+    expect(await fs.readdir(targetDir)).toEqual(['blob']);
+  } finally {
+    await first.discard();
+    await second.discard();
+  }
+  const dest2 = path.join(targetDir, 'media');
+  const guard = { ...f.guard, root: targetDir };
+  const [a, b] = await Promise.allSettled([
+    f.materialize({ ossKey: 'key-a' }, dest2, integrity, guard),
+    f.materialize({ ossKey: 'key-b' }, dest2, integrity, guard),
+  ]);
+  const fulfilled = [a, b].filter(r => r.status === 'fulfilled');
+  const rejected = [a, b].filter(r => r.status === 'rejected');
+  expect(fulfilled).toHaveLength(1);
+  expect(rejected).toHaveLength(1);
+  expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ message: 'FILE_PEER_DENIED' });
+  expect(await fs.readFile(dest2)).toEqual(bytes);
+  expect((await fs.readdir(targetDir)).sort()).toEqual(['blob', 'media']);
+});
+
+it('cancels the response stream and aborts fetch when guarded download fails before pipeline', async () => {
+  const f = fixture();
+  let cancelled = false;
+  let fetchAborted = false;
+  const presign = async <T>() => ({ getUrl: 'https://fixture.invalid/blob' }) as T;
+  const transfer = createMediaTransfer({
+    deviceLinkApiFetch: presign,
+    officialDeviceLinkApiFetch: presign,
+    mediaRouteForUpload: () => { throw new Error('unexpected upload route'); },
+    requireAppCapability: f.write,
+    uploadFetch: async () => { throw new Error('unexpected upload'); },
+    fetch: async (_url, init) => {
+      init?.signal?.addEventListener('abort', () => { fetchAborted = true; });
+      f.state.held = true;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() { cancelled = true; },
+      });
+      return new Response(body);
+    },
+  });
+  await expect(
+    transfer.downloadToFile('key', path.join(root, 'aborted'), integrity, undefined, f.guard.signal, f.guard),
+  ).rejects.toThrow('HELD');
+  expect(cancelled).toBe(true);
+  expect(fetchAborted).toBe(true);
+});
+
+it.each([false, true])('cleans up a late guarded begin ticket on upload abort only when guard stays valid (revoked=%s)', async (revoked) => {
+  const f = fixture();
+  const core = createFilePeerCore({
+    tempRoot: () => root,
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+    resolveAuthorizedMedia: async () => ({ absPath: path.join(root, 'unused') }),
+    handlePeerAttachment: f.inbox.handlePeerAttachment,
+    captureGuard: () => f.guard,
+  });
+  core.setFilePeerStreamTransport(() => true);
+  let releaseBegin!: () => void;
+  const beginStarted = new Promise<void>(resolve => { releaseBegin = resolve; });
+  let resolveBeginResponse!: () => void;
+  let markCancelDone!: () => void;
+  const cancelDone = new Promise<void>(resolve => { markCancelDone = resolve; });
+  const ops: string[] = [];
+  const rpc = async (_channel: string, args: unknown[]) => {
+    const request = args[0] as { request: { op: string } };
+    ops.push(request.request.op);
+    if (request.request.op === 'begin') {
+      const actual = await core.requestFilePeer('sender', request, rpc);
+      releaseBegin();
+      await new Promise<void>(resolve => { resolveBeginResponse = resolve; });
+      return { ok: true, result: actual };
+    }
+    const res = await core.requestFilePeer('sender', request, rpc);
+    if (request.request.op === 'cancel') markCancelDone();
+    return { ok: true, result: res };
+  };
+  const invoke = async (_peer: string, _channel: string, args: unknown[]) =>
+    ({ ok: true, result: await core.requestFilePeer('sender', args[0], rpc) });
+  const uploadAbort = new AbortController();
+  try {
+    const pending = core.tryUploadPeerAttachment('receiver', bytes, undefined, invoke, undefined, uploadAbort.signal);
+    await beginStarted;
+    if (revoked) f.state.lease = false;
+    uploadAbort.abort();
+    await expect(pending).rejects.toThrow('FILE_PEER_CANCELLED');
+    resolveBeginResponse();
+    if (revoked) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(ops).toEqual(['begin']);
+    } else {
+      await cancelDone;
+      expect(ops).toEqual(['begin', 'cancel']);
+      expect(await fs.readdir(f.directory)).toEqual([]);
+    }
+  } finally {
+    core.stopFilePeers();
+  }
 });
