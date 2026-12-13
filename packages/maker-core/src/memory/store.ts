@@ -44,8 +44,8 @@ export class MakerMemoryStore {
   private readonly logger: Logger;
   private initialized = false;
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
-  private ftsStaleGeneration = 0;
-  private ftsRepairedGeneration = 0;
+  private ftsGeneration = 0;
+  private ftsStale = false;
   private ftsRepair: Promise<void> | null = null;
   readonly config: MemoryConfig;
 
@@ -85,7 +85,7 @@ export class MakerMemoryStore {
     await this.sanityCheck();
     const all = await this.storage.list();
     this.assertScopeOk();
-    this.fts.rebuild(all);
+    this.ftsRebuild(all);
     if (this.deps.nativeFileEdits) {
       this.syncedFileStats = await this.storage.statEntries();
     }
@@ -169,7 +169,8 @@ export class MakerMemoryStore {
 
   private skipHeldIndex(canIndex?: () => boolean): boolean {
     if (!canIndex || canIndex()) return false;
-    this.ftsStaleGeneration++;
+    this.ftsGeneration++;
+    this.ftsStale = true;
     return true;
   }
 
@@ -181,7 +182,7 @@ export class MakerMemoryStore {
       if (this.skipHeldIndex(canIndex)) return result;
       this.assertScopeOk();
       this.syncedFileStats = null;
-      this.fts.upsert(rec);
+      this.ftsUpsert(rec);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
       this.logger.warn('memory fts upsert failed (file written ok, will rebuild on next sanity)', {
@@ -202,7 +203,7 @@ export class MakerMemoryStore {
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
     try {
-      this.fts.delete(filename);
+      this.ftsDelete(filename);
     } catch (e) {
       this.logger.warn('memory fts delete failed (file already removed, will rebuild on next sanity)', {
         filename,
@@ -230,12 +231,12 @@ export class MakerMemoryStore {
       if (!this.syncedFileStats) {
         const records = await this.storage.list();
         this.assertScopeOk();
-        this.fts.rebuild(records);
+        this.ftsRebuild(records);
         this.syncedFileStats = currentStats;
       } else {
         for (const filename of this.syncedFileStats.keys()) {
           if (!currentStats.has(filename)) {
-            this.fts.delete(filename);
+            this.ftsDelete(filename);
           }
         }
         for (const [filename, cur] of currentStats) {
@@ -244,10 +245,10 @@ export class MakerMemoryStore {
           try {
             const rec = await this.storage.read(filename);
             this.assertScopeOk();
-            this.fts.upsert(rec);
+            this.ftsUpsert(rec);
           } catch (e) {
             if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-            this.fts.delete(filename);
+            this.ftsDelete(filename);
           }
         }
         this.syncedFileStats = currentStats;
@@ -260,18 +261,33 @@ export class MakerMemoryStore {
   }
 
   private async repairStaleFts(): Promise<void> {
-    while (this.ftsRepairedGeneration !== this.ftsStaleGeneration) {
+    while (this.ftsStale) {
       this.ftsRepair ??= this.rebuildStaleFts().finally(() => { this.ftsRepair = null; });
       await this.ftsRepair;
     }
   }
 
   private async rebuildStaleFts(): Promise<void> {
-    const generation = this.ftsStaleGeneration;
+    const generation = this.ftsGeneration;
     const records = await this.storage.list();
     this.assertScopeOk();
     this.fts.rebuild(records);
-    this.ftsRepairedGeneration = generation;
+    if (this.ftsGeneration === generation) this.ftsStale = false;
+  }
+
+  private ftsUpsert(record: MemoryRecord): void {
+    this.ftsGeneration++;
+    this.fts.upsert(record);
+  }
+
+  private ftsDelete(filename: string): void {
+    this.ftsGeneration++;
+    this.fts.delete(filename);
+  }
+
+  private ftsRebuild(records: MemoryRecord[]): void {
+    this.ftsGeneration++;
+    this.fts.rebuild(records);
   }
 
   async consolidate(opts: ConsolidateOptions): Promise<ConsolidateResult> {
@@ -317,7 +333,7 @@ export class MakerMemoryStore {
       const all = await this.storage.list();
       this.assertScopeOk();
       this.syncedFileStats = null;
-      this.fts.rebuild(all);
+      this.ftsRebuild(all);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
       this.logger.warn('consolidate fts rebuild failed', { error: String(e) });
@@ -356,7 +372,7 @@ export class MakerMemoryStore {
     }
     this.assertScopeOk();
     this.syncedFileStats = null;
-    try { this.fts.rebuild([]); } catch { }
+    try { this.ftsRebuild([]); } catch { }
     return { removedCount: all.length };
   }
 
@@ -368,7 +384,7 @@ export class MakerMemoryStore {
       this.logger.info('memory fts inconsistent, rebuilding', { fileCount, ftsCount });
       const all = await this.storage.list();
       this.assertScopeOk();
-      this.fts.rebuild(all);
+      this.ftsRebuild(all);
     }
   }
 
