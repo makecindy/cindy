@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
+    "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+  },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
     "note": "請掃描 QR 碼或開啟 Google 頁面完成驗證。Antigravity 確認可存取帳戶後，任務會自動繼續。",
@@ -2498,6 +2505,19 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
+      "limitedAppearance": {
+        "label": "介面特效",
+        "mascot": "節日貓咪",
+        "options": {
+          "off": "無",
+          "christmas": "聖誕白雪"
+        },
+        "menu": {
+          "hideMascot": "隱藏貓咪",
+          "closeAll": "關閉所有",
+          "openSettings": "前往外觀設定"
+        }
+      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",
@@ -10992,10 +11012,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "評價文字（選填）",
+        "howWasIt": "用起來怎麼樣？",
+        "experiencePrompt": "用它做了什麼？哪一步很順手，或遇到了什麼困難？（選填）",
         "submit": "提交評價",
         "update": "更新評價",
         "cancel": "取消",
-        "action": "評價",
+        "action": "寫短評",
         "distribution": "評分分布",
         "open": "評價插件",
         "collapse": "收起評價",
@@ -13938,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具權限",
         "catchup": {
+          "mentionedYou": "提到你",
           "title": "@ 我的訊息",
           "me": "我",
           "markAll": "全部標為已讀",
@@ -15733,6 +15756,7 @@
     }
   },
   "common": {
+    "save": "儲存",
     "dismiss": "關閉"
   },
   "commonUi": {
@@ -17538,6 +17562,13 @@
       "editCancelAria": "取消編輯（Esc）",
       "syntheticContinueLabel": "繼續未完成的任務（系統指令）",
       "syntheticTriggerLabel": "系統指令",
+      "mergePrevious": "合併到上一則",
+      "mergedMentionEdit": "請另外傳送檔案或資料夾引用。目前的編輯內容已保留。",
+      "confirmAttachmentEdit": "確認附件歸屬",
+      "checkAttachmentGroups": "依下列段落與附件的對應關係儲存？",
+      "attachToWholeEdit": "無法辨別剩餘附件原先對應的段落。要將它們存為整則編輯後訊息的附件嗎？取消可繼續編輯。",
+      "mergePreviousGroup": "合併連續 {{count}} 則訊息",
+      "mergeUnavailable": "這些訊息目前無法合併。",
       "holdAction": "暫停傳送",
       "releaseHoldAction": "繼續傳送",
       "heldRowLabel": "從這條開始暫停",
@@ -18575,6 +18606,7 @@
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
+      "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
@@ -20034,7 +20066,10 @@
       "waitingWorkflowProgress": "正在等待 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "正在處理，{{name}}",
       "issueTip": "{{name}}，試試用 /issue 給我們回饋或建議",
-      "runningTool": "{{tool}} 執行中…"
+      "runningTool": "{{tool}} 執行中…",
+      "waitingBackgroundTool": "等待背景工具：{{tool}}",
+      "waitingBackgroundTools": "等待 {{count}} 個背景工具：{{tool}}",
+      "waitingBackgroundToolGeneric": "等待背景工具完成…"
     },
     "remoteSession": {
       "reconnecting": "與遠端裝置的連線中斷，正在重連…",
@@ -20646,6 +20681,7 @@
         "delete": "刪除",
         "pin": "置頂",
         "unpin": "取消置頂",
+        "markAsUnread": "標記為未讀",
         "muteNotifications": "訊息免打擾",
         "unmuteNotifications": "允許訊息通知",
         "archived": "歸檔",
@@ -24084,7 +24120,8 @@
       "companionModel": "夥伴自帶模型",
       "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
       "viewProgress": "查看進度",
-      "retryFailed": "重試未建成的成員"
+      "retryFailed": "重試未建成的成員",
+      "taskComputer": "任務所在電腦"
     },
     "teamView": {
       "localComputerDescription": "本機 · 這台電腦",

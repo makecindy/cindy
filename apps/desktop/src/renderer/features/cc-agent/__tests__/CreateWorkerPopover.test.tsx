@@ -616,6 +616,35 @@ describe('CreateWorkerPopover', () => {
     });
   }
 
+  it.each([
+    ['', 'Review the release checklist'],
+    ['Review the migration', 'Review the migration'],
+  ])('remembers the reviewer task after submitting a new team with task %j', async (initialTask, rememberedTask) => {
+    const owner = 'new-task-reviewer-memory';
+    setUpNewTaskFavorites(owner);
+    writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
+      kind: 'remember', role: 'reviewer', task: 'Review the release checklist',
+    }));
+    const submit = vi.fn(() => true);
+    const editDraft: WorkerTeamDraft = {
+      members: [{
+        id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask },
+      }],
+      pinnedDevices: [], customRoles: [],
+    };
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask }) }),
+    ], expect.anything(), expect.anything());
+    expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.reviewer?.task).toBe(rememberedTask);
+  });
+
   const pickNewTaskFavorite = async (name: string) => {
     const favorite = await screen.findByRole<HTMLButtonElement>('button', { name });
     await waitFor(() => expect(favorite.disabled).toBe(false));
@@ -6683,5 +6712,45 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
         }),
       );
     });
+  });
+
+  it('defers remote provider, capability, and plugin engine reads while closed until opened', () => {
+    mocks.deviceProviderReads.length = 0;
+    mocks.capabilityReads.length = 0;
+    mocks.pluginEngineCalls.length = 0;
+
+    const view = render(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open={false}
+          deviceId="remote-studio"
+          leadSessionId="remote-lead"
+          pluginEnginesEnabled
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+
+    expect(mocks.deviceProviderReads.every((id) => id === undefined)).toBe(true);
+    expect(mocks.capabilityReads.every((entry) => entry.deviceId === undefined)).toBe(true);
+    expect(mocks.pluginEngineCalls.every((entry) => entry.enabled === false)).toBe(true);
+
+    view.rerender(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open
+          deviceId="remote-studio"
+          leadSessionId="remote-lead"
+          pluginEnginesEnabled
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+
+    expect(mocks.deviceProviderReads).toContain('remote-studio');
+    expect(mocks.capabilityReads.some((entry) => entry.deviceId === 'remote-studio')).toBe(true);
+    expect(mocks.pluginEngineCalls.some((entry) => entry.enabled && entry.hostDeviceId === 'remote-studio')).toBe(true);
   });
 });

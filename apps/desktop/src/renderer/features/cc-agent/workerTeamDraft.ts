@@ -45,7 +45,7 @@ export interface WorkerTeamCanvas {
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
     modelLabel?: string;
-    computer?: { name: string; platform: string | null; isCurrent: boolean };
+    computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };
   devices: readonly Pick<WorkerTeamDevice, 'deviceId' | 'name' | 'platform' | 'protocol' | 'online' | 'supported'>[];
   members: Readonly<Record<string, {
