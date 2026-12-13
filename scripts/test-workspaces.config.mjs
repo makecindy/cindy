@@ -610,7 +610,18 @@ export default {
         },
       },
     },
-    noCollectableWorkspace('project-context', 'packages/project-context'),
+    {
+      name: 'project-context',
+      cwd: 'packages/project-context',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: { type: 'packageScript', script: 'test' },
+          include: ['__tests__/**/*.test.ts'],
+        },
+      },
+    },
     requiredUnitWorkspace('@cindy/remote-file-service', 'packages/remote-file-service'),
     requiredUnitWorkspace('@cindy/voice-input-core', 'packages/voice-input-core'),
     requiredUnitWorkspace('@cindy/wechat-ilink', 'packages/wechat-ilink'),

@@ -74,28 +74,38 @@ export async function upsertRecentWorkdir(
   localPlatform: NodeJS.Platform = process.platform,
   client?: DbClient,
   preSend?: () => void,
+  onWriteDispatched?: () => void,
 ): Promise<boolean> {
   const normalized = normalizeRecentWorkdirPath(path, localPlatform);
   if (!normalized) return false;
   try {
     const targetClient = client ?? getDbClient();
+    const markDispatched = () => {
+      onWriteDispatched?.();
+      onWriteDispatched = undefined;
+    };
+    const beforeSql = onWriteDispatched ? () => { preSend?.(); markDispatched(); } : preSend;
     const write = async () => {
       if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
         const input = {
           path: normalized,
           lastUsedAt: atMs,
         };
-        if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
+        if (beforeSql) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, beforeSql);
         else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
       } else {
-        const db = drizzleForWrite(targetClient, preSend);
-        await db
+        const db = drizzleForWrite(targetClient, beforeSql);
+        const insert = db
           .insert(recentWorkdirs)
           .values({ path: normalized, lastUsedAt: atMs })
           .onConflictDoUpdate({
             target: recentWorkdirs.path,
             set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
           });
+        if (onWriteDispatched && !targetClient.drizzleWithPreSend) {
+          beforeSql?.();
+          await insert.run();
+        } else await insert;
       }
     };
     if (peekCommittedAppSession()?.dataOwnerId) {
@@ -103,7 +113,7 @@ export async function upsertRecentWorkdir(
       await withProjectRootLock(check, async () => {
         const existing = await hasRecentWorkdir(normalized, targetClient);
         const root = existing ? null : await captureProjectRoot(normalized).catch(() => null);
-        const recorded = root ? await recordProjectRoot(root, check) : false;
+        const recorded = root ? await recordProjectRoot(root, check, onWriteDispatched && markDispatched) : false;
         try {
           check();
           await write();

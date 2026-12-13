@@ -1,3 +1,4 @@
+import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
 import type { BotAvatarProps } from '@/features/bots/BotAvatar';
@@ -23,13 +24,38 @@ export interface WorkerTeamDevice extends ExecutionDeviceOption {
   protocol?: ProtocolKind;
 }
 
+export interface WorkerTeamMemberPermission {
+  mode: OrcaWorkerPermissionMode;
+  followingDefault: boolean;
+}
+
+export interface WorkerTeamExistingMember {
+  id: string;
+  name: string;
+  executionDeviceId: string | null;
+  agent?: CreateWorkerForm['agent'];
+  agentDeviceId?: string;
+  providerId?: string;
+  modelId?: string;
+  modelLabel?: string;
+  effort?: string | null;
+  projectLabel?: string;
+  projectPath?: string;
+  avatar?: BotAvatarProps['bot'];
+}
+
+export interface WorkerTeamAppend {
+  id: string;
+  existingMembers: readonly WorkerTeamExistingMember[];
+}
+
 export interface WorkerTeamCanvas {
   lead: {
     name: string;
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
     modelLabel?: string;
-    computer?: { name: string; platform: string | null; isCurrent: boolean };
+    computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };
   devices: readonly Pick<WorkerTeamDevice, 'deviceId' | 'name' | 'platform' | 'protocol' | 'online' | 'supported'>[];
   members: Readonly<Record<string, {
@@ -37,6 +63,7 @@ export interface WorkerTeamCanvas {
     model?: string;
     engineName?: string;
     followsCompanionModel: boolean;
+    permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];
   }>>;
 }
@@ -80,14 +107,13 @@ export function workerTeamMemberDraft(
   seed: WorkerTeamMemberSeed,
   restore: (seed: WorkerTeamMemberSeed) => WorkerDraftValues,
 ): WorkerDraftValues {
-  const restored = restore(seed);
+  const restored = { ...restore(seed), initialTask: '' };
   if (seed.kind === 'companion') {
     const route = companionModelRoute(seed.companion);
     return {
       ...restored,
       selectedBotKey: seed.companion.key,
       executionDeviceId: seed.companion.deviceId,
-      initialTask: '',
       model: '',
       effort: '',
       fast: false,

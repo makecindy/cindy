@@ -1,3 +1,4 @@
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { readAtResourceRootGrants } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
@@ -101,6 +102,8 @@ export interface HostSchedulerPorts extends TaskPorts {
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner' | 'hasInflightScheduledRun'>;
   schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  resolveBoundModelGroup: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>;
+  commitBoundModelGroupDecision: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   prepareBoundTaskForSend?(sessionId: string, options: {
@@ -244,7 +247,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         const local = schedule.notify.desktop
           ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
           : schedule;
-        return guarded.fire(local, ctx);
+        return isTeammateProjectPath(schedule.workingDir) ? guarded.fire(local, ctx) : runner.fire(local, ctx);
       },
     };
   }
@@ -377,6 +380,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          resolveBoundModelGroup: (request) => ports.resolveBoundModelGroup(request),
+          commitBoundModelGroupDecision: (decisionId) => ports.commitBoundModelGroupDecision(decisionId),
           ...(ports.recoverBoundModelGroup ? {
             recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
               assertFireWritable();
@@ -831,6 +836,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     deleteCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>) {
       assertActive();
       return host.getProjectAutomationLoader().deleteProjectSchedules(...args);
+    },
+    migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
+      assertActive();
+      return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
     },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();

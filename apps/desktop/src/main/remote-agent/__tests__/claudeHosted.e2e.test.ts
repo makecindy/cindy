@@ -1133,7 +1133,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       readSessionRow: async () => ({ ...row, agentDeviceId: row.agentDeviceId ?? null, agentKind: 'claude-code' }), resolveImplicitProvider: async () => published,
       persistRoute: async () => {}, hasAssistantHistory: async () => true, isFailoverEligible: async () => true,
       leaseRecovery: (id, token) => orcaCoordinator ? orcaCoordinator.leaseUsageLimitRecovery(id, token) : {},
-      isLeaseCurrent: (id, lease) => orcaCoordinator?.isUsageLimitRecoveryLeaseCurrent(id, lease) ?? true,
+      isLeaseCurrent: (id, lease) => orcaCoordinator?.isRecoveryLeaseCurrent(id, lease) ?? true,
       rearmContinue: (id, lease, at) => orcaCoordinator ? orcaCoordinator.rearmUsageLimitWait(id, lease, at) : 2,
       cancelContinue: (id, token) => { orcaCoordinator?.cancelUsageLimitWait(id, token); },
       commitExternalAutomaticRecovery: id => { budget.commitExternalAutomaticRecovery(id); },

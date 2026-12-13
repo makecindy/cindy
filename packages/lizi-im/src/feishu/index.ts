@@ -37,6 +37,7 @@ import * as outbound from './outbound.js';
 import * as streamingText from './streamingText.js';
 import { downloadAttachments, type DownloadResult } from './attachmentDownloader.js';
 import { parseIncoming, type AttachmentRef } from './incomingContent.js';
+import type { FeishuRequestGuard } from './restHttp.js';
 
 const CONNECTED_FLUSH_RETRY_DELAYS_MS = [100, 300, 900, 2700] as const;
 
@@ -46,11 +47,15 @@ export interface FeishuIMOptions {
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  requestGuard?: FeishuRequestGuard;
+  resultOnlyReplies?: () => boolean;
+  reactionsEnabled?: () => boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
   readonly scope: FeishuScope;
   private readonly offImStatus: () => void;
+  private readonly offRequestGuard?: () => void;
   private flushChain: Promise<void> = Promise.resolve();
   private readonly flushingOpenerConsumes = new Map<
     string,
@@ -66,10 +71,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private retryFlushAttempt = 0;
   private disposed = false;
+  private readonly resultOnlyReplies: () => boolean;
+  private readonly reactionsEnabled?: () => boolean;
   private replyFileRecoveryKick?: () => void;
 
   constructor(host: IMHost, options: FeishuIMOptions = {}) {
     super('feishu', host);
+    this.reactionsEnabled = options.reactionsEnabled;
+    this.resultOnlyReplies = options.resultOnlyReplies ?? (() => false);
     this.scope = createFeishuScope({
       host,
       log: this.log,
@@ -78,6 +87,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
+      requestGuard: options.requestGuard,
     });
     if (!this.scope.secretKeyPrefix && this.scope.ipc) registerDefaultScope(this.scope);
     for (const name of Object.getOwnPropertyNames(FeishuIM.prototype)) {
@@ -98,6 +108,23 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     };
     this.scope.events.on('imStatus', onImStatus);
     this.offImStatus = () => this.scope.events.off('imStatus', onImStatus);
+    const guard = options.requestGuard;
+    if (guard) {
+      const onGuardAbort = () => {
+        if (this.disposed) return;
+        void runInScope(this.scope, () => wsClient.stop({
+          announceOffline: false,
+          reason: 'request-guard-aborted',
+          discardPendingTopicLeases: true,
+        })).catch(() => undefined);
+      };
+      if (guard.signal.aborted) {
+        onGuardAbort();
+      } else {
+        guard.signal.addEventListener('abort', onGuardAbort, { once: true });
+        this.offRequestGuard = () => guard.signal.removeEventListener('abort', onGuardAbort);
+      }
+    }
   }
 
   private openerConsumeKey(userId: string, kind: 'markdown' | 'spec'): string {
@@ -362,6 +389,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     this.pendingFallbackOpenerIds.clear();
     this.notedFallbackStacks.clear();
     this.offImStatus();
+    this.offRequestGuard?.();
     cancelAppRegistration();
     await this.flushChain.catch(() => undefined);
     await wsClient.stop({
@@ -495,7 +523,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     initial?: string,
     opts?: { threadTs?: string },
   ): Promise<StreamingTextHandle> {
-    return streamingText.start(userId, initial, opts);
+    return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
@@ -809,6 +837,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       };
     }
     return downloadAttachments(c, messageId, refs, { history: true });
+  }
+
+  allowsAutomaticReactions(): boolean {
+    return this.reactionsEnabled?.() !== false;
   }
 
   reactToMessage(messageId: string, emojiType: string): Promise<string | null> {

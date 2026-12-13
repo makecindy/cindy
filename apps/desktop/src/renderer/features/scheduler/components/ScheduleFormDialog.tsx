@@ -107,6 +107,7 @@ import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { TemplateGallery } from './TemplateGallery';
 import { TemplateParamForm } from './TemplateParamForm';
 import {
@@ -278,7 +279,7 @@ export function ScheduleFormDialog({
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const catalogDeviceId = isRemoteHost ? activeTargetDeviceId : selectedAgentDeviceId;
+  const catalogDeviceId = modelCatalogKey(selectedAgentDeviceId ?? activeTargetDeviceId ?? undefined, activeTargetDeviceId ?? undefined);
   const activeCatalogDeviceId = open ? catalogDeviceId : null;
   const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(activeCatalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
@@ -1494,7 +1495,7 @@ export function ScheduleFormDialog({
                                       setField('followTeammateModel', true);
                                     },
                                   } : undefined}
-                                  hostOnly={isRemoteHost || !!form.primaryHostKey}
+                                  hostOnly={!!form.primaryHostKey}
                                   hostDeviceId={activeTargetDeviceId}
                                   onSelect={({
                                     engine,
@@ -1510,7 +1511,7 @@ export function ScheduleFormDialog({
                                       providerId,
                                       effort: (effort ?? '') as typeof form.effort,
                                       fastMode: fast,
-                                      modelAgentDeviceId: isRemoteHost ? '' : (agentDevice?.deviceId ?? ''),
+                                      modelAgentDeviceId: agentDevice?.deviceId ?? '',
                                     })
                                   }
                                   onFollowSession={() =>
@@ -1524,7 +1525,7 @@ export function ScheduleFormDialog({
                                     )
                                   }
                                   agentKind={form.agentKind}
-                                  agentDeviceId={isRemoteHost ? undefined : (selectedAgentDeviceId ?? undefined)}
+                                  agentDeviceId={selectedAgentDeviceId ?? undefined}
                                   modelValue={form.model}
                                   onChangeModel={(v) => { setField('model', v); setField('followTeammateModel', false); setField('modelGroup', undefined); }}
                                   effortValue={form.effort}

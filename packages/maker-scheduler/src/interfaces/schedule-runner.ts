@@ -64,6 +64,7 @@ export interface FireResult {
   quiet?: boolean;
   nextCheckAt?: number;
   preRunCheckSucceeded?: boolean;
+  permissionBlocked?: { count: number; tools: string[] };
 }
 
 export interface ResidentExecutorEnsureInput {

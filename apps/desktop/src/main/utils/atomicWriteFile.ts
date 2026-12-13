@@ -15,8 +15,9 @@ function isTransientRenameError(error: unknown, retryWindowsPermission: boolean)
     || (retryWindowsPermission && process.platform === 'win32' && code === 'EPERM'));
 }
 
-export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false, beforeRename?: () => void): void {
   for (let attempt = 0; ; attempt += 1) {
+    beforeRename?.();
     try {
       fs.renameSync(from, to);
       return;

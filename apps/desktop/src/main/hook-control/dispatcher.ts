@@ -1043,7 +1043,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (channel === 'feishu' && meta?.plan) {
           target.update(meta.textWithoutPlan, { plan: meta.plan });
         } else {
-          target.update(text);
+          target.update(text, meta ? { plan: meta.plan } : undefined);
         }
       },
       finish() {

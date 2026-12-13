@@ -15,6 +15,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { hasInputDeliveryCancellation, snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { createHookRequestLedger } from '../../../desktop/src/main/hook-control/requestLedger.ts';
 import { reconcileHookQueueCancellations } from '../../../desktop/src/main/hook-control/queueCancellation.ts';
@@ -373,10 +374,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
 
@@ -404,6 +407,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       });
     },
     onUsageLimitedTurnError: undefined,
+    onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,

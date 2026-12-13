@@ -277,6 +277,7 @@ export function registerMessageIpc(
   readRunning: (sessionId: string) => boolean = () => false,
   readLive: (sessionId: string) => Message[] = () => [],
   accountEditFor?: (event: Electron.IpcMainInvokeEvent) => (id: string, clientId: string, content: unknown) => Promise<unknown>,
+  reopenVideoSettlementForSession?: (sessionId: string) => Promise<void>,
 ): void {
   ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
     readMessagesList(sessionId, opts));
@@ -305,6 +306,7 @@ export function registerMessageIpc(
       throw error;
     });
     if (before == null) {
+      if (!context && reopenVideoSettlementForSession) void reopenVideoSettlementForSession(sid).catch(() => undefined);
       const liveKeys = historyViewLeaves(page.items)
         .filter((item) => item.type === 'work' && (item.summary.isStreaming || item.summary.hasRunningTools === true))
         .map((item) => item.key);
@@ -422,6 +424,7 @@ export function registerMessageIpc(
 
       const rows = await hydrateLegacyUserTurnCosts(
         (await restoreTaskImageRows(imageDbClient, [...before.reverse(), anchor, ...after])).map(messageToCamelWithRowid),
+        { clearedAtMs, contiguousWindow: true },
       );
       return capReferenceMessageRows(rows, contentCharLimit);
     },

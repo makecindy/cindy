@@ -242,6 +242,7 @@ export interface MobileGoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface MobileGoalStatusUpdate {
@@ -356,6 +357,9 @@ export interface CreateSessionAndEnqueueModelRoute {
 }
 
 export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;

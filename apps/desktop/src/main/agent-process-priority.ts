@@ -4,8 +4,8 @@ import { promisify } from 'node:util';
 
 import { app } from 'electron';
 
-import { classifyAgentCommandLine, registerUserDataMarkers } from './agent-process-classification.js';
-export { buildCodexPathMarkers, buildLinuxPathMarkers, registerUserDataMarkers, classifyAgentCommandLine } from './agent-process-classification.js';
+import { classifyAgentCommandLine, registerUserDataMarkers } from './process-monitor/agent-scan.js';
+export { classifyAgentCommandLine, registerUserDataMarkers, buildCodexPathMarkers, buildLinuxPathMarkers } from './process-monitor/agent-scan.js';
 import { createLogger } from './logger';
 import {
   readAgentResourceSettings,

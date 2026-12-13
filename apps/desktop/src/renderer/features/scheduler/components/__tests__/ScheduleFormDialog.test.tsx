@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import { __resetForTest as resetDraft } from '@/state/newMakerDraft';
+import { modelCatalogKey } from '../../../../../shared/controlledModelCatalog';
 
 const state = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -49,7 +50,8 @@ vi.mock('@/lib/toast', () => ({ toast: { warning: state.warning, success: vi.fn(
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   getCachedCapabilities: () => null,
   useAgentCapabilities: (agent: string | null, device?: string) => ({
-    capabilities: { availableModels: device && !state.loading ? state.remoteModels
+    capabilities: { availableModels: device?.includes('automation-host') && device !== modelCatalogKey('share:team', 'automation-host')
+      ? state.localModels : device && !state.loading ? state.remoteModels
       : state.localCapabilities[agent ?? ''] ?? state.localModels, hasFastMode: true },
     loading: device ? state.loading : !!agent && state.pendingCapabilities.has(agent),
   }),
@@ -106,6 +108,10 @@ vi.mock('../ScheduleChips', () => ({
       </button>))}
     <button data-testid="model-selection" data-selection={JSON.stringify(selection)} onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
       effort: 'ultra', fast: true, agentDevice: { deviceId: 'studio' } })}>select remote</button>
+    <button onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
+      effort: 'ultra', fast: true, agentDevice: { deviceId: 'share:team' } })}>select share</button>
+    <button onClick={() => onSelect({ engine: 'codex', modelId: 'shared', providerId: 'source',
+      effort: 'low', fast: false, agentDevice: null })}>select host</button>
     </>
   ),
 }));
@@ -707,8 +713,34 @@ it('saves a selected remote-only model against its own catalog', async () => {
   fireEvent.click(screen.getByText('select remote'));
   form.save();
   await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-    modelAgentDeviceId: 'studio', model: 'remote-only', providerId: 'source', effort: 'ultra', fastMode: true,
+    agentDeviceId: 'studio', modelAgentDeviceId: 'studio', model: 'remote-only', providerId: 'source', effort: 'ultra', fastMode: true,
   }), true));
+});
+
+it('edits a remote automation using the host share, reopens it and switches back to the host', async () => {
+  const host = 'automation-host';
+  const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
+  const editor = (initial: Schedule) => render(<ScheduleFormDialog open initial={initial}
+    targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />);
+  const selection = () => JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!);
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  const initial = schedule({ agentDeviceId: 'share:old', modelAgentDeviceId: 'share:old', modelAgentKind: 'codex' });
+  const view = editor(initial);
+  expect(selection()).toMatchObject({ hostDeviceId: host, agentDeviceId: 'share:old', hostOnly: false });
+  fireEvent.click(screen.getByText('select share'));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'remote-only', providerId: 'source', effort: 'ultra', fastMode: true,
+    agentDeviceId: 'share:team', modelAgentDeviceId: 'share:team',
+  }), true, host));
+  view.unmount();
+  editor(schedule(JSON.parse(JSON.stringify(onSubmit.mock.calls[0][0]))));
+  expect(selection()).toMatchObject({ agentDeviceId: 'share:team', modelValue: 'remote-only', effortValue: 'ultra' });
+  fireEvent.click(screen.getByText('select host'));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+    model: 'shared', modelAgentDeviceId: '', agentDeviceId: undefined, fastMode: false,
+  }), true, host));
 });
 
 it('validates an override at the bound task location even without a saved device', async () => {

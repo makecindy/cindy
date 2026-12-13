@@ -34,7 +34,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { prefetch as prefetchAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -2348,11 +2348,15 @@ export function initUpdateService({
     if (!manifest || !asset || asset.version !== expectedVersion) {
       throwIpcError('INTERNAL', 'harness update changed or is unavailable; check again');
     }
-    if (!await prefetchAgentBinary(kind, { manifest, signal })) {
+    const result = await hotUpdateAgentBinary(kind, { manifest, signal });
+    if (result.applied) {
+      return { ready: true, applied: true };
+    }
+    if (!result.ready) {
       throwIpcError('INTERNAL', 'could not prepare harness update; retry later');
     }
     preparedHarnessVersions.set(kind, expectedVersion);
-    return { ready: true };
+    return { ready: true, applied: false };
   });
 
   ipcMain.handle('update-harness-relaunch', (event, kind: unknown, preparedVersion?: unknown) => {

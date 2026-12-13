@@ -25,6 +25,19 @@ function fixture() {
 }
 
 describe('durable quota waiting', () => {
+  it.each(['quota-exceeded', 'model-unavailable', null, 'invalid'] as const)(
+    'normalizes the saved child task failure kind %s without dropping the wait',
+    (kind) => {
+      const h = fixture();
+      writeFileSync(h.filePath(), JSON.stringify({ waits: {
+        [h.record.sessionId]: { ...h.record, childTaskFailureKind: kind },
+      } }));
+      const [record] = h.create().readAllStrict();
+      expect(record?.id).toBe(h.record.id);
+      expect(record?.childTaskFailureKind).toBe(kind === 'invalid' ? undefined : kind);
+    },
+  );
+
   it('distinguishes missing and unreadable quota ledgers without overwriting them', async () => {
     const h = fixture(), store = h.create();
     expect(store.readAllStrict()).toEqual([]);

@@ -2541,8 +2541,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMessageId && turnScope !== 'background'
         ? assistantItemPersistIds.get(sessionId)?.get(agentMessageId)
         : undefined;
+    const visible = isFinal ? stripInternalWebCitations(rawText) : '';
+    if (isFinal && isFullText && linkedPersistId && activeBlock?.persistId === linkedPersistId && !visible) {
+      const ownerScope = captureOwnerScope();
+      activeBlock.text = '';
+      flushAssistantBlock(sessionId);
+      broadcastMessageDeleted({ sessionId, clientId: linkedPersistId, clientIds: [linkedPersistId] }, ownerScope);
+      return linkedPersistId;
+    }
     if (isFinal && isFullText && linkedPersistId && activeBlock?.persistId !== linkedPersistId) {
-      const visible = stripInternalWebCitations(rawText);
       const clearBoundary = clearBoundaryBySession.get(sessionId);
       const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
       enqueueWrite(sessionId, `assistant_item_final:${sessionId}:${linkedPersistId}`, async (ownerScope) => {
@@ -2594,7 +2601,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       return linkedPersistId;
     }
-    const visible = isFinal ? stripInternalWebCitations(rawText) : '';
     if (isFinal) {
       const lateFinalCandidate = sealedAssistantLateFinalBySession.get(sessionId);
       if (
