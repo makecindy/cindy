@@ -23,6 +23,12 @@ describe('run-now outcome classification', () => {
 
   it('keeps pre-send failures and typed rejections as failures', () => {
     expect(isUnknownRunNowOutcome(new Error(
+      '[DEVICE_LINK_TIMEOUT] no link-accept within 30000ms after first socket write',
+    ))).toBe(false);
+    expect(isUnknownRunNowOutcome(new Error(
+      "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] no link-accept within 30000ms after first socket write",
+    ))).toBe(false);
+    expect(isUnknownRunNowOutcome(new Error(
       '[DEVICE_LINK_BUSY] request expired before socket write within 10000ms',
     ))).toBe(false);
     expect(isUnknownRunNowOutcome(new Error(
