@@ -13,18 +13,71 @@ export default {
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
     'progress-focus': { about: 'Reopen creation progress with the pointer, then focus its close button from the keyboard' },
+    'single-progress': { about: 'Show real creation progress for three members on one computer', viewport: { width: 1440, height: 900 } },
     'progress-motion': { about: 'Follow four members being created across two computers with motion enabled' },
     'progress-motion-reduced': { about: 'Keep creation states visible without animations when Cindy motion is reduced' },
     'v5-progress': { about: 'Ordinary team creation with the v5 comparison data' },
     'v5-new-progress': { about: 'New-task team creation with the v5 comparison data' },
-    'v5-new-progress-long-title': { about: 'Truncate a long new task title while keeping the full creation count', viewport: { width: 760, height: 840 } },
+    'v5-new-progress-long-title': { about: 'Truncate the long Lead name on the canvas and fit the member and computer counts in the header', viewport: { width: 760, height: 840 } },
     'v5-summary': { about: 'Partial team summary with the v5 comparison data' },
     'reopen-draft': { about: 'Close an unsent team and reopen it with the same members and initial instruction' },
+    'initial-tasks': { about: 'Compare team cards and the initial-task editor before and after inserting a suggested task', viewport: { width: 1440, height: 900 } },
   },
   async ready(page) {
     await page.locator('[data-ui-page-control]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'single-progress') {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const canvas = page.getByTestId('worker-team-canvas');
+      const grid = canvas.getByTestId('worker-team-local-grid');
+      const local = await ui.t('orca.createWorker.thisComputer');
+      await grid.waitFor();
+      assert.equal(await canvas.locator('.worker-team-device').count(), 0);
+      await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
+      const particles = canvas.locator('.worker-team-creation-particle');
+      assert.deepEqual(await particles.evaluateAll(nodes => nodes.map(node => {
+        const { animationDelay, animationDuration } = getComputedStyle(node);
+        return [animationDelay, animationDuration, Array.from(node.children, circle => circle.getAttribute('r'))];
+      })), ['0s', '0.4s', '0.8s'].map(delay => [delay, '1.2s', ['5', '2.8']]));
+      assert.equal(await particles.first().evaluate(particle => {
+        const animation = particle.getAnimations()[0];
+        const core = particle.lastElementChild;
+        const wire = particle.closest('svg').querySelector('path').getBoundingClientRect();
+        animation.pause();
+        animation.currentTime = 300;
+        const first = core.getBoundingClientRect();
+        animation.currentTime = 900;
+        const last = core.getBoundingClientRect();
+        animation.play();
+        return Math.abs(first.x + first.width / 2 - wire.x) < 1
+          && Math.abs(first.y + first.height / 2 - wire.y - 10) < 1
+          && Math.abs(last.y - first.y - 20) < 1;
+      }), true);
+      assert.equal(await grid.getByRole('button').count(), 3);
+
+      const panel = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title') });
+      const bar = panel.getByRole('progressbar');
+      assert.equal(await bar.getAttribute('aria-valuenow'), '1');
+      assert.equal(await bar.getAttribute('aria-valuemax'), '3');
+      assert.equal(await bar.evaluate(track => {
+        const fill = track.firstElementChild;
+        const matchesToken = (element, token) => getComputedStyle(element).backgroundColor === getComputedStyle(element).getPropertyValue(token).trim();
+        return track.tagName === 'DIV' && track.classList.contains('bg-[var(--surface-chip)]')
+          && fill.classList.contains('bg-[var(--status-info)]') && !matchesToken(fill, '--surface-chip');
+      }), true);
+      const entries = panel.getByRole('listitem');
+      for (const [index, [name, state]] of [['开发', 'created'], ['测试', 'creating'], ['审查', 'pending']].entries()) {
+        await entries.nth(index).getByText(name, { exact: true }).waitFor();
+        await entries.nth(index).getByText(await ui.t('orca.teamProgress.status.' + state), { exact: true }).waitFor();
+      }
+      assert.equal(await entries.count(), 3);
+      const background = page.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true });
+      assert.equal(await background.evaluate(button => button.classList.contains('[--button-face-bg:var(--confirm-btn-primary-bg)]')
+        && getComputedStyle(button, '::before').backgroundColor !== 'rgba(0, 0, 0, 0)'), true);
+      await ui.capture('creating-team');
+      return;
+    }
     if (['progress-motion', 'progress-motion-reduced'].includes(ui.case)) {
       const reduced = ui.case === 'progress-motion-reduced';
       await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -48,6 +101,10 @@ export default {
             glow: devices.filter(device => getStyle(device, 'boxShadow') !== 'none').length,
             breath: creating.map(device => getStyle(device, 'animationDuration')),
             blueOutline: creating.every(device => getStyle(device, 'borderTopColor') === getStyle(wire, 'stroke')),
+            particles: Array.from(wire.querySelectorAll('.worker-team-creation-particle'), particle => ({
+              duration: getStyle(particle, 'animationDuration'),
+              animation: getStyle(particle, 'animationName'),
+            })),
             wire: getStyle(wire, 'animationDuration'),
             dashed: getStyle(wire, 'strokeDasharray') !== 'none',
             spinners: [...document.querySelectorAll('.worker-team-creation-spinner')].map(spinner => getStyle(spinner, 'animationDuration')),
@@ -63,10 +120,11 @@ export default {
       const steps = await page.evaluate(() => window.creationMotionSteps);
       assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
       for (const step of steps) {
-        const running = step.count < 4;
         assert.equal(step.devices, 2);
-        assert.equal(step.dashed, running);
-        assert.equal(step.wire, !reduced && running ? '1.2s' : '0s');
+        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 3)
+          .fill({ duration: '1.2s', animation: 'worker-team-particle-travel' }));
+        assert.equal(step.dashed, false);
+        assert.equal(step.wire, '0s');
         assert.equal(step.glow, reduced ? 0 : step.creating);
         assert.ok(step.blueOutline);
         assert.ok(step.breath.every(duration => duration === (reduced ? '0s' : '1.8s')));
@@ -138,20 +196,14 @@ export default {
       assert.equal(await team.getAttribute('aria-checked'), 'true');
       assert.equal(await dispatcher.getByRole('progressbar').getAttribute('aria-valuenow'), ui.case === 'v5-progress' ? '2' : '1');
       if (ui.case === 'v5-new-progress-long-title') {
-        const status = page.locator('header').getByText(`· ${await ui.t('orca.teamProgress.headingCreating', { created: 1, total: 4 })}`, { exact: true });
-        await status.waitFor();
-        const layout = await status.evaluate(element => {
-          const title = element.previousElementSibling;
-          const parent = element.parentElement.getBoundingClientRect();
-          const statusBounds = element.getBoundingClientRect();
-          const titleBounds = title.getBoundingClientRect();
-          return {
-            titleClipped: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
-            statusFits: element.scrollWidth <= element.clientWidth && statusBounds.right <= parent.right + 1,
-            sameLine: Math.abs(statusBounds.top - titleBounds.top) <= 1,
-          };
-        });
-        assert.deepEqual(layout, { titleClipped: true, statusFits: true, sameLine: true });
+        const header = page.getByRole('dialog').locator('header');
+        const members = await ui.t('orca.teamView.memberCount', { count: 4 });
+        const computers = await ui.t('orca.teamView.computerCount', { count: 3 });
+        await header.getByText(`${members} · ${computers}`, { exact: true }).waitFor();
+        assert.equal(await header.locator('p').count(), 1);
+        assert.equal(await header.evaluate(node => node.getBoundingClientRect().height), 68);
+        const lead = page.getByTestId('worker-team-canvas').locator('.worker-team-lead [title]').first();
+        assert.equal(await lead.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
       }
       const canvas = page.getByTestId('worker-team-canvas');
       const device = canvas.locator('.worker-team-device[data-creating="true"]').first();
@@ -209,7 +261,7 @@ export default {
       assert.equal(await instruction.inputValue(), task);
       await ui.capture('new-task-restored-planner');
       await instruction.fill('');
-      await canvas.getByRole('region', { name: await ui.t('orca.createWorker.thisComputer'), exact: true }).waitFor();
+      await canvas.getByTestId('worker-team-local-grid').waitFor();
       await planner.getByRole('button', { name: await ui.t('orca.newTaskTeam.writeToLead'), exact: true }).click();
       await planner.waitFor({ state: 'hidden' });
       await teamChip.waitFor();
@@ -218,7 +270,7 @@ export default {
       await page.getByRole('button', { name: await ui.t('orca.newTaskTeam.sendAndEnable'), exact: true }).click();
       const progress = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title'), exact: true });
       await progress.getByText(await ui.t('orca.teamProgress.status.creating'), { exact: true }).waitFor();
-      await canvas.locator('.worker-team-device[data-creating="true"]').waitFor();
+      await canvas.locator('.worker-team-members[data-team-creating="true"]').waitFor();
       await progress.getByRole('progressbar').waitFor();
       const readOnlyFavorites = page.locator('nav[inert]');
       const saveNew = await ui.t('orca.teamView.favorites.saveNew');
@@ -241,6 +293,45 @@ export default {
     await team.click();
     await page.getByTestId('orca-team-new-dot').waitFor({ state: 'detached' });
     await page.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    if (ui.case === 'initial-tasks') {
+      const canvas = page.getByTestId('worker-team-canvas');
+      const development = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
+      const review = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true });
+      const initialTask = page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true });
+      const task = await ui.t('orca.createWorker.templates.reviewer.task');
+      const suggestion = page.getByRole('button', { name: await ui.t('orca.teamView.fillInitialTask', { task }), exact: true });
+      await review.click();
+      await suggestion.waitFor();
+      assert.equal(await initialTask.inputValue(), '');
+      await initialTask.focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      assert.equal(await suggestion.evaluate(node => node === document.activeElement
+        && node.matches(':focus-visible') && getComputedStyle(node).boxShadow !== 'none'), true);
+      assert.equal(await review.getAttribute('title'), null);
+      assert.equal(await development.getAttribute('title'), null);
+      const before = await development.boundingBox();
+      await ui.capture('card-without-task', { locator: development });
+      await ui.capture('before-inserting-initial-task');
+      await suggestion.click();
+      assert.equal(await initialTask.inputValue(), task);
+      await suggestion.waitFor({ state: 'hidden' });
+      const preview = review.getByText(task, { exact: true });
+      assert.equal(await review.getAttribute('title'), task);
+      assert.equal(await preview.evaluate(node => {
+        const style = getComputedStyle(node);
+        return style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap';
+      }), true);
+      assert.equal((await development.boundingBox()).height, before.height);
+      assert.ok((await review.boundingBox()).height > before.height);
+      await ui.capture('card-with-task', { locator: review });
+      await ui.capture('after-inserting-initial-task');
+      await initialTask.fill('先核对交付清单。');
+      await suggestion.click();
+      assert.equal(await initialTask.inputValue(), `先核对交付清单。\n${task}`);
+      await suggestion.waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.case === 'reopen-draft') {
       const canvas = page.getByTestId('worker-team-canvas');
       const developer = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });

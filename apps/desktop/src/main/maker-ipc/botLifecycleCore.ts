@@ -79,7 +79,8 @@ function lifecycleResult(
   };
 }
 
-export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurrent?: () => void) {
+export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurrent?: () => void, assertDelivery?: () => void) {
+  const settle = assertDelivery ?? assertCurrent;
   const locks: typeof lifecycleLocks = assertCurrent ? new Map() : lifecycleLocks;
   const now = deps.now ?? Date.now;
   const { deleteProfileAndDetachSessions, log, broadcastBotLifecycleChanged, broadcastBotRemoteResourceChanged,
@@ -89,10 +90,10 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
     botId: string,
     action: BotLifecycleActionRequest['action'],
   ): Promise<void> => {
-    assertCurrent?.();
+    settle?.();
     broadcastBotLifecycleChanged({ botId, action });
     broadcastBotRemoteResourceChanged(botId);
-    assertCurrent?.();
+    settle?.();
     await deps.onLifecycleChanged?.(botId);
   };
 
@@ -186,7 +187,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
     }, undefined, assertCurrent);
     const result = lifecycleResult(botId, 'resume', 'active', {});
     await notifyLifecycleChanged(botId, 'resume');
-    assertCurrent?.();
+    settle?.();
     await deps.onResumed?.(botId);
     return result;
   };
@@ -223,7 +224,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
       at: now(),
       eventId: randomUUID(),
     }, undefined, assertCurrent);
-    assertOwnerCurrent();
+    (assertDelivery ?? assertOwnerCurrent)();
     await notifyLifecycleChanged(botId, 'restart');
     return lifecycleResult(botId, 'restart', 'active', { sessions: 1 });
   };
