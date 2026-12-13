@@ -358,6 +358,7 @@ function modelSourceQuota(
       plan: current?.level ?? null,
       windows: current?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
         labelKey: window.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : window.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : 'providerAccountUsage.kimi.limit_month_total',
+        titleIncludesLabel: true,
         usedPercent: 100 * (1 - window.remaining / window.total),
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })) ?? [],
