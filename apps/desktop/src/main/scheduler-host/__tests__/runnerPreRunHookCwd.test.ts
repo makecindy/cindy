@@ -499,6 +499,37 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(maker.getSessionMeta).not.toHaveBeenCalled();
   });
 
+  it('uses the runner hook and target checks for early PR watch admission', async () => {
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const schedule = baseSchedule({
+      targetSessionId: 'worker',
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` },
+    });
+    const localWorker = { status: 'active', orcaRole: 'worker' };
+    mocks.getSessionRowSnapshot.mockResolvedValue(localWorker);
+    const { runner } = createRunner(vi.fn(), { onPreRunHookReport: vi.fn(async () => undefined), hookEnv: () => ({}) });
+
+    await expect(runner.canPrecheckBusyPrWatch(schedule)).resolves.toBe(true);
+    for (const variant of [
+      { ...schedule, effectiveWorkingDir: '/project' },
+      { ...schedule, workingDir: '/project' },
+      { ...schedule, executionMode: 'script' as const },
+      { ...schedule, preRunHook: { command: 'node custom.mjs' } },
+    ]) {
+      await expect(runner.canPrecheckBusyPrWatch(variant)).resolves.toBe(false);
+    }
+    for (const target of [
+      { ...localWorker, status: 'archived' },
+      { ...localWorker, orcaRole: null },
+      { ...localWorker, remoteHostId: 'remote' },
+    ]) {
+      mocks.getSessionRowSnapshot.mockResolvedValue(target);
+      await expect(runner.canPrecheckBusyPrWatch(schedule)).resolves.toBe(false);
+    }
+  });
+
   it.each(['ordinary task', 'custom Worker check'] as const)('keeps the existing busy check before the hook for a %s', async (target) => {
     const sessionId = 'busy-task';
     const prUrl = 'https://github.com/o/r/pull/42';

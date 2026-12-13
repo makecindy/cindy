@@ -73,6 +73,7 @@ import {
 } from '@cindy/maker-scheduler';
 import type {
   Schedule,
+  ScheduleMutationGuard,
   ScheduleRun,
   ScheduleRunner,
   Notifier,
@@ -595,6 +596,38 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!targetId) return true;
     const target = await this.runtime.getSessionRowSnapshot(targetId).catch(() => null);
     return !target || target.status === 'deleted';
+  }
+
+  private readPreRunHook(schedule: Schedule, expectedWorkingDir?: string) {
+    const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
+    const effectiveHookCommand = rawPreRunCommand
+      ? (this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
+        : rawPreRunCommand)
+      : undefined;
+    const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
+    const decoupledPrHook = Boolean(
+      effectiveHookCommand &&
+      schedulePrTriggers(schedule).length > 0 &&
+      !schedule.workingDir?.trim() &&
+      expectedWorkingDir === undefined &&
+      isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
+    );
+    return { effectiveHookCommand, hookEnv, decoupledPrHook };
+  }
+
+  private canPrecheckBusyWorker(schedule: Schedule, decoupledPrHook: boolean, target: SessionRowSnapshot | null): boolean {
+    return decoupledPrHook && Boolean(this.deps.onPreRunHookReport)
+      && schedule.source !== 'bot' && schedule.executionMode !== 'script'
+      && target?.status === 'active' && target.orcaRole === 'worker'
+      && !target.agentDeviceId && !target.remoteHostId && !target.orcaRemoteLead;
+  }
+
+  async canPrecheckBusyPrWatch(schedule: ScheduleMutationGuard): Promise<boolean> {
+    if (!schedule.targetSessionId) return false;
+    const { decoupledPrHook } = this.readPreRunHook(schedule, schedule.effectiveWorkingDir || undefined);
+    const target = decoupledPrHook ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
+    return this.canPrecheckBusyWorker(schedule, decoupledPrHook, target);
   }
 
   async validateModelSelection(schedule: Schedule, previous?: Schedule): Promise<void> {
@@ -1171,20 +1204,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw new Error(errMsg);
     }
 
-    const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
-    const effectiveHookCommand = rawPreRunCommand
-      ? (this.deps.resolvePluginSkillProjection
-        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
-        : rawPreRunCommand)
-      : undefined;
-    const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
-    const decoupledPrHook = Boolean(
-      effectiveHookCommand &&
-      schedulePrTriggers(schedule).length > 0 &&
-      !schedule.workingDir?.trim() &&
-      ctx.expectedPreRunWorkingDir === undefined &&
-      isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
-    );
+    const { effectiveHookCommand, hookEnv, decoupledPrHook } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
 
     let confirmedBoundSessionId: string | undefined;
     let boundTarget: SessionRowSnapshot | null = null;
@@ -1317,9 +1337,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
       }
     };
-    const checkPrBeforeBusyDeferral = decoupledPrHook && Boolean(this.deps.onPreRunHookReport)
-      && schedule.source !== 'bot' && boundTarget?.status === 'active' && boundTarget.orcaRole === 'worker'
-      && !boundTarget.agentDeviceId && !boundTarget.remoteHostId && !boundTarget.orcaRemoteLead;
+    const checkPrBeforeBusyDeferral = this.canPrecheckBusyWorker(schedule, decoupledPrHook, boundTarget);
     if (!checkPrBeforeBusyDeferral) {
       const deferred = await deferBusyBoundTarget();
       if (deferred) return deferred;
