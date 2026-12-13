@@ -19632,10 +19632,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
       const noticeVerified = verifyNotice ? await verifyNotice() : true;
-      const canEnqueue = () => current() && isNoticeCurrent?.() !== false;
-      if (!noticeVerified || !canEnqueue()) throw new Error('Orca input owner or assignment changed');
+      if (!noticeVerified || !current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
       if (item.orcaReportDelivery || item.durableDelivery) {
-        await inputCoordinator.enqueueDurably(sessionId, item, verifyNotice ? canEnqueue : current, onQueueOwned);
+        await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned,
+          verifyNotice ? { inputIsCurrent: isNoticeCurrent } : undefined);
       } else {
         inputCoordinator.enqueue(sessionId, item);
       }
