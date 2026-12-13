@@ -131,7 +131,9 @@ async function withJournal<T>(ownerRoot: string, create: boolean,
   const active = journalContext.getStore();
   if (active?.ownerRoot === ownerRoot) {
     active.assertCurrent();
-    return run(active.directory, active.assertCurrent);
+    const result = await run(active.directory, active.assertCurrent);
+    active.assertCurrent();
+    return result;
   }
   const profile = captureWorkspaceProfile(ownerRoot);
   const journal = path.join(ownerRoot, 'workspace-migrations');

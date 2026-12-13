@@ -84,6 +84,51 @@ describe('offline workspace relocation', () => {
     expect(captured.assertCurrent).toThrow('Companion workspace is unavailable or changed');
   });
 
+  it('does not cut over through a profile junction retargeted while publishing the switching receipt', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+
+    const profile = path.dirname(path.dirname(owner));
+    const originalProfile = path.join(temporary, 'original-profile');
+    const replacementProfile = path.join(temporary, 'replacement-profile');
+    const replacementOwner = path.join(replacementProfile, 'owners', 'test-owner');
+    const replacementWorkspace = path.join(replacementOwner, 'bots', bot, 'workspace');
+    await fs.rename(profile, originalProfile);
+    await fs.symlink(originalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.mkdir(replacementWorkspace, { recursive: true });
+    await fs.writeFile(path.join(replacementWorkspace, 'replacement.txt'), 'keep-this-workspace');
+
+    const switchingReceiptStarted = Promise.withResolvers<void>();
+    const publishSwitchingReceipt = Promise.withResolvers<void>();
+    const rename = fs.rename.bind(fs);
+    vi.spyOn(fs, 'rename').mockImplementation(async (sourcePath, destinationPath) => {
+      if (String(destinationPath).endsWith('.json')) {
+        const pending = JSON.parse(await fs.readFile(sourcePath, 'utf8')) as { phase?: string };
+        if (pending.phase === 'switching') {
+          switchingReceiptStarted.resolve();
+          await publishSwitchingReceipt.promise;
+        }
+      }
+      await rename(sourcePath, destinationPath);
+    });
+
+    const recovery = recoverWorkspaceMovesAtStartup(owner, true);
+    try {
+      await switchingReceiptStarted.promise;
+      await fs.unlink(profile);
+      await fs.symlink(replacementProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+      publishSwitchingReceipt.resolve();
+
+      await expect(recovery).rejects.toThrow('Directory changed');
+      expect(await fs.readFile(path.join(replacementWorkspace, 'replacement.txt'), 'utf8'))
+        .toBe('keep-this-workspace');
+      expect(await fs.readdir(path.dirname(replacementWorkspace))).toEqual(['workspace']);
+    } finally {
+      publishSwitchingReceipt.resolve();
+      await recovery.catch(() => undefined);
+    }
+  });
+
   it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
