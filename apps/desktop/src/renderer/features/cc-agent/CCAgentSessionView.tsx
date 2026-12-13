@@ -1,5 +1,7 @@
 import { canManuallyMergePair } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
+import { WinterSnow } from '@/components/xmas/WinterDecor';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -977,6 +979,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        viewVisible={props.viewVisible !== false}
         renderPage={jump ? undefined : (session) => <PluginSessionContent
           key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
           session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}
@@ -1027,6 +1030,7 @@ function CCAgentSessionContent({
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
@@ -6574,8 +6578,29 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
-  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+  const composerBlocked = !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
+    pendingPermission ||
+    (pendingAskUser && askUserViewerState !== 'minimized') ||
+    pendingPluginSetup ||
+    (pendingIssueConfirm && !remoteDeviceId) ||
+    pendingRenameSessionsConfirm ||
+    (pendingGhostGrantConfirm && !remoteDeviceId));
+  const takeoverMask = sessionId && (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) ? (
+    <TakeoverMask
+      sessionId={sessionId}
+      channel={sessionBinding.identity?.channel ?? 'feishu'}
+      userId={sessionBinding.identity?.userId ?? null}
+      displayName={sessionBinding.displayName}
+      unavailable={sessionBinding.unavailable}
+      onAlreadyDetached={sessionBinding.refresh}
+    />
+  ) : null;
+  const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
+    && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
+    && !activeQueueComposerEdit && session?.source !== 'review'
+    && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
     ? sharedTaskRecovery.openModelPicker : undefined;
+  const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
@@ -6814,6 +6839,7 @@ function CCAgentSessionContent({
       activeErrorClientId={bannerErrorClientId}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
+      onReselectFailedModel={!isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined}
       activeVoiceCallId={activeVoiceCallId}
       historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
       onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey
@@ -6913,7 +6939,7 @@ function CCAgentSessionContent({
         setWorkdir={setRightSidebarWorkdir}
       />
       <section
-        className="relative flex h-full w-full flex-col bg-content-area"
+        className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
         onDragEnter={(e) => {
@@ -6980,6 +7006,7 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />
@@ -7345,22 +7372,7 @@ function CCAgentSessionContent({
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
-              pendingPermission ||
-              (pendingAskUser && askUserViewerState !== 'minimized') ||
-              pendingPluginSetup ||
-              (pendingIssueConfirm && !remoteDeviceId) ||
-              pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
-                <TakeoverMask
-                  sessionId={sessionId}
-                  channel={sessionBinding.identity?.channel ?? 'feishu'}
-                  userId={sessionBinding.identity?.userId ?? null}
-                  displayName={sessionBinding.displayName}
-                  unavailable={sessionBinding.unavailable}
-                  onAlreadyDetached={sessionBinding.refresh}
-                />
-              ) : remoteMakeCards.blocked ? (
+              {composerBlocked ? null : takeoverMask && !takeoverPicker ? takeoverMask : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
               ) : cindyMakeComposerPhase ? (
                 <CindyMakeComposerMask
@@ -7387,6 +7399,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <>
+                {takeoverMask}
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -7398,9 +7411,13 @@ function CCAgentSessionContent({
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
+                  key={takeoverPicker ? 'takeover-picker' : 'composer'}
+                  modelPickerOnly={takeoverPicker}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
-                  onModelPickerRequestConsumed={sharedTaskRecovery.consumeModelPickerRequest}
-                  onModelPickerIdleClose={handleModelPickerIdleClose}
+                  onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
+                  onModelPickerIdleClose={takeoverPicker
+                    ? () => sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest)
+                    : handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
                       key={`${session.id}:${cindyMakeRecoveryId}`}

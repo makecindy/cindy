@@ -159,7 +159,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (explicitTaskModel) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
       const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
-      const allowBotFallback = groupRecovery?.excludeCurrentModel !== true;
+      const allowBotFallback = !groupRecovery?.turnPolicyUnsupported && groupRecovery?.excludeCurrentModel !== true;
       const botFallback = allowBotFallback
         ? await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId)
         : { isBot: false, candidate: null, routeLocked: false };

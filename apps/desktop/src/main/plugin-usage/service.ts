@@ -13,6 +13,7 @@ import type {
 } from '../../shared/pluginUsage.js';
 import { PluginUsageBuckets } from './buckets.js';
 import type { PluginUsageReporting } from './reporting.js';
+import { PluginRosterRanking, rosterUsageCutoff, ROSTER_USAGE_SQL, type RosterUsageRow } from './rosterRankingCore.js';
 
 const MAX_AWAITING_OUTCOMES = 4096;
 
@@ -39,6 +40,7 @@ export class PluginUsageService {
   private readonly now: () => number;
   private readonly reporter?: PluginUsageBuckets;
   private readonly awaitingOutcomes = new Map<string, PendingOutcome>();
+  private rosterRanking?: PluginRosterRanking;
   private lastReportingAdmission: number | null = null;
 
   constructor(private readonly deps: PluginUsageServiceDeps) {
@@ -68,6 +70,23 @@ export class PluginUsageService {
     });
     this.tail = result.catch(() => this.deps.warn());
     return result;
+  }
+
+  initializeRosterRanking(): void {
+    setImmediate(() => {
+      void this.enqueue(async () => {
+        const now = this.now();
+        const cutoff = rosterUsageCutoff(now);
+        const rows = await runAsBackgroundDbRpc(() =>
+          this.deps.client.query<RosterUsageRow>(ROSTER_USAGE_SQL, [cutoff, cutoff]));
+        this.assertCurrent();
+        if (!this.stopped) this.rosterRanking = new PluginRosterRanking(rows, now);
+      }).catch(() => undefined);
+    });
+  }
+
+  readRosterRanking(now: number) {
+    if (!this.stopped && this.deps.isCurrent()) return this.rosterRanking?.read(now);
   }
 
   private tx(body: PluginUsageTransaction, check?: () => void) {
@@ -183,6 +202,8 @@ export class PluginUsageService {
       }, check);
       this.assertCurrent();
       check?.();
+      if (refreshed?.recorded && entryKind === 'tool')
+        this.rosterRanking?.accept(handle.identity.ghostId, handle.subjectId, occurredAt, this.now());
       if (
         refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
         !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
@@ -248,6 +269,8 @@ export class PluginUsageService {
     try {
       await this.enqueue(async () => {
         await this.tx({ action: 'clear', subjectId, now: this.now() });
+        this.assertCurrent();
+        this.rosterRanking?.clear(subjectId);
         for (const h of affected) {
           this.assertCurrent();
           const row = await this.deps.client.queryOne<{ generation: number }>(
@@ -291,6 +314,7 @@ export class PluginUsageService {
 
   async close(budgetMs = 2_000): Promise<void> {
     this.stopped = true;
+    this.rosterRanking = undefined;
     this.reporter?.stop();
     this.dropAwaitingOutcomes(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
