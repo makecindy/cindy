@@ -184,7 +184,10 @@ export const DOCUMENT_LIFETIME_MS = 120_000;
 export const PICKER_GRANT_TTL_MS = GRANT_TTL_MS;
 const documentChannels = new Set(['maker:input:set-edit-lock', 'maker:input:set-interaction-lock',
   'maker:input:update-text', 'maker:input:update-content', 'maker:set-writable-dirs']);
-export const requiresDocumentLifetime = (channel: string) => documentChannels.has(channel);
+const connectedChannels = new Set(['maker:apply-new-maker-worktree-branch-pref',
+  'maker:worker-permission-preference', 'plugin-market:list-sources']);
+export const requiresDocumentConnection = (channel: string) => connectedChannels.has(channel);
+export const requiresDocumentLifetime = (channel: string) => documentChannels.has(channel) || requiresDocumentConnection(channel);
 
 type PickerScope = {
   instance: string;

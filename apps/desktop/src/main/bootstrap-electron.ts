@@ -534,7 +534,7 @@ import {
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
-import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
+import { deliverHostPluginPush, deliverHostSkillhubRefresh, deliverHostPreferencePush, isHostPreferencePush } from './hostPluginPushDelivery.js';
 import type { InstallResult } from './skillhub/installService.js';
 import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
@@ -2379,6 +2379,12 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      const currentOwner = () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+        ? null : projectWindowOwnerStamp();
+      if (isHostPreferencePush(channel)) {
+        deliverHostPreferencePush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
       if (channel === MAKER_PUSH.CHAT_EMBEDDING_CHANGED) {
         if (payload !== null || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
           || !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
@@ -2516,13 +2522,29 @@ function installHostClientMode(): boolean {
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;
       if (typeof requestId !== 'string') return;
+      let original: BrowserWindow | undefined;
+      if (payload && typeof payload === 'object' && 'document' in payload) {
+        const frame = payload as { document: unknown; ownerStamp?: unknown; streamId?: unknown };
+        const stream = modelConnection;
+        const owner = currentOwner();
+        if (!owner?.dataOwnerId || !stream || stream.signal.aborted || stream.id !== frame.streamId
+          || !matchesHostIpcOwnerStamp(stream.owner, owner) || !matchesHostIpcOwnerStamp(frame.ownerStamp, owner)) return;
+        original = BrowserWindow.getAllWindows().find(win => {
+          if (!isTrustedAppRendererWindow(win)) return false;
+          const doc = capturePickerDocument?.(win.webContents);
+          return doc && !doc.signal.aborted && doc.id === frame.document;
+        });
+        if (!original) return;
+      }
       if (channel === 'ghosts:confirm-dismissed' || channel === 'ghosts:install-consent:dismissed') {
-        const pending = pluginConfirmations.get(requestId); pluginConfirmations.delete(requestId);
+        const pending = pluginConfirmations.get(requestId);
+        if (original && pending?.window !== original) return;
+        pluginConfirmations.delete(requestId);
         if (pending && isTrustedAppRendererWindow(pending.window)) pending.window.webContents.send(channel, payload);
       } else if (channel === 'ghosts:confirm-request' || channel === 'ghosts:install-consent:request') {
         if (pluginConfirmations.has(requestId)) return;
-        const focused = BrowserWindow.getFocusedWindow();
-        const target = isTrustedAppRendererWindow(focused) ? focused : mainWindowRef;
+        const focused = original ?? BrowserWindow.getFocusedWindow();
+        const target = original ?? (isTrustedAppRendererWindow(focused) ? focused : mainWindowRef);
         if (target && isTrustedAppRendererWindow(target)) {
           if (!confirmationWindows.has(target)) {
             confirmationWindows.add(target);
@@ -2532,7 +2554,7 @@ function installHostClientMode(): boolean {
           }
           const pending = { window: target, channel }; pluginConfirmations.set(requestId, pending);
           target.webContents.send(channel, payload);
-        } else {
+        } else if (!original) {
           void hostClient.request(channel === 'ghosts:confirm-request' ? '/api/ghosts/confirm/resolve' : '/api/ghosts/install-consent/resolve',
             { requestId, confirmed: false }).catch(() => {});
         }
