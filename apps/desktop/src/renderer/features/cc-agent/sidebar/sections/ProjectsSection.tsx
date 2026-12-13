@@ -626,6 +626,10 @@ export function ProjectsSection({
           : unclassified.filter((session) => isCindyMakeFamilySource(session.source)),
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
+  const renderedOrdinaryUnclassified =
+    deviceGroupingActive || unclassifiedHidden
+      ? []
+      : unclassified.filter((session) => !isCindyMakeFamilySource(session.source));
   const mixedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
@@ -664,7 +668,8 @@ export function ProjectsSection({
   const locateHasTarget = (() => {
     if (!pendingFocus) return false;
     if (pendingFocus.sessionId) {
-      return mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId));
+      return mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId))
+        || renderedOrdinaryUnclassified.some((session) => session.id === pendingFocus.sessionId);
     }
     const target = pendingFocus.workingDir;
     const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
@@ -1313,7 +1318,7 @@ export function ProjectsSection({
               .map((entry) => renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY))}
           {!deviceGroupingActive ? (
             <UnclassifiedSection
-              sessions={unclassified.filter((session) => !isCindyMakeFamilySource(session.source))}
+              sessions={renderedOrdinaryUnclassified}
               hidden={unclassifiedHidden}
               activeSessionId={activeSessionId}
               runningSessionIds={runningSessionIds}

@@ -27,6 +27,11 @@ describe('Projects sidebar section', () => {
     expect(blockStart).toBeGreaterThanOrEqual(0);
     expect(projectsSectionSource.slice(blockStart, blockEnd)).not.toContain('setMainListCollapsed(false)');
     expect(projectsSectionSource).toContain("className={instantReveal ? 'duration-0' : undefined}");
+    const locateBlock = projectsSectionSource.slice(
+      projectsSectionSource.indexOf('const locateHasTarget'),
+      projectsSectionSource.indexOf('useSectionLocateReveal({'),
+    );
+    expect(locateBlock).toContain('renderedOrdinaryUnclassified.some');
   });
 
   it('leaves session-only requests for the section locate hook', () => {
