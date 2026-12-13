@@ -103,6 +103,15 @@ describe('桌面入口写入队列', () => {
     expect(resolveIcon).toHaveBeenCalledTimes(1);
   });
 
+  it('同伴会话换了新的 sessionId 时即使标题没变也会重写', async () => {
+    const { written, write, resolveIcon } = harness();
+    const writer = createEntryWidgetWriter({ write, resolveIcon });
+    await writer.update(input([row('阿明', { sessionId: 'session-old' })]));
+    await writer.update(input([row('阿明', { sessionId: 'session-new' })]));
+    expect(written).toHaveLength(2);
+    expect(written.at(-1)?.[1]?.url).toContain('session-new');
+  });
+
   it('登录未就绪时不动原生快照', async () => {
     const { written, write, resolveIcon } = harness();
     const writer = createEntryWidgetWriter({ write, resolveIcon });

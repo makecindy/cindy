@@ -2,7 +2,6 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 
 type CindyEntryWidgetNative = {
   writeTargets(json: string): Promise<number>;
-  targetCount(): Promise<number>;
 };
 
 export type EntryWidgetIcon =

@@ -106,14 +106,15 @@ export function createEntryWidgetWriter(deps: EntryWidgetWriterDeps): EntryWidge
       }
       const title = desktopEntryTitle(row.title, '');
       const subtitle = row.deviceName ?? '';
+      const url = desktopEntryDestinationUrl(link, scheme);
       targets.push({
         id,
         title,
         subtitle,
-        url: desktopEntryDestinationUrl(link, scheme),
+        url,
         icon: state.icons.get(cacheKey),
       });
-      signature.push(`${id}|${title}|${subtitle}|${cacheKey}|${scheme}`);
+      signature.push(`${id}|${title}|${subtitle}|${cacheKey}|${scheme}|${url}`);
     }
     const next = signature.join('\n');
     if (state.written?.accountKey === input.accountKey && state.written.signature === next) return;
