@@ -95,6 +95,97 @@ const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)
 
 const FS_PATH_MAX_SEGMENTS = 16;
 
+export const GHOST_FS_WATCH_IGNORED_DOT_ENTRIES = [
+  '.git',
+  '.svn',
+  '.hg',
+  '.next',
+  '.turbo',
+  '.cache',
+  '.vs',
+  '.idea',
+  '.cindy-worktrees',
+  '.DS_Store',
+  '.xdt-tmp',
+] as const;
+
+function caseInsensitiveGlobSegment(name: string): string {
+  return [...name]
+    .map((ch) => (/[A-Za-z]/.test(ch) ? `[${ch.toLowerCase()}${ch.toUpperCase()}]` : ch))
+    .join('');
+}
+
+export function buildGhostFsWatchIgnorePatterns(
+  entries: readonly string[] = GHOST_FS_WATCH_IGNORED_DOT_ENTRIES,
+): string[] {
+  return entries.map((entry) => `**/${caseInsensitiveGlobSegment(entry)}/**`);
+}
+
+export const GHOST_FS_WATCH_IGNORE_PATTERNS: readonly string[] =
+  buildGhostFsWatchIgnorePatterns();
+
+export interface GhostFsWatchEvent {
+  sequence: number;
+  path: string;
+  type: 'create' | 'update' | 'delete';
+}
+
+export const GHOST_FS_WATCH_BUFFER_CAPACITY = 256;
+
+export class GhostFsWatchRingBuffer {
+  private readonly slots: Array<GhostFsWatchEvent | undefined>;
+  private head = 0;
+  private count = 0;
+
+  constructor(readonly capacity = GHOST_FS_WATCH_BUFFER_CAPACITY) {
+    this.slots = new Array<GhostFsWatchEvent | undefined>(capacity);
+  }
+
+  get size(): number {
+    return this.count;
+  }
+
+  push(event: GhostFsWatchEvent): void {
+    if (this.count < this.capacity) {
+      this.slots[(this.head + this.count) % this.capacity] = event;
+      this.count += 1;
+      return;
+    }
+    this.slots[this.head] = event;
+    this.head = (this.head + 1) % this.capacity;
+  }
+
+  oldestSequence(): number | undefined {
+    if (this.count === 0) return undefined;
+    return this.slots[this.head]?.sequence;
+  }
+
+  since(cursor: number): GhostFsWatchEvent[] {
+    if (this.count === 0) return [];
+    const oldest = this.slots[this.head]!.sequence;
+    const newest = this.slots[(this.head + this.count - 1) % this.capacity]!.sequence;
+    if (cursor >= newest) return [];
+    let offset = cursor < oldest ? 0 : cursor - oldest + 1;
+    if (offset < 0) offset = 0;
+    if (offset >= this.count) return [];
+    if (this.slots[(this.head + offset) % this.capacity]!.sequence <= cursor) {
+      offset = 0;
+    }
+    const events: GhostFsWatchEvent[] = [];
+    for (let i = offset; i < this.count; i += 1) {
+      const item = this.slots[(this.head + i) % this.capacity]!;
+      if (item.sequence > cursor) events.push(item);
+    }
+    return events;
+  }
+
+  clear(): void {
+    this.slots.fill(undefined);
+    this.head = 0;
+    this.count = 0;
+  }
+}
+
 export function validateFsRelPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
   if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
@@ -197,7 +288,7 @@ const fail = (message: string): GhostPipeFsResult => ({ ok: false, message });
 export class GhostFsSlot {
   private readonly watches = new Map<string, {
     ghostId: string; callId: string; sessionId: string | null; path: string; current(): boolean;
-    sequence: number; events: Array<{ sequence: number; path: string; type: 'create' | 'update' | 'delete' }>;
+    sequence: number; events: GhostFsWatchRingBuffer;
     resetRequired: boolean; close(): void;
   }>();
   private readonly workdirGrants = new Set<string>();
@@ -369,8 +460,8 @@ export class GhostFsSlot {
       const cursor = req.cursor ?? 0;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > watcher.sequence) return fail('cursor 无效');
       return { ok: true, op, watchId, cursor: watcher.sequence,
-        events: watcher.events.filter(event => event.sequence > (cursor as number)),
-        resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events[0]?.sequence ?? 1) - 1 };
+        events: watcher.events.since(cursor as number),
+        resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events.oldestSequence() ?? 1) - 1 };
     }
     const rel = req.path === undefined && (op === 'list' || op === 'watch') ? '' : req.path;
     if (rel !== '') {
@@ -408,11 +499,12 @@ export class GhostFsSlot {
       let closed = false;
       const entry = {
         ghostId, callId, sessionId, path: relPath, current: () => current() && !signal?.aborted,
-        sequence: 0, events: [] as Array<{ sequence: number; path: string; type: 'create' | 'update' | 'delete' }>, resetRequired: false,
+        sequence: 0, events: new GhostFsWatchRingBuffer(), resetRequired: false,
         close: () => {
           if (closed) return;
           closed = true;
           this.watches.delete(watchId);
+          entry.events.clear();
           signal?.removeEventListener('abort', entry.close);
           if (release) void release().catch(() => this.deps.log?.warn('file watcher release failed', { ghostId }));
         },
@@ -426,7 +518,6 @@ export class GhostFsSlot {
           const relative = relPath ? `${relPath}/${event.path}` : event.path;
           if (validateFsRelPath(relative)) return;
           entry.events.push({ ...event, path: relative, sequence: ++entry.sequence });
-          if (entry.events.length > 256) entry.events.shift();
         }, () => { entry.resetRequired = true; });
         if (closed || !entry.current()) {
           if (closed) await release(); else entry.close();

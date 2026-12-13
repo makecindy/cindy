@@ -8,6 +8,8 @@ import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSess
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -6124,6 +6126,73 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionDeviceId('dup')).toBe('current-mac');
   });
 
+  it('prefers the fresher, live, and online shard when two known devices contain the same migrated session id', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.setDeviceSessions('new-mini', 'New Mini', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-11T02:51:00.000Z' }),
+    ]);
+
+    expect(remoteSessionStore.getSessionDeviceId('migrated')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'migrated')).toMatchObject({
+      deviceLinkDeviceId: 'new-mini',
+      canonicalDeviceId: 'new-mini',
+      updatedAt: '2026-12-11T02:51:00.000Z',
+    });
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('new-mini', 'New Mini', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('old-mac');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('new-mini');
+  });
+
+  it('rebinds a migrated bot session from an old shard while refusing to hijack a non-bot task', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('bot-chat', {
+      source: 'bot',
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    }));
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('old-mac');
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('bot-chat', {
+      source: 'bot',
+      cacheSeeded: true,
+      updatedAt: '',
+    }))).toBe(true);
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'bot-chat')?.deviceLinkDeviceId).toBe('new-mini');
+
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('ordinary-task', { source: 'user' }));
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('ordinary-task', {
+      source: 'bot',
+    }))).toBe(false);
+    expect(remoteSessionStore.getSessionDeviceId('ordinary-task')).toBe('old-mac');
+  });
+
   it('does not merge two unknown same-name shards (canonicalDeviceId stays the original id)', () => {
     remoteSessionStore.setDeviceIdentity([]);
     remoteSessionStore.setDeviceSessions('ghost-1', 'MacBook Pro', [session('g1')]);
@@ -8092,5 +8161,122 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('canonicalizes a retired transport deviceId in cached companion home targets and honors legacy history pins', () => {
+    setMobileAuthOwner('alice-relink', 'global');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'canonical-mac', name: 'Studio Mac' },
+    ]);
+    remoteSessionStore.setDeviceSessions('retired-mac-id', 'Studio Mac', [
+      session('bot-main-1', { source: 'bot', updatedAt: '2026-12-10T00:00:00.000Z' }),
+    ]);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 1_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)).toEqual({
+      deviceId: 'canonical-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-1',
+    });
+    expect(remoteSessionStore.getCompanionHomeDeviceId('bot-main-1', undefined, collectionOwner)).toBe('canonical-mac');
+    readRemoteCollectionCache(`${owner.accountId}:0`, 'teammates');
+    writeRemoteCollectionCache(`${owner.accountId}:0`, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-2',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
+
+    remoteSessionStore.pinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')).toBeNull();
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', 'bot-1')?.deviceId).toBe('canonical-mac');
+    remoteSessionStore.unpinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
+  });
+
+  it.each(['before', 'after'])('uses the current transport ID when a partial roster arrives %s the session', order => {
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'retired', name: 'Studio' }]);
+    const update = () => remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'current', name: 'Studio', online: true },
+    ], false);
+    if (order === 'before') update();
+    remoteSessionStore.setDeviceSessions('current', 'Studio', [session('live', { source: 'bot' })]);
+    if (order === 'after') update();
+    const current = () => remoteSessionStore.getSessions().find(item => item.id === 'live');
+    expect(current()?.canonicalDeviceId).toBe('current');
+    expect(current()?.canonicalDeviceId).toBe(remoteSessionStore.resolveCanonicalDeviceId('current'));
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'replacement', name: 'Studio' }], true);
+    expect(current()?.canonicalDeviceId).toBe('current');
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'replacement', name: 'Studio' }]);
+    expect(current()?.canonicalDeviceId).toBe('replacement');
+  });
+
+  it('preserves a relinked directory device ID during partial roster refresh instead of rewriting back to a stale deviceList entry', () => {
+    setMobileAuthOwner('account-partial-roster');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'retired-mac-id', name: 'Studio Mac' },
+      { deviceId: 'other-pc-id', name: 'Other PC' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], false);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'new-online-mac:bot-1',
+        host: { deviceId: 'new-online-mac', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-new' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-new', 'bot-1', collectionOwner)).toEqual({
+      deviceId: 'new-online-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-new',
+    });
+
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('unknown-id')).toBe('unknown-id');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+      { deviceId: 'other-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('retired-mac-id');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
   });
 });

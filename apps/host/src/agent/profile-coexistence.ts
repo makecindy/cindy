@@ -69,7 +69,7 @@ const STARTUP_RECHECK_BUDGET_MS = 10_000;
 type ReportRound = (round: number, elapsedMs: number, result: StartupScanResult) => void;
 
 export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts = nodeProfileScanPorts,
-  clock: StartupScanClock = startupClock, { includeClients = false, requireAdmissionClient = false } = {}) {
+  clock: StartupScanClock = startupClock, { includeClients = false, requireAdmissionClient = false, readOnly = false } = {}) {
   const identities = new Map<string, ProcessIdentitySnapshot>();
 
   async function discover(identityFor: (pid: number, registration?: Registration) => ProcessIdentitySnapshot | null) {
@@ -91,7 +91,11 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
         if (match) lock = { pid: Number(match[1]), target };
         return target;
       },
-      unlink: file => ports.unlink(file),
+      samePhysicalDirectory: readOnly || requireAdmissionClient ? async (left, right) => {
+        try { return await fsp.realpath(left) === await fsp.realpath(right); }
+        catch { return true; }
+      } : undefined,
+      unlink: readOnly ? undefined : file => ports.unlink(file),
       lstat: async file => {
         let mtimeMs: number | undefined;
         try { const stat = await ports.lstat(file); mtimeMs = stat.mtimeMs; return stat; }

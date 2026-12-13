@@ -232,6 +232,14 @@ async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}
   return { session, events, ended };
 }
 
+const restrictedDirectoryRefresh = [
+  '<cindy-directory-grants-update>',
+  'Updated task permissions and directory grants replace all earlier declarations.',
+  'Full access is now disabled. Follow the current task permissions.',
+  'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+  '</cindy-directory-grants-update>',
+].join('\n');
+
 const SHOT = resolve('attachments', 'shot.png');
 const NOTES = resolve('attachments', 'notes.md');
 
@@ -1096,7 +1104,7 @@ describe('AcpSession turns', () => {
     const { session } = await open(agent, { resumeSessionId: 'old-1', briefing: 'You are a Worker.' });
     await session.send({ type: 'user', content: 'next' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'next' }]);
+    expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'next' }]);
   });
 
   it('passes attachments as resource links when the agent does not take images', async () => {
@@ -2915,7 +2923,7 @@ describe('Cindy system context snapshot over ACP', () => {
     expect((await openNew(512)).text).toEqual(expect.stringContaining(roster));
     agent = peer({});
     const evictedLegacy = await host.startSession(reconnect(0));
-    expect(await sendToPeer(evictedLegacy, agent, 'continue')).toEqual([{ type: 'text', text: 'continue' }]);
+    expect(await sendToPeer(evictedLegacy, agent, 'continue')).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'continue' }]);
     await evictedLegacy.close();
 
     agent = peer({});
@@ -2957,7 +2965,7 @@ describe('Cindy system context snapshot over ACP', () => {
     await legacy.close();
     agent = peer({});
     const again = await host.startSession(resume);
-    expect(await sendToPeer(again, agent, 'next reconnect')).toEqual([{ type: 'text', text: 'next reconnect' }]);
+    expect(await sendToPeer(again, agent, 'next reconnect')).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'next reconnect' }]);
     await again.close();
   });
 
@@ -2987,7 +2995,7 @@ describe('Cindy system context snapshot over ACP', () => {
       expect(current.text).toEqual(expect.stringContaining('task-check'));
       expect(String(current.text).includes('cindy_scheduler')).toBe(hasScheduler);
       expect(String(current.text).includes('workspace plugin roster')).toBe(hasRoster);
-      expect(await sendToPeer(reconnected, agent, 'continue')).toEqual([{ type: 'text', text: 'continue' }]);
+      expect(await sendToPeer(reconnected, agent, 'continue')).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'continue' }]);
       await reconnected.close();
       previous = current;
     }
@@ -3227,7 +3235,7 @@ describe('AcpAgent (the acp engine)', () => {
     });
     expect(roster).not.toHaveBeenCalled();
     expect(skills).not.toHaveBeenCalled();
-    expect(await firstPrompt(resumed, again)).toEqual([{ type: 'text', text: 'open a PR' }]);
+    expect(await firstPrompt(resumed, again)).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'open a PR' }]);
   });
 
   it('expands a `/<skill>` message into the Skill instructions, the way Pi expands `/skill:`', async () => {
@@ -3256,7 +3264,10 @@ describe('AcpAgent (the acp engine)', () => {
       for (const [index, [sent, received]] of cases.entries()) {
         await handle.send({ type: 'user', content: sent });
         await vi.waitFor(() => expect(agent.prompts).toHaveLength(index + 1));
-        expect(agent.prompts[index]!.params.prompt).toEqual([{ type: 'text', text: received }]);
+        expect(agent.prompts[index]!.params.prompt).toEqual([
+          ...(index === 0 ? [{ type: 'text', text: restrictedDirectoryRefresh }] : []),
+          { type: 'text', text: received },
+        ]);
         agent.prompts[index]!.settle.resolve({ stopReason: 'end_turn' });
       }
       await handle.send({ type: 'user', content: [{ type: 'image', path: '/repo/shot.png' }, { type: 'text', text: '/pr look' }] });
@@ -3474,7 +3485,7 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.send({ type: 'user', content: 'name?' });
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
     expect(fake.prompts[0]!.params).toMatchObject({ sessionId: 'old-1', prompt: [
-      { type: 'text', text: 'Your new name is Lantern.\n\nThe user now prefers short answers.' }, { type: 'text', text: 'name?' },
+      { type: 'text', text: 'Your new name is Lantern.\n\nThe user now prefers short answers.\n\n' + restrictedDirectoryRefresh }, { type: 'text', text: 'name?' },
     ] });
     fake.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.send({ type: 'user', content: 'again?' });
@@ -4738,6 +4749,52 @@ describe('AcpSession extraDirs and writableDirs', () => {
     }
   });
 
+  it('declares full access once even without any extra directories', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      for (const index of [0, 1]) {
+        await session.send({ type: 'user', content: 'Check disk usage' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(index + 1));
+        const prompt = JSON.stringify(agent.prompts[index]!.params.prompt);
+        expect(prompt.includes('No extra folder grant is needed')).toBe(index === 0);
+        agent.prompts[index]!.settle.resolve({ stopReason: 'end_turn' });
+      }
+    } finally { await session.close(); }
+  });
+
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, mode: 'ask', cold: false },
+    { method: 'session/load', caps: { loadSession: true }, mode: 'auto', cold: false },
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, mode: 'auto', cold: true },
+    { method: 'session/load', caps: { loadSession: true }, mode: 'ask', cold: true },
+  ] as const)('replaces restored full access guidance before the first prompt after $method in $mode (cold: $cold)',
+    async ({ method, caps, mode, cold }) => {
+      const agent = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(agent, {
+        resumeSessionId: 'old-bypass-session',
+        permissionMode: cold ? mode : 'bypassPermissions',
+      });
+      try {
+        expect(session.resumeOutcome).not.toBe('new');
+        if (!cold) await session.setPermissionMode(mode);
+        await session.send({ type: 'user', content: 'Check disk usage' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const prompt = JSON.stringify(agent.prompts[0]!.params.prompt);
+        expect(prompt).toContain('<cindy-directory-grants-update>');
+        expect(prompt).toContain('Full access is now disabled');
+        expect(prompt).toContain('stay within the task working directory');
+        expect(prompt).not.toContain('Full access is enabled');
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+        await session.send({ type: 'user', content: 'Summarize the result' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+        expect(JSON.stringify(agent.prompts[1]!.params.prompt)).not.toContain('<cindy-directory-grants-update>');
+        agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      } finally {
+        await session.close();
+      }
+    });
+
   it('omits write-restriction guidance under bypassPermissions and syncs directory guidance across full-access toggles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'acp-bypass-dir-guidance-'));
     try {
@@ -4769,6 +4826,8 @@ describe('AcpSession extraDirs and writableDirs', () => {
       const fullTurn1 = promptTextAt(fullAgent, 0);
       expect(fullTurn1).toContain('<cindy-extra-writable-directories>');
       expect(fullTurn1).toContain(`- ${writeDir}`);
+      expect(fullTurn1).not.toContain('Do not modify them');
+      expect(fullTurn1).toContain('Never write the plugin library root');
       expect(fullTurn1).not.toContain('Stay inside those grants');
       expect(fullTurn1).toContain('Full access is enabled');
       fullAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
@@ -4904,7 +4963,8 @@ describe('AcpSession extraDirs and writableDirs', () => {
       });
       await resumedSession.send({ type: 'user', content: 'Resumed turn 1' });
       await vi.waitFor(() => expect(resumedAgent.prompts).toHaveLength(1));
-      expect(promptTextAt(resumedAgent, 0)).not.toContain('<cindy-directory-grants-update>');
+      expect(promptTextAt(resumedAgent, 0)).toContain('No extra folder grant is needed');
+      expect(promptTextAt(resumedAgent, 0)).toContain('<cindy-directory-grants-update>');
       resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await resumedSession.close();
     } finally {
@@ -4927,7 +4987,7 @@ describe('AcpSession extraDirs and writableDirs', () => {
           .map((block) => block.text ?? '').join('\n');
         expect(promptText).toContain('<cindy-library-native-read>');
         expect(promptText).toContain(JSON.stringify({ libraryRoot: null }));
-        if (libraryRoot === null) expect(promptText).not.toContain('<cindy-directory-grants-update>');
+        expect(promptText).toContain('<cindy-directory-grants-update>');
         agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       } finally {
         await session.close();
@@ -6466,7 +6526,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(getStore).not.toHaveBeenCalled();
     await resumedSession.send({ type: 'user', content: 'continue' });
     await vi.waitFor(() => expect(resumedAgent.prompts).toHaveLength(1));
-    expect(resumedAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'continue' }]);
+    expect(resumedAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'continue' }]);
     resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await resumedSession.close();
   });
@@ -7650,7 +7710,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     await session.close();
   });
 
-  it('recovers durable briefing across cold resume only when compacted, leaving uncompacted resumes untouched', async () => {
+  it('recovers the durable briefing only after compaction and refreshes directory permissions on cold resume', async () => {
     const wm = makeWatermarkStore();
     const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github"}\n</ghost-roster>');
     const skills = vi.fn(async () => [{ name: 'pr', description: 'PR workflow', path: '/skills/pr/SKILL.md' }]);
@@ -7680,7 +7740,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     cleanAgent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 120_000 }, 'sess-clean');
     await cleanSession.send({ type: 'user', content: 'still fresh' });
     await vi.waitFor(() => expect(cleanAgent.prompts).toHaveLength(1));
-    expect(cleanAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'still fresh' }]);
+    expect(cleanAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'still fresh' }]);
     expect(roster).not.toHaveBeenCalled();
     expect(skills).not.toHaveBeenCalled();
     cleanAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });

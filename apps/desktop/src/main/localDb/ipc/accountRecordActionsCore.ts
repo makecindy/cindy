@@ -61,7 +61,13 @@ function accountTransaction<T>(db: Database.Database, guard: Check, work: () => 
   }).immediate();
 }
 
+export function assertAccountMessageContentAvailable(serialized: string): void {
+  if (/\bcindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+/.test(serialized))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Attachment reference updates require a guarded media publisher');
+}
+
 export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, serialized: string, guard: Check) {
+  assertAccountMessageContentAvailable(serialized);
   return accountTransaction(db, guard, () => {
     const store = drizzle(db);
     const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));

@@ -202,19 +202,10 @@ export class ScriptScheduleRunner {
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
       if (restore) {
-        const restoreOutcome = await this.targets.restoreScheduledTarget(
-          schedule.targetSessionId,
-          owner,
-          ctx.signal,
-          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
-        );
-        if (restoreOutcome === 'archived') {
-          return {
-            sessionId: schedule.targetSessionId,
-            skipped: true,
-            resultText: 'Scheduled target archived during preparation',
-          };
-        }
+        await this.targets.restoreScheduledTarget(schedule.targetSessionId, owner, ctx.signal, {
+          allowUnrestoredWorktreeFallback: !scriptUsesOwnerWorktree,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
       }
     }
 

@@ -19,7 +19,7 @@ export interface ScheduledModelBaseline {
   providerId: string | null;
   accountId?: string | null;
   priorTaskAccounts?: Record<string, string | null>;
-  effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
+  effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent' | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
   permissionMode?: ScheduledBaselinePermissionMode;
@@ -55,7 +55,7 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       (parsed.accountId !== undefined && parsed.accountId !== null && typeof parsed.accountId !== 'string') ||
       priorTaskAccounts === null ||
       (parsed.agentKind === 'acp' && (!parsed.providerId || !parsed.providerId.startsWith('acp-plugin:') || parsed.providerId.length <= 'acp-plugin:'.length)) ||
-      (effort !== null && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)) ||
+      (effort !== null && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(effort)) ||
       (typeof parsed.fastMode !== 'boolean' && parsed.fastMode !== 'ultrafast') ||
       (parsed.thinking !== undefined && typeof parsed.thinking !== 'boolean') ||
       (parsed.permissionMode !== undefined && !isScheduledBaselinePermissionMode(parsed.permissionMode))) return null;

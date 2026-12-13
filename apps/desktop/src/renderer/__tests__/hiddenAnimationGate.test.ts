@@ -21,7 +21,7 @@ function createHarness(
   let visibility: DocumentVisibilityState = initialVisibility;
   const listeners = new Set<() => void>();
   const attrs = new Map<string, string>();
-  const windowHiddenListeners = new Set<(hidden: boolean) => void>();
+  const windowHiddenListeners = new Set<(hidden: boolean, physical?: boolean) => void>();
 
   const target: HiddenAnimationGateTarget = {
     document: {
@@ -47,7 +47,7 @@ function createHarness(
     window: opts.withElectronAPI
       ? {
           electronAPI: {
-            onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+            onWindowHiddenChange: (cb: (hidden: boolean, physical?: boolean) => void) => {
               windowHiddenListeners.add(cb);
               return () => windowHiddenListeners.delete(cb);
             },
@@ -65,13 +65,29 @@ function createHarness(
       visibility = next;
       for (const cb of [...listeners]) cb();
     },
-    emitWindowHidden(hidden: boolean) {
-      for (const cb of [...windowHiddenListeners]) cb(hidden);
+    emitWindowHidden(hidden: boolean, physical?: boolean) {
+      for (const cb of [...windowHiddenListeners]) cb(hidden, physical);
     },
   };
 }
 
 describe('installHiddenAnimationGate', () => {
+  it('离开遮罩冻结绘制，窗口实际最小化时才切换静音信号', () => {
+    const h = createHarness();
+    const dispose = installHiddenAnimationGate(h.target);
+    h.emitWindowHidden(true, false);
+    expect(h.isFrozen()).toBe(true);
+    expect(h.target.window.__cindyWindowHidden).toBe(false);
+    h.emitWindowHidden(true, true);
+    expect(h.target.window.__cindyWindowHidden).toBe(true);
+    h.emitWindowHidden(true, false);
+    expect(h.isFrozen()).toBe(true);
+    expect(h.target.window.__cindyWindowHidden).toBe(false);
+    h.emitWindowHidden(false);
+    expect(h.isFrozen()).toBe(false);
+    dispose();
+  });
+
   it('页面隐藏时打上冻结标记，恢复可见时摘掉', () => {
     const h = createHarness('visible');
     installHiddenAnimationGate(h.target);

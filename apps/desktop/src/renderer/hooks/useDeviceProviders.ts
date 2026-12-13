@@ -4,6 +4,10 @@ import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
   type ProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  clearRemoteDeviceProviderModelsAutoRefreshUnsupported,
+  resetRemoteDeviceProviderModelsAutoRefresh,
+} from '@/lib/remoteProviderModelAutoRefresh';
 import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
 import { isTransientRemoteError, isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -546,6 +550,7 @@ export function evictDeviceProviders(
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
     subscriptionFetchedAt.delete(deviceId);
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
   inflight.delete(deviceId);
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
@@ -568,6 +573,7 @@ export function evictDeviceProviders(
 
 export function evictAllDeviceProviders(): void {
   allEvictGen += 1;
+  resetRemoteDeviceProviderModelsAutoRefresh();
   const devices = new Set([
     ...cache.keys(),
     ...displayCache.keys(),

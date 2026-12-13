@@ -446,6 +446,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const { decisionId } = result;
     return {
       route: result.route,
+      result,
       commit: () => { if (decisionId) resolver.commit(decisionId); },
     };
   }
