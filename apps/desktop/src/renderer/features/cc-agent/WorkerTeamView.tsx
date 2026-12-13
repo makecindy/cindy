@@ -1304,21 +1304,23 @@ function DisabledTeamActionTip({ label, reason, children }: {
   reason?: string;
   children: ReactElement<{ 'aria-description'?: string }>;
 }) {
-  return <Tooltip.Root disableHoverableContent>
-    <Tooltip.Trigger asChild>
-      <span role={reason ? 'group' : undefined} tabIndex={reason ? 0 : undefined}
-        aria-label={reason ? label : undefined} aria-disabled={reason ? true : undefined} aria-description={reason}
-        data-team-action={reason ? true : undefined}
-        className={reason
-          ? 'inline-flex min-w-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
-          : 'contents'}
-        onPointerMove={(event) => { if (!reason) event.preventDefault(); }}
-        onFocus={(event) => { if (!reason) event.preventDefault(); }}>
-        {cloneElement(children, { 'aria-description': reason })}
-      </span>
-    </Tooltip.Trigger>
-    {reason && <Tooltip.Content>{reason}</Tooltip.Content>}
-  </Tooltip.Root>;
+  return <Tooltip.Provider>
+    <Tooltip.Root disableHoverableContent>
+      <Tooltip.Trigger asChild>
+        <span role={reason ? 'group' : undefined} tabIndex={reason ? 0 : undefined}
+          aria-label={reason ? label : undefined} aria-disabled={reason ? true : undefined} aria-description={reason}
+          data-team-action={reason ? true : undefined}
+          className={reason
+            ? 'inline-flex min-w-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+            : 'contents'}
+          onPointerMove={(event) => { if (!reason) event.preventDefault(); }}
+          onFocus={(event) => { if (!reason) event.preventDefault(); }}>
+          {cloneElement(children, { 'aria-description': reason })}
+        </span>
+      </Tooltip.Trigger>
+      {reason && <Tooltip.Content>{reason}</Tooltip.Content>}
+    </Tooltip.Root>
+  </Tooltip.Provider>;
 }
 
 function TeamAddMember({
