@@ -28,14 +28,16 @@ export function captureKeyDirectory(directory: string) {
   const physical = fs.realpathSync.native(directory);
   const target = entry(physical);
   if (!target.isDirectory() || target.ino === 0n || alias.ino === 0n) changedSshSelection();
-  const check = (opened?: fs.BigIntStats) => {
+  const check = (opened?: fs.BigIntStats, watchEntries = false) => {
     const now = entry(directory);
     if (!sameObject(now, alias) || (alias.isSymbolicLink() && version(now) !== version(alias)) ||
-        comparableSshPath(fs.realpathSync.native(directory)) !== comparableSshPath(physical) ||
-        !sameObject(entry(physical), target) || (opened && !sameObject(opened, target))) changedSshSelection();
+        comparableSshPath(fs.realpathSync.native(directory)) !== comparableSshPath(physical)) changedSshSelection();
+    const current = entry(physical);
+    if (!sameObject(current, target) || (watchEntries && version(current) !== version(target)) ||
+        (opened && !sameObject(opened, target))) changedSshSelection();
   };
   check();
-  return Object.assign(check, { physical });
+  return Object.assign(check, { physical, checkEntries: () => check(undefined, true) });
 }
 
 function captureRegularFile(file: string, allowHardLinks: boolean, checkAlias?: () => void) {
@@ -50,28 +52,42 @@ function captureRegularFile(file: string, allowHardLinks: boolean, checkAlias?: 
     if (!matches(entry(physicalFile))) changedSshSelection();
   };
   check();
+  async function withAttestation<T>(admit: () => void, use: (attest: (fd: number) => Promise<boolean>) => Promise<T>) {
+    const current = () => { admit(); check(); };
+    current();
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+    const root = await fs.promises.open(directory.physical, flags);
+    try {
+      directory(await root.stat({ bigint: true }));
+      current();
+      const result = await use(async fd => {
+        current();
+        return matches(fs.fstatSync(fd, { bigint: true })) &&
+          await attestOpenFileWithinDirectory(fd, root.fd, [path.basename(physicalFile)]);
+      });
+      current();
+      return result;
+    } finally { await root.close(); }
+  }
+
   return {
     size: selected.size, check,
     async read(maxBytes: number, admit: () => void) {
-      const current = () => { admit(); check(); };
-      current();
-      const flags = fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
-      const root = await fs.promises.open(directory.physical, flags);
-      try {
-        directory(await root.stat({ bigint: true }));
-        current();
-        const bytes = await readBoundedFileNoFollow(physicalFile, maxBytes, {
-          rejectHardLinks: !allowHardLinks, nonBlocking: true, verifyContentStability: true,
-          async attestOpenFile(fd) {
-            current();
-            return matches(fs.fstatSync(fd, { bigint: true })) &&
-              await attestOpenFileWithinDirectory(fd, root.fd, [path.basename(physicalFile)]);
-          },
-        });
-        current();
-        if (!bytes) changedSshSelection();
-        return bytes;
-      } finally { await root.close(); }
+      const bytes = await withAttestation(admit, attestOpenFile =>
+        readBoundedFileNoFollow(physicalFile, maxBytes, {
+          rejectHardLinks: !allowHardLinks, nonBlocking: true, verifyContentStability: true, attestOpenFile,
+        }));
+      if (!bytes) changedSshSelection();
+      return bytes;
+    },
+    async verifyReadable(admit: () => void) {
+      await withAttestation(admit, async attest => {
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+        const file = await fs.promises.open(physicalFile, flags);
+        try {
+          if (!await attest(file.fd) || !matches(await file.stat({ bigint: true }))) changedSshSelection();
+        } finally { await file.close(); }
+      });
     },
   };
 }

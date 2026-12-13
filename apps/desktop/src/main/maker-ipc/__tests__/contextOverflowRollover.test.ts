@@ -2677,6 +2677,42 @@ describe('createContextOverflowRollover', () => {
       expect.objectContaining({ sourceUserClientId: 'u1' }));
   });
 
+  it('recovers the current input when the replay window only contains an older refusal anchor', async () => {
+    const source = [
+      { ...msg('user', 'Earlier refused request', 'old', 1), rowid: 1 },
+      { ...msg('agent_switch', { refusedTurnClientId: 'old' }, 'switch', 1), rowid: 2 },
+      { ...msg('tool_result', 'Current request progress', 'result', 1), rowid: 4 },
+    ];
+    const deps = makeDeps(source, 'codex');
+    deps.findLatestUser.mockResolvedValue({
+      ...msg('user', 'Current request', 'current', 1), rowid: 3,
+      agentMeta: { agentFacingWireContent: 'Use $current-tool to finish' },
+    });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CODEX_HISTORY_OVERSIZED_REASON })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request'),
+      expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
+      expect.objectContaining({ sourceUserClientId: 'current', sourceUserContent: 'Current request',
+        sourceCapabilitySelectionText: 'Use $current-tool to finish' }));
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request progress'),
+      expect.any(Object), expect.any(AbortSignal));
+  });
+
+  it('recovers a no-output overflow after an ordinary relocation switch', async () => {
+    const deps = makeDeps([
+      msg('user', 'Continue the original request', 'u1'),
+      msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'pi' }, 'switch'),
+      msg('error', { reason: CONTEXT_OVERFLOW_REASON }, 'error'),
+    ]);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(true);
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', 'Continue the original request',
+      undefined, { signal: expect.any(AbortSignal) });
+  });
+
   it.each(['claimed', 'plan', 'close', 'commit', 'dispatch'] as const)(
     'cancels image recovery during %s without advancing the old request', async (phase) => {
       const deps = makeDeps([msg('user', 'old request', 'u1')]);

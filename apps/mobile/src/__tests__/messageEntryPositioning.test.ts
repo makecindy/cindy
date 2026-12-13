@@ -180,6 +180,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),
       isDraggingRef: ref(false),
+      pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },

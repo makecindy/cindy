@@ -667,6 +667,18 @@ const compiled = ts.transpileModule([
   `return { ${callbackNames.join(', ')} };`,
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
+const focusOwnershipNames = new Set(['focusRunKey', 'focusedItemKeyRef', 'focusOwnershipKey', 'focusOwnershipKeyRef']);
+const focusOwnershipStatements = renderer!.body!.statements.filter((node) => (
+  (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
+    ts.isIdentifier(declaration.name) && focusOwnershipNames.has(declaration.name.text)
+  ))) || (ts.isExpressionStatement(node) && node.getText(source).startsWith('focusedItemKeyRef.current ='))
+  || (ts.isIfStatement(node) && node.expression.getText(source).startsWith('focusOwnershipKeyRef.current'))
+));
+const renderFocusOwnership = new Function('useRef', 'focusedItemKey', 'focusedRequestKey', 'historyViewportKey',
+  ts.transpileModule(focusOwnershipStatements.map((node) => node.getText(source)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText);
+
 function productionHarness(options: {
   realTailFollower?: boolean;
   topOverlayHeight?: number;
@@ -696,6 +708,17 @@ function productionHarness(options: {
   const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
   const disclosureResizePendingRef = ref(new Map<string, boolean>());
   const focusedItemKeyRef = ref<string | null>(null);
+  const focusRefs: { current: unknown }[] = [focusedItemKeyRef];
+  let focusRendered = false;
+  const renderFocus = (key: string | null, request: string, session = 'session') => {
+    if (!focusRendered) focusedItemKeyRef.current = key;
+    focusRendered = true;
+    let index = 0;
+    renderFocusOwnership((initial: unknown) => {
+      const slot = index++;
+      return focusRefs[slot] ??= ref(initial);
+    }, key, request, session);
+  };
   const explicitBottomOverrideKeyRef = ref<string | null>(null);
   const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
 
@@ -873,6 +896,7 @@ function productionHarness(options: {
     anchoredTurnTopTargetIndexRef,
     focusedItemKeyRef,
     readingOlderRef,
+    renderFocus,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
     inlineEditorCountRef,
@@ -1809,6 +1833,50 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each(['jump', 'follow-request'])('restores keyboard correction after explicit %s overrides a focused message', (entry) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.renderFocus('selected', 'focus-1');
+      h.nearBottomRef.current = false;
+      h.userScrollForOlderRef.current = true;
+      if (entry === 'jump') h.callbacks.handleJumpToBottom();
+      else h.callbacks.handleFollowLatestRequest('send-1');
+      h.renderFocus('selected', 'focus-1');
+      h.callbacks.clearProgrammaticScroll();
+      h.mockListRef.current.scrollToOffset.mockClear();
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 250 });
+      expect(h.focusedItemKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it('reclaims focused ownership for a new request and viewport session after explicit follow', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.renderFocus('selected', 'focus-1');
+      h.callbacks.handleJumpToBottom();
+      h.renderFocus('selected', 'focus-1');
+      expect(h.focusedItemKeyRef.current).toBeNull();
+      h.renderFocus('selected', 'focus-2');
+      expect(h.focusedItemKeyRef.current).toBe('selected');
+      h.callbacks.handleJumpToBottom();
+      h.renderFocus('selected', 'focus-2', 'another-session');
+      expect(h.focusedItemKeyRef.current).toBe('selected');
+      h.renderFocus(null, 'focus-2', 'another-session');
+      expect(h.focusedItemKeyRef.current).toBeNull();
       h.callbacks.getTailFollower().reset();
     });
 

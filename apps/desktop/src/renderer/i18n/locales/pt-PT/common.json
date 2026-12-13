@@ -5681,8 +5681,15 @@
         "begin": "Autorizar bot",
         "retry": "Autorizar novamente",
         "connecting": "A ligar o bot…",
-        "cardActionHint": "Um bot criado por código QR apenas subscreve eventos de mensagem. Adiciona o evento de ação de cartão na plataforma aberta para usar os botões.",
-        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+        "cardActionHint": "O envio de cartões exige permissão. Para utilizar os botões, configure também o callback dos cartões.",
+        "cardActionHintAction": "Abrir a consola de programador do {{service}}"
+      },
+      "cardSetup": {
+        "permission": "Ativar permissão de cartões",
+        "callback": "Configurar callbacks de cartões",
+        "version": "Gerir versões",
+        "releaseHint": "Siga as instruções da consola para publicar uma nova versão e aguarde a aprovação, se necessário.",
+        "permissionStep": "Para enviar cartões, ative a permissão para criar e atualizar cartões (cardkit:card:write)."
       }
     },
     "wechatBot": {
@@ -24654,6 +24661,7 @@
       "memberPermissionLabel": "Permissão: {{mode}}",
       "removeSelectedMember": "Remover este membro",
       "selectMember": "Selecione um membro para editar",
+      "addMemberToEdit": "Adicione um novo membro para editar as suas definições",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique numa zona vazia para limpar a seleção.",
       "startsImmediately": "Começa de imediato",
       "companionUnavailable": "Amigo indisponível",
@@ -24662,6 +24670,11 @@
       "limitsUnavailable": "O limite de membros está indisponível.",
       "applyHardLimit": "Ao aplicar esta opção, excederia o limite de {{count}} membros. Adicione-os um a um se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipa atingido ({{count}}).",
+      "hardLimitWithResolution": "A equipa tem {{active}} membros e o limite é de {{limit}}. Arquive um membro ou aumente o limite nas definições.",
+      "reachesHardLimit": "Ao adicionar estes membros, a equipa atingirá o limite de {{count}}.",
+      "overHardLimit": "Ainda pode adicionar {{available}}. Retire {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas definições.",
+      "submitDeviceOffline": "{{name}} está offline",
+      "submitDeviceNeedsUpdate": "{{name}} precisa de ser atualizado",
       "lead": "Lead · {{name}}",
       "changeRole": "Alterar a função de {{name}}",
       "start_one": "Iniciar colaboração · {{count}} membro",
@@ -27862,6 +27875,9 @@
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",
       "mergedLabel_one": "{{name}} · rota ({{count}} fonte)",
       "mergedLabel_other": "{{name}} · rota ({{count}} fontes)",
+      "sourceCount_many": "{{name}} · {{count}} fontes",
+      "sourceCount_one": "{{name}} · {{count}} fonte",
+      "sourceCount_other": "{{name}} · {{count}} fontes",
       "routeDecides": "A rota «{{name}}» decide que fonte esta tarefa usa",
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Gerido por «{{name}}»",

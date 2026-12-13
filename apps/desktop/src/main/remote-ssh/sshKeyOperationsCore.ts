@@ -8,6 +8,8 @@ import path from 'node:path';
 import { captureKeyDirectory, captureSshLocalFile, comparableSshPath, changedSshSelection as changed } from './sshLocalFileCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export const SSH_PUBLIC_KEY_MAX_BYTES = 4096;
+
 export function captureSshKeySelection(directory: string, pubkeyPath: string) {
   if (!path.isAbsolute(pubkeyPath) || comparableSshPath(path.dirname(pubkeyPath)) !== comparableSshPath(directory) ||
       !comparableSshPath(pubkeyPath).endsWith('.pub') || path.basename(pubkeyPath) === '.pub') changed();
@@ -15,13 +17,19 @@ export function captureSshKeySelection(directory: string, pubkeyPath: string) {
   const publicFile = captureSshLocalFile(pubkeyPath);
   const privateFile = captureSshLocalFile(privateKeyPath);
   const check = () => { publicFile.check(); privateFile.check(); };
+  const admit = (checkCaller: () => void) => { checkCaller(); check(); };
+  async function read(checkCaller: () => void) {
+    const bytes = await publicFile.read(SSH_PUBLIC_KEY_MAX_BYTES, () => admit(checkCaller));
+    admit(checkCaller);
+    return bytes.toString('utf8').trim();
+  }
   return {
-    check, pubkeyPath, privateKeyPath,
-    async read(checkCaller: () => void) {
-      const bytes = await publicFile.read(4096, () => { checkCaller(); check(); });
-      checkCaller();
-      check();
-      return bytes.toString('utf8').trim();
+    check, pubkeyPath, privateKeyPath, read,
+    async readForList(checkCaller: () => void) {
+      if (publicFile.size <= BigInt(SSH_PUBLIC_KEY_MAX_BYTES)) return read(checkCaller);
+      await publicFile.verifyReadable(() => admit(checkCaller));
+      admit(checkCaller);
+      return null;
     },
   };
 }

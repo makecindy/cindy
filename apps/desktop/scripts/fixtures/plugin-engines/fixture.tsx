@@ -100,7 +100,9 @@ const byokProvider: ProviderView = {
   byokPluginInstallState: 'installed',
 };
 
-function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
+function BoundDroidPicker({ scenario }: { scenario: string }) {
+  const ready = scenario === 'byok-droid-ready';
+  const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
@@ -110,12 +112,13 @@ function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
   const view: PluginEngineView = {
     key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
     ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid', iconDataUrl: DROID_FIXTURE_MARK,
-    availability: pluginOnly ? {
+    availability: ready ? { state: 'available' } : scenario === 'byok-droid-not-installed' ? {
       state: 'unavailable', reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。',
     } : {
       state: 'unavailable', reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。',
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
+    byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
     boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
   };
   return (
@@ -130,7 +133,10 @@ function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
           onModelChange={() => {}}
           onEffortChange={() => {}}
           onUnifiedSelect={() => {}}
-          pluginEngines={{ engines: [view], active: null, onSelect: () => { throw new Error('Unavailable Droid was selected'); } }}
+          pluginEngines={{ engines: [view], active, onSelect: (selection) => {
+            if (!ready) throw new Error('Unavailable Droid was selected');
+            setActive(selection);
+          } }}
           remoteAgent={undefined}
         />
       </div>
@@ -373,7 +379,7 @@ void mountPage({
   }),
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
-      ? <MemoryRouter><BoundDroidPicker pluginOnly={ctx.case === 'byok-droid-not-installed'} /></MemoryRouter>
+      ? <MemoryRouter><BoundDroidPicker scenario={ctx.case} /></MemoryRouter>
       : ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'
