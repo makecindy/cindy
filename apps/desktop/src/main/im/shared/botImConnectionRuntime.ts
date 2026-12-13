@@ -13,7 +13,7 @@ import { isIpcError } from '../../../shared/ipc-errors';
 import { clearDirectDeliveries, directDeliveryDirectory } from '../imessage/directDelivery';
 import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
-import { BOT_IM_CONNECTION_CHANGED_EVENT, isBotImGroupChatId, type BotImConnectionRecord } from '../../../shared/botImConnection';
+import { BOT_IM_CONNECTION_CHANGED_EVENT, PERSONAL_FEISHU_CONNECTION_ID, isBotImGroupChatId, type BotImConnectionRecord } from '../../../shared/botImConnection';
 import { isBotImConnectionId, updateBotImConnectionRecord } from './botImConnectionStore';
 import { createTeammateImRuntime } from './botImConnectionRuntimeCore';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
@@ -67,7 +67,7 @@ export const {
   assertBotImConnectionAddable, addBotImConnection, listTeammateIMessageGroups,
   configureTeammateIMessageGroup, getBotIMessageConfig, updateBotIMessageConfig,
   listBotImConnectionGroups, setBotImConnectionGroupMode, listBotImDiscordChannels,
-  setBotImDiscordChannelAccess, removeBotImConnection, setWechatCompanionBinding,
+  setBotImDiscordChannelAccess, setBotImFeishuReplySetting, removeBotImConnection, setWechatCompanionBinding,
   removeBotImConnectionsForBot, stopBotImConnections,
   __testing,
 } = runtime;
@@ -123,6 +123,14 @@ export function registerBotImConnectionIpc(): void {
     const p = (payload ?? {}) as { id?: unknown; access?: unknown };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     return setBotImDiscordChannelAccess(p.id, p.access);
+  });
+  ipcMain.handle('botImConnection:set-feishu-reply-setting', (e, payload) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { id?: unknown; setting?: unknown; enabled?: unknown };
+    if (p.id !== PERSONAL_FEISHU_CONNECTION_ID && !isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled is invalid');
+    if (p.setting !== 'progressCard' && p.setting !== 'reactions') throwIpcError('INVALID_PARAMS', 'setting is invalid');
+    return setBotImFeishuReplySetting({ id: p.id, setting: p.setting, enabled: p.enabled });
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {
     assertTrustedAppRendererEvent(e);

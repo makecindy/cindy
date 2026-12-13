@@ -1,7 +1,7 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
-import { buildInboundMessageFacts } from '@cindy/im';
+import { buildInboundMessageFacts, reactToMessageAutomatically } from '@cindy/im';
 import { decodeDingTalkLaneUserId, decodeWecomLane } from '@cindy/im';
 import { receivedHistoryScope, recordReceivedImageMessage } from './receivedImageHistory';
 
@@ -72,7 +72,7 @@ export function createMessageHandler(
     messageId: string,
   ): Promise<string | null> {
     try {
-      return (await im.reactToMessage?.(messageId, adapter.processingEmoji)) ?? null;
+      return await reactToMessageAutomatically(im, messageId, adapter.processingEmoji);
     } catch {
       return null;
     }

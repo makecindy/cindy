@@ -17,6 +17,7 @@ import {
   type BotImConnectionRecord,
   type BotImConnectionRemoveResult,
   type BotImConnectionView,
+  type FeishuReplySettingInput,
 } from '../../../shared/botImConnection';
 import {
   addBotImConnectionRecord,
@@ -25,10 +26,12 @@ import {
   removeDelegatedIMessageGroups,
   listBotImConnections,
   listBotImConnectionsForBot,
+  personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuReplySetting,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
@@ -304,7 +307,11 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
 
   function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
     const records = botId === undefined ? listBotImConnections() : listBotImConnectionsForBot(botId);
-    return { connections: records.map(toView) };
+    const reply = botId === undefined ? personalFeishuReply() : undefined;
+    return {
+      connections: records.map(toView),
+      ...(reply ? { personalFeishuReply: reply } : {}),
+    };
   }
 
   function broadcastChanged(): void {
@@ -643,6 +650,20 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     return listBotImDiscordChannels(id);
   }
 
+  async function setBotImFeishuReplySetting(input: FeishuReplySettingInput): Promise<{ enabled: boolean }> {
+    const { id, setting, enabled } = input;
+    const check = () => ports.assertWritable('feishu');
+    check();
+    const updated = await setBotImConnectionFeishuReplySetting(input, check);
+    check();
+    if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+    const live = instances.get(id);
+    if (live) live.record = readBotImConnection(id) ?? live.record;
+    log.info(`bot im connection ${id}: feishu ${setting}=${enabled}`);
+    broadcastChanged();
+    return { enabled };
+  }
+
   const removalDeps: ConnectionRemovalDeps = {
     read: (id) => readBotImConnection(id),
     assertWritable: (channel) => ports.assertWritable(channel),
@@ -713,7 +734,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     assertBotImConnectionAddable, addBotImConnection, listTeammateIMessageGroups,
     configureTeammateIMessageGroup, getBotIMessageConfig, updateBotIMessageConfig,
     listBotImConnectionGroups, setBotImConnectionGroupMode, listBotImDiscordChannels,
-    setBotImDiscordChannelAccess, removeBotImConnection, setWechatCompanionBinding,
+    setBotImDiscordChannelAccess, setBotImFeishuReplySetting, removeBotImConnection, setWechatCompanionBinding,
     removeBotImConnectionsForBot, stopBotImConnections,
     instances, broadcast: broadcastChanged,
     listKnownGroups: (record: BotImConnectionRecord) => requireDeps().listKnownGroups(record),
