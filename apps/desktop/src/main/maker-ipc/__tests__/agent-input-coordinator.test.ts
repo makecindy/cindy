@@ -5042,6 +5042,7 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   it('keeps the wait bound to its message: reorder clears it, removing another item does not', async () => {
+    vi.useFakeTimers();
     const h = createHarness();
     const sid = 'send-credential-switch-wait-binding';
 
@@ -5116,6 +5117,7 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   it('clears a displaced credential-switch wait when continue is prepended ahead of the waited head', async () => {
+    vi.useFakeTimers();
     const h = createHarness();
     const sid = 'send-credential-switch-continue-prepend';
 

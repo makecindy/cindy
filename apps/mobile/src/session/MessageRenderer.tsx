@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -134,7 +135,6 @@ import {
   Animated,
   Easing,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -8641,7 +8641,7 @@ export function MessagePayloadModal({
   }
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="slide"
       onRequestClose={onClose}
       presentationStyle="fullScreen"
@@ -8757,7 +8757,7 @@ export function MessagePayloadModal({
           <PreviewFooter />
         </View>
       )}
-    </Modal>
+    </NativePreviewModal>
   );
 }
 
