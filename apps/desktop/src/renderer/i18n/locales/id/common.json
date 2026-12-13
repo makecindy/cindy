@@ -12769,6 +12769,14 @@
       "styleTweaksSubmitting": "Mengirim komentar…",
       "styleReset": "Reset",
       "styleTextLabel": "Teks",
+      "bookmarks": {
+        "title": "Markah saya",
+        "add": "Tambahkan markah",
+        "edit": "Edit markah",
+        "remove": "Hapus markah",
+        "empty": "Buka halaman dan klik ☆ di bilah alamat untuk menambahkan markah.",
+        "failed": "Tidak dapat mengakses markah. Coba lagi."
+      },
       "moreTools": "Lainnya",
       "openInSystemBrowser": "Buka di browser sistem",
       "copyLink": "Salin tautan",

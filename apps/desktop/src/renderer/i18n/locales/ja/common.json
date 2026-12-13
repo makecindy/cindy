@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "コメントを送信中…",
       "styleReset": "リセット",
       "styleTextLabel": "テキスト",
+      "bookmarks": {
+        "title": "マイブックマーク",
+        "add": "ブックマークに追加",
+        "edit": "ブックマークを編集",
+        "remove": "削除",
+        "empty": "ページを開き、アドレスバーの ☆ をクリックしてブックマークに追加します。",
+        "failed": "ブックマークにアクセスできません。もう一度お試しください。"
+      },
       "moreTools": "その他",
       "openInSystemBrowser": "システムブラウザで開く",
       "copyLink": "リンクをコピー",

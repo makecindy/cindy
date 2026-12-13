@@ -31,11 +31,15 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
+import { BookmarkMenu, BookmarkStar } from './BrowserBookmarks';
+import { bookmarkUrl, useBrowserBookmarks } from './useBrowserBookmarks';
 import { parseOmnibox } from './lib/parseOmnibox';
 
 export interface BrowserChromeProps {
   visible?: boolean;
   url: string;
+  title?: string;
+  favicon?: string | null;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -64,6 +68,8 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     {
       visible = true,
       url,
+      title = '',
+      favicon = null,
       isLoading,
       canGoBack,
       canGoForward,
@@ -85,6 +91,8 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     ref,
   ) {
     const { t } = useTranslation();
+    const bookmarks = useBrowserBookmarks();
+    const [editingBookmark, setEditingBookmark] = useState<string | null>(null);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const moreMenuHiddenCloseRef = useRef(false);
     const moreMenuPointerFocusRef = useRef<HTMLElement | null>(null);
@@ -92,9 +100,8 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       (open: boolean) => {
         if (open) moreMenuHiddenCloseRef.current = false;
         setMoreMenuOpen(open);
-        onOverlayOpenChange?.(open);
       },
-      [onOverlayOpenChange],
+      [],
     );
     useLayoutEffect(() => {
       if (!visible) {
@@ -184,6 +191,14 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       [ignoreNextBlurSubmit, submitValue, exitEdit],
     );
 
+    const currentUrl = bookmarkUrl(url);
+    const bookmarkOpen = editingBookmark !== null && editingBookmark === currentUrl &&
+      visible && !editing && bookmarks.entries.some((entry) => entry.url === currentUrl);
+    useLayoutEffect(() => {
+      if (!bookmarkOpen) setEditingBookmark(null);
+      onOverlayOpenChange?.(moreMenuOpen || bookmarkOpen);
+    }, [bookmarkOpen, moreMenuOpen, onOverlayOpenChange]);
+
     const displayValue = url && url !== 'about:blank' ? url : t('rightSidebar.browser.newTab');
 
     const isSecure = url.startsWith('https://');
@@ -270,6 +285,10 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               </button>
             </Tip>
           )}
+          {!editing && (
+            <BookmarkStar page={{ url, title, favicon }} bookmarks={bookmarks}
+              open={bookmarkOpen} onOpenChange={(open) => setEditingBookmark(open ? currentUrl : null)} />
+          )}
         </div>
         <ChromeIconButton
           visible={visible}
@@ -337,6 +356,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               }
             }}
           >
+            <BookmarkMenu bookmarks={bookmarks} onNavigate={onNavigate} />
             <DropdownMenuItem
               disabled={!hasValidLink || !canOpenInSystemBrowser}
               onSelect={onOpenInSystemBrowser}

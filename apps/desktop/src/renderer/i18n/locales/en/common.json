@@ -12784,6 +12784,14 @@
       "styleTweaksSubmitting": "Submitting comment…",
       "styleReset": "Reset",
       "styleTextLabel": "Text",
+      "bookmarks": {
+        "title": "My bookmarks",
+        "add": "Bookmark this page",
+        "edit": "Edit bookmark",
+        "remove": "Remove bookmark",
+        "empty": "Open a page and click ☆ in the address bar to bookmark it.",
+        "failed": "Couldn’t access bookmarks. Try again."
+      },
       "moreTools": "More",
       "openInSystemBrowser": "Open in system browser",
       "copyLink": "Copy link",

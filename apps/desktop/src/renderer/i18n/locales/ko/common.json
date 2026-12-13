@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "코멘트 제출 중…",
       "styleReset": "재설정",
       "styleTextLabel": "텍스트",
+      "bookmarks": {
+        "title": "내 북마크",
+        "add": "북마크 추가",
+        "edit": "북마크 수정",
+        "remove": "북마크 삭제",
+        "empty": "페이지를 열고 주소 표시줄의 ☆을 클릭해 북마크에 추가하세요.",
+        "failed": "북마크에 접근할 수 없습니다. 다시 시도하세요."
+      },
       "moreTools": "더 보기",
       "openInSystemBrowser": "시스템 브라우저에서 열기",
       "copyLink": "링크 복사",

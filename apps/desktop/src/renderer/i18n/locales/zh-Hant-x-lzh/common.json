@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "方呈評語…",
       "styleReset": "復原",
       "styleTextLabel": "字",
+      "bookmarks": {
+        "title": "吾之書籤",
+        "add": "添書籤",
+        "edit": "改書籤",
+        "remove": "刪書籤",
+        "empty": "啟網頁，點位址欄中 ☆ 以添書籤。",
+        "failed": "書籤讀寫未成，請再試。"
+      },
       "moreTools": "餘者",
       "openInSystemBrowser": "以系統瀏覽器啟之",
       "copyLink": "錄連結",

@@ -204,6 +204,7 @@ describe('BrowserTabBody navigation', () => {
 
     render(renderBrowserTab('about:blank'));
 
+    expect(screen.queryByText('rightSidebar.browser.bookmarks.empty')).toBeNull();
     expect(nativePopupHook).toHaveBeenLastCalledWith(
       'surface-oauth',
       'session-a',
@@ -682,6 +683,7 @@ describe('BrowserTabBody navigation', () => {
     const patchState = vi.fn();
     const view = render(renderBrowserTab('about:blank', patchState));
 
+    expect(screen.getByText('rightSidebar.browser.bookmarks.empty')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'baidu.com' } });

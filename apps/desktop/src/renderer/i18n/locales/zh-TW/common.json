@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "正在提交評論…",
       "styleReset": "重置",
       "styleTextLabel": "文字",
+      "bookmarks": {
+        "title": "我的書籤",
+        "add": "加入書籤",
+        "edit": "編輯書籤",
+        "remove": "移除書籤",
+        "empty": "開啟網頁後，點選網址列的 ☆ 加入書籤。",
+        "failed": "無法讀寫書籤，請重試。"
+      },
       "moreTools": "更多",
       "openInSystemBrowser": "在系統瀏覽器開啟",
       "copyLink": "複製連結",

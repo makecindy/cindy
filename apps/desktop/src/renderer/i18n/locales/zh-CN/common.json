@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "正在提交评论…",
       "styleReset": "重置",
       "styleTextLabel": "文本",
+      "bookmarks": {
+        "title": "我的书签",
+        "add": "添加书签",
+        "edit": "编辑书签",
+        "remove": "移除书签",
+        "empty": "打开网页后，点击地址栏的 ☆ 添加书签。",
+        "failed": "无法读写书签，请重试。"
+      },
       "moreTools": "更多",
       "openInSystemBrowser": "在系统浏览器打开",
       "copyLink": "复制链接",

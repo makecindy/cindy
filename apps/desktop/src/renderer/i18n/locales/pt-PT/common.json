@@ -12888,6 +12888,14 @@
       "styleTweaksSubmitting": "A enviar comentário…",
       "styleReset": "Repor",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Os meus favoritos",
+        "add": "Adicionar aos favoritos",
+        "edit": "Editar favorito",
+        "remove": "Remover dos favoritos",
+        "empty": "Abra uma página e clique em ☆ na barra de endereços para a adicionar aos favoritos.",
+        "failed": "Não foi possível aceder aos favoritos. Tente novamente."
+      },
       "moreTools": "Mais",
       "openInSystemBrowser": "Abrir no navegador do sistema",
       "copyLink": "Copiar ligação",

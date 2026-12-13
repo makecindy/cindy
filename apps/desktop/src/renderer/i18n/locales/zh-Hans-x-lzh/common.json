@@ -12722,6 +12722,14 @@
       "styleTweaksSubmitting": "方呈评语…",
       "styleReset": "复原",
       "styleTextLabel": "字",
+      "bookmarks": {
+        "title": "吾之书签",
+        "add": "添书签",
+        "edit": "改书签",
+        "remove": "删书签",
+        "empty": "启网页，点地址栏中 ☆ 以添书签。",
+        "failed": "书签读写未成，请再试。"
+      },
       "moreTools": "余者",
       "openInSystemBrowser": "以系统浏览器启之",
       "copyLink": "录链接",
