@@ -134,6 +134,7 @@ export class VoiceInputController {
   private speechActivitySeen = false;
   private pendingStableResolvers: Array<(text: string | undefined) => void> = [];
   private currentRunCancelled = false;
+  private asrStarted = false;
   private lastAsrSignalAt = 0;
   private audioMsSinceLastSignal = 0;
   private voicedAudioMsSinceLastSignal = 0;
@@ -190,6 +191,7 @@ export class VoiceInputController {
     this.firstAudioChunkSeen = false;
     this.speechActivitySeen = false;
     this.currentRunCancelled = false;
+    this.asrStarted = false;
     this.lastAsrSignalAt = performance.now();
     this.audioMsSinceLastSignal = 0;
     this.voicedAudioMsSinceLastSignal = 0;
@@ -216,6 +218,12 @@ export class VoiceInputController {
 
     try {
       await this.asr.start();
+      if (gateRunId === this.runId && !this.currentRunCancelled) {
+        this.asrStarted = true;
+        if (!this.everSawAsrSignal) {
+          this.lastAsrSignalAt = performance.now();
+        }
+      }
       return this.runId;
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error));
@@ -433,7 +441,7 @@ export class VoiceInputController {
   }
 
   async cancel(): Promise<void> {
-    if (!this.runId) return;
+    if (!this.runId || this.currentRunCancelled) return;
     const runId = this.runId;
     this.currentRunCancelled = true;
     this.audioGate?.abort();
@@ -586,7 +594,8 @@ export class VoiceInputController {
     const rawText = normalizeSubmittedText(text);
     this.unwindFrozenSegments(rawText);
     const preview = this.liveRefinementPreview;
-    if (preview && rawText.startsWith(preview.basedOnText)) {
+    const usedRefinementPreview = Boolean(preview && rawText.startsWith(preview.basedOnText));
+    if (preview && usedRefinementPreview) {
       const rawTail = rawText.slice(preview.basedOnText.length).trim();
       normalized = rawTail
         ? joinRefinedSegments(
@@ -595,7 +604,6 @@ export class VoiceInputController {
           rawTail,
         )
         : preview.text;
-      source = 'refinement';
     }
     const reason: VoiceInputDraftReason = source === 'refinement'
       ? 'refinement_preview'
@@ -605,7 +613,7 @@ export class VoiceInputController {
       source: 'mic',
       status: 'draft',
       text: normalized,
-      ...(source === 'refinement' ? { basedOnText: rawText } : {}),
+      ...(usedRefinementPreview || source === 'refinement' ? { basedOnText: rawText } : {}),
       updatedAt: Date.now(),
     };
     this.callbacks.onDraftChanged(normalized, segment, source);
@@ -723,7 +731,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: result.refinedText };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft(this.latestTranscript, 'refinement');
         }
       } else if (result.rejectionReason === 'no_change' && frozenPrefixRefined) {
         const cumulative = joinRefinedSegments(frozenPrefixRefined, targetDelta, targetDelta);
@@ -735,7 +743,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: cumulative };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft(this.latestTranscript, 'refinement');
         }
       }
     });
@@ -1154,6 +1162,7 @@ export class VoiceInputController {
       this.stopStallWatchdog();
       return;
     }
+    if (!this.asrStarted) return;
     if (this.networkRecoveryInFlight || this.sessionRotationInFlight) return;
     this.maybeRotateSession();
     if (this.sessionRotationInFlight) return;
