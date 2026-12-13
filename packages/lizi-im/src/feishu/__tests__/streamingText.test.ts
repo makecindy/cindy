@@ -26,7 +26,13 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 
 import { splitMarkdownForCards } from '../cardSplit.js';
 import { messages } from '../messages.js';
-import { FEISHU_CARD_REQUEST_MAX_BYTES, start, patchMarkdown } from '../streamingText.js';
+import {
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+  patchMarkdown,
+  start,
+  startFeishuTurnCarrier,
+  type FeishuStreamingDeps,
+} from '../streamingText.js';
 
 function markdownContent(card: unknown): string {
   return (card as { body: { elements: Array<{ content: string }> } }).body.elements[0].content;
@@ -589,6 +595,221 @@ describe('feishu streaming text', () => {
     expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
     expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toContain('终态正文');
     expect(mocks.recallMessage).not.toHaveBeenCalled();
+  });
+
+  it('coalesces intermediate card patches under single-flight while a patch hangs and preserves plan updates', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseFirstPatch!: () => void;
+      let active = 0;
+      let maxActive = 0;
+      let callCount = 0;
+      mocks.patchCardRaw.mockImplementation(async () => {
+        callCount += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          if (callCount === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstPatch = resolve;
+            });
+          }
+        } finally {
+          active -= 1;
+        }
+      });
+
+      const handle = await start('ou_owner');
+      handle.replace('进度 1');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+
+      const finalPlan = {
+        title: '1/2 · 核对单飞',
+        items: [
+          { content: '收集状态', status: 'completed' as const },
+          { content: '校验回执', status: 'in_progress' as const },
+        ],
+      };
+      for (let i = 2; i <= 6; i += 1) {
+        handle.replace(`进度 ${i}`, i === 6 ? { plan: finalPlan } : undefined);
+        await vi.advanceTimersByTimeAsync(1500);
+      }
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+      expect(maxActive).toBe(1);
+
+      releaseFirstPatch();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+      expect(maxActive).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+      expect(maxActive).toBe(1);
+      const trailingEls = cardElements(mocks.patchCardRaw.mock.calls[1][1]);
+      expect(trailingEls.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(trailingEls[1]?.content).toBe('进度 6');
+
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never issues duplicate createCard calls when first-frame creation hangs and preserves bind scope on trailing updates', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseCreate!: (id: string) => void;
+      const created: unknown[] = [];
+      const updated: Array<{ id: string; card: unknown }> = [];
+      let inBoundScope = false;
+      const observedScopes: boolean[] = [];
+      const deps: FeishuStreamingDeps = {
+        isCurrent: () => {
+          observedScopes.push(inBoundScope);
+          return true;
+        },
+        createCard: async (card) => {
+          observedScopes.push(inBoundScope);
+          created.push(card);
+          return new Promise<string>((resolve) => {
+            releaseCreate = resolve;
+          });
+        },
+        updateCard: async (id, card) => {
+          observedScopes.push(inBoundScope);
+          updated.push({ id, card });
+        },
+        putFinalHead: async (_id, card) => {
+          void card;
+          return 'om_final';
+        },
+        sendFinalPart: async () => undefined,
+        recallEmpty: async () => undefined,
+        sendNotice: async () => undefined,
+        log: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        bind: (fn) => (...args) => {
+          const prev = inBoundScope;
+          inBoundScope = true;
+          try {
+            return fn(...args);
+          } finally {
+            inBoundScope = prev;
+          }
+        },
+      };
+
+      const carrier = startFeishuTurnCarrier(deps);
+      carrier.replace('首帧 1');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(created).toHaveLength(1);
+
+      carrier.replace('首帧 2');
+      await vi.advanceTimersByTimeAsync(1500);
+      carrier.replace('首帧 3');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(created).toHaveLength(1);
+
+      releaseCreate('om_card_1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created).toHaveLength(1);
+      expect(updated).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(created).toHaveLength(1);
+      expect(updated).toHaveLength(1);
+      expect(updated[0]?.id).toBe('om_card_1');
+      expect(markdownContent(updated[0]?.card)).toBe('首帧 3');
+      expect(observedScopes.length).toBeGreaterThan(0);
+      expect(observedScopes.every(Boolean)).toBe(true);
+
+      let rejectCreate!: (err: Error) => void;
+      const failedCreates: string[] = [];
+      let activeCreates = 0;
+      let maxConcurrentCreates = 0;
+      const failingCarrier = startFeishuTurnCarrier({
+        ...deps,
+        createCard: async (card) => {
+          failedCreates.push(markdownContent(card));
+          activeCreates += 1;
+          maxConcurrentCreates = Math.max(maxConcurrentCreates, activeCreates);
+          try {
+            if (failedCreates.length === 1) {
+              return await new Promise<string>((_resolve, reject) => {
+                rejectCreate = reject;
+              });
+            }
+            return 'om_card_recovered';
+          } finally {
+            activeCreates -= 1;
+          }
+        },
+        updateCard: async () => undefined,
+      });
+
+      failingCarrier.replace('失败建卡 1');
+      await vi.advanceTimersByTimeAsync(1500);
+      failingCarrier.replace('失败建卡 2');
+      await vi.advanceTimersByTimeAsync(1500);
+      failingCarrier.replace('失败建卡 3');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(failedCreates).toEqual(['失败建卡 1']);
+
+      rejectCreate(new Error('timeout'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failedCreates).toEqual(['失败建卡 1']);
+      expect(maxConcurrentCreates).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(failedCreates).toEqual(['失败建卡 1', '失败建卡 3']);
+      expect(maxConcurrentCreates).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not spin after a failed intermediate patch and drains cleanly on finalize and close', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.patchCardRaw.mockRejectedValueOnce(new Error('card deleted'));
+      const handle = await start('ou_owner');
+      handle.replace('失败帧');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(7500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+
+      let releaseInFlight!: () => void;
+      const patchContents: string[] = [];
+      mocks.patchCardRaw.mockImplementation(async (_id: string, card: unknown) => {
+        patchContents.push(markdownContent(card));
+        if (patchContents.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseInFlight = resolve;
+          });
+        }
+      });
+
+      handle.replace('在途帧');
+      await vi.advanceTimersByTimeAsync(1500);
+      handle.replace('待合并 1');
+      await vi.advanceTimersByTimeAsync(1500);
+      handle.replace('待合并 2');
+      await vi.advanceTimersByTimeAsync(1500);
+
+      const finalPromise = handle.finalize('最终卡片');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(patchContents).toEqual(['在途帧']);
+
+      releaseInFlight();
+      await finalPromise;
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(patchContents).toEqual(['在途帧', '最终卡片']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
