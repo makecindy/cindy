@@ -132,8 +132,7 @@ export function labelKeyForTabKind(kind: TabKindId): string {
   );
 }
 
-function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElement | null): void {
-  if (!container || !tab) return;
+function scrollTabIntoContainerView(container: HTMLElement, tab: HTMLElement, behavior: ScrollBehavior): void {
   const containerRect = container.getBoundingClientRect();
   const tabRect = tab.getBoundingClientRect();
   const padding = 16;
@@ -141,14 +140,14 @@ function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElem
   if (tabRect.left < containerRect.left + padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.left - containerRect.left - padding,
-      behavior: 'smooth',
+      behavior,
     });
     return;
   }
   if (tabRect.right > containerRect.right - padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.right - containerRect.right + padding,
-      behavior: 'smooth',
+      behavior,
     });
   }
 }
@@ -747,8 +746,20 @@ function TabPill({
   const hydratedState = hydrateTabState(plugin, tab.state);
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!active) return;
-    scrollTabIntoContainerView(scrollContainerRef.current, pillRef.current);
+    const container = scrollContainerRef.current;
+    const pill = pillRef.current;
+    if (!active || !container || !pill) return;
+    scrollTabIntoContainerView(container, pill, 'smooth');
+    if (typeof ResizeObserver === 'undefined') return;
+    let width = container.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = container.clientWidth;
+      if (nextWidth === width) return;
+      width = nextWidth;
+      if (width > 0) scrollTabIntoContainerView(container, pill, 'instant');
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
   }, [active, scrollContainerRef]);
   return (
     <div

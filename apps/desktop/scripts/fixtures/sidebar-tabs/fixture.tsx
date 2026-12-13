@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { TabStrip } from '../../../src/renderer/features/right-sidebar/TabBar';
 import type { TabState } from '../../../src/renderer/features/right-sidebar/types';
-import { mountPage } from '../../ui-page/harness';
+import { ctx, mountPage } from '../../ui-page/harness';
 
 const kinds: TabState['kind'][] = [
   'file-browser', 'web-browser', 'terminal', 'review', 'side-chat', 'subagents',
@@ -9,7 +9,7 @@ const kinds: TabState['kind'][] = [
 ];
 
 function SidebarTabs() {
-  const [active, setActive] = useState<string | null>(null);
+  const [active, setActive] = useState<string | null>(ctx.case === 'restore-last' ? 'orca-workers' : null);
   const [tabs, setTabs] = useState<TabState[]>(() =>
     kinds.map((kind) => ({ id: kind, kind, state: null })),
   );
