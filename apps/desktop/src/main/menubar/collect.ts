@@ -1563,13 +1563,18 @@ function commandCodeSource(provider: ProviderView, result: ProviderAccountUsageR
 export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
   const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
   const buckets = currentStepFunPlanBuckets(snapshot, nowMs);
+  const occurrences = new Map<string, number>();
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
     logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
-    quotaFacts: { balances: buckets.flatMap(bucket => {
-      const remaining = Number(bucket.remaining), total = Number(bucket.total);
-      return Number.isSafeInteger(remaining) && Number.isSafeInteger(total)
-        ? [{ currency: 'credits', remaining, total, resetsAt: bucket.resetsAt ?? bucket.expiresAt }] : [];
+    quotaFacts: { windowAllowances: buckets.map(bucket => {
+      const remaining = Number(bucket.remaining);
+      const total = Number(bucket.total);
+      const exact = Number.isSafeInteger(remaining) && Number.isSafeInteger(total);
+      const span = JSON.stringify([bucket.total, bucket.resetsAt, bucket.expiresAt]);
+      const occurrence = occurrences.get(span) ?? 0;
+      occurrences.set(span, occurrence + 1);
+      return { key: `${span}:${occurrence}`, remaining: exact ? remaining : null, total: exact ? total : null, expiresAt: bucket.expiresAt };
     }) },
     windows: buckets.map(bucket => ({
       kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,

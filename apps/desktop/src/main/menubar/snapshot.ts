@@ -126,6 +126,7 @@ export interface MenubarSubscriptionInput {
   quotaFacts?: {
     unlimited?: boolean;
     balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
+    windowAllowances?: readonly { key: string; remaining: number | null; total: number | null; expiresAt: number }[];
     windowMinutes?: number;
   };
   credits: number | null;

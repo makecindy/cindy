@@ -6,11 +6,10 @@ import { catalogQuota, pluginAccounts, type AccountReading, type QuotaCache } fr
 import type { CatalogContext, CatalogQuery } from '../../../desktop/src/main/model-groups/modelCatalog.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import type { ClaudeAccountUsageSnapshot } from '../../../desktop/src/main/usage/organizationAccountUsageCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
 export async function hostCatalogContext(query: CatalogQuery, sessionId: string, providers: ProviderView[],
-  enterprise?: ClaudeAccountUsageSnapshot | null, nativeUsage?: QuotaCache['nativeUsage']): Promise<CatalogContext> {
+  enterprise?: QuotaCache['enterprise'], nativeUsage?: QuotaCache['nativeUsage']): Promise<CatalogContext> {
   const now = Date.now();
   const pools = new Map<string, AccountReading[]>();
   const activity = catalogActivity(query, now).catch(() => ({ reason: 'usage_unavailable' }));

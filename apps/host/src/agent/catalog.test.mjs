@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { catalogActivity } from '../../../desktop/src/main/model-groups/catalogActivity.ts';
+import { catalogActivity, catalogDefaults } from '../../../desktop/src/main/model-groups/catalogActivity.ts';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,13 +12,14 @@ import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
 import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
-import { claudeSource, codexSource, copilotSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
+import { claudeSource, codexSource, copilotSource, stepFunPlanSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
 import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../../desktop/src/main/maker-host/model-visibility-mirror.ts';
 import { hostCatalogContext } from './catalog.ts';
-import { describeModelCatalog } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
+import { pluginEngineHostRoutedProviderId } from '../../../desktop/src/shared/pluginEngines.ts';
+import { describeModelCatalog, safeProviderId } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -106,6 +107,73 @@ test('separates server quota, daily guidance, personal money and missing balance
   const wallet = read({ wallet: { currency: 'USD', available: 38, observedAtMs: now, promoExpiry: { expiresAtMs: now + 1 } } });
   assert.equal([...wallet.pools.values()][0].reset_at, null);
   assert.doesNotMatch(JSON.stringify([...wallet.pools.values()]), /token/i);
+});
+
+test('only local enterprise sources can expose confirmed unlimited usage or invalidation', () => {
+  const gateway = { id: 'xd', connected: true, auth: { method: 'managed' } };
+  const source = { provider: 'xd', device: 'local' };
+  const wallet = { currency: 'USD', available: 12, observedAtMs: now };
+  const read = (quotaState, provider = gateway) =>
+    catalogQuota([provider], { ...cache, wallet, enterprise: { quotaState } });
+  const unlimited = read('unlimited')(source);
+  assert.equal(unlimited.origin, 'enterprise');
+  assert.equal(unlimited.billing, 'enterprise_budget');
+  assert.deepEqual([...unlimited.pools.values()].map(row => [row.basis, row.unlimited, row.remaining, row.updated_at]),
+    [['server', true, undefined, null]]);
+  const invalidated = read('invalidated')(source);
+  assert.equal(invalidated.reason, 'quota_invalidated');
+  assert.equal(invalidated.pools.size, 0);
+  for (const device of ['remote', 'share:peer']) assert.equal(read('unlimited')({ ...source, device }).pools.size, 0);
+  assert.notEqual(read('unlimited', { ...gateway, source: 'user' })(source).origin, 'enterprise');
+});
+
+test('StepFun projects each bucket once with its own balance, reset and expiry', () => {
+  const provider = { id: 'stepfun-plan-cn', name: 'Step Plan', connected: true, auth: { method: 'apiKey' } };
+  const reset = now + 60_000;
+  const expiry = reset + 60_000;
+  const buckets = [
+    { total: '100', remaining: '0', usedPercent: 100, resetsAt: reset, expiresAt: expiry },
+    { total: '500', remaining: '400', usedPercent: 20, resetsAt: reset, expiresAt: expiry },
+    { total: '9007199254740999', remaining: '4503599627370499', usedPercent: 50, resetsAt: null, expiresAt: expiry },
+  ];
+  const snapshot = { status: 'ready', stale: false, snapshot: { kind: 'stepfun-plan-quota', fetchedAt: now, buckets } };
+  const source = { provider: provider.id, device: 'local', agent: 'pi', model: 'step' };
+  const rows = stepFunPlanSource(provider, snapshot, now);
+  const query = (at, location, subscription) => catalogQuota([provider], { now: at,
+    accounts: () => null, subscription: () => subscription,
+    remote: () => [catalogStandaloneAccount(subscription, source.model, at)],
+  })({ ...source, device: location }).pools;
+  const values = pools => [...pools.values()].map(fact => [fact.unit, fact.remaining, fact.limit, fact.reset_at, fact.expires_at, fact.status]);
+  for (const device of ['local', 'remote']) {
+    const current = query(now, device, rows);
+    assert.deepEqual(values(current), [
+      ['credits', 0, 100, reset, expiry, 'cached'],
+      ['credits', 400, 500, reset, expiry, 'cached'],
+      ['percent', 50, 100, null, expiry, 'cached'],
+    ]);
+    assert.equal(new Set([...current.values()].map(fact => fact.account_ref)).size, 1);
+    assert.deepEqual(values(query(reset + 1, device, rows)).map(row => [row[1], row[5]]),
+      [[null, 'expired'], [null, 'expired'], [50, 'cached']]);
+    const updated = stepFunPlanSource(provider, { ...snapshot, snapshot: { ...snapshot.snapshot,
+      buckets: [buckets[0], { ...buckets[1], remaining: '350', usedPercent: 30 }, buckets[2]],
+    } }, now);
+    assert.deepEqual([...query(now, device, updated).keys()], [...current.keys()]);
+    const afterReset = stepFunPlanSource(provider, snapshot, reset + 1);
+    assert.deepEqual([...query(reset + 1, device, afterReset).keys()], [[...current.keys()][2]]);
+  }
+});
+
+test('host-routed ACP identifiers stay selectable while unvalidated values remain hidden', () => {
+  const valid = pluginEngineHostRoutedProviderId('_root__grok-acp:grok', 'xai');
+  const invalid = ['person@example.com', 'acp-plugin:_root__grok-acp:grok@user@example.com',
+    'acp-plugin:_root__grok-acp:grok@https://example.com', 'acp-plugin:missing-harness@xai'];
+  const pluginEngines = [valid, ...invalid].map(providerId => ({ providerId, name: 'Grok', available: true,
+    models: [{ id: 'grok', label: 'Grok' }] }));
+  const result = describeModelCatalog({ overview: { query: 'grok', offset: 0 } }, { ok: true, pluginEngines });
+  assert.equal(result.choices[0].select.provider_id, valid);
+  assert.deepEqual(result.choices.slice(1).map(choice => choice.select.provider_id), invalid.map(() => undefined));
+  assert.deepEqual(Object.values(result.sources).map(source => source.provider_id).filter(Boolean), [valid]);
+  for (const id of invalid) assert.equal(safeProviderId(id), undefined);
 });
 
 test('native usage fallback reads only the current local default account through the host adapter', () => {
@@ -387,11 +455,14 @@ test('Claude overage blocks the account independently of numeric windows until t
 });
 
 test('project activity reads usage metadata only and excludes shared, private and expired rows', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-catalog-activity-'));
+  configureAppDataDir(root);
+  configureUserDataDir(root);
   const db = new Database(':memory:');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, 'catalog-test');
   try {
-    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, model, provider_id, agent_device_id, source, workspace_kind,
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, model, provider_id, agent_kind DEFAULT 'codex', agent_device_id, source, workspace_kind,
         status DEFAULT 'active', orca_role, orca_remote_lead, remote_host_id, im_user_id);
       CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role DEFAULT 'assistant', agent_kind DEFAULT 'codex',
         created_at INTEGER, agent_meta, rewind_at);
@@ -419,8 +490,20 @@ test('project activity reads usage metadata only and excludes shared, private an
     assert.deepEqual(result.frequent.filter(item => item.origin === 'automation').map(item => item.model).sort(), ['Astra', 'Neon']);
     assert.deepEqual(result.frequent.filter(item => item.origin === 'desktop').map(item => item.model).sort(), ['Astra', 'Opus']);
     assert.doesNotMatch(JSON.stringify(result), /secret|later-selection|explicit_switch/);
-    assert.equal((await catalogActivity({ scenario: 'all', days: 30 }, now)).samples, 6);
-  } finally { clearCurrentDbClient(client); db.close(); }
+    const routed = ['xai', 'fixture-alternate'].map(id => pluginEngineHostRoutedProviderId('_root__grok-acp:grok', id));
+    db.prepare('UPDATE sessions SET provider_id = ? WHERE id = ?').run(routed[0], 'desktop');
+    db.prepare('UPDATE messages SET agent_kind = ?, agent_meta = ? WHERE session_id = ?').run('acp', JSON.stringify({
+      turnUsageDetails: { model: 'grok', inputTokens: 60, perModelTokens: routed.map(providerId => ({ model: 'grok', providerId, inputTokens: 30, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 })) },
+    }), 'desktop');
+    assert.equal((await catalogDefaults('desktop')).task.provider_id, routed[0]);
+    const all = await catalogActivity({ scenario: 'all', days: 30 }, now);
+    assert.equal(all.samples, 6);
+    assert.deepEqual(all.frequent.filter(item => item.model === 'grok').map(item => [item.provider_id, item.count]), routed.map(id => [id, 1]));
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('shared readings require visibility and keep member policy separate from provider money', () => {

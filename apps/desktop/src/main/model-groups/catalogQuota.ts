@@ -2,6 +2,7 @@ import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-b
 import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
+import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
 import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
@@ -28,7 +29,7 @@ export interface AccountReading {
   creditsUpdatedAt?: number | null;
   limitResetAtMs?: number | null;
   unlimited?: boolean;
-  standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'windows' | 'updatedAtMs'>;
+  standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'updatedAtMs'>;
 }
 
 export function findLocalCatalogSubscription(source: Source, routing?: readonly MenubarSubscriptionInput[],
@@ -85,7 +86,7 @@ export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSu
 
 export interface QuotaCache {
   now: number;
-  enterprise?: ClaudeAccountUsageSnapshot | null;
+  enterprise?: ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null;
   wallet?: MenubarBalanceReading | null;
   nativeUsage?: {
     claude(): ClaudeSubscriptionUsageSnapshot | null;
@@ -123,6 +124,11 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       return result('unknown', 'unavailable');
     if (gateway) {
       const quota = cache.enterprise;
+      if (quota && 'quotaState' in quota) {
+        if (quota.quotaState === 'invalidated') return result('enterprise_budget', 'quota_invalidated');
+        add('enterprise', 'budget', null, { basis: 'server', unlimited: true });
+        return result('enterprise_budget');
+      }
       if (quota) {
         add('enterprise', 'budget', quota.fetchedAt, { unit: quota.currency, period: 'month', basis: 'server', limit: quota.maxBudget,
           used: quota.spend, remaining: Math.max(0, quota.maxBudget - quota.spend),
@@ -157,18 +163,26 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         : account.windows ?? [];
       const before = pools.size;
       if (blocked) add(id, 'account_limit', at, { state, blocked: true, reset_at: reset, reason: 'account_usage_limited' });
-      for (const w of rows) {
+      const plan = account.standalone;
+      for (const [index, w] of rows.entries()) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
             windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
           { providerId: s.provider, sourceName, model: s.model, modelName: s.label }, now).length) continue;
         } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
-        const unit = w.allowance?.unit ?? 'percent';
-        const key = [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs];
+        const planWindow = plan?.quotaFacts?.windowAllowances?.[index];
+        const allowance = planWindow?.remaining != null && planWindow.total != null
+          ? { ...planWindow, unit: 'credits' } : w.allowance;
+        const unit = allowance?.unit ?? 'percent';
+        const expiresAt = planWindow?.expiresAt ?? w.expiresAtMs;
+        const key = planWindow
+          ? [plan?.family, planWindow.key]
+          : [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs];
+        const remainingPercent = Math.max(0, 100 - w.usedPercent);
         add(id, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
-          remaining: w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent), limit: w.allowance?.total ?? 100,
-          reset_at: w.resetsAtMs, expires_at: w.expiresAtMs });
+          remaining: allowance?.remaining ?? remainingPercent, limit: allowance?.total ?? 100,
+          reset_at: w.resetsAtMs, expires_at: expiresAt });
       }
       for (const b of account.balances ?? []) {
         if (Number.isFinite(b.amount)) add(id, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
@@ -180,13 +194,11 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         else if (credits.remaining !== null) add(id, 'credits', observed, { state, unit: 'credits', remaining: credits.remaining });
       }
       if (account.unlimited) add(id, 'unlimited_plan', at, { state, unlimited: true });
-      const plan = account.standalone;
       if (plan) {
         if (plan.prepaidUsd !== null) add(id, 'prepaid', plan.updatedAtMs, { state, unit: 'USD', remaining: plan.prepaidUsd });
         for (const b of plan.quotaFacts?.balances ?? []) {
-          const expiry = plan.windows.find(w => w.expiresAtMs === b.resetsAt && w.resetsAtMs === null)?.expiresAtMs;
           add(id, [plan.family, b.currency, b.resetsAt], plan.updatedAtMs,
-            { state, unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: expiry ? null : b.resetsAt, expires_at: expiry });
+            { state, unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: b.resetsAt });
         }
       }
       if (pools.size === before) add(id, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });

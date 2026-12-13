@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { OrcaMcpDeps } from '@cindy/mcps';
 import { isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { expandMergedSources, type ModelGroupCandidate, type ModelGroupsConfig } from '../../shared/modelGroups.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isLocalCandidateUsable, resolveModelLabel } from './aiDiscovery.js';
 
 type List = OrcaMcpDeps['listAvailableModels'];
@@ -22,7 +22,8 @@ export interface CatalogContext {
 }
 
 export function safeProviderId(id: string | null | undefined) {
-  return id && !/[@\s]|:\/\//.test(id) ? id : undefined;
+  if (!id || /[\s\p{Cc}]|:\/\//u.test(id)) return undefined;
+  return !id.includes('@') || pluginEngineHostProviderIdFromProviderId(id) ? id : undefined;
 }
 
 export function catalogRef(...parts: unknown[]) {
