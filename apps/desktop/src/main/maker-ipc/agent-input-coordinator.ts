@@ -1267,6 +1267,7 @@ export class AgentInputCoordinator {
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
   }>();
+  private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
@@ -7091,7 +7092,7 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       const schedulerOrigin = this.setActiveTurnRecovery(
-        latest, sharedSessionReconnectUndispatched ? null : head, { persistedFailure: !rewound },
+        latest, sharedSessionReconnectUndispatched ? null : head, { persistedFailure: !rewound, undispatched: true },
       ) === 'dropped-scheduler';
       latest.activeTurn = null;
       const recovering = !rewound && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err);
@@ -7486,6 +7487,7 @@ export class AgentInputCoordinator {
     const cancelledByUserBoundary = (latest.queueAbortPending || schedulerRunCancelled) && cancelledBeforeDispatch;
     const schedulerOrigin = this.setActiveTurnRecovery(latest, item, {
       persistedFailure: !rewoundScheduler && !cancelledByUserBoundary,
+      undispatched: true,
     }) === 'dropped-scheduler';
     const recovering = !rewoundScheduler && !cancelledByUserBoundary
       && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result);
@@ -9000,7 +9002,7 @@ export class AgentInputCoordinator {
   private setActiveTurnRecovery(
     state: SessionInputState,
     item: AgentInputQueuedMessage | null | undefined,
-    opts?: { allowSchedulerAutoResume?: boolean; persistedFailure?: boolean },
+    opts?: { allowSchedulerAutoResume?: boolean; persistedFailure?: boolean; undispatched?: true },
   ): 'kept' | 'dropped-scheduler' | 'no-item' {
     state.errorCanContinue = false;
     if (!item) {
@@ -9013,6 +9015,7 @@ export class AgentInputCoordinator {
       return 'dropped-scheduler';
     }
     state.recovery = { kind: 'active-turn', item };
+    if (opts?.undispatched) this.undispatchedActiveTurnRecoveries.add(state.recovery);
     return 'kept';
   }
 
@@ -9655,6 +9658,13 @@ export class AgentInputCoordinator {
   hasUsageLimitRecovery(sessionId: string, token?: number): boolean {
     const state = this.states.get(sessionId);
     return Boolean(state?.recovery && this.accountLimitRecoveries.has(state.recovery) && isUsageLimitCandidateCurrent(state, token));
+  }
+
+  getRecoveryClientIdForFailureFallback(sessionId: string): string | undefined {
+    const recovery = this.states.get(sessionId)?.recovery;
+    if (recovery?.kind === 'queue-head') return recovery.clientId;
+    if (recovery && (this.undispatchedActiveTurnRecoveries.has(recovery) ||
+      this.restoredUsageLimitRecoveries.has(recovery))) return recovery.item.clientId;
   }
 
   snapshotUsageLimitRecovery(sessionId: string, token: number): UsageLimitRecoverySnapshot | null {

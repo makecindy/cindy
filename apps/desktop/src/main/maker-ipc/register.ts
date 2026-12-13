@@ -7935,13 +7935,6 @@ function isChildTaskRecoveryPending(sessionId: string): boolean {
   );
 }
 
-function recoveryFailureClientId(
-  recovery: ReturnType<AgentInputCoordinator['getProjection']>['recovery'] | undefined,
-): string | null {
-  if (!recovery) return null;
-  return recovery.kind === 'queue-head' ? recovery.clientId : recovery.item.clientId;
-}
-
 function dispatchChildTaskTurnFailure(
   sessionId: string,
   owner: ProductTurnFailureOwner,
@@ -7974,8 +7967,7 @@ function dispatchChildTaskUndispatchedFailure(
       if (isChildTaskRecoveryPending(sessionId)) {
         throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
       }
-      const projection = agentInputCoordinatorHolder?.getProjection(sessionId);
-      if (recoveryFailureClientId(projection?.recovery) !== clientId) {
+      if (agentInputCoordinatorHolder?.getRecoveryClientIdForFailureFallback(sessionId) !== clientId) {
         throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
       }
     },
@@ -7985,10 +7977,10 @@ function dispatchChildTaskUndispatchedFailure(
 function settleUndispatchedChildTaskFailureFromProjection(sessionId: string): void {
   const db = getCurrentDbClientSnapshot();
   if (!db || isAppSessionBoundaryPending() || isChildTaskRecoveryPending(sessionId)) return;
-  const projection = agentInputCoordinatorHolder?.getProjection(sessionId);
-  const failedClientId = recoveryFailureClientId(projection?.recovery);
-  if (!failedClientId || !projection?.error) return;
-  const failureKind = classifyChildTaskTerminalFailure(projection.error);
+  const coordinator = agentInputCoordinatorHolder;
+  const failedClientId = coordinator?.getRecoveryClientIdForFailureFallback(sessionId);
+  if (!failedClientId) return;
+  const failureKind = classifyChildTaskTerminalFailure(coordinator?.getProjection(sessionId).error);
   if (!failureKind) return;
   dispatchChildTaskUndispatchedFailure(sessionId, failedClientId, failureKind, db);
 }

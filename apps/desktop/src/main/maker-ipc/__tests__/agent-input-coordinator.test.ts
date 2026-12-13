@@ -8424,6 +8424,9 @@ describe('AgentInputCoordinator send transaction', () => {
       'active-turn',
     );
     expect(h.onUndispatchedInputFailure).toHaveBeenCalledTimes(3);
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(persistedNotDispatchedSid)).toBe('persisted-1');
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(thrownQueueHeadSid)).toBe('thrown-qh-1');
+    expect(h.coordinator.getRecoveryClientIdForFailureFallback(thrownPersistedSid)).toBe('thrown-at-1');
   });
 
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
@@ -22036,6 +22039,33 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
   });
 
+  it.each(['runtime', 'before dispatch'] as const)(
+    'identifies quota receipt fallback when recovery is cancelled synchronously (%s)',
+    async (failureStage) => {
+      const h = createHarness();
+      const sid = 'child';
+      const fallback = vi.fn();
+      h.onUsageLimitedTurnError.mockImplementation((id, _signals, _item, token) => {
+        expect(h.coordinator.hasUsageLimitRecovery(id, token)).toBe(true);
+        h.coordinator.cancelUsageLimitWait(id, token);
+        fallback(h.coordinator.getRecoveryClientIdForFailureFallback(id));
+      });
+      if (failureStage === 'before dispatch') {
+        h.sendToAgent.mockRejectedValueOnce(new ProviderGroupUsageLimitError({ resetAtMs: 5_000_000 }));
+      }
+      h.coordinator.enqueue(sid, makeItem('input', 'work'));
+      await flush();
+      if (failureStage === 'runtime') {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', LIMIT_SIGNALS);
+      }
+      expect(fallback).toHaveBeenCalledExactlyOnceWith(failureStage === 'runtime' ? undefined : 'input');
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe(
+        failureStage === 'runtime' ? 'active-turn' : 'queue-head',
+      );
+    },
+  );
+
   it.each(
     (['active-turn', 'queue-head'] as const).flatMap(kind =>
       (['auto', 'manual', 'cancel'] as const).map(action => ({ kind, action }))),
@@ -22075,7 +22105,10 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(restarted.coordinator.armUsageLimitWait(sid, restored, 9_000_000)).toBe(true);
     if (action === 'auto') await restarted.coordinator.continueAfterUsageLimitReset(sid, restored, INFO);
     else {
-      if (action === 'cancel') restarted.coordinator.cancelUsageLimitWait(sid, restored);
+      if (action === 'cancel') {
+        restarted.coordinator.cancelUsageLimitWait(sid, restored);
+        expect(restarted.coordinator.getRecoveryClientIdForFailureFallback(sid)).toBe('input');
+      }
       await restarted.coordinator.retryLastError(sid);
     }
     await flush();
