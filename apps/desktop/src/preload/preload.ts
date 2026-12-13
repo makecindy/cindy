@@ -256,6 +256,9 @@ import { RESOURCE_USAGE_WINDOW_OPEN_CHANNEL } from '../shared/resourceUsageWindo
 import {
   APP_ATTENTION_COUNT_CHANNEL,
   SESSION_ATTENTION_CLEARED_CHANNEL,
+  SESSION_ATTENTION_MARKED_CHANNEL,
+  SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+  type MarkSessionUnreadResult,
 } from '../shared/sessionAttention';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
@@ -771,6 +774,7 @@ const fanOutFileBrowserTransfer = createIpcFanOut('maker:file-browser:transfer')
 const fanOutSearchEvent = createIpcFanOut('maker:search:event');
 const fanOutNotificationFocusSession = createIpcFanOut('notification:focus-session');
 const fanOutSessionAttentionCleared = createIpcFanOut(SESSION_ATTENTION_CLEARED_CHANNEL);
+const fanOutSessionAttentionMarked = createIpcFanOut(SESSION_ATTENTION_MARKED_CHANNEL);
 const fanOutDeepLinkNavigate = createIpcFanOut('deep-link:navigate');
 const fanOutRsbBrowserPopup = createIpcFanOut('rsb:browser-popup');
 const fanOutRsbNativePopupEvent = createIpcFanOut(RSB_NATIVE_POPUP_EVENT_CHANNEL);
@@ -4408,11 +4412,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ): Promise<void> => ipcRenderer.invoke(MENUBAR_DEVICE_ICON_PREFS_CHANNEL, prefs),
   notificationMarkSessionAttention: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('notification:mark-session-attention', sessionId),
+  notificationMarkSessionUnread: (sessionId: string): Promise<MarkSessionUnreadResult> =>
+    ipcRenderer.invoke('notification:mark-session-unread', sessionId),
+  notificationListManualUnread: (): Promise<string[]> =>
+    ipcRenderer.invoke(SESSION_MANUAL_UNREAD_LIST_CHANNEL),
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
-  ): Promise<void> => ipcRenderer.invoke('notification:clear-session-attention', sessionId, intent),
+    expectedCompletionToken?: string,
+  ): Promise<void> =>
+    ipcRenderer.invoke(
+      'notification:clear-session-attention',
+      sessionId,
+      intent,
+      expectedCompletionToken,
+    ),
   onSessionAttentionCleared: fanOutSessionAttentionCleared,
+  onSessionAttentionMarked: fanOutSessionAttentionMarked,
   onNotificationFocusSession: fanOutNotificationFocusSession,
 
   onRsbBrowserPopup: (

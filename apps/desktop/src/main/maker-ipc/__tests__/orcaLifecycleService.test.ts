@@ -1584,6 +1584,20 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
     );
   });
 
+  it.each(['auto', 'bypassPermissions'] as const)('creates a Worker with the %s default snapshot without persisting it', async mode => {
+    const { deps, service } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'worker', label: 'snapshot-worker', agent: 'codex',
+      followsWorkerPermissionDefault: true, workerPermissionMode: mode,
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ workerPermissionMode: mode }), undefined, expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+  });
+
   it('keeps plugin host override Auto even when Lead permission mode reports Full access', async () => {
     const { deps, service } = createDeps({
       getActiveTeamByLead: vi.fn(async () => activeTeam()),
