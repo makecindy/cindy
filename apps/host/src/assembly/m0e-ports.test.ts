@@ -81,7 +81,7 @@ test('a key grant checks the same key at commit and preserves the prior file on 
 test('a device write requires the incoming controller and a reconnect cannot revive its catalog or write authority', async t => {
   let epoch = 0;
   const link = {
-    captureRemoteAgentAccess: () => allow,
+    captureRemoteAgentAccess: () => Object.assign(() => {}, { assertDeliveryCurrent: allow }),
     captureOrcaCatalogAuthority: () => {
       const captured = epoch;
       return (peer: string) => () => peer === 'peer' && captured === epoch;
@@ -98,11 +98,36 @@ test('a device write requires the incoming controller and a reconnect cannot rev
     return authorized;
   });
   assert.throws(device.check);
+  assert.throws(device.assertDeliveryCurrent);
   runDeviceLinkInvokeContext(origin, () => {
     epoch++;
     assert.throws(device.check);
+    assert.throws(device.assertDeliveryCurrent);
     assert.equal(device.catalogCurrent(), false);
     assert.equal(capture()!.catalogCurrent(), true);
+  });
+});
+
+test('device delivery survives a hold but rechecks the original device and runtime', async t => {
+  let paired = true;
+  const link = {
+    captureRemoteAgentAccess: () => Object.assign(() => {}, {
+      assertDeliveryCurrent() { assert.ok(paired, 'Device revoked'); },
+    }),
+    captureOrcaCatalogAuthority: () => () => () => true,
+  };
+  const { live, ready, state } = await fixture(t, { device: () => link });
+  live.beginStartup()(ready);
+  runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'fixture' }, () => {
+    const grant = live.ports.captureDeviceAuthority('peer', 'write', allow)!;
+    state.hold++;
+    assert.throws(grant.check);
+    grant.assertDeliveryCurrent();
+    paired = false;
+    assert.throws(grant.assertDeliveryCurrent, /Device revoked/);
+    paired = true;
+    live.retire();
+    assert.throws(grant.assertDeliveryCurrent, /Host service retired/);
   });
 });
 

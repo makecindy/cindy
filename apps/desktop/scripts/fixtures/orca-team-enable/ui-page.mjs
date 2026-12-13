@@ -289,25 +289,33 @@ export default {
       await grid.waitFor();
       assert.equal(await canvas.locator('.worker-team-device').count(), 0);
       await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
-      const particles = canvas.locator('.worker-team-creation-particle');
-      await particles.first().waitFor({ state: 'attached' });
-      assert.deepEqual(await particles.evaluateAll(nodes => nodes.map(node => {
-        const { animationDelay, animationDuration } = getComputedStyle(node);
-        return [animationDelay, animationDuration, Array.from(node.children, circle => circle.getAttribute('r'))];
-      })), ['0s', '0.4s', '0.8s'].map(delay => [delay, '1.2s', ['5', '2.8']]));
-      assert.equal(await particles.first().evaluate(particle => {
-        const animation = particle.getAnimations()[0];
-        const core = particle.lastElementChild;
-        const wire = particle.closest('svg').querySelector('path').getBoundingClientRect();
+      const particle = canvas.locator('.worker-team-creation-particle');
+      await particle.waitFor({ state: 'attached' });
+      assert.equal(await particle.count(), 1);
+      assert.equal(await particle.evaluate(node => {
+        const animation = node.getAnimations()[0];
+        const core = node.querySelector('circle');
+        const wire = node.closest('svg').querySelector('path');
+        const line = wire.getBoundingClientRect();
+        const target = node.closest('.worker-team-canvas').querySelector('.worker-team-members').getBoundingClientRect();
+        const position = time => {
+          animation.currentTime = time;
+          const dot = core.getBoundingClientRect();
+          return { x: dot.x + dot.width / 2, y: dot.y + dot.height / 2, width: dot.width };
+        };
         animation.pause();
-        animation.currentTime = 300;
-        const first = core.getBoundingClientRect();
-        animation.currentTime = 900;
-        const last = core.getBoundingClientRect();
+        const first = position(288);
+        const middle = position(480);
+        const arrival = position(960);
+        const fade = position(1080);
         animation.play();
-        return Math.abs(first.x + first.width / 2 - wire.x) < 1
-          && Math.abs(first.y + first.height / 2 - wire.y - 10) < 1
-          && Math.abs(last.y - first.y - 20) < 1;
+        return getComputedStyle(node).animationDuration === '1.2s'
+          && getComputedStyle(core).fill === getComputedStyle(wire).stroke
+          && getComputedStyle(wire).strokeOpacity === '0.35'
+          && Math.abs(first.x - line.x) < 1 && Math.abs(first.y - line.y - 12) < 1
+          && Math.abs(middle.y - line.y - 20) < 1
+          && Math.abs(arrival.y - target.top) < 1 && Math.abs(fade.y - target.top) < 1
+          && fade.width < arrival.width;
       }), true);
       assert.equal(await grid.getByRole('button').count(), 3);
 
@@ -376,7 +384,7 @@ export default {
       assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
       for (const step of steps) {
         assert.equal(step.devices, 2);
-        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 3)
+        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 1)
           .fill({ duration: '1.2s', animation: 'worker-team-particle-travel' }));
         assert.equal(step.dashed, false);
         assert.equal(step.wire, '0s');

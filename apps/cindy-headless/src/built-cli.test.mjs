@@ -66,6 +66,38 @@ describe('standalone CommonJS CLI artifacts', () => {
     }
   }, 20_000);
 
+  it('requires a path after profile generate --output even before another option', async () => {
+    const cwd = await mkdtemp(path.join(output, 'profile-'));
+    await writeFile(path.join(cwd, 'manifest.json'), JSON.stringify({
+      codexVersion: '1.0.0', codexSystemPromptDigest: 'a'.repeat(64),
+      capabilityCatalog: {
+        schemaVersion: 1, contractVersion: 1, features: {}, controls: {},
+        harnesses: [{ id: 'codex', backend: 'codex', features: [] }],
+      },
+    }));
+    const generate = (...args) => execFileAsync(process.execPath, [
+      path.join(output, 'cli.cjs'), 'profile', 'generate', '--manifest', 'manifest.json', '--output', ...args,
+    ], { cwd, timeout: 15_000 });
+
+    for (const args of [
+      ['--harness', 'codex'],
+      ['--exact-features', '--harness', 'codex'],
+      ['--mcp-config', 'missing.json', '--harness', 'codex'],
+      ['--output', '--harness', 'codex'],
+    ]) {
+      const file = path.join(cwd, args[0]);
+      await writeFile(file, 'existing');
+      await expect(generate(...args)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('--output is required') });
+      expect(await readFile(file, 'utf8')).toBe('existing');
+    }
+
+    for (const file of ['./--harness', '--notes.json', '--scheduled']) {
+      const { stdout } = await generate(file, '--harness', 'codex');
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true, output: file });
+      expect(JSON.parse(await readFile(path.join(cwd, file), 'utf8')).agentBackend).toBe('codex');
+    }
+  }, 20_000);
+
   it.each(['cli.cjs', 'eval-cli.cjs'])('%s requires a path after plan --output even before another option', async (cli) => {
     const cwd = await mkdtemp(path.join(output, 'plan-'));
     await writeFile(path.join(cwd, 'manifest.json'), JSON.stringify({
