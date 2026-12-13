@@ -47,13 +47,27 @@ export async function navigateAndRehydrateSessionTree(
     : await owner.client.tx('session.treeRehydrate', args);
   assertWritable?.(true);
   assertSessionTreeOwner(owner);
-  await recomputePrRefsForSession(sessionId, {
-    dbClient: owner.client,
-    isCurrent: () => {
-      assertWritable?.(true);
-      return getCurrentDbClientSnapshot() === owner;
-    },
-  });
+  if (assertWritable) {
+    const check: (committed: boolean, derivedWrite: boolean) => void = assertWritable;
+    const guard = () => {
+      assertSessionTreeOwner(owner);
+      check(true, true);
+    };
+    await recomputePrRefsForSession(sessionId, {
+      dbClient: owner.client,
+      isCurrent: () => { guard(); return true; },
+      commit: query => {
+        const { sql, params } = query.toSQL();
+        guard();
+        return owner.client.exec(sql, params, guard);
+      },
+    }).catch(() => assertWritable(true));
+    assertWritable(true);
+  } else {
+    await recomputePrRefsForSession(sessionId, {
+      dbClient: owner.client, isCurrent: () => getCurrentDbClientSnapshot() === owner,
+    });
+  }
   assertSessionTreeOwner(owner);
   return { result, hiddenClientIds, now };
 }
