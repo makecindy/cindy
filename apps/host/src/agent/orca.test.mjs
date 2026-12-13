@@ -1001,7 +1001,19 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }, 'send_to_lead', { worker_id: acpWorkerId, message: 'ACP checked' });
       assert.deepEqual(JSON.parse(acpReport.content[0].text), { tool: 'send_to_lead' });
       assert.deepEqual(reportedInputs, ['manual-report-work', 'acp-report-work']);
+      resumed.capabilities.sameTurnSteer.supported = false;
+      const correction = { clientId: 'acp-correction', text: 'Check the appendix', origin: { kind: 'orca' }, durableDelivery: true };
+      const fallback = await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, acpSessionId, correction,
+        { orcaWorkerSteer: { leadSessionId: 'desktop-lead' } });
+      assert.deepEqual(fallback.orcaWorkerDelivery, {
+        clientId: correction.clientId, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED',
+      });
+      assert.deepEqual((await loadAgentInputQueueSnapshot(acpSessionId)).map(item => item.clientId), [correction.clientId]);
       runtime.terminal(resumed, 'ACP done');
+      await until(() => resumed.sent.length === 2);
+      assert.equal(resumed.agentKind, 'acp');
+      assert.match(resumed.sent.at(-1), /Check the appendix/);
+      runtime.terminal(resumed, 'ACP correction done');
       await until(() => !runtime.input.isTurnRunning(acpSessionId));
       await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: acpSessionId });
     } finally { stopReceiver(); }

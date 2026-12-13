@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { deliverRemoteWorkerSteer, remoteWorkerSteerLead } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerSteerCore.ts';
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerSteerCore.ts';
 import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
@@ -1721,6 +1721,7 @@ export function createInputQueue(deps) {
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
+            const inputForQueue = steerLead ? restorableRemoteWorkerInput(prepared.item) : prepared.item;
             const enqueuePrepared = () => {
               pausedBeforeWrite = pauseForWrite(id);
               handoff?.onQueueAcceptanceStarted?.();
@@ -1729,8 +1730,8 @@ export function createInputQueue(deps) {
                 releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
               }
               assertSshAcceptance();
-              if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-              coordinator.enqueue(id, prepared.item, {
+              if (ssh) sshInputs.set(inputForQueue.createOpts, ssh.authority);
+              coordinator.enqueue(id, inputForQueue, {
                 resumeRestorePausedQueue: !steerLead && !!assertCompanionInput && !schedulerContinuation,
                 ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
               });
@@ -1738,7 +1739,7 @@ export function createInputQueue(deps) {
             let orcaWorkerDelivery;
             if (steerLead) {
               orcaWorkerDelivery = await deliverRemoteWorkerSteer({
-                sessionId: id, leadSessionId: steerLead, item: prepared.item, caller, coordinator,
+                sessionId: id, leadSessionId: steerLead, item: inputForQueue, caller, coordinator,
                 readSession: async () => {
                   const latest = await deps.readSession(id, readOptions);
                   if (assertCompanionInput) checkCompanion(latest);

@@ -1500,7 +1500,9 @@ import {
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
 } from './orcaRemoteWorkerHost.js';
-import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment } from './orcaRemoteWorkerSteerCore.js';
+import {
+  deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment,
+} from './orcaRemoteWorkerSteerCore.js';
 import { createOrcaRemoteWorkers, invokeDeviceValue, type OrcaRemoteWorkers } from './orcaRemoteWorkers.js';
 import { listWorkerAgentLocations, readWorkerAgentLocations } from './workerAgentLocations.js';
 import { createControlledModelCatalogReader } from './controlledModelCatalog.js';
@@ -26312,9 +26314,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
 
         const queuedForCoordinator = stampRemoteWorkerAssignment(queued, parsed, pluginLink, inputSessionRow?.orcaRemoteLead);
-        const inputForQueue = isPluginInput
-          ? { ...queuedForCoordinator, createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' as const } }
-          : queuedForCoordinator;
+        const inputForQueue = isPluginInput ? restorableRemoteWorkerInput(queuedForCoordinator) : queuedForCoordinator;
         let duplicate = false;
         const assertInputCurrent = () => {
           assertCurrentInputGeneration();
@@ -26385,7 +26385,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         let orcaWorkerDelivery;
         if (steerLead) {
           orcaWorkerDelivery = await deliverRemoteWorkerSteer({
-            sessionId: sid, leadSessionId: steerLead, item: queuedForCoordinator, caller: pluginLink,
+            sessionId: sid, leadSessionId: steerLead, item: inputForQueue, caller: pluginLink,
             coordinator: inputCoordinator, getLiveSession: () => getMakerIfReady()?.getSession(sid),
             readSession: async () => {
               const row = await getInputSessionRow(sid);

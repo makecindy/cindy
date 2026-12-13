@@ -1,4 +1,4 @@
-import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment } from '../orcaRemoteWorkerSteerCore.js';
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment } from '../orcaRemoteWorkerSteerCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -276,7 +276,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => options.liveSession ? { getSession: () => options.liveSession } : null,
-    deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment,
+    deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment,
     beginRemoteSendTrace: noop,
     remoteInputClientIdWasPersisted: () => false,
     hasInputDeliveryCancellation: () => false,

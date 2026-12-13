@@ -1238,7 +1238,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
-  it('keeps acknowledged ACP input pending and restores it for dispatch after restart', async () => {
+  it.each(['queue', 'unsupported', 'uncertain'] as const)('keeps acknowledged ACP input pending and restores it for dispatch after restart (%s)', async delivery => {
     const sid = 'durable-acp-worker';
     const sqlite = new Database(':memory:');
     sqlite.exec([
@@ -1255,10 +1255,18 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const live = createHarness();
       live.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
       live.setRunning(true);
+      live.setAgentKind('acp');
+      const liveSession = {
+        capabilities: { sameTurnSteer: { supported: delivery !== 'unsupported' } },
+        isTurnRunning: () => true, getTurnGeneration: () => 0,
+      };
+      live.setTurnSessionIdentity(liveSession);
+      if (delivery === 'uncertain') live.steerToAgent.mockRejectedValueOnce(new Error('STEER delivery uncertain'));
       const { enqueue } = createInputEnqueueHarness(live.coordinator, {
+        liveSession,
         awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
         getInputSessionRow: async () => ({
-          clearedAt: null, agentKind: 'acp', orcaRemoteLead: JSON.stringify({
+          clearedAt: null, status: 'active', agentKind: 'acp', orcaRemoteLead: JSON.stringify({
             leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
           }),
         }),
@@ -1273,7 +1281,14 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const item = buildRemoteWorkerQueuedMessage({
         clientId, rawContent: 'Do the task', createOpts, createdAt: '2026-11-01T00:00:00.000Z',
       });
-      await enqueue({}, sid, item);
+      const receipt = await enqueue({}, sid, item, delivery === 'queue' ? undefined : { orcaWorkerSteer: { leadSessionId: 'lead-task' } });
+      if (delivery !== 'queue') {
+        expect(receipt).toMatchObject({ orcaWorkerDelivery: {
+          clientId, mode: 'queued', steerFallbackReason: delivery === 'uncertain' ? 'STEER_UNCERTAIN' : 'STEER_UNSUPPORTED',
+        } });
+      }
+      expect(live.steerToAgent).toHaveBeenCalledTimes(delivery === 'uncertain' ? 1 : 0);
+      if (delivery === 'uncertain') expect(live.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
       expect(live.sendToAgent).not.toHaveBeenCalled();
       await expect(readInputDeliveryReceipts(sid, [clientId])).resolves.toEqual([{ clientId, state: 'pending' }]);
       await expect(loadAgentInputQueueSnapshotCounts([sid])).resolves.toEqual({ [sid]: 1 });

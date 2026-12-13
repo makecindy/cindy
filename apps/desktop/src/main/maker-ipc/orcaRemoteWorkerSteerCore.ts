@@ -27,6 +27,11 @@ export function stampRemoteWorkerAssignment(
   };
 }
 
+export function restorableRemoteWorkerInput(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  if (item.createOpts.agentKind !== 'acp') return item;
+  return { ...item, createOpts: { ...item.createOpts, agentKind: 'claude-code' } };
+}
+
 export function remoteWorkerSteerLead(options: unknown): string | undefined {
   if (!options || typeof options !== 'object' || !('orcaWorkerSteer' in options)) return;
   const request = options.orcaWorkerSteer;
