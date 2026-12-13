@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { User } from '../../../../desktop/src/shared/authUser.js';
+import type { OrganizationReviewSnapshot } from '../../../../desktop/src/shared/pluginAuthor.js';
 import type { ActiveAppSession } from '../../../../desktop/src/main/appSessionState.js';
 import type { GhostManager } from '../../../../desktop/src/main/cindy-brain/GhostManager.js';
 import type { ConnectionTokenProvider } from '../../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
@@ -10,7 +13,7 @@ import { ContributionApiCore, type ContributionApiPorts } from '../../../../desk
 import type { ContributionRequestScope } from '../../../../desktop/src/main/plugin-contributions/contributionPrepareCore.js';
 import { createPreparedContributionStore } from '../../../../desktop/src/main/plugin-contributions/preparedCore.js';
 import { createContributionReviewUpdates } from '../../../../desktop/src/main/plugin-contributions/reviewUpdatesCore.js';
-import { createContributionsRuntime } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
+import { createContributionsRuntime, type ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import { createPutLocalFile, type PutDispatcherResolver } from '../../../../desktop/src/main/plugin-publisher/putObjectCore.js';
 import { createPluginPublisherRuntime } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -52,9 +55,77 @@ export interface HostPluginContribPorts {
   log: HostPluginContribLog;
 }
 
+export interface AuthorReviewScope extends ContributionRuntimeScope {
+  signal: AbortSignal;
+  profileHoldGeneration(): number;
+  isHeldForDesktop(): boolean;
+}
+
+class PausedReviewSync extends Error {
+  constructor(readonly responses: Map<string, unknown>) { super('Review sync paused'); }
+}
+
+type AuthorReviewWaiter = {
+  write(): void;
+  deliver(): void;
+  paused(): boolean;
+  signal: AbortSignal;
+};
+
+type AuthorReviewContext = {
+  write(): void;
+  deliver(): void;
+  paused(): boolean;
+  signal: AbortSignal;
+  responses: Map<string, unknown>;
+  projecting: boolean;
+};
+
+type AuthorReviewFlight = {
+  waiters: Set<AuthorReviewWaiter>;
+  rejectedWaiters: Set<AuthorReviewWaiter>;
+  controller: AbortController;
+  request: AuthorReviewContext;
+  cancelled: boolean;
+  reconcileSignal(): void;
+  task: Promise<OrganizationReviewSnapshot>;
+  settled: Promise<void>;
+};
+
+function abortError(signal: AbortSignal): unknown {
+  try { signal.throwIfAborted(); }
+  catch (error) { return error; }
+  return new DOMException('This operation was aborted', 'AbortError');
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: () => void): Promise<T> {
+  if (signal.aborted) {
+    onAbort?.();
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => {
+      onAbort?.();
+      reject(abortError(signal));
+    };
+    signal.addEventListener('abort', handleAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', handleAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', handleAbort); reject(error); },
+    );
+  });
+}
+
 export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
+  const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
+  const flights = new Map<string, AuthorReviewFlight>();
+  const pending = new Set<Promise<unknown>>();
+  let closed = false;
   const serverFetch = createServerApiClient({
-    fetch: ports.fetch,
+    fetch(input, init) {
+      reviewing.getStore()?.write();
+      return ports.fetch(input, init);
+    },
     locale: ports.locale,
     auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
     log: ports.log,
@@ -103,18 +174,199 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   const reviews = createContributionReviewUpdates({
     publicApi: scope => api(undefined, scope),
-    authorFetch: (route, options) => serverFetch(route, options),
+    async authorFetch<T>(route: string, options: ApiFetchOptions): Promise<T> {
+      const request = reviewing.getStore();
+      if (!request) return serverFetch<T>(route, options);
+      request.deliver();
+      if (request.projecting) {
+        if (options.method !== 'GET' || !request.responses.has(route))
+          throwIpcError('PRECONDITION_FAILED', 'Review snapshot unavailable');
+        return request.responses.get(route) as T;
+      }
+      request.write();
+      const result = await serverFetch<T>(route, {
+        ...options, signal: request.signal, redirect: 'error', skipAutoRefresh: true, skipSessionInvalidation: true,
+        beforeHop(base) { options.beforeHop?.(base); request.write(); },
+        beforeDispatch: request.write,
+      });
+      request.deliver();
+      if (route.endsWith('/changes') || route.endsWith('/review-reads')) request.responses.set(route, result);
+      return result;
+    },
     clientVersion: ports.appVersion,
     pluginBaseUrl: ports.pluginEndpoint,
     authBaseUrl: ports.authEndpoint,
     organizationScope,
     ownerKey: prepared.contributionOwnerKey,
-    assertOwner: prepared.assertContributionOwner,
+    assertOwner(owner) {
+      prepared.assertContributionOwner(owner);
+      reviewing.getStore()?.deliver();
+    },
     accountKey: prepared.contributionAccountKey,
-    passive: ports.passive,
+    passive() {
+      const request = reviewing.getStore();
+      if (!request) return ports.passive();
+      request.deliver();
+      if (request.projecting) return true;
+      if (request.paused()) throw new PausedReviewSync(request.responses);
+      request.write();
+      return ports.passive();
+    },
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
     reviewReadFile: contributionPath,
   });
+
+  async function authorReviewUpdates(scope: AuthorReviewScope) {
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
+    const original = organizationLease();
+    const session = { ...ports.session() };
+    const root = ports.ownerDataDir();
+    const endpoint = ports.pluginEndpoint();
+    const generation = scope.profileHoldGeneration();
+    const signal = scope.signal;
+    const sharedIdentity = () => {
+      const now = ports.session();
+      if (closed || !original || original !== organizationLease() || endpoint !== ports.pluginEndpoint() ||
+          session.mode !== 'cloud' || now.mode !== session.mode || now.generation !== session.generation ||
+          !session.dataOwnerId || now.dataOwnerId !== session.dataOwnerId || ports.ownerDataDir() !== root)
+        throwIpcError('OWNER_CHANGED', 'Original organization review unavailable');
+    };
+    const identity = () => {
+      signal.throwIfAborted();
+      if (scope.signal !== signal) throwIpcError('OWNER_CHANGED', 'Original organization review unavailable');
+      sharedIdentity();
+    };
+    const paused = () => scope.isHeldForDesktop() || generation !== scope.profileHoldGeneration();
+    const write = () => {
+      identity();
+      scope.assertCurrent();
+      if (paused() || ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Organization review writer changed');
+    };
+    const deliver = () => {
+      identity();
+      if (typeof scope.assertDeliveryCurrent === 'function') scope.assertDeliveryCurrent();
+      else write();
+    };
+    write();
+    const key = JSON.stringify([original, session.mode, session.generation, session.dataOwnerId, root, endpoint]);
+    const waiter: AuthorReviewWaiter = { write, deliver, paused, signal };
+    for (;;) {
+      let flight = flights.get(key);
+      if (flight) {
+        if (flight.cancelled || flight.controller.signal.aborted || flight.request.projecting) {
+          await awaitWithSignal(flight.settled, signal);
+          write();
+          continue;
+        }
+        flight.waiters.add(waiter);
+      } else {
+        const waiters = new Set<AuthorReviewWaiter>([waiter]);
+        const rejectedWaiters = new Set<AuthorReviewWaiter>();
+        const controller = new AbortController();
+        const created: AuthorReviewFlight = {
+          waiters,
+          rejectedWaiters,
+          controller,
+          cancelled: false,
+          reconcileSignal() {
+            if (waiters.size === 0 || [...waiters].every(item => item.signal.aborted)) {
+              created.cancelled = true;
+              controller.abort();
+            }
+          },
+          request: {
+            write() {
+              sharedIdentity();
+              if (ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Organization review writer changed');
+              let failure: unknown;
+              let hasFailure = false;
+              for (const item of waiters) {
+                try { item.write(); return; }
+                catch (error) { rejectedWaiters.add(item); failure = error; hasFailure = true; }
+              }
+              created.cancelled = true;
+              controller.abort();
+              if (hasFailure) throw failure;
+              throwIpcError('CONNECTION_CANCELLED', 'Organization review caller retired');
+            },
+            deliver() {
+              sharedIdentity();
+              let failure: unknown;
+              let hasFailure = false;
+              for (const item of waiters) {
+                try { item.deliver(); return; }
+                catch (error) { rejectedWaiters.add(item); failure = error; hasFailure = true; }
+              }
+              created.cancelled = true;
+              controller.abort();
+              if (hasFailure) throw failure;
+              throwIpcError('CONNECTION_CANCELLED', 'Organization review caller retired');
+            },
+            paused() {
+              let deliverablePaused = false;
+              for (const item of waiters) {
+                try { item.write(); return false; }
+                catch {
+                  try {
+                    item.deliver();
+                    if (item.paused()) deliverablePaused = true;
+                  } catch {}
+                }
+              }
+              return deliverablePaused;
+            },
+            signal: controller.signal,
+            responses: new Map<string, unknown>(),
+            projecting: false,
+          },
+          task: undefined as never,
+          settled: undefined as never,
+        };
+        created.task = (async () => {
+          try {
+            return await reviewing.run(created.request, async () => {
+              await Promise.resolve();
+              created.request.write();
+              try {
+                return await reviews.organizationReviewUpdates();
+              } catch (error) {
+                created.request.deliver();
+                if (!(error instanceof PausedReviewSync)) throw error;
+                created.request.projecting = true;
+                created.request.responses = error.responses;
+                return reviews.organizationReviewUpdates();
+              }
+            });
+          } finally {
+            if (flights.get(key) === created) flights.delete(key);
+          }
+        })();
+        created.settled = created.task.then(() => undefined, () => undefined);
+        flights.set(key, created);
+        pending.add(created.settled);
+        void created.settled.finally(() => pending.delete(created.settled));
+        flight = created;
+      }
+      try {
+        const result = await awaitWithSignal(flight.task, signal, () => {
+          flight.waiters.delete(waiter);
+          flight.reconcileSignal();
+        });
+        deliver();
+        return result;
+      } catch (error) {
+        if (flight.cancelled && !signal.aborted && !flight.rejectedWaiters.has(waiter)) {
+          write();
+          await awaitWithSignal(flight.settled, signal);
+          write();
+          continue;
+        }
+        throw error;
+      } finally {
+        flight.waiters.delete(waiter);
+      }
+    }
+  }
 
   const putFile = createPutLocalFile(ports.putDispatcher);
 
@@ -182,12 +434,16 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   });
 
   async function dispose(): Promise<void> {
+    closed = true;
     for (const handler of quitHandlers.splice(0)) handler();
-    await prepared.dispose();
+    const [drained] = await Promise.allSettled([prepared.dispose(), ...pending]);
+    reviewing.disable();
+    if (drained.status === 'rejected') throw drained.reason;
     for (const handler of quitHandlers.splice(0)) handler();
   }
 
-  return { api, prepared, reviews, contributions, publisher, dispose };
+  return { api, prepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates },
+    authorReviewUpdates, contributions, publisher, dispose };
 }
 
 export type HostPluginContribRuntime = ReturnType<typeof createHostPluginContribRuntime>;

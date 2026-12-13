@@ -8,6 +8,7 @@ import {
   useProviderShareFavoriteSources,
 } from '@/state/providerShareFavorites';
 import {
+  boundByokPluginEffort,
   isPluginEngineSelectable,
   isPureHostRoutedPluginEngine,
   isSamePluginEngineChoice,
@@ -17,7 +18,7 @@ import {
   visiblePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
-import { isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
+import { type PluginEngineEffort, isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
 import {
   boundByokEngineMessage,
   boundByokUnavailableKey,
@@ -2063,24 +2064,29 @@ function UnifiedModelPanelContent({
       const routedModelId = resolveHostRoutedPluginHarnessModelId(
         engine, entry, config?.agent, config?.wireModelId ?? entry.modelId,
       );
+      const active = pluginEngines.active?.providerId === routedProviderId &&
+        pluginEngines.active.modelId === routedModelId &&
+        (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
+      const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
+      const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
+        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const result = await apply({
+          providerId: routedProviderId,
+          modelId: routedModelId,
+          permissionMode: engine.defaultPermissionMode,
+          ...(effort ? { effort } : {}),
+          ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+        });
+        if (result !== false && !effortOnly) onPluginEnginePicked?.();
+        return result;
+      });
       return {
         engine,
         providerId: routedProviderId,
-        active: pluginEngines.active?.providerId === routedProviderId &&
-          pluginEngines.active.modelId === routedModelId &&
-          (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null),
+        active,
+        ...(byokEffort ? { byokEffort, onSelectEffort: (effort: PluginEngineEffort) => choose(effort, true) } : {}),
         onSelect: () => {
-          void runExternal(async () => {
-            const result = await pluginEngines.onSelect({
-              providerId: routedProviderId,
-              modelId: routedModelId,
-              permissionMode: engine.defaultPermissionMode,
-              ...(config?.effort && isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
-              ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-            });
-            if (result !== false) onPluginEnginePicked?.();
-            return result;
-          });
+          void choose(byokEffort ? byokEffort.effort : config?.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
         },
       };
     });
@@ -2105,6 +2111,7 @@ function UnifiedModelPanelContent({
       : undefined;
     const iconDataUrl = mainOption?.engine.iconDataUrl ?? unavailable?.iconDataUrl;
     const priceDisplay = priceDisplayOf(row.entry, null);
+    const effort = configurationEnabled === true ? mainOption?.byokEffort?.effort : null;
     const controller = pluginEngineFavoritesController;
     const favorite = row.favorite ?? (mainOption
       ? favorites.find(item => item.providerId === mainOption.providerId && item.modelId === row.entry.modelId)
@@ -2120,7 +2127,12 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
-        pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />}
+        pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
+          <>
+            <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />
+            {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
+          </>
+        )}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
         selected={!measurementOnly && boundSelected(row)}

@@ -18,6 +18,7 @@ export default {
   cases: {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
+    'source-coverage': { about: 'Task counts for accounts, provider groups, their listed members, plugin engines, and the whole route', data: { mode: 'source-coverage' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
@@ -171,6 +172,43 @@ export default {
       assert.match(await longOption.getAttribute('title'), /Document-Review-And-Audit$/);
       assert.equal(await longOption.locator('.truncate').evaluate(node => node.scrollWidth > node.clientWidth
         && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      return;
+    }
+    if (ui.case === 'source-coverage') {
+      const pill = row => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const total = page.locator('[data-route-tasks-total] [data-provider-tasks-pill] button');
+      const dialog = page.getByRole('dialog');
+      await total.getByText('7 个任务在用', { exact: true }).waitFor();
+      for (const [row, count] of [[0, 1], [2, 2], [3, 1], [4, 1], [5, 1], [6, 1]]) {
+        assert.equal(await pill(row).innerText(), `${count} 个任务在用`);
+      }
+      assert.equal(await pill(1).count(), 0);
+      await ui.capture('route-source-counts');
+      for (const [row, titles] of [[0, ['检查线上配额']], [2, ['整理构建脚本', '核对接口文档']], [3, ['复核部署差异']], [4, ['验证插件输出']]]) {
+        await pill(row).click();
+        for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
+        assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+      }
+      await total.click();
+      await dialog.getByRole('heading', { name: '「OpenAI」路由的任务' }).waitFor();
+      assert.equal(await dialog.locator('.provider-task-row').count(), 7);
+      const groups = dialog.locator('[data-route-task-source-group]');
+      assert.equal(await groups.count(), 6);
+      assert.equal(await groups.filter({ has: page.getByRole('heading', { name: '研发电脑组 2' }) }).locator('.provider-task-row').count(), 2);
+      assert.equal(await dialog.getByText('直接使用 OpenAI-Codex').count(), 0);
+      await ui.capture('route-tasks-by-source');
+      const select = dialog.getByRole('combobox', { name: await ui.t('settings.providers.tasksInUse.modelFilter') });
+      await select.click();
+      await page.getByRole('option').filter({ hasText: 'GPT-6.2-Astra' }).click();
+      assert.equal(await dialog.locator('.provider-task-row').count(), 1);
+      assert.equal(await groups.count(), 1);
+      await groups.first().getByRole('heading', { name: '演示插件引擎 1' }).waitFor();
+      await dialog.getByText('1 / 7 个', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.matches('[data-route-tasks-total] [data-provider-tasks-pill] button'));
       return;
     }
     if (ui.case === 'source-tasks') {
