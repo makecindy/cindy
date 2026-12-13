@@ -1047,6 +1047,67 @@ describe('MCP App queued message grants', () => {
   });
 });
 
+describe('remote Worker control input', () => {
+  it.each(['live', 'held', 'generation', 'unsupported', 'uncertain', 'blocked', 'released', 'wrong-peer'] as const)(
+    'handles %s once at the execution boundary', async boundary => {
+      const h = createHarness();
+      const sid = 'remote-worker';
+      const liveSession = {
+        capabilities: { sameTurnSteer: { supported: boundary !== 'unsupported' } },
+        isTurnRunning: () => true, getTurnGeneration: () => 0,
+      };
+      h.setRunning(true);
+      h.setTurnSessionIdentity(liveSession);
+      await h.coordinator.ensureQueueRestored(sid);
+      let reads = 0;
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+        liveSession, controllerDeviceId: boundary === 'wrong-peer' ? 'other-peer' : 'lead-computer',
+        getInputSessionRow: async () => ({
+          clearedAt: null, status: 'active', orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+            ...(boundary === 'released' && ++reads >= 3 ? { releasedAt: 1 } : {}),
+          }),
+        }),
+      });
+      if (boundary === 'held') h.coordinator.enqueue(sid, makeItem('human', 'wait'));
+      h.setScreenUserMessage(async () => {
+        if (boundary === 'held') h.coordinator.hold(sid, 'human');
+        if (boundary === 'generation') h.setTurnGeneration(1);
+        if (boundary === 'blocked') return { action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' };
+        return { action: 'allow' };
+      });
+      if (boundary === 'uncertain') {
+        h.setAgentKind('codex');
+        h.steerToAgent.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
+      }
+      const send = () => enqueue({}, sid, makeOrcaBatchItem('correction', 'adjust', { durableDelivery: true }),
+        { orcaWorkerSteer: { leadSessionId: 'lead-task' } });
+      if (boundary === 'blocked' || boundary === 'wrong-peer' || boundary === 'released') {
+        await expect(send()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+        expect(h.coordinator.hasKnownClientId(sid, 'correction')).toBe(false);
+      } else if (boundary === 'live') {
+        await expect(send()).resolves.toMatchObject({ orcaWorkerDelivery: { clientId: 'correction', mode: 'steered' } });
+        expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({
+          clientId: 'correction', origin: expect.objectContaining({ senderSessionId: 'lead-computer::lead-task' }),
+        }));
+        await send();
+        expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      } else {
+        await expect(send()).resolves.toMatchObject({ orcaWorkerDelivery: {
+          clientId: 'correction', mode: 'queued', steerFallbackReason: boundary === 'unsupported' ? 'STEER_UNSUPPORTED'
+            : boundary === 'uncertain' ? 'STEER_UNCERTAIN' : 'INPUT_BOUNDARY_BUSY',
+        } });
+        const queue = h.coordinator.getProjection(sid).pendingQueue;
+        expect(queue.map(item => item.clientId)).toEqual(boundary === 'held' ? ['human', 'correction'] : ['correction']);
+        if (boundary === 'held') expect(queue[0].held).toBe(true);
+        if (boundary === 'uncertain') expect(h.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+      }
+      expect(h.steerToAgent).toHaveBeenCalledTimes(boundary === 'live' || boundary === 'uncertain' ? 1 : 0);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {
     const h = createHarness();
@@ -1182,7 +1243,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
-      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, agent_meta TEXT);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);

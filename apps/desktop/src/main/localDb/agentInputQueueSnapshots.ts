@@ -266,6 +266,9 @@ export async function readInputDeliveryReceipts(
   }
   const rows = await owner.client.drizzle.select({
     clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt,
+    delivery: sql<unknown>`case when json_valid(${messages.agentMeta}) then
+      case when json_extract(${messages.agentMeta}, '$.origin.kind') = 'orca'
+        then json_extract(${messages.agentMeta}, '$.delivery') end end`,
     cleared: sql<number>`coalesce(${messages.createdAt} <= (
       select ${sessions.clearedAt} from ${sessions} where ${sessions.id} = ${sessionId}
     ), 0)`,
@@ -274,14 +277,16 @@ export async function readInputDeliveryReceipts(
   const persisted = new Map(rows.map((row) => [row.clientId, row]));
   return clientIds.map((clientId) => {
     const row = persisted.get(clientId);
+    const state = row
+      ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed'
+        : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
+      : pending.has(clientId) ? 'pending'
+        : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
+          : 'unknown';
     return {
-      clientId,
-      state: row
-        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed'
-          : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
-        : pending.has(clientId) ? 'pending'
-          : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
-            : 'unknown',
+      clientId, state,
+      ...(state === 'accepted' && row?.role === 'user' && (row.delivery === 'turn' || row.delivery === 'steer')
+        ? { delivery: row.delivery } : {}),
     };
   });
 }

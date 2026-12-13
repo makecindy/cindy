@@ -34,7 +34,31 @@ export type InputDeliveryState = "pending" | "accepted" | "removed" | "unknown";
 export interface InputDeliveryReceipt {
   clientId: string;
   state: InputDeliveryState;
+  delivery?: "steer" | "turn";
 }
+
+export type OrcaWorkerDelivery =
+  | { clientId: string; mode: "steered" }
+  | {
+      clientId: string;
+      mode: "queued";
+      steerFallbackReason: "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" | "STEER_UNCERTAIN";
+    };
+
+export function readOrcaWorkerDelivery(value: unknown, clientId: string): OrcaWorkerDelivery | undefined {
+  if (!value || typeof value !== "object" || !("orcaWorkerDelivery" in value)
+    || !("inputDeliveryVersion" in value) || value.inputDeliveryVersion !== 1
+    || !("accepted" in value) || value.accepted !== true) return;
+  const receipt = value.orcaWorkerDelivery as Partial<OrcaWorkerDelivery> | null;
+  if (receipt?.clientId !== clientId) return;
+  if (receipt.mode === "steered") return { clientId, mode: "steered" };
+  if (receipt.mode !== "queued") return;
+  const reason = receipt.steerFallbackReason;
+  if (reason === "STEER_UNSUPPORTED" || reason === "INPUT_BOUNDARY_BUSY" || reason === "STEER_UNCERTAIN") {
+    return { clientId, mode: "queued", steerFallbackReason: reason };
+  }
+}
+
 export interface InputDeliveryProjection {
   inputDeliveryVersion?: 1;
   deliveryReceipts?: InputDeliveryReceipt[];

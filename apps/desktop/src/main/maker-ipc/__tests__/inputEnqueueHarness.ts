@@ -1,3 +1,4 @@
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment } from '../orcaRemoteWorkerSteerCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -216,9 +217,10 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   remote?: boolean;
   mobile?: boolean;
   controllerDeviceId?: string;
+  liveSession?: object;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
-  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
+  getInputSessionRow?: () => Promise<{ clearedAt: number | null; status?: string; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
 } = {}) {
@@ -273,7 +275,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getMainClassicalStyle: () => 'prose',
     getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
-    getMakerIfReady: () => null,
+    getMakerIfReady: () => options.liveSession ? { getSession: () => options.liveSession } : null,
+    deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment,
     beginRemoteSendTrace: noop,
     remoteInputClientIdWasPersisted: () => false,
     hasInputDeliveryCancellation: () => false,

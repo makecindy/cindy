@@ -904,6 +904,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
               proxySessionId: params.targetSessionId,
               rawContent: params.message,
               initialTask: params.initialTask,
+              ...(params.delivery === 'steer' ? { delivery: params.delivery } : {}),
               clientId,
               ...(senderMessageClientId ? { senderMessageClientId } : {}),
               beforeEnqueue: async () => {
@@ -946,6 +947,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             return {
               ok: true,
               mode: result.mode,
+              ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
               ...(result.mode !== 'queued' ? { agentKind: result.agentKind } : {}),
               clientId,
               dispatchOutcome:

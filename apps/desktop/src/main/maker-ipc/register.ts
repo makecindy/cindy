@@ -1500,6 +1500,7 @@ import {
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
 } from './orcaRemoteWorkerHost.js';
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, stampRemoteWorkerAssignment } from './orcaRemoteWorkerSteerCore.js';
 import { createOrcaRemoteWorkers, invokeDeviceValue, type OrcaRemoteWorkers } from './orcaRemoteWorkers.js';
 import { listWorkerAgentLocations, readWorkerAgentLocations } from './workerAgentLocations.js';
 import { createControlledModelCatalogReader } from './controlledModelCatalog.js';
@@ -26171,6 +26172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
       const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
+      const steerLead = remoteWorkerSteerLead(opts);
       const isPluginInput = deviceLinkInvoke && !pluginLink?.sharedTask
         && (item as Partial<AgentInputQueuedMessage> | null)?.createOpts?.agentKind === 'acp';
       if (isPluginInput && !pluginLink) {
@@ -26309,36 +26311,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sendTrace?.stage('dedupe');
         }
 
-        const authenticatedRemoteLead = (() => {
-          if (!deviceLinkInvoke || pluginLink?.sharedTask || parsed.origin?.kind !== 'orca') return null;
-          const lead = parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead);
-          return lead && lead.releasedAt === undefined && lead.leadDeviceId === pluginLink?.controllerDeviceId
-            ? lead
-            : null;
-        })();
-        const queuedForCoordinator: AgentInputQueuedMessage = authenticatedRemoteLead
-          ? {
-              ...queued,
-              sourceDevice: undefined,
-              origin: {
-                kind: 'orca',
-                senderSessionId: `${authenticatedRemoteLead.leadDeviceId}::${authenticatedRemoteLead.leadSessionId}`,
-                senderLabel: 'Lead',
-                ...(parsed.origin?.kind === 'orca' && parsed.origin.senderMessageClientId
-                  ? { senderMessageClientId: parsed.origin.senderMessageClientId }
-                  : {}),
-                displayText:
-                  parsed.origin?.kind === 'orca' && typeof parsed.origin.displayText === 'string'
-                    ? parsed.origin.displayText
-                    : queued.text,
-              },
-            }
-          : queued;
+        const queuedForCoordinator = stampRemoteWorkerAssignment(queued, parsed, pluginLink, inputSessionRow?.orcaRemoteLead);
+        const inputForQueue = isPluginInput
+          ? { ...queuedForCoordinator, createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' as const } }
+          : queuedForCoordinator;
         let duplicate = false;
-        const enqueueInput = (input: AgentInputQueuedMessage) => {
+        const assertInputCurrent = () => {
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+        };
+        const enqueueInput = (input: AgentInputQueuedMessage) => {
+          assertInputCurrent();
           return inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
@@ -26350,7 +26334,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         };
         let projection: ReturnType<typeof enqueueInput> | undefined;
-        if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
+        if (!steerLead && !isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
@@ -26398,13 +26382,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await Promise.race([enqueued, completion]);
           }
         }
-        if (isPluginInput) {
+        let orcaWorkerDelivery;
+        if (steerLead) {
+          orcaWorkerDelivery = await deliverRemoteWorkerSteer({
+            sessionId: sid, leadSessionId: steerLead, item: queuedForCoordinator, caller: pluginLink,
+            coordinator: inputCoordinator, getLiveSession: () => getMakerIfReady()?.getSession(sid),
+            readSession: async () => {
+              const row = await getInputSessionRow(sid);
+              if (isPluginInput) assertPluginEngineInput(row);
+              assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, row);
+              return row;
+            },
+            assertCurrent: assertInputCurrent,
+            enqueue: () => enqueueInput(inputForQueue),
+          });
+          projection = inputCoordinator.getProjection(sid);
+          duplicate = !orcaWorkerDelivery;
+        } else if (isPluginInput) {
           projection = await withSendToSessionLock(sid, async () => {
             assertPluginEngineInput(await getInputSessionRow(sid));
-            return enqueueInput({
-              ...queuedForCoordinator,
-              createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
-            });
+            return enqueueInput(inputForQueue);
           });
         } else {
           projection ??= enqueueInput(queuedForCoordinator);
@@ -26429,7 +26426,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
         sendTrace?.stage('snapshot');
         sendTrace?.finish('accepted');
-        return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
+        return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true,
+          ...(orcaWorkerDelivery ? { orcaWorkerDelivery } : {}) } : projection;
       } catch (err) {
         if (!acceptedByCoordinator) {
           await materialized.cleanupBeforeAcceptance?.();
@@ -26437,6 +26435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
           }
         } else markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
+        if (steerLead && acceptedByCoordinator) throw new Error('[DELIVERY_UNKNOWN] Worker input was not confirmed');
         throw err;
       }
     },
