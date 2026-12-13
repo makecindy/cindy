@@ -722,7 +722,7 @@ export function WorkerTeamView({
               <MemberPermissionIcon mode={member.permissionMode} />
             </span>}
           </span>
-          <span className="worker-team-existing-member-badge text-11 leading-4 [overflow-wrap:anywhere]">{t('orca.teamView.alreadyOnTeam')}</span>
+          <span className="worker-team-existing-member-badge text-11 leading-[1.455] [overflow-wrap:anywhere]">{t('orca.teamView.alreadyOnTeam')}</span>
           {archiveLabel && <Tip text={archiveLabel}>
             <Button type="button" size="xs" variant="secondary" tone="quiet"
               className="worker-team-existing-member-archive size-6 px-0"
