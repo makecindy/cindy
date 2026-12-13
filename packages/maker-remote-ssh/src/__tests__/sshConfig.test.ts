@@ -4,6 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SSHConfig from 'ssh-config';
 
+import { resolveAuth } from '../credentials.js';
+import { generateOpenSshEd25519KeyPair } from '../keyPair.js';
+import {
+  effectiveAuthenticationFingerprint,
+  SSH_AGENT_UNAVAILABLE_CODE,
+} from '../sshAuthentication.js';
 import {
   addManagedHost,
   addManagedHostWithInclude,
@@ -1579,6 +1585,86 @@ describe('managed config writers', () => {
       managedConfig,
       undefined as unknown as ManagedConfigWriteToken,
     )).rejects.toMatchObject({ code: 'SSH_CONFIG_WRITE_TOKEN_REQUIRED' });
+  });
+
+  it('requires explicit # xdt-maker:auth=key opt-in before switching an IdentityFile host from agent to direct key auth on reload', async () => {
+    const keyPath = path.join(scratchDir, 'ephemeral_ed25519');
+    const pair = await generateOpenSshEd25519KeyPair('cindy-opt-in-test');
+    await fs.writeFile(keyPath, pair.privateKey, { mode: 0o600 });
+    await fs.writeFile(`${keyPath}.pub`, `${pair.publicKey}\n`, { mode: 0o644 });
+
+    const originalSock = process.env.SSH_AUTH_SOCK;
+    delete process.env.SSH_AUTH_SOCK;
+    try {
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const beforeHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stBefore = beforeHosts.find((entry) => entry.id === 'st');
+      const otherBefore = beforeHosts.find((entry) => entry.id === 'other');
+      expect(stBefore).toMatchObject({
+        id: 'st',
+        authMethod: 'agent',
+        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      expect(otherBefore).toMatchObject({
+        id: 'other',
+        authMethod: 'agent',
+        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      await expect(resolveAuth(stBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+      await expect(resolveAuth(otherBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  # xdt-maker:auth=key',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const afterHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stAfter = afterHosts.find((entry) => entry.id === 'st');
+      const otherAfter = afterHosts.find((entry) => entry.id === 'other');
+      expect(stAfter).toMatchObject({ id: 'st', authMethod: 'key', identityFile: keyPath });
+      expect(otherAfter).toMatchObject({
+        id: 'other',
+        authMethod: 'agent',
+        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      expect(effectiveAuthenticationFingerprint(stAfter!)).not.toBe(
+        effectiveAuthenticationFingerprint(stBefore!),
+      );
+
+      const resolved = await resolveAuth(stAfter!);
+      expect(Buffer.from(resolved.privateKey!).toString('utf8')).toBe(pair.privateKey);
+      expect(resolved.agent).toBeUndefined();
+      await expect(resolveAuth(otherAfter!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+    } finally {
+      if (originalSock !== undefined) process.env.SSH_AUTH_SOCK = originalSock;
+    }
   });
 });
 
