@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
+  DL_REMOTE_TERMINAL_CHANNEL,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
   FILE_PEER_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   isBackgroundInvoke,
+  isBestEffortTeardownInvoke,
   isInteractiveInvoke,
   isPeerResetRetryableInvoke,
   PROVIDER_GROUP_REMOTE_CHANNEL,
@@ -15,6 +17,7 @@ import {
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
+  SSH_TUNNEL_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
   isCompletedInvokeRetryableReadChannel,
@@ -132,6 +135,7 @@ describe('remote invoke policy boundaries', () => {
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
       'maker:model-catalog:read',
+      'maker:provider:models-auto-refresh',
       'ghosts:composer-list',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
@@ -200,6 +204,12 @@ describe('remote invoke policy boundaries', () => {
       expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
     const budget = (action: string) =>
@@ -524,6 +534,30 @@ describe('properties from fix history', () => {
       }),
       { seed: 0x6c03, numRuns: 1500 },
     );
+  });
+
+  it('classifies only best-effort session teardown ops and never durable remote-agent closes', () => {
+    expect(isBestEffortTeardownInvoke(FILE_PEER_CHANNEL, [{ action: 'close', connection: 'c1' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(SSH_TUNNEL_CHANNEL, [{ action: 'close', tunnelId: 'tunnel_0123456789abcdef' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: 't1' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'v1' }])).toBe(true);
+    for (const [channel, args] of [
+      [FILE_PEER_CHANNEL, [{ action: 'open' }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'open', tunnelId: 'tunnel_0123456789abcdef' }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'read', tunnelId: 'tunnel_0123456789abcdef', offset: 0 }]],
+      [SSH_TUNNEL_CHANNEL, [{ action: 'write', tunnelId: 'tunnel_0123456789abcdef', seq: 0, data: 'AA==' }]],
+      [DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'open' }]],
+      [DL_VOICE_CALL_CHANNEL, [{ op: 'start' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'close', runId: 'r1' }]],
+      [FILE_PEER_CHANNEL, undefined],
+      [FILE_PEER_CHANNEL, []],
+      [FILE_PEER_CHANNEL, [null]],
+      [FILE_PEER_CHANNEL, [['close']]],
+      [SSH_TUNNEL_CHANNEL, [null]],
+      ['maker:send', [{ action: 'close' }]],
+    ] as const) {
+      expect(isBestEffortTeardownInvoke(channel, args), `${channel}:${JSON.stringify(args)}`).toBe(false);
+    }
   });
 
   it('property: default spellings of the same session read share a key and arbitrary args never throw', () => {

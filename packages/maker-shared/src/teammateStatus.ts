@@ -25,6 +25,36 @@ export function isRelevantBotGroupFailure(
   return isOwnBotGroupWork(context.member, false);
 }
 
+export function isUnreadGroupMentionForSelf(
+  message: { id: string; mentions?: readonly string[] },
+  selfId: string,
+  mentionReadIds?: readonly string[],
+): boolean {
+  return Boolean(selfId)
+    && message.mentions?.includes(selfId) === true
+    && !mentionReadIds?.includes(message.id);
+}
+
+export function isRelevantBotGroupInteraction(
+  execution: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null },
+  context: {
+    selfId: string;
+    member?: { assistant?: boolean; isOwned?: boolean };
+    planCreatorId?: string;
+  },
+): boolean {
+  const hasAttribution = Boolean(
+    execution.bot_id || execution.requester_id || execution.mask_owner_id || execution.plan_id,
+  );
+  if (!hasAttribution) return true;
+  if (!context.selfId) return false;
+  if (execution.mask_owner_id) return execution.mask_owner_id === context.selfId;
+  if (context.member?.assistant === true) return execution.requester_id === context.selfId;
+  if (execution.requester_id === context.selfId) return true;
+  if (execution.plan_id && context.planCreatorId === context.selfId) return true;
+  return context.member?.isOwned === true;
+}
+
 export function isOwnBotGroupSpeaker(
   group: { serverBacked?: boolean; members: readonly { botId: string; assistant?: boolean; isOwned?: boolean }[] },
   speaker: { botId: string; executionId?: string; isSelfRequested?: boolean; activity: string },
@@ -86,13 +116,13 @@ export function teammateGroupActivity(group: {
 }): TeammateActivity {
   if (group.archived) return { phase: 'idle' };
   if (group.teammateActivity) {
-    return group.teammateActivity.phase === 'running' || group.teammateActivity.phase === 'error'
-      ? { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' }
-      : group.teammateActivity;
+    return group.teammateActivity.phase === 'needs-interaction'
+      ? { phase: 'needs-interaction' }
+      : { phase: 'idle' };
   }
   const plan = group.openPlan;
   if (plan?.status === 'proposed' || plan?.status === 'waiting') return { phase: 'needs-interaction' };
-  return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
+  return { phase: 'idle' };
 }
 
 type ChatActivityExecution = {
@@ -118,15 +148,19 @@ type ChatActivityInput = {
   lastMessageAt?: number;
   planning?: boolean;
   archived?: boolean;
+  selfId?: string;
+  isRelevantInteraction?: (row: ChatActivityExecution) => boolean;
 };
 
 export function teammateChatActivity(input: ChatActivityInput): TeammateActivity {
   if (input.archived) return { phase: 'idle' };
-  if (input.executions.some(row => row.status === 'needs_input')
-    || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
-  const completed = input.executions.some(row => row.status === 'succeeded'
-    && row.updated_at !== undefined
-    && Number.isFinite(Date.parse(row.updated_at))
-    && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
-  return { phase: completed ? 'completed' : 'idle' };
+  const hasRelevantExecutionWait = input.executions.some(
+    row => row.status === 'needs_input' && (!input.isRelevantInteraction || input.isRelevantInteraction(row)),
+  );
+  const hasRelevantPlanWait = input.plans.some(
+    plan => (plan.status === 'proposed' || plan.status === 'waiting')
+      && (!input.selfId || !plan.creator_id || plan.creator_id === input.selfId),
+  );
+  if (hasRelevantExecutionWait || hasRelevantPlanWait) return { phase: 'needs-interaction' };
+  return { phase: 'idle' };
 }

@@ -14,6 +14,7 @@ export interface SessionMeta {
   fastMode?: boolean | 'ultrafast';
   planMode?: boolean;
   reviewMode?: true;
+  hiddenAt?: number | null;
   createdAt: number;
   updatedAt: number;
   sdkSessionId?: string;

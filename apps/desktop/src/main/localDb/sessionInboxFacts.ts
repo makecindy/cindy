@@ -1,3 +1,4 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { eq, sql } from 'drizzle-orm';
 import { isTeammateOwnInboxTask, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
 import { sessions } from './schema.js';
@@ -21,6 +22,7 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
       lastActivityAt: sessions.lastActivityAt,
       inboxHandledAt: sessions.inboxHandledAt,
       source: sessions.source,
+      ...imRouteColumns(sessions),
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
       companionRole: sql<string | null>`(SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)`,
@@ -41,6 +43,7 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
     userSendAt: iso(inputAt),
     lastActivityAt: iso(row.lastActivityAt),
     inboxHandledAt: iso(row.inboxHandledAt),
+    imInboxBound: isBoundInboxSession({ ...row, id: sessionId }),
     kind: canonical ? 'canonical' : isTeammateOwnInboxTask({
       source: row.source,
       companion: row.companionRole ? { role: row.companionRole } : null,

@@ -1,3 +1,4 @@
+import { listLlamaRepositoryFiles } from '../stage5LocalPreferencesCore.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { createDownloader } from '../downloader/service.js';
 import { createLlamaCppActions } from './llamaCppIpcCore.js';
@@ -11,7 +12,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
 import type { LocalModelHandlerDeps } from './ipc.js';
 import { getManagedLlamaCppService, type LlamaCppService } from './llamaCppService.js';
-import { resolveHfRepository, selectGgufShards } from './llamaCppDownloads.js';
+import { resolveHfRepository } from './llamaCppDownloads.js';
 
 export function registerLlamaCppHandlers(
   registry: IpcHandlerRegistry,
@@ -67,17 +68,11 @@ export function registerLlamaCppHandlers(
   handle(MAKER_INVOKE.LLAMACPP_ENSURE, () => actions().ensure());
   handle(MAKER_INVOKE.LLAMACPP_STATUS, () => actions().status());
   handle(MAKER_INVOKE.LLAMACPP_INSTALL, () => service.install(downloads));
-  handle(MAKER_INVOKE.LLAMACPP_FILES, async (repo) => {
-    if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
-    const result = await resolveHfRepository(repo, AbortSignal.timeout(30_000), downloads);
-    return result.files
-      .filter(
-        (f) => !/-\d{5}-of-\d{5}\.gguf$/.test(f.name) || /-00001-of-\d{5}\.gguf$/.test(f.name),
-      )
-      .map(({ name }) => ({
-        name,
-        size: selectGgufShards(result.files, name).reduce((sum, shard) => sum + shard.size, 0),
-      }));
+  handle(MAKER_INVOKE.LLAMACPP_FILES, repo => {
+    const current = captureOwner();
+    return listLlamaRepositoryFiles(repo, (name, signal) => resolveHfRepository(name, signal, downloads), () => {
+      if (!current()) throw new Error('OWNER_CHANGED');
+    });
   });
   handle(MAKER_INVOKE.LLAMACPP_DOWNLOAD, async (input) => {
     const value = input as { repo?: unknown; file?: unknown } | null;

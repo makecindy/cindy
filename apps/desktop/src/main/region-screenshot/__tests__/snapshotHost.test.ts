@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +34,7 @@ import {
   resetDevSnapshotBinaryCacheForTest,
   resolveSnapshotBinary,
   SnapshotHelper,
+  windowsSnapshotCargoTarget,
 } from '../snapshotHost';
 
 describe('snapshot helper failure isolation', () => {
@@ -244,6 +247,47 @@ describe('snapshot helper failure isolation', () => {
       });
       linuxChild.stdout.write(JSON.stringify({ id: 3, ok: true }) + '\n');
       await expect(scrollPromise).resolves.toBe(true);
+
+      const framePromise = linuxHelper.capture({ x: 20, y: 40, width: 2, height: 2 }, 960);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'frame',
+        x: 20,
+        y: 40,
+        width: 2,
+        height: 2,
+        edge: 960,
+        encoding: 'bgra',
+      });
+      const pixels = Buffer.from([0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff]);
+      linuxChild.stdout.write(
+        Buffer.concat([
+          Buffer.from(JSON.stringify({ id: 4, width: 2, height: 2, encoding: 'bgra', byteLength: 16 }) + '\n'),
+          pixels,
+        ]),
+      );
+      const frame = await framePromise;
+      expect(frame).toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
+      expect(frame?.data.byteOffset).toBe(0);
+      expect(frame?.data.buffer.byteLength).toBe(16);
+
+      const evenPromise = linuxHelper.capture({ x: 20, y: 40, width: 65, height: 33 }, 1920, false, { even: true });
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'frame',
+        x: 20,
+        y: 40,
+        width: 65,
+        height: 33,
+        edge: 1920,
+        encoding: 'bgra',
+        even: true,
+      });
+      linuxChild.stdout.write(
+        Buffer.concat([
+          Buffer.from(JSON.stringify({ id: 5, width: 2, height: 2, encoding: 'bgra', byteLength: 16 }) + '\n'),
+          pixels,
+        ]),
+      );
+      await expect(evenPromise).resolves.toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
     } finally {
       linuxHelper.dispose();
     }
@@ -253,7 +297,10 @@ describe('snapshot helper failure isolation', () => {
     const rect = { x: -100, y: 20, width: 2, height: 2 };
     const good = helper.capture(rect, 960);
     child.stdout.write(JSON.stringify({ id: 1, width: 2, height: 2, pixels: Buffer.alloc(16, 255).toString('base64') }) + '\n');
-    await expect(good).resolves.toEqual({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+    const goodFrame = await good;
+    expect(goodFrame).toEqual({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+    expect(goodFrame?.data.byteOffset).toBe(0);
+    expect(goodFrame?.data.buffer.byteLength).toBe(16);
     const short = helper.capture(rect, 960);
     child.stdout.write(JSON.stringify({ id: 2, width: 2, height: 2, pixels: 'AAAA' }) + '\n');
     await expect(short).resolves.toBeNull();
@@ -388,6 +435,106 @@ describe('snapshot helper failure isolation', () => {
       expect(command).not.toBe('/opt/cindy/electron');
       expect(args[0]).toMatch(/linux-x11-snapshot[\\/]build\.mjs$/);
       expect(args[1]).toContain('region-screenshot');
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
+
+  it.each([
+    ['arm64', 'aarch64-pc-windows-msvc'],
+    ['x64', 'x86_64-pc-windows-msvc'],
+  ] as const)(
+    'passes explicit --target %s and copies target output for Windows dev snapshot builds',
+    async (arch, targetTriple) => {
+      expect(windowsSnapshotCargoTarget(arch)).toBe(targetTriple);
+      expect(() => windowsSnapshotCargoTarget('ia32')).toThrow(
+        'Unsupported Windows snapshot architecture',
+      );
+      resetDevSnapshotBinaryCacheForTest();
+      vi.stubGlobal(
+        'process',
+        Object.defineProperties(Object.create(process), {
+          platform: { value: 'win32' },
+          arch: { value: arch },
+        }),
+      );
+      mocks.app.isPackaged = false;
+      mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+      mocks.fs.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+      mocks.fs.mkdir.mockResolvedValue(undefined);
+      mocks.fs.copyFile.mockReset().mockResolvedValue(undefined);
+      mocks.fs.rename.mockResolvedValue(undefined);
+      mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+      try {
+        const built = await resolveSnapshotBinary(true);
+        expect(built).toContain('cindy-windows-screenshot-snapshot.exe');
+        expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+        const [, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+        expect(args.slice(0, 5)).toEqual([
+          'build',
+          '--release',
+          '--locked',
+          '--target',
+          targetTriple,
+        ]);
+        const [copySource] = mocks.fs.copyFile.mock.calls[0] as [string, string];
+        expect(copySource).toContain(targetTriple);
+        expect(copySource).toMatch(/release[\\/]cindy-windows-screenshot-snapshot\.exe$/);
+      } finally {
+        mocks.app.isPackaged = true;
+        resetDevSnapshotBinaryCacheForTest();
+      }
+    },
+  );
+
+  it('ignores a legacy untargeted Windows dev cache and rebuilds with the explicit cargo target', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    vi.stubGlobal(
+      'process',
+      Object.defineProperties(Object.create(process), {
+        platform: { value: 'win32' },
+        arch: { value: 'arm64' },
+      }),
+    );
+    const legacyHash = createHash('sha256')
+      .update('arm64')
+      .update('v1')
+      .update('source')
+      .update('source')
+      .update('source')
+      .digest('hex');
+    const legacyBinary = path.join(
+      '/user-data',
+      'region-screenshot',
+      'native',
+      legacyHash,
+      'cindy-windows-screenshot-snapshot.exe',
+    );
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockImplementation(async (candidate: string) => {
+      if (candidate === legacyBinary) return undefined;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.fs.copyFile.mockReset().mockResolvedValue(undefined);
+    mocks.fs.rename.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+    try {
+      const built = await resolveSnapshotBinary(true);
+      expect(built).toContain('cindy-windows-screenshot-snapshot.exe');
+      expect(built).not.toBe(legacyBinary);
+      expect(built).not.toContain(legacyHash);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+      const [, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+      expect(args.slice(0, 5)).toEqual([
+        'build',
+        '--release',
+        '--locked',
+        '--target',
+        'aarch64-pc-windows-msvc',
+      ]);
     } finally {
       mocks.app.isPackaged = true;
       resetDevSnapshotBinaryCacheForTest();

@@ -222,6 +222,19 @@
         "handheld": "Handheld"
       },
       "defaultDetectedHint": "Default · Detected {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Enable Agent-Net on this computer",
+      "enableDescription": "{{name}} is still using legacy Device Link. Turn on Agent-Net for faster, encrypted connections.",
+      "enableManualDescription": "{{name}} is still using legacy Device Link. Open Settings → Remote Connection on that computer to turn on Agent-Net.",
+      "updateTitle": "Update Cindy for Agent-Net",
+      "updateDescription": "{{name}} is on an older version using legacy Device Link. Update Cindy on that computer to enable Agent-Net.",
+      "openSettings": "Open Agent-Net settings on computer",
+      "openSettingsShort": "Enable",
+      "opening": "Opening…",
+      "openedOnComputer": "Opened Remote Connection settings on {{name}}.",
+      "openFailed": "Could not open settings on this computer. Open Settings → Remote Connection on the computer.",
+      "dismiss": "Dismiss"
     }
   },
   "common": {
@@ -1245,7 +1258,7 @@
     "switchFailed": "Can’t change the main computer right now. Try again later.",
     "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another computer.",
     "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another computer.",
-    "unknownDevice": "another computer",
+    "unknownDevice": "Unnamed computer",
     "runsOn": "Runs on “{{device}}”",
     "homeTitle": "Main Computer",
     "moveTo": "Move to “{{device}}”",

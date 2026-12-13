@@ -287,8 +287,33 @@ function warnIfXWaylandCapture(): void {
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
-const applyExcludedWindows = () =>
-  nativeCapture.setExcludedWindows([...privacyExcluded, ...overlayExcluded, ...awayExcluded]);
+let hostUsingNativeVideo = false;
+let preparingPrivacy = false;
+const hasExcludedWindows = () =>
+  privacyExcluded.length > 0 || overlayExcluded.length > 0 || awayExcluded.length > 0;
+const switchHostToNativeVideo = () => {
+  if (
+    process.platform !== 'darwin' ||
+    hostUsingNativeVideo ||
+    !videoLease ||
+    !nativeDisplay ||
+    !host ||
+    host.isDestroyed()
+  )
+    return;
+  hostUsingNativeVideo = true;
+  host.send(DESKTOP_LOCAL.COMMAND, {
+    id: randomUUID(),
+    op: 'capture-reset',
+    lease: videoLease,
+    ...(nativeAudioActive ? { nativeAudio: true } : {}),
+  } satisfies DesktopHostCommand);
+};
+const applyExcludedWindows = (switchToNative = true) => {
+  const excluded = [...privacyExcluded, ...overlayExcluded, ...awayExcluded];
+  nativeCapture.setExcludedWindows(excluded);
+  if (switchToNative && !preparingPrivacy && excluded.length > 0) switchHostToNativeVideo();
+};
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
   applyExcludedWindows();
@@ -303,7 +328,7 @@ const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
-    applyExcludedWindows();
+    applyExcludedWindows(!preparingPrivacy);
   },
   () => {
     return remoteDesktop
@@ -520,6 +545,7 @@ const supportsSystemAudio = () =>
     })());
 let videoLease: string | null = null;
 let sessionTransition = 0;
+let windowsFrameLockChecked: { lease: string; transition: number } | null = null;
 let liveSession: LiveScreenSession | null = null;
 const liveRetirement = new LiveScreenRetirement();
 function setVideoLease(lease: string | null): void {
@@ -649,6 +675,7 @@ function stopVideo(): void {
   portalSelecting = null;
   videoAttempt = undefined;
   nativeOverlay = false;
+  hostUsingNativeVideo = false;
   nativeAudioActive = false;
   nativeSettings = undefined;
   nativeCapture.stop();
@@ -660,6 +687,7 @@ function stopVideo(): void {
   linuxAudio.stop();
   nativeDisplay = null;
   captureGrant = null;
+  windowsFrameLockChecked = null;
   setVideoLease(null);
   host = null;
   preparingOffer = false;
@@ -844,8 +872,9 @@ async function offer(
   if (handoff && settings?.audio) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
   nativeCapture.setWindow(handoff?.windowId ?? null);
   preparingOffer = true;
-  const generation = offerGeneration;
-  const current = () => generation === offerGeneration && remoteDesktop.hasLease(lease.lease);
+  let activeGeneration = offerGeneration;
+  const current = () =>
+    activeGeneration === offerGeneration && remoteDesktop.hasLease(lease.lease);
   try {
     const ready = captureWindow.start();
     host = captureWindow.contents;
@@ -918,13 +947,16 @@ async function offer(
       throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
     }
     if (
-      generation !== offerGeneration ||
+      activeGeneration !== offerGeneration ||
       !remoteDesktop.hasLease(lease.lease) ||
       host !== currentHost ||
       currentHost.isDestroyed()
     )
       throw new Error('DESKTOP_LEASE_EXPIRED');
     if (settings?.audio && !supportsSystemAudio()) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
+    if (process.platform === 'win32' && !nativeAvailable) {
+      await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
+    }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     captureGrant = source
       ? {
@@ -952,6 +984,9 @@ async function offer(
     }
     nativeSettings = settings;
     nativeAudioActive = nativeAudio;
+    const preferNativeVideo =
+      process.platform === 'darwin' && nativeAvailable && hasExcludedWindows();
+    hostUsingNativeVideo = nativeOverlay || preferNativeVideo || hyprland || gnome;
     setVideoLease(lease.lease);
     if (nativeAudio && !hyprland) {
       linuxAudioLock = watchLogindAudioLock(
@@ -978,6 +1013,7 @@ async function offer(
       }
     }
     videoAttempt = attemptId;
+    const useNativeOverlay = nativeOverlay;
     let result: DesktopHostReply;
     try {
       result = await requestHost(
@@ -986,6 +1022,7 @@ async function offer(
           op: 'offer',
           sourceId: source?.id,
           nativeCapture: nativeAvailable,
+          ...(preferNativeVideo ? { preferNativeVideo: true } : {}),
           continuousNativeCapture: hyprland || gnome,
           nativeAudio,
           cursorOverlay: nativeOverlay,
@@ -1006,7 +1043,7 @@ async function offer(
         !nativeAvailable &&
         !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
       ) {
-        if (offerGeneration > generation + 1 || !remoteDesktop.hasLease(lease.lease))
+        if (offerGeneration > activeGeneration + 1 || !remoteDesktop.hasLease(lease.lease))
           throw new Error('DESKTOP_LEASE_EXPIRED');
         const postFailureGeneration = offerGeneration;
         const postFailureCurrent = () =>
@@ -1022,15 +1059,85 @@ async function offer(
           lockState: info.lockState,
           code: desktopDiagnosticCode(error),
         });
+      } else if (
+        process.platform === 'win32' &&
+        nativeAvailable &&
+        useNativeOverlay &&
+        !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+      ) {
+        if (offerGeneration > activeGeneration + 1 || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (offerGeneration === activeGeneration) stopVideo();
+        else if (preparingOffer || pending) throw new Error('DESKTOP_LEASE_EXPIRED');
+        preparingOffer = true;
+        activeGeneration = offerGeneration;
+        const lockState = await readWindowsLockStateSafely();
+        if (activeGeneration !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        const canFallback = Boolean(source) && lockState !== 'locked';
+        log.warn('remote-desktop host native capture failed on Windows', {
+          op: 'offer',
+          windowsSupport: windowsSupport ?? 'unavailable',
+          lockState,
+          code: desktopDiagnosticCode(error),
+          fallback: canFallback,
+        });
+        if (canFallback && source) {
+          const fallbackReady = captureWindow.start();
+          host = captureWindow.contents;
+          const fallbackHost = host;
+          await fallbackReady;
+          if (
+            activeGeneration !== offerGeneration ||
+            !remoteDesktop.hasLease(lease.lease) ||
+            host !== fallbackHost ||
+            !fallbackHost ||
+            fallbackHost.isDestroyed()
+          )
+            throw new Error('DESKTOP_LEASE_EXPIRED');
+          captureGrant = {
+            source,
+            lease: lease.lease,
+            audio: settings?.audio === true && !nativeAudio,
+            remaining: settings?.audio && !nativeAudio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
+            used: false,
+          };
+          nativeDisplay = lease.display.id;
+          nativeOverlay = false;
+          nativeSettings = settings;
+          nativeAudioActive = nativeAudio;
+          setVideoLease(lease.lease);
+          videoAttempt = attemptId;
+          const fallbackResult = await requestHost(
+            {
+              id: randomUUID(),
+              op: 'offer',
+              sourceId: source.id,
+              nativeCapture: true,
+              continuousNativeCapture: false,
+              nativeAudio,
+              cursorOverlay: false,
+              lease: lease.lease,
+              sdp,
+              settings,
+              background: remoteDesktop.isBackgroundViewing(lease.lease),
+              attemptId,
+              ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
+            },
+            REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
+          );
+          if (typeof fallbackResult !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+          return fallbackResult;
+        }
       }
       throw error;
     }
     return result;
   } catch (error) {
-    if (generation === offerGeneration) stopVideo();
+    if (activeGeneration === offerGeneration) stopVideo();
     throw error;
   } finally {
-    if (generation === offerGeneration) preparingOffer = false;
+    if (activeGeneration === offerGeneration) preparingOffer = false;
   }
 }
 
@@ -1316,13 +1423,20 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
     videoLease &&
     nativeDisplay
   ) {
-    nativeOverlay = true;
-    await privacyScreen.set(true, current);
+    const useOverlay = process.platform === 'linux' ? true : nativeOverlay;
+    if (process.platform === 'linux') nativeOverlay = true;
+    preparingPrivacy = true;
     try {
-      await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings);
-    } catch (error) {
-      if (current()) privacyScreen.stop();
-      throw error;
+      await privacyScreen.set(true, current);
+      try {
+        await nativeCapture.preparePrivacy(nativeDisplay, nativeSettings, useOverlay);
+      } catch (error) {
+        if (current()) privacyScreen.stop();
+        throw error;
+      }
+    } finally {
+      preparingPrivacy = false;
+      if (hasExcludedWindows()) switchHostToNativeVideo();
     }
     if (!current()) {
       throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -1525,7 +1639,12 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         Boolean(handoff) || cursorOverlay === true,
         nativeSettings,
       );
-      return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      const encoded = encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      if (encoded !== null || process.platform !== 'win32' || handoff) return encoded;
+      const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
+      const lockState = await readWindowsLockStateSafely();
+      if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (lockState === 'locked') return null;
     }
     if (cursorOverlay === true && (await x11CursorCapture(displayId))) {
       const frame = await nativeCapture.frame(displayId, true, nativeSettings);
@@ -1544,12 +1663,13 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       return null;
     }
     const frameCurrent = () => !lease || remoteDesktop.hasLease(lease);
-    const checkWindowsLockedFrame = async () => {
-      if (process.platform !== 'win32') return;
+    const checkWindowsLockedFrame = async (): Promise<boolean> => {
+      if (process.platform !== 'win32') return true;
       const windowsSupport = await readWindowsDesktopSupport();
       if (!frameCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
-      if (windowsSupport !== 'ready')
-        await diagnoseWindowsCaptureFailure('frame', windowsSupport, frameCurrent);
+      if (windowsSupport === 'ready') return true;
+      const info = await diagnoseWindowsCaptureFailure('frame', windowsSupport, frameCurrent);
+      return info.lockState === 'unlocked';
     };
     let available: DesktopCapturerSource[];
     try {
@@ -1565,7 +1685,20 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     }
     const source = desktopCaptureSource(available, displayId, screen.getAllDisplays());
     const frame = source ? encodeDesktopFrame(source.thumbnail) : null;
-    if (frame !== null) return frame;
+    if (frame !== null) {
+      if (
+        process.platform === 'win32' &&
+        !windowsAvailable &&
+        (!lease ||
+          windowsFrameLockChecked?.lease !== lease ||
+          windowsFrameLockChecked.transition !== sessionTransition)
+      ) {
+        const checkedTransition = sessionTransition;
+        if ((await checkWindowsLockedFrame()) && lease)
+          windowsFrameLockChecked = { lease, transition: checkedTransition };
+      }
+      return frame;
+    }
     await checkWindowsLockedFrame();
     return null;
   },
@@ -1706,7 +1839,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          privacyScreenAvailable() ? 'privacy-screen' : undefined,
+          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1714,6 +1847,24 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         protectOnExit: async (isCurrent: () => boolean, signal: AbortSignal) => {
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (!privacyScreenEnabled()) {
+            try {
+              await lockDesktopScreen(isCurrent, signal);
+            } catch (error) {
+              const coverFailure =
+                process.platform === 'linux' && privacyScreenAvailable()
+                  ? () => linuxPrivacy.coverOnExit(isCurrent)
+                  : supportsRemoteExitPrivacy()
+                    ? coverDesktopLockFailure
+                    : null;
+              if (!isCurrent() || signal.aborted || !coverFailure) throw error;
+              log.warn('Exit screen lock failed; keeping the desktop covered', error);
+              await coverFailure().catch(() => {
+                throw error;
+              });
+            }
+            return;
+          }
           try {
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
@@ -1922,6 +2073,7 @@ export function registerRemoteDesktopIpc(
     stopUnlockScreen();
   };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
+    if (captureWindow.retiringSender(event)) return null;
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1929,8 +2081,10 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !nativeDisplay ||
       !remoteDesktop.hasLease(lease)
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
+    }
     if (videoPaused) return null;
     const generation = offerGeneration;
     const jpeg = await (
@@ -1944,6 +2098,7 @@ export function registerRemoteDesktopIpc(
     return jpeg;
   });
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_AUDIO, async (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return new Uint8Array(0);
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1952,8 +2107,10 @@ export function registerRemoteDesktopIpc(
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
       !nativeAudioActive
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return new Uint8Array(0);
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
+    }
     try {
       const generation = offerGeneration;
       const transition = sessionTransition;
@@ -1965,8 +2122,10 @@ export function registerRemoteDesktopIpc(
         generation !== offerGeneration ||
         lease !== videoLease ||
         !remoteDesktop.hasLease(lease)
-      )
+      ) {
+        if (captureWindow.retiringSender(event)) return new Uint8Array(0);
         throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
       if (!unlocked) {
         linuxAudio.stop();
         throw new Error('DESKTOP_LOCKED');
@@ -1979,6 +2138,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     async (event, lease: unknown, keyframe: unknown) => {
+      if (captureWindow.retiringSender(event)) return null;
       captureWindow.assertSender(event);
       const session = liveSession;
       if (
@@ -1996,12 +2156,14 @@ export function registerRemoteDesktopIpc(
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop viewer heartbeat');
     remoteDesktop.viewHeartbeat(lease);
   });
   ipcMain.handle(DESKTOP_LOCAL.DIAGNOSTIC, (event, lease: unknown, entry: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop host diagnostic');
@@ -2286,7 +2448,7 @@ export function startLinuxAwayCover(): void {
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available);
+    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

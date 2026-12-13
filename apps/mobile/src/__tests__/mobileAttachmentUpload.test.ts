@@ -9,6 +9,7 @@ import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } fr
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import {
   deleteMobileAttachmentUpload,
   discardMobileUploadedAttachment,
@@ -717,6 +718,28 @@ describe('mobileAttachmentUpload', () => {
       await pending;
       expect(uploadFile).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('persists the new native attempt before switching to the accelerate URL', async () => {
+    const ids: string[] = [];
+    const startUpload = vi.fn(async ({ transferId }: { transferId: string }) => {
+      expect(transferId).toBe(ids.at(-1));
+      return { transferId, status: ids.length === 1 ? 503 : 200 };
+    });
+    const acknowledgeUpload = vi.fn(async () => {});
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload, acknowledgeUpload } });
+    try {
+      await putMobileAttachmentUploadFromFile('https://oss.example/primary', 'file:///photo.png', 'image/png', {}, {
+        accelerateUrl: 'https://oss.example/accelerate',
+        onTransferAttempt: async id => { ids.push(id); },
+      });
+      expect(new Set(ids).size).toBe(2);
+      expect(startUpload).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: 'https://oss.example/primary', transferId: ids[0] }));
+      expect(startUpload).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: 'https://oss.example/accelerate', transferId: ids[1] }));
+      expect(acknowledgeUpload.mock.calls).toEqual([[ids[0]]]);
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
   });
 
   it('propagates external cancellation without retrying', async () => {

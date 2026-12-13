@@ -47,6 +47,7 @@ import {
   readCachedSubscriptionPoolUsage,
   readSubscriptionPoolAccountCoolingScopes,
   readSessionBoundSubscriptionAccount,
+  readSubscriptionAccountCreditsAvailable,
   onSubscriptionAccountsChanged,
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
@@ -61,6 +62,7 @@ import {
   MODEL_GROUP_REMOTE_WAIT_MS,
   scopedWindowApplies,
   type ModelGroupLocalAccountFact,
+  type ModelGroupLocalSubscriptionQuota,
   type ModelGroupPoolQuotaFact,
   type ModelGroupQuotaWindow,
 } from './resolver.js';
@@ -127,7 +129,7 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
 
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
-  source: { agentDeviceId?: string; providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { agentDeviceId?: string; providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind; reservePercent?: number },
   now: number,
   statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
@@ -161,7 +163,9 @@ function evaluatePoolQuota(
     && isProviderShareAgentDeviceId(source.agentDeviceId)
     ? evaluated.filter((item) => item.applicable.length > 0) : [];
   const routingAccounts = accountsWithModelQuota.length > 0 ? accountsWithModelQuota : evaluated;
-  const ready = routingAccounts.filter((item) => !item.limited);
+  const reservePercent = source.reservePercent ?? 0;
+  const ready = routingAccounts.filter((item) => !item.limited && (item.account.payAsYouGo || reservePercent <= 0
+    || item.state?.minWindowLeft == null || item.state.minWindowLeft > reservePercent));
   if (ready.length === 0) {
     const soonest = routingAccounts.reduce((best, item) =>
       (item.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? item : best);
@@ -217,6 +221,7 @@ function readPoolQuota(
     model: string;
     modelName: string;
     agentKind: ModelGroupAgentKind;
+    reservePercent?: number;
   },
   now: number,
   quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
@@ -523,10 +528,34 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
+    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, accountId),
+    ...(list.length === 1 ? { soleAccount: true } : {}),
   };
 }
 
-function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null> {
+function readLocalSubscriptionQuota(
+  view: ProviderView,
+  accountId: string | undefined,
+  _now: number,
+  quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+): ModelGroupLocalSubscriptionQuota {
+  const { id: providerId } = view;
+  const pool = accountId === undefined ? (listSubscriptionPoolSources(providerId) ?? []) : [];
+  if (accountId === undefined && Math.max(pool.length, view.subscriptionAccountKeys?.length ?? 0) > 1) return { credits: false };
+  const build = buildByQuotaMap.get(quota);
+  const accountSourceId = accountId && accountId !== 'default' ? `${providerId}:account:${accountId}` : providerId;
+  const localQuotas = (build?.routing?.subscriptions ?? build?.input.sources ?? []).filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'
+    && source.family === 'codex' && source.providerId === providerId && !source.device && !source.shared);
+  const creditsFromQuota = localQuotas.some(source => (accountId === undefined || source.id === accountSourceId)
+    && (source.creditsUnlimited || (source.credits ?? 0) > 0));
+  const creditsFromPool = pool.some((item) =>
+    item.usable && !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, item.id));
+  const soleAccount = accountId === undefined
+    && (pool.length === 1 || (!view.subscriptionAccountPool && localQuotas.length === 1));
+  return { credits: creditsFromQuota || creditsFromPool, ...(soleAccount ? { soleAccount: true } : {}) };
+}
+
+function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind; reservePercent?: number }): Promise<ModelGroupInnerQuota | null> {
   if (source.agentKind === 'acp') return Promise.resolve(null);
   const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind;
   const config = readProviderGroup(source.providerId);
@@ -534,11 +563,11 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     return (async (): Promise<ModelGroupInnerQuota | null> => {
       const router = getProviderGroupRouter();
       const progress = router.pickProgress?.(source.providerId);
-      const prefix = [activeOwnerScopeKey(), source.providerId, source.model, agent].join('\u0000');
+      const prefix = [activeOwnerScopeKey(), source.providerId, source.model, agent, source.reservePercent ?? 0].join('\u0000');
       const key = `${prefix}\u0000${progress?.lastPicked ?? ''}\u0000${progress?.roundPicks ?? 0}\u0000${JSON.stringify([...(progress?.weightCounters ?? [])])}`;
       const cached = innerGroups.get(key);
       if (cached && Date.now() - cached.at < INNER_GROUP_TTL_MS) return cached.value;
-      const value = router.pick({ providerId: source.providerId, agentKind: agent, model: source.model, localTask: true, preview: true })
+      const value = router.pick({ providerId: source.providerId, agentKind: agent, model: source.model, localTask: true, preview: true, reservePercent: source.reservePercent })
         .then((picked): ModelGroupInnerQuota | null => {
           if (picked.kind === 'none') return null;
           if (picked.kind === 'unavailable') return { limited: !picked.full, urgency: null, fiveHourTight: false, headroom: null };
@@ -549,6 +578,7 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
             urgency: facts?.urgency ?? null,
             fiveHourTight: facts ? fiveHourTightFor(facts) : false,
             headroom: facts?.headroom ?? null,
+            ...(facts?.minWindowLeft !== undefined ? { minWindowLeft: facts.minWindowLeft } : {}),
           };
         })
         .catch(() => null);
@@ -569,11 +599,12 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
   if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
     return Promise.resolve(null);
   }
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true, reservePercent: source.reservePercent }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
     headroom: summary.headroom ?? null,
+    ...(summary.minWindowLeft !== undefined ? { minWindowLeft: summary.minWindowLeft } : {}),
   }, () => null);
 }
 
@@ -620,6 +651,12 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
+export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+  return pluginEngineKeyFromProviderId(providerId)
+    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
+    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+}
+
 export const desktopModelGroupRuntime = createModelGroupRuntime({
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
@@ -643,13 +680,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     return !isOpenAiGroupAccountUnavailable(view.id, agent);
   },
   localAccount: readLocalAccountFact,
+  localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => (
-    pluginEngineKeyFromProviderId(providerId)
-      ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-      : readSessionBoundSubscriptionAccount(sessionId, providerId)
-  ),
+  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
@@ -729,6 +763,7 @@ export const localProviderView = desktopModelGroupRuntime.localProviderView;
 export const refreshAutoModelGroupRoutes = desktopModelGroupRuntime.refreshAutoModelGroupRoutes;
 export const readModelGroupRecoveryOffer = desktopModelGroupRuntime.readModelGroupRecoveryOffer;
 export const evaluateDesktopModelGroupBeforeSend = desktopModelGroupRuntime.evaluateTurnRouting;
+export const resolveDesktopBoundScheduleModelGroup = desktopModelGroupRuntime.resolveBoundScheduleModelGroup;
 export const pickModelGroupRoute = desktopModelGroupRuntime.pickModelGroupRoute;
 export const warmDesktopAutoUsageProfile = (): void => {
   void autoUsageProfileStore.peek();

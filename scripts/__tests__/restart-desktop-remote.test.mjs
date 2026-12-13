@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	applyDesktopStartupConfigForPhase,
+	buildDesktopDevStartupArgs,
 	clearInheritedIsolatedAuthAuthorization,
 	clearDesktopDevCaches,
 	commandUsesUserDataDir,
@@ -69,6 +70,7 @@ import {
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
 	ISOLATED_RESTART_NEXT,
+	MOCK_KEYCHAIN_ARG,
 	WORKTREE_ISOLATED_ARG,
 	SHARED_USERDATA_ARG,
 	DEFAULT_ISOLATED_ARG,
@@ -552,6 +554,41 @@ test("--mock defaults to the ui-mock sandbox and refuses shared userData", () =>
 			/--mock .* isolated sandbox/,
 		);
 	}
+});
+
+test("--use-mock-keychain requires an isolated sandbox and forwards cleanly to startupArgs", () => {
+	for (const shared of [SHARED_USERDATA_ARG, "--preserve-running"]) {
+		assert.match(
+			desktopRestartArgvConflictMessage(normalizeDesktopRestartArgv([MOCK_KEYCHAIN_ARG, shared], {}), {}),
+			/--use-mock-keychain .* isolated sandbox/,
+		);
+	}
+	assert.equal(
+		desktopRestartArgvConflictMessage([MOCK_KEYCHAIN_ARG, "--isolated=seat-o1"], {}),
+		null,
+	);
+	assert.deepEqual(
+		buildDesktopDevStartupArgs({
+			argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG],
+			rootDir: "/repo",
+		}),
+		[MOCK_KEYCHAIN_ARG],
+	);
+	assert.deepEqual(
+		buildDesktopDevStartupArgs({
+			argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG, "--endpoints-file=config/endpoint.global.json"],
+			rootDir: "/repo",
+			endpointManifestFile: "config/endpoint.global.json",
+		}),
+		[`--endpoints-file=${path.resolve("/repo", "config/endpoint.global.json")}`, MOCK_KEYCHAIN_ARG],
+	);
+	const withHandoff = buildDesktopDevStartupArgs({
+		argv: ["--isolated=seat-o1", MOCK_KEYCHAIN_ARG],
+		rootDir: "/repo",
+		handoffProfile: "/tmp/profile",
+		handoffId: "launch-1",
+	});
+	assert.equal(withHandoff.filter((arg) => arg === MOCK_KEYCHAIN_ARG).length, 1);
 });
 
 test("isOfficialProductionUserDataDir matches every official region profile", () => {

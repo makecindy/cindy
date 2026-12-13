@@ -210,3 +210,20 @@ it.each([
   await expect(create().access({ action: 'merge', owner: requestOwner(), positions: [position] })).rejects.toThrow('INVALID_BOT_READ_STATE_REQUEST');
   expect(readdirSync(root)).toEqual([]);
 });
+
+it('drains admitted acknowledgements before a replacement storage reads and publishes', async () => {
+  const old = create();
+  const merge = (storage: typeof old, ackAt: number) => storage.access({
+    action: 'merge', owner: requestOwner(), positions: [{ identity: bot, ackAt }],
+  });
+  const admitted = merge(old, 20);
+  const drained = old.retire();
+  await expect(merge(old, 10)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  await Promise.all([drained, admitted]);
+  const current = create();
+  expect(await current.readPosition(requestOwner(), bot)).toBe(20);
+  await merge(current, 30);
+  await expect(merge(old, 20)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  expect(await create().readPosition(requestOwner(), bot)).toBe(30);
+  expect(pushes).toHaveLength(2);
+});

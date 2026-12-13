@@ -516,11 +516,13 @@ export async function getDeviceModelGroupSessionBinding(
 export async function getDeviceModelGroupSwitchOffer(
   deviceId: string,
   sessionId: string,
-  hint?: { providerGroupExhausted?: boolean },
+  hint?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
 ): Promise<ModelGroupSwitchOffer | null> {
   try {
     const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{
-      sessionId, ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      sessionId,
+      ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(hint?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
     }]);
     return reply && typeof reply === 'object' ? reply : null;
   } catch (err) {

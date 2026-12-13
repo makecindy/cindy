@@ -1,11 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { sessionsStore } from '../../../src/renderer/lib/sessionsStore';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
-import type { ModelGroupResolveResult, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
+import { evaluateModelGroupBeforeSend } from '../../../src/main/model-groups/turnRouting';
 import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
 
 const provider = (id: string, name: string, models: [string, string][], extra: Record<string, unknown> = {}) => ({
@@ -94,7 +97,98 @@ const fixtureSessions = [
   } } : {}),
 }) as Session);
 
-function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsConfig {
+const modelFilterSessions: Session[] = [
+  ...fixtureSessions,
+  { ...fixtureSessions[0]!, id: 'same-model-session', title: '核对发布清单' },
+  {
+    ...fixtureSessions[0]!, id: 'next-model-session', title: '检查新模型表现',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-astra', providerId: 'byok-1', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
+  {
+    ...fixtureSessions[0]!, id: 'manual-next-session', title: '复核接口性能',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-sol', providerId: 'openai', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
+  { ...fixtureSessions[1]!, id: 'shared-same-model-session', title: '复核发布记录' },
+];
+
+const longModel = 'GPT-6.2-Enterprise-Long-Context-Model-For-Large-Document-Review-And-Audit';
+const longModelSession: Session = { ...fixtureSessions[0]!, id: 'long-model-session', title: '复核跨季度账目', model: longModel };
+
+Object.assign(window, {
+  settleTaskModelFilterSwitch: () => sessionsStore.patchLocal('next-model-session', { runtimePending: null }),
+  addLongModelFilterTask: () => sessionsStore.prependCreated(longModelSession),
+});
+
+const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
+
+let creditsRoute: ModelGroupsConfig['routes'][number] | undefined;
+let firstAccountHasQuota = false;
+type CreditsPersistenceFixture = {
+  read(): Promise<ModelGroupsConfig>;
+  write(config: ModelGroupsConfig): Promise<ModelGroupsConfig>;
+};
+
+const creditsPersistence = (window as Window & { creditsPersistenceFixture?: CreditsPersistenceFixture }).creditsPersistenceFixture;
+
+
+function demoCandidateFacts(candidate: ModelGroupsConfig['routes'][number]['candidates'][number]): ModelGroupCandidateFacts {
+  return {
+    available: true,
+    modelName: 'GPT-6.2-Sol',
+    sourceName: candidate.accountId === 'default' ? 'OpenAI · account-a@example.com'
+      : candidate.accountId === 'second' ? 'OpenAI · account-b@example.com' : candidate.providerId,
+    windows: candidate.accountId ? [{ ...creditsWindow(), usedPercent: candidate.accountId === 'default' && firstAccountHasQuota ? 20 : 100 }] : null,
+    ...(candidate.accountId ? { credits: true } : {}),
+  };
+}
+
+function inspectCreditsRouting() {
+  if (!creditsRoute) return null;
+  const [first, second, current] = creditsRoute.candidates;
+  const now = Date.now();
+  const retryRoute = {
+    ...creditsRoute,
+    candidates: [
+      first, second,
+      { ...current, off: false },
+      { ...current, providerId: 'fixture-later', off: false },
+    ],
+  };
+  const retryFacts = retryRoute.candidates.map((candidate, index) => ({
+    ...demoCandidateFacts(candidate),
+    windows: [{ ...creditsWindow(), resetAtMs: now + (index + 1) * 3_600_000 }],
+  }));
+  const pick = pickModelGroupCandidate(retryRoute, retryFacts, { now });
+  return { selected: pick.index === null ? null : pick.trace[pick.index] };
+}
+
+async function inspectTurnRouting(cause: 'disabled' | 'unavailable' | 'ready') {
+  if (!creditsRoute) return null;
+  const route = {
+    ...creditsRoute,
+    candidates: creditsRoute.candidates.map((candidate) => candidate.providerId === 'byok-1'
+      ? { ...candidate, off: cause === 'disabled' } : candidate),
+  };
+  const current = route.candidates.find(candidate => candidate.providerId === 'byok-1')!;
+  return evaluateModelGroupBeforeSend({
+    now: Date.now,
+    config: () => ({ routes: [route] }),
+    readBinding: () => ({ selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(current), at: Date.now() }),
+    candidateFacts: async () => route.candidates.map(candidate => ({
+      ...demoCandidateFacts(candidate),
+      ...(cause === 'ready' && candidate.accountId === 'second'
+        ? { windows: [{ ...creditsWindow(), usedPercent: 20 }] } : {}),
+    })),
+  }, 'fixture-credits-task', { ...current, source: 'user' }, { forceCurrentUnavailable: cause !== 'disabled' });
+}
+
+function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean): ModelGroupsConfig {
   const strategy = weighted ? 'weighted' : 'expiring';
   const route: ModelGroupSourceRoute = {
     id: 'auto:openai',
@@ -103,9 +197,9 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsC
     auto: true,
     sources: [
       { providerId: 'openai', accountId: 'default', ...(weighted ? { weight: 3 } : {}) },
-      { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}) },
-      { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}) },
-      { providerId: 'openai', agentDeviceId: 'share:alex' },
+      { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}), ...(creditsDemo ? { allowCredits: true } : {}) },
+      { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}), ...(creditsDemo ? { off: true } : {}) },
+      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo ? { off: true } : {}) },
       ...(mixedTier ? [{ providerId: 'mixed-kimi' }] : []),
     ],
   };
@@ -122,6 +216,7 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsC
         ...(source.accountId ? { accountId: source.accountId } : {}),
         ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
         ...(source.off ? { off: true } : {}),
+        ...(source.allowCredits === true ? { allowCredits: true } : {}),
         ...(source.weight ? { weight: source.weight } : {}),
         model,
       })),
@@ -129,21 +224,49 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsC
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks }: { weighted: boolean; mixedTier: boolean; showTasks: boolean }) {
-  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier));
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean;
+}) {
+  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo));
   const { options, localProvidersLoaded } = useSourceOptions();
-  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier).sourceRoutes![0];
+  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo).sourceRoutes![0];
+  const [persisted, setPersisted] = useState<ModelGroupsConfig | null>(null);
+  useEffect(() => {
+    if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
+  }, [creditsDemo]);
+  const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
+  const visibleRoute = persistedSources ? { ...route, sources: persistedSources } : route;
+  if (creditsDemo) {
+    creditsRoute = {
+      ...config.routes[0],
+      candidates: config.routes[0].candidates.map((candidate, index) => ({
+        ...candidate, allowCredits: (persistedSources ?? route.sources)[index]?.allowCredits,
+      })),
+    };
+  }
   return (
     <ConfirmDialogProvider>
-      <main className="mx-auto w-full max-w-[780px] p-6">
+      <main data-credits-loaded={persisted ? true : undefined} className="mx-auto w-full max-w-[780px] p-6">
         <SourceRouteDetail
-          route={route}
+          route={visibleRoute}
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
           taskRouteIndex={showTasks ? taskRouteIndex : undefined}
           save={async (change) => {
-            setConfig((current) => change(current));
+            if (creditsDemo && creditsPersistence) {
+              const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
+              const saved = await creditsPersistence.write(change(current));
+              setPersisted(saved);
+              return true;
+            }
+            setConfig((current) => {
+              const next = change(current);
+              if (!creditsDemo) return next;
+              return { ...next, sourceRoutes: next.sourceRoutes?.map(item => ({
+                ...item, sources: next.autoSources?.[item.id] ?? item.sources,
+              })) };
+            });
             return true;
           }}
           onBack={() => undefined}
@@ -158,13 +281,25 @@ void mountPage({
   host: (ctx) => {
     const weighted = ctx.data.mode === 'weighted';
     const now = Date.parse('2026-11-28T10:00:00Z');
+    const creditsDemo = ctx.data.mode === 'credits';
+    firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
+    if (creditsDemo) Object.assign(window, { inspectCreditsRouting, inspectTurnRouting });
+    const usage = (balance: string, usedPercent = 100) => ({
+      codex: {
+        buckets: { codex: {
+          limitId: 'codex', limitName: null, updatedAt: Date.now(), secondary: null,
+          primary: { usedPercent, windowMinutes: 10080, resetsAt: Math.floor(creditsWindow().resetAtMs / 1000) },
+        } },
+        credits: { hasCredits: true, unlimited: false, balance },
+      },
+    });
     const pool: SubscriptionPoolView = {
       provider: 'openai',
       providerId: 'openai',
       strategy: 'expiring',
       accounts: [
-        { id: 'default', identity: 'account-a@example.com', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
-        { id: 'second', identity: 'account-b@example.com', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+        { id: 'default', identity: 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400', firstAccountHasQuota ? 20 : 100) } : {}), running: 0, weight: 1, limit: 4, paused: false },
+        { id: 'second', identity: 'account-b@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('12600') } : {}), running: 0, weight: 1, limit: 4, paused: false },
       ],
     };
     const resolveResult = (): ModelGroupResolveResult => ({
@@ -202,16 +337,28 @@ void mountPage({
       ],
     });
     return {
-      ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
+      ...(ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'
+        ? { localDb: { sessions: { list: async () => ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : fixtureSessions } } }
+        : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
       },
       modelGroups: {
-        resolve: async () => resolveResult(),
+        resolve: async () => {
+          if (!creditsDemo || !creditsRoute) return resolveResult();
+          const facts = creditsRoute.candidates.map(demoCandidateFacts);
+          const pick = pickModelGroupCandidate(creditsRoute, facts, { now: Date.now() });
+          if (pick.index === null) return { outcome: 'unavailable', groupName: creditsRoute.name, trace: pick.trace };
+          const selected = pick.trace[pick.index];
+          return {
+            ...resolveResult(), route: creditsRoute.candidates[pick.index],
+            why: selected.why, sourceName: selected.sourceName, quota: selected.quota, trace: pick.trace,
+          };
+        },
       },
     };
   },
   render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
-    showTasks={ctx.data.mode === 'source-tasks'} />,
+    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} />,
 });

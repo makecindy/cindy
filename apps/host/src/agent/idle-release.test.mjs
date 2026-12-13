@@ -202,24 +202,42 @@ test('idle release: hidden, remote, other-computer, Orca and goal tasks keep the
   for (const id of kept) assert.ok(f.live.has(id), `${id} keeps its runtime`);
 });
 
-test('idle release: ACP tasks wait 90 idle minutes and stay warm while bound to an active PR-follow schedule', async t => {
+test('idle release: ACP release after 30 idle minutes reclaims archived and plugin lanes while preserving active PR-follow schedules', async t => {
   const f = await fixture(t);
   await f.task('acp-idle', 'acp');
+  await f.task('acp-archived', 'acp');
+  f.db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'acp-archived'").run();
+  await f.task('acp-plugin', 'acp');
+  f.db.prepare("UPDATE sessions SET source = 'plugin', hidden_at = 1 WHERE id = 'acp-plugin'").run();
+  await f.task('acp-plugin-archived', 'acp');
+  f.db.prepare("UPDATE sessions SET source = 'plugin', hidden_at = 1, status = 'archived' WHERE id = 'acp-plugin-archived'").run();
+  await f.task('acp-hidden-desktop', 'acp');
+  f.db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'acp-hidden-desktop'").run();
+  await f.task('acp-scheduler', 'acp');
+  f.db.prepare("UPDATE sessions SET source = 'scheduler' WHERE id = 'acp-scheduler'").run();
+  await f.task('acp-deleted', 'acp');
+  f.db.prepare("UPDATE sessions SET status = 'deleted' WHERE id = 'acp-deleted'").run();
   await f.task('acp-pr-follow', 'acp');
   f.db.prepare(`
     INSERT INTO schedules (id, name, prompt, kind, cron_expr, timezone, recurring, manual, interval_ms, agent_kind, target_session_id, pr_trigger, status, created_at, updated_at)
     VALUES ('sched-pr', 'PR #1', 'check PR', 'cron', '*/5 * * * *', 'UTC', 1, 0, 300000, 'acp', 'acp-pr-follow', '{"repo":"o/r","pr":1}', 'active', 0, 0)
   `).run();
   await f.release.scanNow();
-  f.pass(89 * MINUTE);
+  f.pass(29 * MINUTE);
   await f.release.scanNow();
-  assert.deepEqual(f.released(), [], 'ACP task is kept below 90 idle minutes');
+  assert.deepEqual(f.released(), [], 'ACP task is kept below 30 idle minutes');
   f.pass(2 * MINUTE);
   await f.release.scanNow();
-  assert.deepEqual(f.released(), ['acp-idle'], 'only the unscheduled ACP task releases after 90 idle minutes');
-  assert.ok(f.live.has('acp-pr-follow'), 'ACP task with an active PR-follow schedule stays warm');
-  f.db.prepare(`UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr'`).run();
-  f.pass(91 * MINUTE);
-  await f.release.scanNow();
-  assert.deepEqual(f.released(), ['acp-idle', 'acp-pr-follow'], 'ACP task releases once its schedule pauses');
+  assert.deepEqual(
+    f.released(),
+    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived', 'acp-pr-follow'],
+  );
+  for (const close of f.closes) {
+    assert.equal(close.reason, 'runtime-refresh');
+    assert.deepEqual(close.options, { onlyIfIdle: true });
+  }
+  assert.equal(f.db.prepare("SELECT status FROM schedules WHERE id = 'sched-pr'").get().status, 'active');
+  assert.ok(f.live.has('acp-hidden-desktop'), 'hidden desktop ACP task stays excluded');
+  assert.ok(f.live.has('acp-scheduler'), 'scheduler-source ACP task stays excluded');
+  assert.ok(f.live.has('acp-deleted'), 'deleted ACP task stays excluded');
 });

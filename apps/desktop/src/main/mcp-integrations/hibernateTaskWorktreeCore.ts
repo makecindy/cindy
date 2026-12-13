@@ -348,225 +348,8 @@ export function createHibernateTaskWorktreeService(
             return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Bot-linked tasks cannot hibernate worktrees.' };
           }
 
-          return withSessionRouteLock(sessionId, async () => {
-            await assertAsyncAdmission();
-            const targetCheck = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
-            if (!targetCheck.ok) {
-              return { ok: false, errorCode: targetCheck.errorCode, message: targetCheck.message };
-            }
-            const target = targetCheck.value;
-
-            const meta = await ports.getWorktreeForSession(sessionId);
-            assertSyncAdmission();
-            if (!meta) {
-              const already = await findAlreadyHibernatedWorktree(sessionId, target.worktreePath, ownerId, ports.fsOps);
-              assertSyncAdmission();
-              if (already) {
-                if (requireClean && already.dirtyArchived) {
-                  return {
-                    ok: false,
-                    errorCode: 'WORKTREE_DIRTY',
-                    message: 'Worktree was already hibernated with archived uncommitted changes and require_clean is enabled.',
-                  };
-                }
-                return {
-                  ok: true,
-                  sessionId,
-                  worktreePath: already.worktreePath,
-                  baseRepo: already.baseRepo,
-                  branch: already.branch,
-                  ...(already.sourceBranch ? { sourceBranch: already.sourceBranch } : {}),
-                  snapshotHead: already.snapshotHead,
-                  dirtyArchived: already.dirtyArchived,
-                  alreadyHibernated: true,
-                  restorable: true,
-                };
-              }
-              return { ok: false, errorCode: 'NO_WORKTREE', message: 'Target task does not have a Cindy-managed worktree.' };
-            }
-
-            if (target.worktreePath === null) {
-              try {
-                assertSyncAdmission();
-                await client.drizzle
-                  .update(sessions)
-                  .set({ worktreePath: meta.path })
-                  .where(eq(sessions.id, sessionId));
-              } catch (error) {
-                return {
-                  ok: false,
-                  errorCode: 'PRECONDITION_FAILED',
-                  message: `Could not persist worktree binding before hibernation: ${error instanceof Error ? error.message : String(error)}`,
-                };
-              }
-              const [verifiedRow] = await client.drizzle
-                .select({ worktreePath: sessions.worktreePath })
-                .from(sessions)
-                .where(eq(sessions.id, sessionId))
-                .limit(1);
-              assertSyncAdmission();
-              if (!verifiedRow?.worktreePath || path.resolve(verifiedRow.worktreePath) !== path.resolve(meta.path)) {
-                return {
-                  ok: false,
-                  errorCode: 'PRECONDITION_FAILED',
-                  message: 'Failed to verify SQLite worktree binding before hibernation.',
-                };
-              }
-            } else if (path.resolve(target.worktreePath) !== path.resolve(meta.path)) {
-              return {
-                ok: false,
-                errorCode: 'PRECONDITION_FAILED',
-                message: 'Target task SQLite worktree binding does not match its registered worktree.',
-              };
-            }
-
-            const scheduler = ports.getScheduler();
-            if (!scheduler) {
-              return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Scheduler is not ready; refusing to hibernate worktree.' };
-            }
-
-            const physicalPath = await physicalWorktreeKey(meta.path);
-            assertSyncAdmission();
-            const schedulePreflight = await checkScheduleSafety(
-              client,
-              scheduler,
-              sessionId,
-              target.workingDir,
-              meta.path,
-              physicalPath,
-              assertSyncAdmission,
-            );
-            if (!schedulePreflight.ok) {
-              return { ok: false, errorCode: schedulePreflight.errorCode, message: schedulePreflight.message };
-            }
-
-            const preflight = await preflightHibernateManagedWorktree(meta, ownerId, ports.fsOps, { requireClean });
-            assertSyncAdmission();
-            if (!preflight.ok) {
-              return {
-                ok: false,
-                errorCode: mapFailureToErrorCode(preflight.code),
-                message: preflight.message,
-              };
-            }
-
-            if (ports.hasLiveRuntime(sessionId)) {
-              await ports.quiesceIdleRuntime(sessionId);
-              assertSyncAdmission();
-              if (ports.hasLiveRuntime(sessionId)) {
-                return {
-                  ok: false,
-                  errorCode: 'TASK_BUSY',
-                  message: 'Target task runtime could not be quiesced cleanly.',
-                };
-              }
-            }
-
-            await assertAsyncAdmission();
-            const recheckTarget = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
-            if (!recheckTarget.ok) {
-              return { ok: false, errorCode: recheckTarget.errorCode, message: recheckTarget.message };
-            }
-
-            const fence: WorktreeWorkingDirFence = {
-              targetSessionId: sessionId,
-              matchesWorkingDir: (dir) => isPathWithinWorktreeSync(dir, meta.path, physicalPath),
-            };
-
-            const result = await withWorktreeRestoreMutation(sessionId, () =>
-              ports.hibernateWorktree(meta, {
-                ownerId,
-                assertAdmission: assertSyncAdmission,
-                withScheduleFence: (task) => {
-                  const currentScheduler = ports.getScheduler();
-                  if (!currentScheduler) {
-                    return Promise.reject(new Error('HOST_NOT_READY'));
-                  }
-                  return currentScheduler.withWorkingDirFence(fence, task);
-                },
-                canHibernate: async () => {
-                  try {
-                    await assertAsyncAdmission();
-                  } catch (error) {
-                    return {
-                      ok: false,
-                      code: 'OWNER_CHANGED',
-                      reason: 'admission-revoked',
-                      message: error instanceof Error ? error.message : String(error),
-                    };
-                  }
-                  if (ports.hasLiveRuntime(sessionId)) {
-                    return {
-                      ok: false,
-                      code: 'WORKTREE_BUSY',
-                      reason: 'runtime-active',
-                      message: 'Target task runtime reopened during hibernation.',
-                    };
-                  }
-                  const liveTarget = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
-                  if (!liveTarget.ok) {
-                    return {
-                      ok: false,
-                      code: liveTarget.code ?? 'WORKTREE_BUSY',
-                      reason: liveTarget.reason ?? 'target-invalid',
-                      message: liveTarget.message,
-                    };
-                  }
-                  const currentScheduler = ports.getScheduler();
-                  if (!currentScheduler) {
-                    return {
-                      ok: false,
-                      code: 'WORKTREE_BUSY',
-                      reason: 'scheduler-unavailable',
-                      message: 'Scheduler became unavailable during hibernation.',
-                    };
-                  }
-                  const liveSchedule = await checkScheduleSafety(
-                    client,
-                    currentScheduler,
-                    sessionId,
-                    liveTarget.value.workingDir,
-                    meta.path,
-                    physicalPath,
-                    assertSyncAdmission,
-                  );
-                  if (!liveSchedule.ok) {
-                    return {
-                      ok: false,
-                      code: liveSchedule.code,
-                      reason: liveSchedule.reason,
-                      message: liveSchedule.message,
-                    };
-                  }
-                  return { ok: true };
-                },
-                onRemoved: () => removeWorktreeSafeDirectory(meta.baseRepo, meta.path),
-                options: { requireClean },
-              }),
-            );
-
-            if (!result.ok) {
-              return {
-                ok: false,
-                errorCode: mapFailureToErrorCode(result.code),
-                message: result.message,
-              };
-            }
-
-            ports.onWorktreeChanged(sessionId);
-            return {
-              ok: true,
-              sessionId,
-              worktreePath: result.worktreePath,
-              baseRepo: result.baseRepo,
-              branch: result.branch,
-              ...(result.sourceBranch ? { sourceBranch: result.sourceBranch } : {}),
-              snapshotHead: result.snapshotHead,
-              dirtyArchived: result.dirtyArchived,
-              alreadyHibernated: result.alreadyHibernated,
-              restorable: true,
-            };
-          });
+          return hibernateTarget(ports, sessionId, { client, ownerId, assertCurrent }, requireClean,
+            assertSyncAdmission, assertAsyncAdmission);
         });
       } catch (error) {
         if (isTaskActionRevoked(error)) {
@@ -587,4 +370,257 @@ export function createHibernateTaskWorktreeService(
       }
     })();
   };
+}
+
+
+interface IdleHibernationGuard {
+  isStillEligible(context: HibernateAccountContext): Promise<boolean>;
+  assertIdleBeforeRemove(): void;
+}
+
+export function hibernateIdleTaskWorktree(
+  ports: HibernateTaskWorktreePorts,
+  sessionId: string,
+  idle: IdleHibernationGuard,
+): Promise<HibernateTaskWorktreeResult> {
+  return ports.withAccountContext(sessionId, (context) =>
+    hibernateTarget(ports, sessionId, context, true, context.assertCurrent, async () => context.assertCurrent(), idle),
+  );
+}
+
+function hibernateTarget(
+  ports: HibernateTaskWorktreePorts,
+  sessionId: string,
+  context: HibernateAccountContext,
+  requireClean: boolean | undefined,
+  assertSyncAdmission: () => void,
+  assertAsyncAdmission: () => Promise<void>,
+  idle?: IdleHibernationGuard,
+): Promise<HibernateTaskWorktreeResult> {
+  const { client, ownerId } = context;
+  return withSessionRouteLock(sessionId, async () => {
+    await assertAsyncAdmission();
+    if (idle && !await idle.isStillEligible(context)) {
+      return { ok: false, errorCode: 'TASK_BUSY', message: 'Task is no longer eligible for hibernation.' };
+    }
+    const targetCheck = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
+    if (!targetCheck.ok) {
+      return { ok: false, errorCode: targetCheck.errorCode, message: targetCheck.message };
+    }
+    const target = targetCheck.value;
+
+    const meta = await ports.getWorktreeForSession(sessionId);
+    assertSyncAdmission();
+    if (!meta) {
+      const already = await findAlreadyHibernatedWorktree(sessionId, target.worktreePath, ownerId, ports.fsOps);
+      assertSyncAdmission();
+      if (already) {
+        if (requireClean && already.dirtyArchived) {
+          return {
+            ok: false,
+            errorCode: 'WORKTREE_DIRTY',
+            message: 'Worktree was already hibernated with archived uncommitted changes and require_clean is enabled.',
+          };
+        }
+        return {
+          ok: true,
+          sessionId,
+          worktreePath: already.worktreePath,
+          baseRepo: already.baseRepo,
+          branch: already.branch,
+          ...(already.sourceBranch ? { sourceBranch: already.sourceBranch } : {}),
+          snapshotHead: already.snapshotHead,
+          dirtyArchived: already.dirtyArchived,
+          alreadyHibernated: true,
+          restorable: true,
+        };
+      }
+      return { ok: false, errorCode: 'NO_WORKTREE', message: 'Target task does not have a Cindy-managed worktree.' };
+    }
+
+    if (target.worktreePath === null) {
+      try {
+        assertSyncAdmission();
+        await client.drizzle
+          .update(sessions)
+          .set({ worktreePath: meta.path })
+          .where(eq(sessions.id, sessionId));
+      } catch (error) {
+        return {
+          ok: false,
+          errorCode: 'PRECONDITION_FAILED',
+          message: `Could not persist worktree binding before hibernation: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      const [verifiedRow] = await client.drizzle
+        .select({ worktreePath: sessions.worktreePath })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      assertSyncAdmission();
+      if (!verifiedRow?.worktreePath || path.resolve(verifiedRow.worktreePath) !== path.resolve(meta.path)) {
+        return {
+          ok: false,
+          errorCode: 'PRECONDITION_FAILED',
+          message: 'Failed to verify SQLite worktree binding before hibernation.',
+        };
+      }
+    } else if (path.resolve(target.worktreePath) !== path.resolve(meta.path)) {
+      return {
+        ok: false,
+        errorCode: 'PRECONDITION_FAILED',
+        message: 'Target task SQLite worktree binding does not match its registered worktree.',
+      };
+    }
+
+    const scheduler = ports.getScheduler();
+    if (!scheduler) {
+      return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Scheduler is not ready; refusing to hibernate worktree.' };
+    }
+
+    const physicalPath = await physicalWorktreeKey(meta.path);
+    assertSyncAdmission();
+    const schedulePreflight = await checkScheduleSafety(
+      client,
+      scheduler,
+      sessionId,
+      target.workingDir,
+      meta.path,
+      physicalPath,
+      assertSyncAdmission,
+    );
+    if (!schedulePreflight.ok) {
+      return { ok: false, errorCode: schedulePreflight.errorCode, message: schedulePreflight.message };
+    }
+
+    const preflight = await preflightHibernateManagedWorktree(meta, ownerId, ports.fsOps, { requireClean });
+    assertSyncAdmission();
+    if (!preflight.ok) {
+      return {
+        ok: false,
+        errorCode: mapFailureToErrorCode(preflight.code),
+        message: preflight.message,
+      };
+    }
+
+    if (ports.hasLiveRuntime(sessionId)) {
+      await ports.quiesceIdleRuntime(sessionId);
+      assertSyncAdmission();
+      if (ports.hasLiveRuntime(sessionId)) {
+        return {
+          ok: false,
+          errorCode: 'TASK_BUSY',
+          message: 'Target task runtime could not be quiesced cleanly.',
+        };
+      }
+    }
+
+    await assertAsyncAdmission();
+    const recheckTarget = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
+    if (!recheckTarget.ok) {
+      return { ok: false, errorCode: recheckTarget.errorCode, message: recheckTarget.message };
+    }
+
+    const fence: WorktreeWorkingDirFence = {
+      targetSessionId: sessionId,
+      matchesWorkingDir: (dir) => isPathWithinWorktreeSync(dir, meta.path, physicalPath),
+    };
+
+    const result = await withWorktreeRestoreMutation(sessionId, () =>
+      ports.hibernateWorktree(meta, {
+        ownerId,
+        assertAdmission: assertSyncAdmission,
+        withScheduleFence: (task) => {
+          const currentScheduler = ports.getScheduler();
+          if (!currentScheduler) {
+            return Promise.reject(new Error('HOST_NOT_READY'));
+          }
+          return currentScheduler.withWorkingDirFence(fence, task);
+        },
+        canHibernate: async () => {
+          try {
+            await assertAsyncAdmission();
+            if (idle && !await idle.isStillEligible(context)) {
+              return { ok: false, code: 'WORKTREE_BUSY', reason: 'activity-changed', message: 'Task is no longer idle.' };
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              code: 'OWNER_CHANGED',
+              reason: 'admission-revoked',
+              message: error instanceof Error ? error.message : String(error),
+            };
+          }
+          if (ports.hasLiveRuntime(sessionId)) {
+            return {
+              ok: false,
+              code: 'WORKTREE_BUSY',
+              reason: 'runtime-active',
+              message: 'Target task runtime reopened during hibernation.',
+            };
+          }
+          const liveTarget = await validateTargetRow(client, sessionId, ports, assertSyncAdmission);
+          if (!liveTarget.ok) {
+            return {
+              ok: false,
+              code: liveTarget.code ?? 'WORKTREE_BUSY',
+              reason: liveTarget.reason ?? 'target-invalid',
+              message: liveTarget.message,
+            };
+          }
+          const currentScheduler = ports.getScheduler();
+          if (!currentScheduler) {
+            return {
+              ok: false,
+              code: 'WORKTREE_BUSY',
+              reason: 'scheduler-unavailable',
+              message: 'Scheduler became unavailable during hibernation.',
+            };
+          }
+          const liveSchedule = await checkScheduleSafety(
+            client,
+            currentScheduler,
+            sessionId,
+            liveTarget.value.workingDir,
+            meta.path,
+            physicalPath,
+            assertSyncAdmission,
+          );
+          if (!liveSchedule.ok) {
+            return {
+              ok: false,
+              code: liveSchedule.code,
+              reason: liveSchedule.reason,
+              message: liveSchedule.message,
+            };
+          }
+          return { ok: true };
+        },
+        onRemoved: () => removeWorktreeSafeDirectory(meta.baseRepo, meta.path),
+        options: { requireClean, ...(idle && { assertIdleBeforeRemove: idle.assertIdleBeforeRemove }) },
+      }),
+    );
+
+    if (!result.ok) {
+      return {
+        ok: false,
+        errorCode: mapFailureToErrorCode(result.code),
+        message: result.message,
+      };
+    }
+
+    ports.onWorktreeChanged(sessionId);
+    return {
+      ok: true,
+      sessionId,
+      worktreePath: result.worktreePath,
+      baseRepo: result.baseRepo,
+      branch: result.branch,
+      ...(result.sourceBranch ? { sourceBranch: result.sourceBranch } : {}),
+      snapshotHead: result.snapshotHead,
+      dirtyArchived: result.dirtyArchived,
+      alreadyHibernated: result.alreadyHibernated,
+      restorable: true,
+    };
+  });
 }
