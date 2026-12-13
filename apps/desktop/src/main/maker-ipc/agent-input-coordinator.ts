@@ -2306,14 +2306,17 @@ export class AgentInputCoordinator {
       enqueueOptions?: Parameters<AgentInputCoordinator['enqueue']>[2];
       sharedReconnectTarget?: Session;
       beforeEnqueue?: () => void;
+      beforeNewInput?: () => void;
+      inputIsCurrent?: () => boolean;
     },
   ): Promise<void> {
     if (!isRestartRecoverableInput(item)) throw new Error('Input source owns recovery; no durable queue receipt');
     const state = this.getState(sessionId);
     const generation = state.generation;
-    const current = () => this.states.get(sessionId) === state && ownerIsCurrent();
     await this.ensureQueueRestored(sessionId);
-    if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+    const current = () => ownerIsCurrent() && this.states.get(sessionId) === state;
+    if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence
+      || options?.inputIsCurrent?.() === false) throw new Error('Durable input is unavailable');
     const lock = `durable-input:${item.clientId}:${crypto.randomUUID()}`;
     this.setInteractionLock(sessionId, lock, true);
     let admitted: AgentInputQueuedMessage | undefined;
@@ -2324,6 +2327,7 @@ export class AgentInputCoordinator {
       if (!current() || state.generation !== generation) throw new Error('Durable input was cancelled');
       await this.enqueueAndFlushSnapshot(sessionId, item, {
         ...options?.enqueueOptions,
+        ...(options?.beforeNewInput ? { beforeNewInput: options.beforeNewInput } : {}),
         onDuplicate: () => { duplicate = true; options?.enqueueOptions?.onDuplicate?.(); },
       }, options?.sharedReconnectTarget, () => {
         owned = state.pendingQueue.find(entry => entry.clientId === item.clientId);
@@ -2332,7 +2336,7 @@ export class AgentInputCoordinator {
           onQueueOwned?.();
         }
       });
-      if (!current() || !owned || !state.pendingQueue.some(queued =>
+      if (!current() || options?.inputIsCurrent?.() === false || !owned || !state.pendingQueue.some(queued =>
         queued.clientId === item.clientId && isRestartRecoverableInput(queued)
         && (state.generation === generation || queued === owned))) {
         throw new Error('Durable input was cancelled');
