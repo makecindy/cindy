@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
   verifiedCloud: null as import('../../../../shared/companionCloud').CompanionCloudSnapshot | null,
-  devices: [] as Array<{ deviceId: string; controlEnabled: boolean; remoteControlEnabled: boolean }>,
+  devices: [] as Array<{ deviceId: string; controlEnabled: boolean; remoteControlEnabled: boolean; isSelf?: boolean }>,
   authoritativeDevices: true,
 }));
 
@@ -151,6 +151,37 @@ describe('teammates in the sidebar-wide search', () => {
       mocks.verifiedCloud = null;
       view.rerender({ query: 'Documents' });
       checkLocal();
+    } finally {
+      localStorage.removeItem(key);
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('finds the cached same-home recovery row by its verified folder path', () => {
+    const owner = 'recovery-search-owner';
+    const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
+    const canonical = '["cloud","actor-writer",null]';
+    const offline = mocks.cloud;
+    setDataOwnerGeneration(owner);
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Projects', parentId: null, collapsed: true }],
+      membership: { [canonical]: 'work' }, pins: [], legacyUnpinned: [],
+      verifiedAliases: { '[null,"writer"]': canonical, '["desk","writer"]': canonical },
+    }));
+    mocks.profiles = [bot('writer', 'Writer')];
+    mocks.remoteBots = [];
+    mocks.devices = [{ deviceId: 'desk', isSelf: true, controlEnabled: true, remoteControlEnabled: true }];
+    mocks.cloud = { ...offline, enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: ['writer'], actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    mocks.verifiedCloud = offline;
+    try {
+      const view = renderHook(() => useTeammateSearchMatches('Projects', null));
+      expect.soft(view.result.current.map(match => match.route)).toEqual(['/bots/remote/desk/writer']);
+      mocks.cloud = { ...mocks.cloud, demotedBotIds: [] };
+      mocks.verifiedCloud = null;
+      view.rerender();
+      expect(view.result.current.map(match => match.route)).toEqual(['/bots/writer']);
     } finally {
       localStorage.removeItem(key);
       setDataOwnerGeneration(null);

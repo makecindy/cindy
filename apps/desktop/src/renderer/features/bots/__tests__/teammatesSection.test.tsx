@@ -888,6 +888,69 @@ describe('one Cindy entry across devices', () => {
     expect(JSON.parse(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')!).pins).toContain('[null,"writer"]');
   });
 
+  it('keeps the verified organization of a projected self-hosted recovery row after an offline remount', async () => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const local = '[null,"writer"]';
+    const device = '["desk","writer"]';
+    const canonical = '["cloud","actor-writer",null]';
+    const offline = mocks.cloud;
+    const live = { ...offline, enabled: true, selfDeviceId: 'desk', humanActorId: 'human', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    mocks.cloud = live;
+    mocks.devices = [{ deviceId: 'desk', name: 'Desk', isSelf: true }];
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem(storageKey, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [local]: 'work' }, pins: [local], legacyUnpinned: [],
+    }));
+    (await renderSidebar()).unmount();
+    const saved = localStorage.getItem(storageKey);
+    expect(JSON.parse(saved!).verifiedAliases).toEqual({ [local]: canonical, [device]: canonical });
+    mocks.cloud = { ...live, demotedBotIds: ['writer'] };
+    mocks.verifiedCloud = offline;
+    const view = await renderSidebar();
+    const row = () => screen.getByText('Writer').closest('[data-teammate-organization-key]')!;
+    const pinRegion = '[aria-label="bots.folders.pinned"]';
+    expect.soft(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
+    expect.soft(row().closest(pinRegion)).toBeTruthy();
+    expect.soft(localStorage.getItem(storageKey)).toBe(saved);
+
+    fireEvent.contextMenu(screen.getByText('Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
+    expect(row().closest('[data-teammate-folder]')?.getAttribute('data-teammate-folder')).toBe('work');
+    expect(JSON.parse(localStorage.getItem(storageKey)!).legacyUnpinned).toEqual([canonical]);
+    fireEvent.contextMenu(screen.getByText('Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+
+    const cachedRecovery = mocks.cloud;
+    mocks.cloud = { ...cachedRecovery, actors: [{ ...cachedRecovery.actors[0]!, id: 'other-actor' }] };
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(device);
+    expect(JSON.parse(localStorage.getItem(storageKey)!).verifiedAliases).toEqual({ [local]: canonical, [device]: canonical });
+    mocks.cloud = cachedRecovery;
+
+    mocks.devices = [{ deviceId: 'other-desk', name: 'Other Desk', isSelf: true }];
+    mocks.authoritativeDevices = false;
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(device);
+    mocks.devices = [{ deviceId: 'desk', name: 'Desk', isSelf: true }];
+    mocks.verifiedCloud = null;
+    mocks.cloud = live;
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
+    expect(row().closest(pinRegion)).toBeTruthy();
+
+    mocks.cloud = { ...live, demotedBotIds: ['writer'] };
+    mocks.verifiedCloud = offline;
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(device);
+    expect(row().closest(pinRegion)).toBeNull();
+    expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+  });
+
   it('reads previously verified organization after an offline roster remount within the same account', async () => {
     const localKey = '[null,"writer"]';
     const peerKey = '["peer","writer"]';

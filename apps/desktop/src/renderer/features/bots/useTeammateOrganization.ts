@@ -5,6 +5,7 @@ import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { useDeviceLinkDeviceList, useDeviceLinkDeviceListAuthoritative } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useCompanionCloud } from './companionCloudStore';
+import { cloudCompanionAt, localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { taskBotKey } from './remoteBotRoster';
 import { cloudTeammateOrganizationKey, emptyTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, migrateTeammateOrganizationKeys,
   parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases,
@@ -113,6 +114,7 @@ function organizationDeviceTuple(source: string): [string | null, string] | null
 export function useTeammateOrganization(ownerId: string | null, singletonCindyDeviceKey?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const verifiedCloud = useCompanionCloud(true);
+  const displayCloud = useCompanionCloud();
   const devices = useDeviceLinkDeviceList();
   const authDeviceId = useCurrentAuthDeviceId();
   const authoritativeDevices = useDeviceLinkDeviceListAuthoritative();
@@ -222,11 +224,17 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
         return !verifiedCloud.demotedBotIds.includes(botId) &&
           saved.verifiedAliases?.[taskBotKey({ id: botId, deviceId: unavailableOnDevice })] === target ? target : resolved;
       }
-      return deviceId !== selfDeviceId && !revokedDevices.has(deviceId) &&
+      if (revokedDevices.has(deviceId)) return resolved;
+      if (deviceId === displayCloud.selfDeviceId && localCompanionNeedsRecovery(displayCloud, botId)) {
+        const actor = cloudCompanionAt(displayCloud, deviceId, botId);
+        return deviceId === selfDeviceId && actor && cloudTeammateOrganizationKey(actor.id) === target &&
+          saved.verifiedAliases?.[taskBotKey({ id: botId })] === target ? target : resolved;
+      }
+      return deviceId !== selfDeviceId &&
         (!authoritativeDevices || linkedDevices.has(deviceId)) ? target : resolved;
     }
     return localOnlyKeys.local.has(resolved) || localOnlyKeys.remote.has(resolved) ? rememberedAliases.get(resolved) ?? resolved : resolved;
-  }, [displayAliases, canRefreshAliases, saved.verifiedAliases, storedLocalAliases, unavailableOnDevice, linkedDevices,
+  }, [displayAliases, displayCloud, canRefreshAliases, saved.verifiedAliases, storedLocalAliases, unavailableOnDevice, linkedDevices,
     selfDeviceId, revokedDevices, authoritativeDevices, verifiedCloud.demotedBotIds, localOnlyKeys, rememberedAliases]);
   const buddyOrganizationKey = useCallback((bot: Parameters<typeof taskBotKey>[0]) =>
     resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
