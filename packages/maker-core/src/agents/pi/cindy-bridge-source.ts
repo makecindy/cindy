@@ -5492,23 +5492,32 @@ export default async function cindyBridge(piApi: any) {
     };
     // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
     // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
-    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown; topIndex: number }>>();
+    const pendingCalls = new Map<string, Array<{
+      array: any[]; index: number; drop: boolean; name?: unknown; topIndex: number; batchKey: number;
+    }>>();
     const removals = new Map<any[], Set<number>>();
-    const recoveryByGroup = new Map<number, Set<string>>();
-    const groupLastRemoval = new Map<number, number>();
+    const recoveryBatches = new Map<number, {
+      notes: Set<string>; firstCall: number; lastRemoval: number;
+    }>();
     const markRemoval = (array: any[], index: number): void => {
       let set = removals.get(array);
       if (!set) removals.set(array, set = new Set());
       set.add(index);
     };
-    // A recovery note belongs to the rejected call's own exchange, never to
-    // whatever user turn happens to be last. groupLastRemoval lets the caller
-    // inject notes only while that exchange is still the tail of the request.
-    const noteRecovery = (group: number, removalIndex: number, note: string): void => {
-      let notes = recoveryByGroup.get(group);
-      if (!notes) recoveryByGroup.set(group, notes = new Set());
-      notes.add(note);
-      groupLastRemoval.set(group, Math.max(groupLastRemoval.get(group) ?? -1, group, removalIndex));
+    // A recovery note belongs to one assistant tool batch, not to a raw wire
+    // item or whatever user turn happens to be last. The batch keeps its first
+    // call and last removed result so the caller can tell whether later content
+    // has already resolved it.
+    const noteRecovery = (batchKey: number, callIndex: number, removalIndex: number, note: string): void => {
+      let batch = recoveryBatches.get(batchKey);
+      if (!batch) {
+        recoveryBatches.set(batchKey, batch = {
+          notes: new Set(), firstCall: callIndex, lastRemoval: removalIndex,
+        });
+      }
+      batch.notes.add(note);
+      batch.firstCall = Math.min(batch.firstCall, callIndex);
+      batch.lastRemoval = Math.max(batch.lastRemoval, removalIndex);
     };
     const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
     const sharesTruncatedId = (left: string, right: string): boolean => {
@@ -5525,11 +5534,11 @@ export default async function cindyBridge(piApi: any) {
       for (const recorded of rejectedIds) if (sharesTruncatedId(recorded, id)) return true;
       return false;
     };
-    const pushCall = (id: string, array: any[], index: number, topIndex: number, name?: unknown): void => {
+    const pushCall = (id: string, array: any[], index: number, topIndex: number, batchKey: number, name?: unknown): void => {
       if (!matchesRejectedId(id)) return;
       let queue = pendingCalls.get(id);
       if (!queue) pendingCalls.set(id, queue = []);
-      queue.push({ array, index, drop: false, name, topIndex });
+      queue.push({ array, index, drop: false, name, topIndex, batchKey });
     };
     const consumeResult = (id: string, entry: any, topIndex: number): boolean => {
       if (!matchesRejectedId(id)) return false;
@@ -5543,13 +5552,29 @@ export default async function cindyBridge(piApi: any) {
         || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
       if (front.drop) {
         markRemoval(front.array, front.index);
-        noteRecovery(front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));
+        noteRecovery(front.batchKey, front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));
       }
       return front.drop;
     };
+    let responsesBatch = -1;
+    let responsesBatchOpen = false;
     for (let j = 0; j < payload[key].length; j++) {
       const message = payload[key][j];
       if (!message || typeof message !== 'object') continue;
+      let batchKey = j;
+      if (key === 'input') {
+        if (message.type === 'function_call' || message.type === 'custom_tool_call') {
+          if (!responsesBatchOpen) {
+            responsesBatch += 1;
+            responsesBatchOpen = true;
+          }
+          batchKey = responsesBatch;
+        } else if (message.type === 'function_call_output' || message.type === 'custom_tool_call_output') {
+          responsesBatchOpen = false;
+        } else if (message.type === 'message' && message.role !== 'assistant') {
+          responsesBatchOpen = false;
+        }
+      }
       // Google contents：调用与结果分别在 model/user 轮的 parts 里；只有需要工具调用
       // ID 的模型(claude-*/gpt-oss-*/Gemini 3+)才把原生 id 带上线，有 id 才能按原 ID
       // 配对剔除，两边成对删除避免孤立引用。无 id 的 parts 无法识别，原样保留。
@@ -5558,7 +5583,7 @@ export default async function cindyBridge(piApi: any) {
           const part = message.parts[i];
           if (!part || typeof part !== 'object') continue;
           if (part.functionCall && typeof part.functionCall.id === 'string') {
-            pushCall(part.functionCall.id, message.parts, i, j, part.functionCall.name);
+            pushCall(part.functionCall.id, message.parts, i, j, j, part.functionCall.name);
           } else if (part.functionResponse && typeof part.functionResponse.id === 'string'
             && consumeResult(part.functionResponse.id, part, j)) {
             markRemoval(message.parts, i);
@@ -5580,7 +5605,7 @@ export default async function cindyBridge(piApi: any) {
       // 不删它等于只删了结果。
       if ((message.type === 'function_call' || message.type === 'custom_tool_call')
         && typeof message.call_id === 'string') {
-        pushCall(message.call_id, payload[key], j, j, message.name);
+        pushCall(message.call_id, payload[key], j, j, batchKey, message.name);
         continue;
       }
       if (Array.isArray(message.content)) {
@@ -5589,7 +5614,7 @@ export default async function cindyBridge(piApi: any) {
           if (!block || typeof block !== 'object') continue;
           if (block.type === 'tool_use' || block.type === 'function_call') {
             const id = block.id ?? block.call_id;
-            if (typeof id === 'string') pushCall(id, message.content, i, j, block.name);
+            if (typeof id === 'string') pushCall(id, message.content, i, j, j, block.name);
           } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string'
             && consumeResult(block.tool_use_id, block, j)) {
             markRemoval(message.content, i);
@@ -5600,7 +5625,7 @@ export default async function cindyBridge(piApi: any) {
         for (let i = 0; i < message.tool_calls.length; i++) {
           const call = message.tool_calls[i];
           if (call && typeof call === 'object' && typeof call.id === 'string') {
-            pushCall(call.id, message.tool_calls, i, j, call.function?.name ?? call.name);
+            pushCall(call.id, message.tool_calls, i, j, j, call.function?.name ?? call.name);
           }
         }
       }
@@ -5608,36 +5633,70 @@ export default async function cindyBridge(piApi: any) {
     for (const queue of pendingCalls.values()) {
       for (const call of queue) {
         markRemoval(call.array, call.index);
-        noteRecovery(call.topIndex, call.topIndex, rejectedToolCallRecoveryText(call.name));
+        noteRecovery(call.batchKey, call.topIndex, call.topIndex, rejectedToolCallRecoveryText(call.name));
       }
     }
     if (!removals.size) return payload;
-    const finalIndex = payload[key].length - 1;
     const topLevel = removals.get(payload[key]);
-    const finalMessage = payload[key][finalIndex];
-    // Feedback is only still actionable when the final exchange left nothing
-    // behind. A kept sibling result, a text answer, or a later user turn means
-    // the rejection is already resolved and must not become a fresh retry order.
-    const finalMessageRemoved = ((): boolean => {
-      if (topLevel?.has(finalIndex)) return true;
-      if (!finalMessage || typeof finalMessage !== 'object') return false;
+    const keptEntries = (array: any[]): any[] => {
+      const removed = removals.get(array);
+      return removed ? array.filter((_, i) => !removed.has(i)) : array;
+    };
+    const hasKeptContent = (message: any): boolean => {
+      if (!message || typeof message !== 'object') return true;
       let sawArray = false;
       for (const field of ['parts', 'content', 'tool_calls'] as const) {
-        const array = finalMessage[field];
-        if (!Array.isArray(array) || !array.length) continue;
+        const array = message[field];
+        if (!Array.isArray(array)) continue;
         sawArray = true;
-        const removed = removals.get(array);
-        if (!removed || removed.size < array.length) return false;
+        if (keptEntries(array).length) return true;
       }
-      if (!sawArray) return false;
-      return !(typeof finalMessage.content === 'string' && finalMessage.content.trim().length > 0);
-    })();
+      if (typeof message.content === 'string' && message.content.trim().length > 0) return true;
+      return sawArray ? false : true;
+    };
+    const onlyToolResults = (message: any): boolean => {
+      if (!Array.isArray(message.content)) return false;
+      const kept = keptEntries(message.content);
+      return kept.length > 0 && kept.every((block: any) => block?.type === 'tool_result');
+    };
+    const onlyGoogleResults = (message: any): boolean => {
+      if (!Array.isArray(message.parts)) return false;
+      const kept = keptEntries(message.parts);
+      return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
+    };
+    // Later assistant output or a new user turn resolves the batch. Successful
+    // siblings in the same result turn do not: a read result cannot stand in for
+    // the codemode call that never ran.
+    const hasResolvingContentAfter = (index: number): boolean => {
+      for (let j = index + 1; j < payload[key].length; j++) {
+        if (topLevel?.has(j)) continue;
+        const message = payload[key][j];
+        if (!message || typeof message !== 'object') return true;
+        if (!hasKeptContent(message)) continue;
+        if (key === 'input') {
+          if (message.type === 'function_call_output' || message.type === 'custom_tool_call_output') continue;
+          return true;
+        }
+        if (key === 'contents') {
+          if (message.role === 'user' && onlyGoogleResults(message)) continue;
+          return true;
+        }
+        if (message.role === 'tool') continue;
+        if (message.role === 'user' && onlyToolResults(message)) continue;
+        return true;
+      }
+      return false;
+    };
+    const latestBatch = [...recoveryBatches.values()].reduce<{
+      notes: Set<string>; firstCall: number; lastRemoval: number;
+    } | undefined>((latest, batch) => {
+      if (!latest) return batch;
+      if (batch.firstCall !== latest.firstCall) return batch.firstCall > latest.firstCall ? batch : latest;
+      return batch.lastRemoval > latest.lastRemoval ? batch : latest;
+    }, undefined);
     const recoveryNotes = new Set<string>();
-    if (finalMessageRemoved) {
-      for (const [group, lastRemoval] of groupLastRemoval) {
-        if (lastRemoval !== finalIndex) continue;
-        for (const note of recoveryByGroup.get(group) ?? []) recoveryNotes.add(note);
-      }
+    if (latestBatch && !hasResolvingContentAfter(latestBatch.lastRemoval)) {
+      for (const note of latestBatch.notes) recoveryNotes.add(note);
     }
     const rebuild = (array: any[]): any[] => {
       const set = removals.get(array);

@@ -2052,6 +2052,35 @@ describe('cindy-bridge extension source', () => {
     expectRejectedToolCallRecovery(out.messages[0].content, 'bash');
   });
 
+  it('keeps feedback for every rejected call in one Responses batch (codex P2)', async () => {
+    const codemodeRejection = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
+    const bashRejection = 'Validation failed for tool "bash": missing command\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-responses', provider: 'openai' }, ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    for (const [toolCallId, toolName, text] of [
+      ['call_bad', 'codemode', codemodeRejection],
+      ['call_bad_2', 'bash', bashRejection],
+    ]) {
+      await live.fire('tool_execution_end', {
+        isError: true, toolCallId, toolName,
+        result: { content: [{ type: 'text', text }] },
+      }, ctx);
+    }
+    const out = await live.fire('before_provider_request', { payload: { input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'function_call', call_id: 'call_bad', name: 'codemode', arguments: '{}' },
+      { type: 'function_call', call_id: 'call_bad_2', name: 'bash', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_bad', output: codemodeRejection },
+      { type: 'function_call_output', call_id: 'call_bad_2', output: bashRejection },
+    ] } }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain('call_bad');
+    expect(wire).not.toContain('call_bad_2');
+    expect(out.input).toHaveLength(1);
+    expectRejectedToolCallRecovery(out.input[0], 'codemode');
+    expectRejectedToolCallRecovery(out.input[0], 'bash');
+  });
+
   it('does not repeat recovery feedback for an exchange that was already resolved (greptile P1)', () => {
     const filter = loadRejectedToolCallFilter();
     const rejection = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
@@ -2153,10 +2182,10 @@ describe('cindy-bridge extension source', () => {
       { functionCall: { id: 'call_ok', name: 'bash', args: {} } },
     ] });
     expect(out.contents[2].role).toBe('user');
-    expect(out.contents[2].parts).toEqual([{
+    expect(out.contents[2].parts[0]).toEqual({
       functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } },
-    }]);
-    expect(JSON.stringify(out)).not.toContain('The previous');
+    });
+    expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
     expect(JSON.stringify(google)).toContain('call_bad');
 
     const withoutModel = filter({
@@ -2411,8 +2440,11 @@ describe('cindy-bridge extension source', () => {
       { role: 'tool', tool_call_id: 'ok', content: 'ordinary failure' },
     ];
     const expectRecoveredRequest = (messages: any[]): void => {
-      expect(messages).toEqual(keptMessages);
-      expect(JSON.stringify(messages)).not.toContain('The previous');
+      expect(messages).toHaveLength(4);
+      expect(messages.slice(0, 3)).toEqual(keptMessages);
+      expect(messages[3].role).toBe('user');
+      expect(messages[3].content).toContain('The previous codemode call was rejected');
+      expect(messages[3].content).not.toContain('Validation failed for tool "');
     };
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
