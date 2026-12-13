@@ -24057,7 +24057,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "协同之式",
+      "label": "建员之法",
       "single": "单人",
       "team": "团队",
       "newHint": "新用：一举布众员于数机",
@@ -24149,10 +24149,7 @@
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
-      "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
-      "alreadyOnTeam": "已在团队",
-      "appendTitle": "为团队增员",
-      "appendMembers_other": "增 {{count}} 人",
+      "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "从 Lead",
@@ -24165,11 +24162,11 @@
       "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
         "title": "常用团队",
-        "navigation": "常用团队与通用范式",
+        "navigation": "常用团队与范式",
         "new": "新常用团队",
         "saveNew": "另存为新常用团队",
         "empty": "尚无常用团队。",
-        "unavailable": "此任事之机暂不可存常用团队。",
+        "unavailable": "差事所在之机暂不可存常用团队。",
         "customized": "已自定",
         "save": "存为常用团队",
         "saved": "已存为常用团队",
@@ -24190,7 +24187,7 @@
           "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此常用团队。",
           "worktree": "请选择可用之 worktree 分支。"
         },
-        "blank": "空白编排",
+        "blank": "空白团队",
         "modified": "有改未存",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",
@@ -24202,7 +24199,7 @@
         "saveOptions": "存录选项",
         "saveAsNew": "另存为新常用团队"
       },
-      "templates": "通用范式",
+      "templates": "范式",
       "modifiedTemplate": "已改",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",
@@ -24218,7 +24215,6 @@
       "removeComputer": "撤机 {{name}}",
       "anotherComputer": "另择一机",
       "memberSettings": "成员之设",
-      "planner": "团队编排",
       "engineAndModel": "引擎与模型",
       "permission": "权限",
       "memberPermissionLabel": "权限：{{mode}}",
@@ -24236,7 +24232,7 @@
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
       "start_other": "启协作 · {{count}} 员",
-      "close": "闭团队编排"
+      "close": "闭团队之窗"
     },
     "createWorker": {
       "title": "立新 Worker",
@@ -24288,7 +24284,7 @@
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
-      "leadComputer": "Lead 所在之机",
+      "leadComputer": "差事所在之机",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "版旧须更",
       "executionDeviceHint": "唯列同名籍、在线且已启远程控制之机。",
@@ -24327,7 +24323,7 @@
       "copyIdentifier": "录 Worker 识别码",
       "identifierCopied": "已录 Worker 识别码",
       "identifierCopyFailed": "未能录 Worker 识别码。",
-      "deviceLabel": "执行之装置",
+      "deviceLabel": "运行之机",
       "modelLabel": "模型",
       "statusAwaiting": "待处置",
       "status": {

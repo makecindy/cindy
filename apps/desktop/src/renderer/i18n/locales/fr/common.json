@@ -24470,7 +24470,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Mode de collaboration",
+      "label": "Mode de création des membres",
       "single": "Individuel",
       "team": "Équipe",
       "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs",
@@ -24570,12 +24570,7 @@
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
       "anotherComputerHint": "Choisir un ordinateur pour ajouter un membre",
-      "onlyThisComputer": "Seul cet ordinateur est disponible. Tous les membres s’exécutent ici.",
-      "alreadyOnTeam": "Déjà dans l’équipe",
-      "appendTitle": "Ajouter des membres à l’équipe",
-      "appendMembers_one": "Ajouter {{count}} membre",
-      "appendMembers_many": "Ajouter {{count}} membres",
-      "appendMembers_other": "Ajouter {{count}} membres",
+      "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
       "taskDirectory": "Dossier de la tâche",
       "followLeadProject": "Suivre Lead",
@@ -24592,7 +24587,7 @@
         "new": "Nouvelle équipe enregistrée",
         "saveNew": "Enregistrer comme nouvelle équipe",
         "empty": "Aucune équipe enregistrée pour le moment.",
-        "unavailable": "Cet ordinateur ne peut pas enregistrer d’équipes.",
+        "unavailable": "Impossible d’enregistrer des équipes sur l’ordinateur de la tâche.",
         "customized": "Personnalisé",
         "save": "Enregistrer l’équipe",
         "saved": "Équipe enregistrée",
@@ -24613,7 +24608,7 @@
           "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau l’équipe enregistrée quand l’ordinateur sera en ligne.",
           "worktree": "Choisissez une branche de worktree disponible."
         },
-        "blank": "Configuration vierge",
+        "blank": "Équipe vide",
         "modified": "Non enregistré",
         "restore": "Restaurer l’équipe enregistrée",
         "removeConfirmTitle": "Retirer l’équipe enregistrée ?",
@@ -24643,7 +24638,6 @@
       "removeComputer": "Retirer l’ordinateur {{name}}",
       "anotherComputer": "Utiliser un autre ordinateur",
       "memberSettings": "Paramètres du membre",
-      "planner": "Configuration de l’équipe",
       "engineAndModel": "Moteur et modèle",
       "permission": "Autorisations",
       "memberPermissionLabel": "Autorisation : {{mode}}",
@@ -24662,7 +24656,7 @@
       "start_one": "Démarrer la collaboration · {{count}} membre",
       "start_many": "Démarrer la collaboration · {{count}} membres",
       "start_other": "Démarrer la collaboration · {{count}} membres",
-      "close": "Fermer la planification de l’équipe"
+      "close": "Fermer la fenêtre de l’équipe"
     },
     "createWorker": {
       "title": "Créer un Worker",
@@ -24714,7 +24708,7 @@
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
-      "leadComputer": "Ordinateur du Lead",
+      "leadComputer": "Ordinateur de la tâche",
       "deviceOnline": "En ligne",
       "deviceNeedsUpdate": "Mise à jour requise",
       "executionDeviceHint": "Seuls les ordinateurs de ce compte qui sont en ligne et dont le contrôle à distance est activé sont listés.",
@@ -24753,7 +24747,7 @@
       "copyIdentifier": "Copier l’identifiant du Worker",
       "identifierCopied": "Identifiant du Worker copié",
       "identifierCopyFailed": "Impossible de copier l’identifiant du Worker.",
-      "deviceLabel": "Appareil d’exécution",
+      "deviceLabel": "S’exécute sur",
       "modelLabel": "Modèle",
       "statusAwaiting": "Action requise",
       "status": {

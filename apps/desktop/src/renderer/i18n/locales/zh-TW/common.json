@@ -24057,7 +24057,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "協同方式",
+      "label": "成員建立方式",
       "single": "單個",
       "team": "團隊",
       "newHint": "新功能：一次編排多位成員，分到多台電腦",
@@ -24068,8 +24068,8 @@
       "lead": "Lead",
       "writeToLead": "寫給 Lead 的話",
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
-      "recheckTeam": "任務電腦已更換，請先核對團隊成員的設定。",
-      "recheckMember": "請在任務電腦上核對這位成員的設定。",
+      "recheckTeam": "任務所在電腦已更換，請先核對團隊成員的設定。",
+      "recheckMember": "請在任務所在電腦上核對這位成員的設定。",
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已設定成員：{{names}}",
       "sendAndEnable": "傳送並開啟協同",
@@ -24149,10 +24149,7 @@
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
       "anotherComputerHint": "選一台電腦來加入成員",
-      "onlyThisComputer": "只有這台電腦可用，成員都在這裡執行",
-      "alreadyOnTeam": "已在團隊",
-      "appendTitle": "新增團隊成員",
-      "appendMembers_other": "新增 {{count}} 人",
+      "onlyThisComputer": "只有一台電腦可用，成員都在同一台電腦上執行",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",
       "followLeadProject": "跟隨 Lead",
@@ -24165,11 +24162,11 @@
       "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
       "favorites": {
         "title": "常用團隊",
-        "navigation": "常用團隊和通用範本",
+        "navigation": "常用團隊和範本",
         "new": "新的常用團隊",
         "saveNew": "另存為新的常用團隊",
         "empty": "還沒有常用團隊。",
-        "unavailable": "這台任務電腦暫時無法儲存常用團隊。",
+        "unavailable": "暫時無法在任務所在電腦儲存常用團隊。",
         "customized": "已自訂",
         "save": "存為常用團隊",
         "saved": "已存為常用團隊",
@@ -24190,7 +24187,7 @@
           "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用這個常用團隊。",
           "worktree": "請選擇可用的 worktree 分支。"
         },
-        "blank": "空白編排",
+        "blank": "空白團隊",
         "modified": "變更未儲存",
         "restore": "還原為已儲存的團隊",
         "removeConfirmTitle": "移除常用團隊？",
@@ -24202,7 +24199,7 @@
         "saveOptions": "儲存選項",
         "saveAsNew": "另存為新的常用團隊"
       },
-      "templates": "通用範本",
+      "templates": "範本",
       "modifiedTemplate": "已修改",
       "developmentReview": "開發 + 審查",
       "developmentTest": "開發 + 測試",
@@ -24218,7 +24215,6 @@
       "removeComputer": "移除電腦 {{name}}",
       "anotherComputer": "使用另一台電腦",
       "memberSettings": "成員設定",
-      "planner": "團隊編排",
       "engineAndModel": "引擎與模型",
       "permission": "權限",
       "memberPermissionLabel": "權限：{{mode}}",
@@ -24236,7 +24232,7 @@
       "changeRole": "變更 {{name}} 的角色",
       "start_one": "開啟協同 · {{count}} 人",
       "start_other": "開啟協同 · {{count}} 人",
-      "close": "關閉團隊編排"
+      "close": "關閉團隊視窗"
     },
     "createWorker": {
       "title": "建立新 Worker",
@@ -24288,7 +24284,7 @@
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
-      "leadComputer": "Lead 所在電腦",
+      "leadComputer": "任務所在電腦",
       "deviceOnline": "線上",
       "deviceNeedsUpdate": "版本過舊，需更新",
       "executionDeviceHint": "只列出同帳號、線上並開啟遠端控制的電腦。",
@@ -24327,7 +24323,7 @@
       "copyIdentifier": "複製 Worker 識別碼",
       "identifierCopied": "已複製 Worker 識別碼",
       "identifierCopyFailed": "無法複製 Worker 識別碼。",
-      "deviceLabel": "執行裝置",
+      "deviceLabel": "執行電腦",
       "modelLabel": "模型",
       "statusAwaiting": "待處理",
       "status": {

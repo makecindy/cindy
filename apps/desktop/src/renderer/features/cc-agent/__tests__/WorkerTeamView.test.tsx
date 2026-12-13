@@ -403,7 +403,7 @@ describe('team planner device layout', () => {
     expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
   });
 
-  it('uses the device card subtitle for an unnamed local member computer', () => {
+  it('identifies an unnamed local computer in the member settings', () => {
     const onSubmit = vi.fn();
     const localLabel = 'orca.createWorker.thisComputer';
     const planner = (name: string) => <Planner onSubmit={onSubmit} limits={limitsWithRoom}
@@ -413,8 +413,8 @@ describe('team planner device layout', () => {
     const card = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
     fireEvent.click(card.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
     const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
-    const subtitle = card.getByText('orca.teamView.localComputerDescription');
-    expect(settings.getByText(subtitle.textContent!)).toBeTruthy();
+    expect(card.getByText('orca.createWorker.deviceOnline')).toBeTruthy();
+    expect(settings.getByText('orca.teamView.localComputerDescription')).toBeTruthy();
 
     view.rerender(planner('MacBook Pro'));
     expect(settings.getByText(`MacBook Pro · ${localLabel}`)).toBeTruthy();
@@ -486,7 +486,7 @@ describe('team planner device layout', () => {
     view.rerender(planner(false));
     expect(screen.queryByTestId('worker-team-local-grid')).toBeNull();
     const remote = within(screen.getByRole('region', { name: 'Mini' }));
-    expect(remote.getByText('settings.remote.deviceUnavailable')).toBeTruthy();
+    expect(remote.getByText('ccAgent.sidebar.deviceGroup.offline')).toBeTruthy();
     fireEvent.click(remote.getByRole('button', { name: 'orca.teamView.removeComputer' }));
     expect(screen.queryByRole('region', { name: 'Mini' })).toBeNull();
     expect(screen.getByTestId('worker-team-local-grid')).toBeTruthy();
@@ -510,7 +510,7 @@ describe('team planner device layout', () => {
     ];
     view.rerender(<Planner onSubmit={onSubmit} limits={limitsWithRoom} devices={devices} leadComputer={leadComputer} />);
     const card = screen.getByRole('region', { name: 'MacBook Pro' });
-    expect(within(card).getByText('orca.teamView.localComputerDescription')).toBeTruthy();
+    expect(within(card).getByText('orca.createWorker.deviceOnline')).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Studio Mac' })).toBeNull();
 
     view.rerender(<Planner onSubmit={onSubmit} limits={limitsWithRoom} devices={devices}
@@ -538,12 +538,40 @@ describe('team planner device layout', () => {
 
     expect(remote.className).toBe(local.className);
     expect(remote.hasAttribute('data-online')).toBe(false);
-    expectDot(local, 'orca.teamView.localComputerDescription', 'bg-[var(--status-success)]');
-    expectDot(remote, 'orca.createWorker.deviceOnline · settings.remoteControl.v2.protocol.deviceLink', 'bg-[var(--status-success)]');
+    expectDot(local, 'orca.createWorker.deviceOnline', 'bg-[var(--status-success)]');
+    expectDot(remote, 'orca.createWorker.deviceOnline', 'bg-[var(--status-success)]');
     view.rerender(planner([{ ...mini, supported: false }]));
     expectDot(remote, 'orca.createWorker.deviceNeedsUpdate', 'bg-[var(--warning-fg)]');
     view.rerender(planner([{ ...mini, online: false }]));
-    expectDot(remote, 'settings.remote.deviceUnavailable', 'bg-[var(--text-tertiary)]');
+    expectDot(remote, 'ccAgent.sidebar.deviceGroup.offline', 'bg-[var(--text-tertiary)]');
+  });
+
+  it.each([
+    ['agent-net', 'agentNet'],
+    ['device-link', 'deviceLink'],
+  ] as const)('shows %s only in the canvas device status tooltip', async (protocol, protocolKey) => {
+    const device: WorkerTeamDevice = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true, protocol };
+    const user = userEvent.setup();
+    const planner = (creating: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      devices={[device]} firstMemberValues={{ executionDeviceId: device.deviceId }}
+      activeCreationDeviceIds={creating ? new Set([device.deviceId]) : undefined} />;
+    const view = render(planner(false));
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const card = within(screen.getByRole('region', { name: device.name }));
+    const connection = `settings.remoteControl.v2.protocol.${protocolKey}`;
+
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(card.queryByText(connection)).toBeNull();
+    await user.hover(card.getByText('orca.createWorker.deviceOnline'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe(connection);
+    await user.hover(card.getByRole('heading', { name: device.name }));
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+
+    view.rerender(planner(true));
+    expect(card.getByText('orca.teamProgress.status.creating')).toBeTruthy();
+    expect(card.queryByText(connection)).toBeNull();
+    await user.hover(card.getByText('orca.createWorker.deviceOnline'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe(connection);
   });
 
   it.each([

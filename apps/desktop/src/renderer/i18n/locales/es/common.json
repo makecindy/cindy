@@ -24470,7 +24470,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Modo de colaboración",
+      "label": "Modo de creación de miembros",
       "single": "Individual",
       "team": "Equipo",
       "newHint": "Nuevo: organiza varios miembros en distintos equipos",
@@ -24570,12 +24570,7 @@
       "localComputerDescription": "Local · Este equipo",
       "leadAssignsWork": "Lead asigna todo el trabajo",
       "anotherComputerHint": "Elige un equipo para añadir un miembro",
-      "onlyThisComputer": "Solo está disponible este equipo. Todos los miembros se ejecutan aquí.",
-      "alreadyOnTeam": "Ya está en el equipo",
-      "appendTitle": "Añadir miembros al equipo",
-      "appendMembers_one": "Añadir {{count}} miembro",
-      "appendMembers_many": "Añadir {{count}} miembros",
-      "appendMembers_other": "Añadir {{count}} miembros",
+      "onlyThisComputer": "Solo hay un ordenador disponible. Todos los miembros se ejecutan en él.",
       "emptyTeam": "Todavía no hay miembros",
       "taskDirectory": "Directorio de la tarea",
       "followLeadProject": "Seguir a Lead",
@@ -24592,7 +24587,7 @@
         "new": "Nuevo equipo guardado",
         "saveNew": "Guardar como equipo nuevo",
         "empty": "Aún no hay equipos guardados.",
-        "unavailable": "Este ordenador no puede guardar equipos.",
+        "unavailable": "No se pueden guardar equipos en el ordenador de la tarea.",
         "customized": "Personalizado",
         "save": "Guardar equipo",
         "saved": "Equipo guardado",
@@ -24613,7 +24608,7 @@
           "directoryUnchecked": "Falta comprobar esta carpeta. Vuelve a aplicar el equipo guardado cuando el ordenador esté en línea.",
           "worktree": "Elige una rama de worktree disponible."
         },
-        "blank": "Configuración en blanco",
+        "blank": "Equipo vacío",
         "modified": "Sin guardar",
         "restore": "Restaurar el equipo guardado",
         "removeConfirmTitle": "¿Quitar el equipo guardado?",
@@ -24643,7 +24638,6 @@
       "removeComputer": "Quitar el equipo {{name}}",
       "anotherComputer": "Usar otro equipo",
       "memberSettings": "Configuración del miembro",
-      "planner": "Configuración del equipo",
       "engineAndModel": "Motor y modelo",
       "permission": "Permisos",
       "memberPermissionLabel": "Permiso: {{mode}}",
@@ -24662,7 +24656,7 @@
       "start_one": "Iniciar colaboración · {{count}} miembro",
       "start_many": "Iniciar colaboración · {{count}} miembros",
       "start_other": "Iniciar colaboración · {{count}} miembros",
-      "close": "Cerrar la planificación del equipo"
+      "close": "Cerrar la ventana del equipo"
     },
     "createWorker": {
       "title": "Crear nuevo Worker",
@@ -24714,7 +24708,7 @@
       "moreSettings": "Más configuración",
       "executionDeviceLabel": "Ejecutar en",
       "thisComputer": "Local",
-      "leadComputer": "Computadora del Lead",
+      "leadComputer": "Ordenador de la tarea",
       "deviceOnline": "En línea",
       "deviceNeedsUpdate": "Requiere actualización",
       "executionDeviceHint": "Solo se muestran los equipos de esta cuenta que están en línea y tienen el control remoto habilitado.",
@@ -24753,7 +24747,7 @@
       "copyIdentifier": "Copiar ID del Worker",
       "identifierCopied": "ID del Worker copiado",
       "identifierCopyFailed": "No se pudo copiar el ID del Worker.",
-      "deviceLabel": "Dispositivo de ejecución",
+      "deviceLabel": "Se ejecuta en",
       "modelLabel": "Modelo",
       "statusAwaiting": "Requiere atención",
       "status": {

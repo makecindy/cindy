@@ -386,8 +386,13 @@ export default {
       });
       assert.equal(pointerFocus.visible, false, JSON.stringify(pointerFocus));
       const status = await ui.t('orca.teamProgress.status.creating');
-      const local = await ui.t('orca.createWorker.thisComputer');
-      await dialog.locator('.worker-team-device[data-creating="true"]').getByText(`${status} · ${local}`, { exact: true }).waitFor();
+      const device = dialog.locator('.worker-team-device[data-creating="true"]');
+      const creationStatus = device.locator('span.sr-only').filter({ hasText: status });
+      await creationStatus.waitFor({ state: 'attached' });
+      assert.equal(await creationStatus.textContent(), status);
+      const deviceStatus = creationStatus.locator('..');
+      await deviceStatus.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).waitFor();
+      await deviceStatus.locator(':scope > .worker-team-creation-spinner').waitFor();
       const group = dialog.getByRole('radiogroup', { name: await ui.t('orca.teamMode.label'), exact: true });
       const team = group.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
       const single = group.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });

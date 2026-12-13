@@ -24057,7 +24057,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "コラボレーションモード",
+      "label": "メンバーの作成方法",
       "single": "単独",
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます",
@@ -24149,10 +24149,7 @@
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
-      "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
-      "alreadyOnTeam": "チームに参加済み",
-      "appendTitle": "チームメンバーを追加",
-      "appendMembers_other": "{{count}} 人を追加",
+      "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
       "followLeadProject": "Lead に従う",
@@ -24169,7 +24166,7 @@
         "new": "新しい保存済みチーム",
         "saveNew": "新しいチームとして保存",
         "empty": "保存済みチームはまだありません。",
-        "unavailable": "このコンピューターではチームを保存できません。",
+        "unavailable": "タスクを実行するコンピューターではチームを保存できません。",
         "customized": "カスタマイズ済み",
         "save": "チームを保存",
         "saved": "チーム保存済み",
@@ -24190,7 +24187,7 @@
           "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、保存済みチームをもう一度適用してください。",
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
-        "blank": "空の編成",
+        "blank": "空のチーム",
         "modified": "未保存",
         "restore": "保存済みチームの内容に戻す",
         "removeConfirmTitle": "保存済みチームを削除しますか？",
@@ -24202,7 +24199,7 @@
         "saveOptions": "保存オプション",
         "saveAsNew": "新しいチームとして保存"
       },
-      "templates": "共通テンプレート",
+      "templates": "テンプレート",
       "modifiedTemplate": "変更あり",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
@@ -24218,7 +24215,6 @@
       "removeComputer": "コンピューター {{name}} を削除",
       "anotherComputer": "別のコンピューターを使う",
       "memberSettings": "メンバー設定",
-      "planner": "チーム構成",
       "engineAndModel": "エンジンとモデル",
       "permission": "権限",
       "memberPermissionLabel": "権限：{{mode}}",
@@ -24236,7 +24232,7 @@
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
-      "close": "チーム編成を閉じる"
+      "close": "チームのウィンドウを閉じる"
     },
     "createWorker": {
       "title": "新しい Worker を作成",
@@ -24288,7 +24284,7 @@
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
-      "leadComputer": "Lead のコンピューター",
+      "leadComputer": "タスクを実行するコンピューター",
       "deviceOnline": "オンライン",
       "deviceNeedsUpdate": "要アップデート",
       "executionDeviceHint": "同じアカウントで、オンラインかつリモート操作が有効なコンピューターのみ表示します。",
@@ -24327,7 +24323,7 @@
       "copyIdentifier": "Worker ID をコピー",
       "identifierCopied": "Worker ID をコピーしました",
       "identifierCopyFailed": "Worker ID をコピーできませんでした。",
-      "deviceLabel": "実行デバイス",
+      "deviceLabel": "実行コンピューター",
       "modelLabel": "モデル",
       "statusAwaiting": "要対応",
       "status": {
