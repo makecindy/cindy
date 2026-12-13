@@ -122,6 +122,18 @@ function emit(
     }
   });
 }
+it('uses UIKit window-local overlap when a Duo split window receives full-screen keyboard coordinates', () => {
+  native.viewport = { width: 466, height: 678 };
+  native.shown = true;
+  native.metrics = frame(278, 664, 942);
+  const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
+  act(() => root.render(<Harness adaptive={geometry} />));
+  expect(result.value).toBe(278);
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
+  expect(result.value).toBe(310);
+  emit('keyboardDidHide');
+  expect(result.value).toBe(0);
+});
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   native.keyboard.height.value = 0;
@@ -138,6 +150,31 @@ beforeEach(() => {
   native.listeners.clear();
   container = document.createElement("div");
   root = createRoot(container);
+});
+it("preserves the latest frame and dismissal across native overlap updates with stale metrics", () => {
+  native.shown = true;
+  native.metrics = frame(350);
+  const geometry = { width: 390, height: 844, keyboardOverlap: 350 } as any;
+  const renderOverlap = (keyboardOverlap: number) => {
+    act(() => root.render(
+      <Harness adaptive={{ ...geometry, keyboardOverlap }} />,
+    ));
+  };
+  renderOverlap(350);
+  for (const height of [430, 320]) {
+    emit("keyboardDidChangeFrame", frame(height));
+    expect(result.value).toBe(height);
+    renderOverlap(height);
+    expect(result.value).toBe(height);
+  }
+  emit("keyboardWillHide");
+  native.keyboard.height.value = 100;
+  renderOverlap(100);
+  expect(result.value).toBe(100);
+  emit("keyboardDidHide");
+  renderOverlap(0);
+  emit("keyboardDidChangeFrame", frame(320));
+  expect(result.value).toBe(0);
 });
 afterEach(() => {
   act(() => root.unmount());

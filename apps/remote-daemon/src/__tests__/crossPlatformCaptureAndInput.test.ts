@@ -298,6 +298,7 @@ rl.on('line', (line) => {
     const inputScript = path.join(tmpRoot, 'exiting-input');
     await fs.writeFile(inputScript, `#!${process.execPath}
 const readline = require('node:readline');
+process.stdout.write('ready\\n');
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   if (JSON.parse(line).some((event) => event.kind === 'move')) process.exit(1);

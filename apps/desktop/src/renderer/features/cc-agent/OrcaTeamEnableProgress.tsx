@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
@@ -15,6 +16,7 @@ export interface WorkerTeamCreationProgress {
   draft: WorkerTeamDraft;
   canvas?: WorkerTeamCanvas;
   leadTitle: string;
+  headingStatus?: string;
   running: boolean;
   activeCreationDeviceIds: ReadonlySet<string | null>;
   memberStatus: ReadonlyMap<string, ReactNode>;
@@ -57,9 +59,10 @@ function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['pr
 }
 
 export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
-  leadTitle, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
+  leadTitle, appending = false, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
 }: {
   leadTitle?: string;
+  appending?: boolean;
   onBackground: () => void;
   onClose: () => void;
   onEscape: () => void;
@@ -94,6 +97,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const counts = { created: createdCount, total: members.length };
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
+  const headingStatus = appending ? (running ? t('orca.teamProgress.headingCreating', counts) : summary) : undefined;
   const details = <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
@@ -134,7 +138,9 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
             <span className="shrink-0">{memberStatus.get(id)}</span>
           </div>
           {failure && <p className={progress.status === 'not-created' ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]'}>
-            {getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
+            {appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
+              ? t('orca.teamProgress.configurationUnavailable')
+              : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
           </p>}
           {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
             <p className="text-[var(--warning-fg)]">
@@ -202,5 +208,5 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;
-  return { draft, canvas, leadTitle: title, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
+  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
 }

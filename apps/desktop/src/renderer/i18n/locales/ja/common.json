@@ -13810,14 +13810,20 @@
       "resume": "仲間を再開",
       "delete": "完全に削除",
       "deleteTitle": "仲間を完全に削除",
-      "deleteDescription": "{{name}} を削除すると、プロフィール、記憶、作業ディレクトリ、チャンネル接続、自動化タスクが完全に削除されます。タスク履歴と独立したworktreeは保持されます。",
+      "deleteDescription": "{{name}} を削除すると、グループチャットや外部 IM 連携が解除され、ローカルフォルダ、自動化、チャット履歴、worktree も完全に削除されます。この操作は取り消せません。",
       "working": "更新中…",
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",
-      "restarted": "再起動しました。メッセージを送信して続けられます。"
+      "restarted": "再起動しました。メッセージを送信して続けられます。",
+      "deleteNamedTitle": "「{{name}}」を削除しますか？",
+      "deleteDescriptionKeepProject": "{{name}} を削除し、グループチャットや外部 IM 連携を解除しますが、ローカルプロジェクトフォルダ、ファイル、自動化は通常のプロジェクトとして残ります。",
+      "deleteOfflineDescription": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、自動化、チャット履歴、worktree をバックグラウンドで自動削除します。",
+      "deleteOfflineDescriptionKeepProject": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、ファイル、自動化を通常のプロジェクトとして自動的に残します。",
+      "keepLocalProject": "ローカルプロジェクトと自動化を残す",
+      "deleted": "仲間を削除しました"
     },
     "backToChat": "チャットに戻る",
     "memory": {
@@ -24078,6 +24084,7 @@
       "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
+      "configurationUnavailable": "選択したモデルまたはコラボレーション設定を利用できません。",
       "title": "作成の進捗",
       "summary": "{{created}} / {{total}} 準備完了",
       "headingCreating": "作成中 {{created}} / {{total}}",
@@ -24136,6 +24143,11 @@
       "taskComputer": "タスクを実行するコンピューター"
     },
     "teamView": {
+      "appendTitle": "チームメンバーを追加",
+      "alreadyOnTeam": "チームに参加済み",
+      "existingCount_other": "参加済み {{count}} 人",
+      "appendCount_other": "追加予定 {{count}} 人",
+      "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
@@ -24220,6 +24232,7 @@
       "invalidMember": "マークされたメンバーの設定を確認してください。",
       "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
+      "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}} の役割を変更",
@@ -27305,6 +27318,10 @@
     "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
+    "hideAccounts": "アカウント情報を隠す",
+    "hiddenAccountsHint": "アカウント情報を非表示にしています。スイッチをオフにするとルートを編集できます。",
+    "privateRoute": "ルート {{index}}",
+    "privateSource": "ソース {{index}}",
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",

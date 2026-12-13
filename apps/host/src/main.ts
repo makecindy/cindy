@@ -38,7 +38,7 @@ import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-i
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged } from './plugins/roster-changed.ts';
-import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
@@ -219,7 +219,8 @@ import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTur
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
-import { createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -2461,7 +2462,10 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+const sessionControlAdmission = createSessionControlAdmission(profileOccupancy.admission,
+  () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
+  sessionControlAdmission,
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
   maintenance,
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
@@ -3074,14 +3078,18 @@ async function beginHostOwnerHandoff(): Promise<() => void> {
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
-const setLegacySessionExtraDirs = createLegacyHostExtraDirs({
+const sessionDirectoryPorts: Parameters<typeof createLegacyHostExtraDirs>[0] = {
   getMaker: () => agentGraph?.maker,
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   profileHoldReason: () => inputQueue.profileHoldReason(),
   persistSessionFields: (id, patch, beforeDirectoryCommit) => runtimeSelection.persistSessionFields(id, patch, { beforeDirectoryCommit }),
-});
+};
+const setLegacySessionExtraDirs = sessionControlAdmission
+  ? createHostSessionDirectories({ ...sessionDirectoryPorts, admission: sessionControlAdmission }).setExtraDirs
+  : createLegacyHostExtraDirs(sessionDirectoryPorts);
 
 const hostGoal = createHostGoalRuntime({
+  admission: sessionControlAdmission,
   input: {
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHoldReason: inputQueue.profileHoldReason,
@@ -3410,8 +3418,8 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
   });
 }
 
-const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
-  admission: profileOccupancy.admission,
+const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
@@ -3439,7 +3447,8 @@ const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
   get recoverSkillInstalls() { return recoverSkillInstalls; },
   get telegram() { return telegram; },
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
-}));
+};
+const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
@@ -5443,6 +5452,7 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      migrateProjectSchedules: hostScheduler.migrateCompanionProjectSchedules,
       onRetiredTasksChanged: (states) => {
         for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
           sessionId: id, status, patch: { status, source } });
@@ -5901,6 +5911,7 @@ const stop = () => {
     stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
+      sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       workdirProbeHostClient.dispose();
