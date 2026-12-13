@@ -8454,6 +8454,8 @@ function NewSessionComposerInput({
           cardActive={composerCardActive}
           cursorColor={colors.inputCaret}
           inputRef={firstMessageInputRef}
+          onHardwareSubmit={canCreate && composerShowCreateButton && !voiceIsBusy && !voiceStartPending
+            ? () => { void create(); } : undefined}
           leading={leading}
           inputFrameAnimatedStyle={composerResize.frameStyle}
           collapseProgress={composerResize.collapseProgress}

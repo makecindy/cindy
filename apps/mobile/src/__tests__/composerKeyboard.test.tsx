@@ -329,6 +329,19 @@ describe('composer keyboard geometry and motion', () => {
     expect(height()).toBe(0);
   });
 
+  it('uses only the part of an iPad keyboard crossing the current window bottom', () => {
+    native.platform.isPad = true;
+    render();
+    const event = keyboardEvent();
+    emit('keyboardWillShow', { ...event, endCoordinates: { ...event.endCoordinates, screenX: 220 } });
+    expect(height()).toBe(0);
+    emit('keyboardWillChangeFrame', { ...event, endCoordinates: { ...event.endCoordinates,
+      screenX: -400, width: 1180, screenY: 740 } });
+    expect(height()).toBe(104);
+    emit('keyboardWillChangeFrame', { ...event, endCoordinates: { ...event.endCoordinates, screenX: -410 } });
+    expect(height()).toBe(0);
+  });
+
   it('keeps the last docked height when iPhone reports an impossible keyboard frame', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     native.viewport = { width: 400, height: 900, scale: 3, fontScale: 1 };

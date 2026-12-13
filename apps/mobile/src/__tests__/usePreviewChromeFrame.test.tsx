@@ -33,3 +33,18 @@ describe.each(['ios', 'android'])('ordinary %s document chrome', platform => {
     expect(result.current).toMatchObject({ top: 59, documentHeaderHeight: 64, documentContentTop: 123 });
   });
 });
+
+it('clears the window controls horizontally, moving the entire header down in a narrow window', () => {
+  state.platform = 'ios';
+  state.window = { width: 990, height: 720, insets: { top: 24, left: 0, right: 0, bottom: 20 },
+    regularWidth: true, regularHeight: true, barEdge: 'none', reservedRegionsSupported: false, regions: [],
+    windowControls: { x: 0, y: 0, width: 72, height: 56 } };
+  const { result, rerender } = renderHook(usePreviewChromeFrame);
+  expect(result.current).toMatchObject({ top: 24, left: 80, right: 12, documentContentTop: 88 });
+  state.window = { ...state.window, width: 340, regularWidth: false };
+  rerender();
+  expect(result.current).toMatchObject({ top: 56, left: 12, right: 12, documentContentTop: 120 });
+  state.window = { ...state.window, windowControls: undefined, width: 1180 };
+  rerender();
+  expect(result.current).toMatchObject({ top: 24, left: 12, right: 12, documentContentTop: 88 });
+});

@@ -6787,6 +6787,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [conversationShareBusy, exportConversationSharePng, selectedShareMessages.length, shareSelectionActive, shareSelectionRevision, t]);
   async function send(options: {
+    keepFocus?: boolean;
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     independentText?: string;
@@ -6901,6 +6902,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const collapseComposerAfterSend = () => {
       setComposerVoiceHoldArmed(false);
+      if (options.keepFocus) return;
       composerInputRef.current?.blur();
       Keyboard.dismiss();
     };
@@ -8237,6 +8239,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
 
     return {
+      onHardwareSubmit: composerShowSendButton && !composerSendSlotIsStop && !composerSendDisabled && !voiceIsBusy && !voiceStartPending
+        ? () => { void send({ keepFocus: true }); } : undefined,
       toolbar: renderComposerToolbar(),
       leading: renderComposerCompactLeading(),
       trailing: renderComposerTrailingActions(),
@@ -14330,7 +14334,7 @@ function SessionHeaderBar({
   const headerInsets = headerWindow.insets;
   const listOnly = !!onOpenSessionList && headerWindow.height > headerWindow.width;
   const nativeTitleMaxWidth = sessionNavigationTitleMaxWidth({
-    barWidth: headerWindow.width - headerInsets.left - headerInsets.right,
+    barWidth: headerWindow.width - Math.max(headerInsets.left, headerWindow.windowControls?.width ?? 0) - headerInsets.right,
     additionalListButton: !!onOpenSessionList && !listOnly, detailsOnly: workerHeader, statusRowReserve,
   });
   const sessionListButton = onOpenSessionList ? (
@@ -14912,6 +14916,7 @@ interface SessionComposerControlState {
   composerVoicePlacement: ReturnType<typeof resolveMobileComposerVoiceButtonPlacement> | undefined;
 }
 interface SessionComposerControls {
+  onHardwareSubmit?: () => void;
   toolbar: ReactNode;
   leading: ReactNode;
   trailing: ReactNode;
@@ -15371,6 +15376,7 @@ function SessionComposerInput({
                     inputFrameRef={composerResize.textFrameRef}
                     collapseProgress={composerResize.collapseProgress}
                     inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
+                    onHardwareSubmit={controls.onHardwareSubmit}
                     inputElement={
                 <ComposerRichInput
                         ref={composerInputRef}

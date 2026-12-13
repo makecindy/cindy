@@ -6,6 +6,7 @@ public class CindyComposerModule: Module {
     Name("CindyComposer")
     Constant("available") { true }
     Constant("keyboardRecovery") { true }
+    Constant("hardwareSubmit") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -43,6 +44,44 @@ public class CindyComposerModule: Module {
         return true
       }
     }
+    View(ComposerKeyboardScope.self) {
+      ViewName("KeyboardScope")
+      Events("onHardwareSubmit")
+    }
+  }
+}
+
+final class ComposerKeyboardScope: ExpoView {
+  let onHardwareSubmit = EventDispatcher()
+
+  private lazy var submitCommands = [UIKeyModifierFlags(), .command].map { flags in
+    let command = UIKeyCommand(input: "\r", modifierFlags: flags, action: #selector(submit))
+    command.wantsPriorityOverSystemBehavior = true
+    return command
+  }
+
+  override var keyCommands: [UIKeyCommand]? {
+    (super.keyCommands ?? []) + submitCommands
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(submit) { return readyEditor(in: self) != nil }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  private func readyEditor(in view: UIView) -> UITextView? {
+    if let text = view as? UITextView, text.isFirstResponder, text.isEditable, text.markedTextRange == nil {
+      return text
+    }
+    for child in view.subviews {
+      if let editor = readyEditor(in: child) { return editor }
+    }
+    return nil
+  }
+
+  @objc private func submit() {
+    guard readyEditor(in: self) != nil else { return }
+    onHardwareSubmit([:])
   }
 }
 

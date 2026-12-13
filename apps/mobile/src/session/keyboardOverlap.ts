@@ -6,7 +6,10 @@ type Viewport = { width: number; height: number };
 
 export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
   if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
-  return isDockedKeyboard({ x: frame.screenX, y: frame.screenY, ...frame }, viewport.width)
+  const width = Platform.OS === 'ios' && Platform.isPad
+    ? Math.max(0, Math.min(viewport.width, frame.screenX + frame.width) - Math.max(0, frame.screenX))
+    : frame.width;
+  return isDockedKeyboard({ ...frame, x: frame.screenX, y: frame.screenY, width }, viewport.width)
     && frame.screenY + frame.height >= viewport.height
     ? Math.max(0, Math.min(frame.height, viewport.height - frame.screenY))
     : 0;
@@ -64,7 +67,7 @@ export function loadDockedKeyboardHeights() {
 }
 
 export function rememberDockedKeyboard(frame: KeyboardMetrics, viewport: Viewport) {
-  if (Platform.OS !== 'ios' || frame.height <= 0 || isImplausibleIPhoneKeyboardFrame(frame, viewport)
+  if (Platform.OS !== 'ios' || Platform.isPad || frame.height <= 0 || isImplausibleIPhoneKeyboardFrame(frame, viewport)
     || Math.abs(frame.screenY + frame.height - viewport.height) > 1) return;
   const key = Math.round(viewport.width);
   const value = Math.round(frame.height);

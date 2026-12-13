@@ -1802,6 +1802,22 @@ describe('group composer', () => {
     expect(h.row.collapsedOverflowText).toBe(long);
   });
 
+  it('submits once from the hardware keyboard without dismissing the focused group editor', async () => {
+    await render(group({ openPlan: null }));
+    await act(async () => h.row.onFocus());
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    await type('看看这张');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await act(async () => { h.row.onHardwareSubmit(); h.row.onHardwareSubmit(); });
+    expect(h.chat.act.mock.calls.filter(([action]: unknown[]) => action === 'send')).toHaveLength(1);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '看看这张' }));
+    expect(h.row.value).toBe('');
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
     const originalId = '11111111-1111-4111-8111-111111111111';
