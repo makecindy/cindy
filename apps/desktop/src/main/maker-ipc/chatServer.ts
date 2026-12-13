@@ -1203,13 +1203,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       throw error;
     });
   }
-  const beginUpgrade = () => {
+  const beginUpgrade = () => roomOperation.exit(() => {
     if (Date.now() >= upgradeRetryAt) {
       upgradeRetryAt = Infinity;
       upgrade = undefined;
       void ensureUpgrade('background').catch(() => undefined);
     }
-  };
+  });
   function resumeUnarchivedUpgrade(roomId: string) {
     void (upgrade ?? Promise.resolve()).catch(() => undefined).then(() => {
       if (!current()) return;
@@ -1272,7 +1272,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   function ensureRegistered(): Promise<void> {
     if (!selfId) return register('foreground');
-    void register('background').catch(() => undefined);
+    void roomOperation.exit(() => register('background')).catch(() => undefined);
     return Promise.resolve();
   }
   let registryKey = '';
@@ -1378,9 +1378,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       throw error;
     }), current);
   }
-  async function syncCompanionHomes(request: typeof workApi) {
+  async function syncCompanionHomes(request: typeof workApi): Promise<void> {
+    if (roomOperation.getStore()) return roomOperation.exit(() => syncCompanionHomes(request));
     const host = deps.companionCloud;
-    if (!host || !current()) return;
+    if (!host || !ownerCurrent()) return;
     if (!companionHome || !selfDeviceId) {
       companion?.dispose(); companion = undefined;
       host.homes.update(companionSnapshot({ enabled: false, selfDeviceId, humanActorId: selfId || null, actors: [] }));
@@ -1390,7 +1391,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (companion && companionSelf !== self) { companion.dispose(); companion = undefined; }
     companionSelf = self;
     companion ??= startCompanionCloud({ api, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
-      host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current, log: deps.log,
+      host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current: ownerCurrent, log: deps.log,
       transcript: deps.chatHistoryStore ? async (roomId, actorId, refresh) => {
         const cache = history()!;
         const key = `${actorId}:${roomId}`;
@@ -1428,13 +1429,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const runtime = companion;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
       botIds: profiles.filter(p => p.status === 'active').map(p => p.id), isDemoted: botId => keptLocal(botId) || runtime.state.isDemoted(botId) });
-    if (!current()) return;
+    if (!ownerCurrent()) return;
     await runtime.reconcile(profiles.map(p => ({ id: p.id, status: p.status })));
     publishHomes();
   }
   function publishHomes() {
     const host = deps.companionCloud;
-    if (!host || !current() || !companionHome || !companion) return;
+    if (!host || !ownerCurrent() || !companionHome || !companion) return;
     const shadows = companion.shadowIds();
     const key = JSON.stringify(shadows);
     if (key !== savedShadows) {

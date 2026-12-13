@@ -67,6 +67,8 @@ const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
 const { withChatServer } = await import('../chatServer.js');
 const { performChatHttpRequest } = await import('../chatServerTransport.js');
 const { createCompanionAvatarCache } = await import('../../companion-cloud/avatarCache.js');
+const { createCompanionHomeRegistry } = await import('../../companion-cloud/homes.js');
+const { createCompanionCloudState } = await import('../../companion-cloud/state.js');
 const roomId = '10000000-0000-4000-8000-000000000001';
 const self = '30000000-0000-4000-8000-000000000001';
 const request = vi.mocked(performChatHttpRequest);
@@ -400,5 +402,65 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     })).rejects.toThrow(reason === 'revoked' ? 'ROOM_ACCESS_REVOKED' : 'Document changed');
     await vi.advanceTimersByTimeAsync(2000);
     expect(sockets.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps companion cloud sync timers running after the first BOT_GROUP_GET document navigates', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const schedule = globalThis.setTimeout;
+    const repeat = globalThis.setInterval;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) =>
+      schedule(AsyncLocalStorage.bind(fn), delay)) as typeof setTimeout);
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, delay?: number) =>
+      repeat(AsyncLocalStorage.bind(fn), delay)) as typeof setInterval);
+    const { event, documents, navigate } = documentFixture();
+    const botId = 'bot-1';
+    const botActorId = '50000000-0000-4000-8000-000000000001';
+    const client = { drizzle: { select: () => ({ from: () => ({ where: () =>
+      Object.assign(Promise.resolve([{ id: botId, status: 'active', displayName: 'Bot', avatar: '', avatarColor: '' }]),
+        { limit: async () => [receipt] }) }) }) } } as unknown as ReturnType<typeof db.getDbClient>;
+    vi.mocked(db.getCurrentDbClientSnapshot).mockReturnValue({ client, userId: 'alice', clientEpoch: 1 });
+    vi.mocked(db.getDbClient).mockReturnValue(client);
+    const readValues = vi.fn(async () => []);
+    const canonicalSession = vi.fn(async () => null);
+    let stateCurrent: (() => boolean) | undefined;
+    const companionCloud = {
+      homes: createCompanionHomeRegistry(),
+      openState: (_endpoint: string, _humanActorId: string, current: () => boolean) => {
+        stateCurrent = current;
+        return createCompanionCloudState({ filePath: join(root, 'companion-state.json'), current });
+      },
+      readValues,
+      canonicalSession,
+      rowsAfter: vi.fn(async () => []),
+      latestRows: vi.fn(async () => []),
+      deliverToCanonical: vi.fn(async () => ({ ok: true })),
+    } as unknown as NonNullable<BotGroupChatServiceDeps['companionCloud']>;
+    request.mockImplementation(async ({ url }) => {
+      const route = url.pathname;
+      const body = route.endsWith('/me') ? { actor: { id: self }, deviceId: 'dev-1', capabilities: { companionHome: true } }
+        : route.endsWith('/actors') ? [{ id: botActorId, kind: 'bot', externalId: botId, name: 'Bot', homeDeviceId: 'dev-1', disabled: false }]
+        : route.endsWith('/snapshot') ? {
+          room: { id: roomId, name: 'Room', kind: 'group', archived: false, revision: 1, created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z' },
+          members: [{ id: self, kind: 'human', name: 'Me', ownerActorId: self, role: 'owner', state: 'joined' }],
+          messages: [], cursor: '1',
+        } : [];
+      return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify(body)) };
+    });
+    const local = {
+      dispose: vi.fn(),
+      listGroups: async () => ({ ok: true, groups: [] }),
+      getGroup: async () => ({ ok: false, errorCode: 'NOT_FOUND', message: 'not local' }),
+    } as unknown as BotGroupChatService;
+    service = withChatServer(local, { onChanged: vi.fn(), abortLane: vi.fn(), companionCloud } as unknown as BotGroupChatServiceDeps);
+    await expect(documents.room(event, roomId, () => service!.getGroup(roomId))).resolves.toMatchObject({ ok: true });
+    expect(stateCurrent).toBeDefined();
+    expect(stateCurrent!()).toBe(true);
+    navigate();
+    expect(stateCurrent!()).toBe(true);
+    readValues.mockClear();
+    canonicalSession.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readValues).toHaveBeenCalledWith(botId);
+    expect(canonicalSession).toHaveBeenCalledWith(botId);
   });
 });
