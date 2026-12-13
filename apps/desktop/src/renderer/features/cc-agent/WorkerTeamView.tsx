@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { displayNameOfStoredModelId, getModel } from '@cindy/model-providers';
-import { Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
+import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
@@ -91,6 +91,8 @@ export interface WorkerTeamViewProps {
   lead: WorkerTeamCanvas['lead'];
   draft: WorkerTeamDraft;
   existingMembers?: readonly WorkerTeamExistingMember[];
+  onArchiveExistingMember?: (workerId: string) => void;
+  archivingExistingMember?: boolean;
   existingMemberHostId?: string;
   draftMemoryScope?: WorkerTeamDraftScope | null;
   onDraftChange: Dispatch<SetStateAction<WorkerTeamDraft>>;
@@ -139,7 +141,7 @@ interface TeamMemberCard {
 export function WorkerTeamView({
   open, onClose, lead, draft, existingMembers, existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits,
   restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
-  prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
+  onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
@@ -282,7 +284,7 @@ export function WorkerTeamView({
       : full ? t('orca.teamView.hardLimit', { count: limits.hardLimit })
         : aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
-  const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
+  const canSubmit = !archivingExistingMember && limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
@@ -690,21 +692,32 @@ export function WorkerTeamView({
     );
   };
 
-  const renderExistingMember = (member: WorkerTeamExistingMember) => (
-    <div key={member.id} data-team-action data-existing-team-member
-      className="grid min-w-0 gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
-      <span className="flex min-w-0 items-center gap-1.5 text-13 font-medium">
-        <TeamMemberAvatar bot={member.avatar} />
-        <span title={member.name} className="min-w-0 flex-1 truncate">{member.name}</span>
-        <span className="shrink-0 text-11">{t('orca.teamView.alreadyOnTeam')}</span>
-      </span>
-      {(member.modelId || member.modelLabel) && <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />}
-      {member.projectLabel && <span className="flex min-w-0 items-center gap-1.5 text-12">
-        <Folder size={13} className="shrink-0" aria-hidden />
-        <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
-      </span>}
-    </div>
-  );
+  const renderExistingMember = (member: WorkerTeamExistingMember) => {
+    const archiveLabel = onArchiveExistingMember && !showingProgress
+      ? t('orca.rolePill.archiveWorkerAria', { name: member.name }) : undefined;
+    return (
+      <div key={member.id} data-team-action data-existing-team-member
+        className="grid min-w-0 gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
+        <span className="flex min-w-0 items-center gap-1.5 text-13 font-medium">
+          <TeamMemberAvatar bot={member.avatar} />
+          <span title={member.name} className="min-w-0 flex-1 truncate">{member.name}</span>
+          <span className="shrink-0 text-11">{t('orca.teamView.alreadyOnTeam')}</span>
+          {archiveLabel && <Tip text={archiveLabel}>
+            <Button type="button" size="xs" variant="secondary" tone="quiet" className="size-6 shrink-0 px-0"
+              aria-label={archiveLabel} disabled={archivingExistingMember}
+              onClick={() => onArchiveExistingMember?.(member.id)}>
+              <Archive size={13} aria-hidden />
+            </Button>
+          </Tip>}
+        </span>
+        {(member.modelId || member.modelLabel) && <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />}
+        {member.projectLabel && <span className="flex min-w-0 items-center gap-1.5 text-12">
+          <Folder size={13} className="shrink-0" aria-hidden />
+          <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
+        </span>}
+      </div>
+    );
+  };
 
   const renderDevice = (device: WorkerTeamDevice | null) => {
     const deviceId = device?.deviceId ?? null;
@@ -712,10 +725,9 @@ export function WorkerTeamView({
     const existingResidents = existingMembers?.filter((member) => member.executionDeviceId === deviceId) ?? [];
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
     const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
-    const subtitle = <DeviceStatus status={status} protocol={device?.protocol} description={device ? undefined : localDescription} />;
     const creating = creatingDevices?.has(deviceId);
-    const creationContext = device ? protocolKindLabel(device.protocol, t)
-      : t(lead.computer?.isCurrent === false ? 'orca.createWorker.leadComputer' : 'orca.createWorker.thisComputer');
+    const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
+      description={device ? undefined : localDescription} />;
     const canAddHere = canAdd && (!device || (device.online && device.supported));
     const add = !progress && <TeamAddMember
       name={singleDevice ? localLabel : name}
@@ -754,12 +766,7 @@ export function WorkerTeamView({
           </span>
           <div className="min-w-0 flex-1">
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
-            {creating ? (
-              <span className="flex items-center gap-1 text-12 text-[var(--status-info)]">
-                <TeamCreationSpinner size={10} />
-                <span className="truncate">{[t('orca.teamProgress.status.creating'), creationContext].filter(Boolean).join(' · ')}</span>
-              </span>
-            ) : subtitle}
+            {subtitle}
           </div>
           {!progress && residents.length === 0 && existingResidents.length === 0 && device && (
             <Button
@@ -1159,22 +1166,28 @@ function TeamMemberAvatar({ bot }: { bot?: BotAvatarProps['bot'] }) {
     : <SquareTerminal size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />;
 }
 
-function DeviceStatus({ status, protocol, description }: {
+function DeviceStatus({ status, protocol, creating, description }: {
   status: 'online' | 'offline' | 'needsUpdate';
   protocol?: ProtocolKind;
+  creating?: boolean;
   description?: string;
 }) {
   const { t } = useTranslation();
-  const label = description ?? (status === 'online'
-    ? [t('orca.createWorker.deviceOnline'), protocolKindLabel(protocol, t)].filter(Boolean).join(' · ')
-    : t(status === 'needsUpdate' ? 'orca.createWorker.deviceNeedsUpdate' : 'settings.remote.deviceUnavailable'));
+  const label = t(status === 'online' ? 'orca.createWorker.deviceOnline'
+    : status === 'needsUpdate' ? 'orca.createWorker.deviceNeedsUpdate' : 'ccAgent.sidebar.deviceGroup.offline');
+  const tooltip = protocolKindLabel(protocol, t) ?? description;
   return (
-    <span className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
-      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full',
-        status === 'online' ? 'bg-[var(--status-success)]'
-          : status === 'needsUpdate' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--text-tertiary)]')} />
-      <span className="truncate">{label}</span>
-    </span>
+    <Tip text={tooltip}>
+      <span tabIndex={protocol ? 0 : undefined} className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+        {creating ? <TeamCreationSpinner size={10} /> : (
+          <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full',
+            status === 'online' ? 'bg-[var(--status-success)]'
+              : status === 'needsUpdate' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--text-tertiary)]')} />
+        )}
+        <span className="truncate">{label}</span>
+        {creating && <span className="sr-only">{t('orca.teamProgress.status.creating')}</span>}
+      </span>
+    </Tip>
   );
 }
 

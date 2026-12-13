@@ -396,6 +396,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       });
     },
     onUsageLimitedTurnError: undefined,
+    onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,

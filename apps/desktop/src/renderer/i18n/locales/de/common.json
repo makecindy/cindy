@@ -15399,6 +15399,13 @@
       "remove": "Entfernen",
       "removeAria": "{{platform}} entfernen",
       "empty": "Füge einen vorhandenen Bot hinzu oder verbinde unten dein persönliches WeChat. {{name}} antwortet dann dort.",
+      "feishuReply": {
+        "reactions": "Emoji-Reaktionen",
+        "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
+        "progressCard": "Fortschrittskarte",
+        "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
+        "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
+      },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",
       "sharedMemoryNote": "{{name}} nutzt Informationen von hier und aus anderen Unterhaltungen gemeinsam. Verwende einen anderen Freund, um Erinnerungen getrennt zu halten.",
       "groups": {
@@ -16041,6 +16048,7 @@
             },
             "preparingImage": "🎨 Das Bild wird entwickelt, einen Moment~",
             "preparingFile": "📦 Die Datei wird verpackt, gleich da~",
+            "answerBelow": "Antwort unten 👇",
             "fileSentOne": "🎉 Datei zugestellt – schau sie dir an!",
             "filesSent_other": "🎉 Alle {{count}} Dateien zugestellt~",
             "filesSent_one": "🎉 {{count}} Datei zugestellt~",
@@ -24198,7 +24206,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Zusammenarbeitsmodus",
+      "label": "Art der Mitgliedererstellung",
       "single": "Einzeln",
       "team": "Team",
       "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen",
@@ -24218,7 +24226,7 @@
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
     "teamProgress": {
-      "configurationUnavailable": "Das ausgewählte Modell oder die Einstellungen für die Zusammenarbeit sind nicht verfügbar.",
+      "configurationUnavailable": "Modell oder Mitgliedseinstellungen sind nicht mehr verfügbar. Wähle sie erneut aus.",
       "title": "Erstellungsfortschritt",
       "summary": "{{created}} / {{total}} bereit",
       "headingCreating": "Wird erstellt {{created}} / {{total}}",
@@ -24263,8 +24271,8 @@
       "partial": "Ein Teil des Teams ist bereit",
       "incomplete": "Teamerstellung unvollständig",
       "count": "{{ready}} / {{total}} bereit",
-      "readyWaiting": "Bereit · Wartet",
-      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyWaiting": "Bereit · Wartet auf eine Aufgabe",
+      "readyWorking": "Bereit · Erste Aufgabe gesendet",
       "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
       "failed": "Nicht erstellt: {{reason}}",
       "unconfirmed": "Nicht bestätigt: {{reason}}",
@@ -24274,7 +24282,13 @@
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
-      "taskComputer": "Computer, auf dem die Aufgabe läuft"
+      "taskComputer": "Computer, auf dem die Aufgabe läuft",
+      "append": {
+        "creating": "Mitglieder werden hinzugefügt",
+        "finished": "Mitglieder hinzugefügt",
+        "partial": "Einige Mitglieder wurden hinzugefügt",
+        "incomplete": "Hinzufügen der Mitglieder nicht abgeschlossen"
+      }
     },
     "teamView": {
       "appendTitle": "Mitglieder hinzufügen",
@@ -24288,11 +24302,7 @@
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
       "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
-      "onlyThisComputer": "Nur dieser Computer ist verfügbar. Alle Mitglieder werden hier ausgeführt.",
-      "alreadyOnTeam": "Bereits im Team",
-      "appendTitle": "Mitglieder zum Team hinzufügen",
-      "appendMembers_one": "{{count}} Mitglied hinzufügen",
-      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
+      "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
       "taskDirectory": "Aufgabenverzeichnis",
       "followLeadProject": "Lead folgen",
@@ -24309,7 +24319,7 @@
         "new": "Neues gespeichertes Team",
         "saveNew": "Als neues Team speichern",
         "empty": "Noch keine gespeicherten Teams.",
-        "unavailable": "Auf diesem Computer lassen sich keine Teams speichern.",
+        "unavailable": "Auf dem Computer der Aufgabe lassen sich keine Teams speichern.",
         "customized": "Angepasst",
         "save": "Team speichern",
         "saved": "Team gespeichert",
@@ -24330,7 +24340,7 @@
           "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende das gespeicherte Team erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
-        "blank": "Leere Zusammenstellung",
+        "blank": "Leeres Team",
         "modified": "Ungespeichert",
         "restore": "Gespeichertes Team wiederherstellen",
         "removeConfirmTitle": "Gespeichertes Team entfernen?",
@@ -24358,7 +24368,6 @@
       "removeComputer": "Computer {{name}} entfernen",
       "anotherComputer": "Anderen Computer verwenden",
       "memberSettings": "Mitgliedseinstellungen",
-      "planner": "Teamplanung",
       "engineAndModel": "Engine und Modell",
       "permission": "Berechtigungen",
       "memberPermissionLabel": "Berechtigung: {{mode}}",
@@ -24376,7 +24385,7 @@
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
-      "close": "Teamplanung schließen"
+      "close": "Teamfenster schließen"
     },
     "createWorker": {
       "title": "Neuen Worker erstellen",
@@ -24428,7 +24437,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
-      "leadComputer": "Computer des Leads",
+      "leadComputer": "Computer der Aufgabe",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",
@@ -24467,7 +24476,7 @@
       "copyIdentifier": "Worker-ID kopieren",
       "identifierCopied": "Worker-ID kopiert",
       "identifierCopyFailed": "Worker-ID konnte nicht kopiert werden.",
-      "deviceLabel": "Ausführungsgerät",
+      "deviceLabel": "Ausführen auf",
       "modelLabel": "Modell",
       "statusAwaiting": "Handlungsbedarf",
       "status": {

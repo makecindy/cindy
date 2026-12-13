@@ -76,6 +76,11 @@ export function createAgentActivitySync(
       timer = undefined;
       return;
     }
+    const elapsedBeforeRead = Date.now() - lastWrite;
+    if (!force && !stale && last === null && elapsedBeforeRead < 1_000) {
+      timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsedBeforeRead);
+      return;
+    }
     const next = read(last?.identity);
     if (next === undefined) {
       if (!stale) {

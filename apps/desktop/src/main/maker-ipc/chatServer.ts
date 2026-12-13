@@ -3103,6 +3103,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       };
     }
   };
+  function presentLocalAssistantFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T): T {
+    if (typeof roomId !== 'string' || roomOperation.getStore()?.room !== roomId || !detail.executionFailures?.length) return detail;
+    return { ...detail, executionFailures: executionCore.presentLocalAssistantFailures(detail.executionFailures) };
+  }
   const inviteToken = async (link: string) => {
     const shareId = parseChatInvitationShareId(link);
     return z.string().regex(/^[A-Za-z0-9_-]{43}$/).parse(shareId ? await resolveChatInviteShare(shareId, () => checkRoomAccess(false)) : parseChatInvitationToken(link) ?? '');
@@ -3329,7 +3333,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       changed(target); return {};
     }),
     status: async () => ({ enabled: true, connected: current() && connected, ...(current() && personalMask ? { personalMask: true } : {}) }),
-    thread: input => result(() => threadDetail(input)),
+    thread: input => result(async () => {
+      const thread = await threadDetail(input);
+      return presentLocalAssistantFailures(input.groupId, thread);
+    }),
     listThreads: input => result(async () => {
       const i = z.object({
         groupId: id,
@@ -3783,7 +3790,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const saved = displayHistory.read(target);
         const group = (options as BotGroupGetOptions).conversationKind === 'direct' ? saved : firstGroupPage(target, saved);
         if (!group) throw new Error('CONVERSATION_NOT_FOUND');
-        return { ok: true as const, group };
+        return { ok: true as const, group: presentLocalAssistantFailures(roomId, group) };
       }
       let target = id.parse(roomId);
       try {
@@ -3796,7 +3803,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           else inactiveSummaries.delete(target);
           if (!group.metadataRetryAt && !(options as BotGroupGetOptions | undefined)?.beforeSequence && (options as BotGroupGetOptions | undefined)?.afterSequence === undefined) displayHistory.save(target, group);
         }
-        return { ok: true as const, group };
+        return { ok: true as const, group: presentLocalAssistantFailures(roomId, group) };
       }
       catch (error) {
         const failure = chatGroupFailure(error);

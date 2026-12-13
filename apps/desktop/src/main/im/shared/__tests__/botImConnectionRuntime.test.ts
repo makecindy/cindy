@@ -589,6 +589,39 @@ describe('bot im connection runtime', () => {
     expect(() => handler({}, { id: record.id, chatId: 'any;-;private', mode: 'always' })).toThrow(/INVALID_PARAMS/);
   });
 
+  it.each(['reactions', 'progressCard'])('toggles Feishu %s through the settings IPC', async (setting) => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    const telegram = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'telegram' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;
+    expect(await handler({}, { setting, id: feishu.id, enabled: false })).toEqual({ enabled: false });
+    expect(await handler({}, { setting, id: 'personal', enabled: false })).toEqual({ enabled: false });
+    expect(await h.ipcHandlers.get('botImConnection:list')!({}, undefined)).toMatchObject({ personalFeishuReply: { [setting]: false } });
+    await handler({}, { setting, id: 'personal', enabled: true });
+    expect(await h.ipcHandlers.get('botImConnection:list')!({}, undefined)).not.toHaveProperty('personalFeishuReply');
+    const on = await h.ipcHandlers.get('botImConnection:list')!({}, undefined) as { connections: Array<{ id: string; feishuReply?: Record<string, false> }> };
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toEqual({ [setting]: false });
+    expect(on.connections.find((view) => view.id === feishu.id)?.feishuReply).toEqual({ [setting]: false });
+    await handler({}, { setting, id: feishu.id, enabled: true });
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toBeUndefined();
+    expect(() => handler({}, { id: feishu.id, setting: 'invalid', enabled: false })).toThrow(/INVALID_PARAMS/);
+    await expect(handler({}, { setting, id: telegram.id, enabled: false })).rejects.toThrow(/NOT_FOUND/);
+    expect(() => handler({}, { setting, id: feishu.id, enabled: 'yes' })).toThrow(/INVALID_PARAMS/);
+  });
+
+  it.each(['reactions', 'progressCard'])('rejects Feishu %s while the Host manages IM in client mode', async (setting) => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;
+    setHostClientMode(true);
+    try {
+      await expect(handler({}, { setting, id: feishu.id, enabled: false })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toBeUndefined();
+    } finally {
+      setHostClientMode(false);
+    }
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     laneTesting.setStore(null);

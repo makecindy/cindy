@@ -1069,6 +1069,94 @@ describe('requestRemoteDeviceProviderModelsAutoRefresh', () => {
     mod.evictAllDeviceProviders();
   });
 
+  it('reprobes an upgraded peer after offline eviction while retaining its display snapshot', async () => {
+    const invoke = stubDeviceLink();
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+    invoke.mockResolvedValueOnce(result('old-mac') as never);
+    await providerCache.prefetchDeviceProviders('old-mac');
+    invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] unsupported'));
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(false);
+    providerCache.evictDeviceProviders('old-mac', { retainDisplaySnapshot: true, keepIdle: true });
+    expect(providerCache.getCachedDeviceProviders('old-mac', { allowRetainedDisplay: true })).toEqual(result('old-mac'));
+    invoke.mockResolvedValueOnce({ ok: true } as never);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves unsupported capability across ordinary retained catalog invalidation', async () => {
+    const invoke = stubDeviceLink();
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+    invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] unsupported'));
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(false);
+    providerCache.evictDeviceProviders('old-mac', { retainDisplaySnapshot: true });
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an active refresh and its cooldown across ordinary retained catalog invalidation', async () => {
+    const invoke = stubDeviceLink();
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+    let settle!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      settle = () => resolve({ ok: true } as never);
+    }));
+    const current = mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini');
+    await Promise.resolve();
+    providerCache.evictDeviceProviders('mac-mini', { retainDisplaySnapshot: true });
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini')).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    settle();
+    await expect(current).resolves.toBe(true);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('mac-mini')).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['unsupported', 'success', 'transient'] as const)('ignores late %s results from the previous connection', async (outcome) => {
+    const invoke = stubDeviceLink();
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+    let settle!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === 'success'
+        ? resolve({ ok: true } as never)
+        : reject(new Error(outcome === 'unsupported' ? '[CHANNEL_NOT_ALLOWED] unsupported' : 'offline'));
+    }));
+    const previous = mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac');
+    await Promise.resolve();
+    providerCache.evictDeviceProviders('old-mac', { retainDisplaySnapshot: true, keepIdle: true });
+    settle();
+    await previous;
+    invoke.mockResolvedValueOnce({ ok: true } as never);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the new connection single-flight when an evicted request finishes', async () => {
+    const invoke = stubDeviceLink();
+    const mod = await import('@/lib/remoteProviderModelAutoRefresh');
+    let settle!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      settle = () => resolve({ ok: true } as never);
+    }));
+    const previous = mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac');
+    await Promise.resolve();
+    providerCache.evictDeviceProviders('old-mac', { retainDisplaySnapshot: true, keepIdle: true });
+    let finishCurrent!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      finishCurrent = () => resolve({ ok: true } as never);
+    }));
+    const current = mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac');
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    settle();
+    await previous;
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    finishCurrent();
+    await expect(current).resolves.toBe(true);
+    await expect(mod.requestRemoteDeviceProviderModelsAutoRefresh('old-mac')).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('throttles repeated opens, skips scoped peers, and caches unsupported hosts until evicted', async () => {
     let now = 10_000;
     const invoke = stubDeviceLink();

@@ -12,8 +12,8 @@ import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { bindSessionHistoryRestore } from '../../assembly/session-history-restore.js';
 import { physicalHistoryDirectory } from '../history-write-isolation.js';
 
-interface RewindSources {
-  admission(): DomainAdmissionLease | null;
+export interface RewindSources {
+  admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   getMaker(): Pick<Maker, 'getSession'> | null;
   readOwner(): HostIpcOwnerStamp | null;
   isDocumentCurrent(document: string): boolean;
@@ -115,10 +115,12 @@ export function bindRewindCommitSource(ports: RewindSources) {
       if (!matchesHostIpcOwnerStamp(ports.readOwner(), owner) || snapshot !== getCurrentDbClientSnapshot())
         throwIpcError('OWNER_CHANGED', 'Rewind account changed');
       if (ports.admission() !== lease || ports.getMaker() !== maker || maker.getSession(id) !== original) changed();
-      lease.assertCurrent();
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
     };
     const assertWriter = () => {
       assertRecipient();
+      lease.assertCurrent();
       ports.assertWritable(original);
       if (ports.holdGeneration() !== hold) changed();
     };

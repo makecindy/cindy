@@ -31,6 +31,12 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 - **Model** (shown when no project is chosen) picks the Agent and model for new Feishu conversations (or **Automatic**, which uses an available recommended model). Existing chats switch on their next message unless their model was changed manually.
 - **Permission mode for new group sessions** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
 
+**Replies to Feishu messages:**
+
+- For your own bot, open **Notifications** under **More settings**, even if a buddy replies. For a buddy’s dedicated bot, select its connection name in the Feishu / Lark list.
+- **Emoji reactions** and **Progress card** are independent and both start on. Turn off emoji reactions to stop automatic reactions to incoming messages.
+- Turn off the progress card to receive the result in a new message when the task finishes. You can still follow the task in Cindy. Questions and approval requests still arrive.
+
 **Notifications (shown after the bot is bound):**
 
 - **Online/offline announcement → Message notification** — the bot posts a message when this computer connects or disconnects.
