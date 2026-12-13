@@ -46,7 +46,8 @@ function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
+    ?? row.outputMessageId ?? row.output_message_id ?? nestedExecution?.output_message_id ?? nestedExecution?.result_message_id
+    ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;

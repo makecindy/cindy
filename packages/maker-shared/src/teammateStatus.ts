@@ -83,8 +83,8 @@ export function mergeTeammateTaskStatus(
   const statuses: TeammateStatus[] = [base];
   if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
   if (summary.awaitingCount > 0) statuses.push('awaiting');
-  if (summary.workingCount > 0) statuses.push('running');
-  if (summary.unreadDoneCount > 0) statuses.push('done');
+  if (kind === 'bot' && summary.workingCount > 0) statuses.push('running');
+  if (kind === 'bot' && summary.unreadDoneCount > 0) statuses.push('done');
   return aggregateTeammateStatus(statuses);
 }
 

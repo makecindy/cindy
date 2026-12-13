@@ -18,7 +18,7 @@ export interface GroupTaskCardsDeps {
   competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
-  readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean } | undefined>;
+  readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean; authorId?: string; threadRootId?: string | null } | undefined>;
   refusal: (error: unknown) => { final: boolean; retryAt?: number; gone: boolean };
   readTask?: (taskId: string) => Promise<{ title: string; state?: BotGroupLiveTaskState; prUrl?: string } | null>;
   inputSender: (sessionId: string, inputClientId: string) => Promise<string | null>;
@@ -160,6 +160,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   async function replyOf(terminal: BotGroupLaneTerminal) {
+    if (terminal.outcome === 'error') return deps.labels().states.failed;
     let text = terminal.resultText;
     if (terminal.outcome === 'done' && !text.trim() && terminal.resultMessageClientId)
       text = (await deps.storedReply(terminal.sessionId, terminal.resultMessageClientId).catch(() => null)) ?? '';
@@ -183,6 +184,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
 
   async function deliverTurn(keys: string[], terminal: BotGroupLaneTerminal, fromThread: boolean) {
     const text = await replyOf(terminal);
+    const inputId = terminal.activeInputClientId;
+    const sender = !fromThread && text && inputId
+      ? await Promise.resolve().then(() => deps.inputSender(terminal.sessionId, inputId)).catch(() => null) : null;
     const line = botGroupLiveTaskReplyLine(text);
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
@@ -190,7 +194,12 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
-      if (!fromThread && text) next.outbox = [...(card.outbox ?? []), { op: opOf('task-reply', key, turn), kind: 'reply', text }];
+      if (!fromThread && text) {
+        const op = opOf('task-reply', key, turn);
+        if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !card.resultMentionOp && !card.answers?.length)
+          next.resultMentionOp = op;
+        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text }];
+      }
       return next;
     });
   }
@@ -214,9 +223,11 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!text) return;
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
+      if (card.allowsTaskReturn === false) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
-        : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
+        : { ...card, resultMentionOp: card.embedded ? card.resultMentionOp ?? card.answers?.[0] ?? op : undefined,
+          answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
           outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
     });
   }
@@ -245,10 +256,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const messageId = messageIdOf(key, card);
       const drop = (fresh: ChatLiveTaskCardRecord) => ({ ...fresh, outbox: fresh.outbox?.filter(other => other.op !== item.op) });
       const result = item.kind === 'result';
-      const names = result && !!card.requesterId;
-      const threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
+      const names = !!card.requesterId && (card.resultMentionOp ? item.op === card.resultMentionOp : result);
+      let threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
       let text = item.postText ?? item.text;
-      if (names && card.requesterName && item.postText === undefined) {
+      if (names && result && !card.embedded && card.requesterName && item.postText === undefined) {
         if (!item.deduplicateRequester) {
           text = `@${card.requesterName} ${item.text}`;
         } else {
@@ -264,6 +275,16 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         }
       }
       try {
+        if ((names || result) && card.embedded && deps.readMessage) {
+          const live = await deps.readMessage(card.roomId, messageId);
+          if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
+          if (!live || live.deleted || live.authorId !== card.botId
+            || !live.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === card.taskId)) {
+            update(key, () => null);
+            return;
+          }
+          threadRootId = result ? live.threadRootId ?? null : live.threadRootId ?? messageId;
+        }
         await deps.post(card.roomId, card.botId, {
           operationId: item.op, mentions: names ? [card.requesterId!] : [],
           ...(threadRootId ? { threadRootId } : {}),

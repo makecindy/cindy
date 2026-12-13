@@ -2559,6 +2559,7 @@ describe('Chat Server result delivery and refresh', () => {
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
   it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
     const cardId = '70000000-0000-4000-8000-000000000001';
+    let savedContent: unknown[] = [];
     const members = [
       { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
       { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
@@ -2575,7 +2576,11 @@ describe('Chat Server result delivery and refresh', () => {
       } };
       if (route.endsWith('/members')) return { body: members };
       if (route.endsWith(`/executions/${execution.id}`) && method === 'POST' && body?.action === 'complete') {
-        return { body: { message: { id: cardId, revision: 1 } } };
+        savedContent = body.content;
+        return { body: { outputMessageId: cardId } };
+      }
+      if (route.endsWith(`/messages/${cardId}`) && method === 'GET') {
+        return { body: { id: cardId, authorId: botId, content: savedContent, threadRootId, revision: 1 } };
       }
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         posts.push(body); return { body: { id: cardId, revision: 1 } };
@@ -2599,12 +2604,12 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn(answer);
     await vi.advanceTimersByTimeAsync(0);
     expect(posts.filter(p => p.operationId.startsWith('task-reply:'))).toEqual([
-      expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
+      expect.objectContaining({ threadRootId: threadRootId ?? cardId, mentions: [], content: [{ type: 'text', text: 'Fixed' }] }),
     ]);
     expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
       expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
         expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
-        { type: 'text', text: '@Owner Login fixed' },
+        { type: 'text', text: 'Login fixed' },
       ] }),
     ]);
     members[0]!.state = 'left';
@@ -2820,7 +2825,8 @@ describe('Chat Server result delivery and refresh', () => {
       const view = { taskId: 'child', deviceId: null, title: 'Draft', requesterName: 'Owner', botName: 'Bot', state: 'running' as const };
       const block = groupChatContract.buildBotGroupLiveTaskCard(view,
         { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
-      const reply = { id: replyId, seq: '101', revision: 1, authorId: botId, content: [block] };
+      const reply = { id: replyId, seq: '101', revision: 1, authorId: botId, threadRootId: rootId, content: [block] };
+      deps.readInputSenderTask = vi.fn(async () => 'lane');
       const newer = Array.from({ length: 25 }, (_, i) => ({ id: `newer-${i}`, seq: String(i + 102), authorId: selfId, content: [] }));
       const older = Array.from({ length: 14 }, (_, i) => ({ ...reply, id: `old-${i}`, seq: String(i + 87) }));
       const lookups: Array<{ before: string | null; root: string | null }> = [];
@@ -2837,8 +2843,8 @@ describe('Chat Server result delivery and refresh', () => {
           threadRootId: rootId, origin: 'user', content: [{ type: 'text', text: 'Draft' }],
         } };
         if (route.endsWith('/members')) return { body: members };
-        if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { result_message_id: replyId } : {}) }] };
-        if (directReceipt && route.endsWith(`/messages/${replyId}`))
+        if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { output_message_id: replyId } : {}) }] };
+        if (route.endsWith(`/messages/${replyId}`))
           return { body: reply };
         if (route.includes('/messages?')) {
           if (status !== 'succeeded' || directReceipt) return { body: [] };
@@ -2872,7 +2878,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(pendingTaskCards.value).toEqual({});
       expect(posts.map(post => post.operationId.split(':')[0])).toEqual(
         parentStatus === 'succeeded' ? ['task-reply'] : ['failed-execution-tasks', 'task-reply']);
-      expect(posts.at(-1)?.content).toEqual([{ type: 'text', text: 'Draft ready' }]);
+      expect(posts.at(-1)).toMatchObject({ mentions: [selfId], threadRootId: rootId ?? replyId,
+        content: [{ type: 'text', text: 'Draft ready' }] });
       if (parentStatus === 'succeeded' && !directReceipt)
         expect(lookups).toEqual([{ before: null, root: rootId }, { before: '107', root: rootId }]);
     });

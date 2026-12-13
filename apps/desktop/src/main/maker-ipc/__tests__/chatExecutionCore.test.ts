@@ -340,6 +340,45 @@ describe('group task card refresh', () => {
     expect(stored.card.outbox).toEqual([]);
   });
 
+  it.each(['main', 'topic', 'deleted', 'other-bot', 'failed', 'callback'] as const)('binds a background result to its original sender only once (%s)', async mode => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Report', state: 'running' as const, requesterName: 'Same', botName: 'Bot' };
+    let stored: Record<string, ChatLiveTaskCardRecord> = { card: {
+      ...task, roomId: 'room', botId: 'bot', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+      threadRootId: 'stale', requesterId: 'human', revision: 1, createdAt: Date.now(),
+    } };
+    const post = vi.fn(async (_room: string, _bot: string, _body: { mentions: string[]; threadRootId?: string; content: unknown[] }) => ({ id: 'posted' }));
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop', post, competingMentionLabels: async () => [], edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: true, gone: false }), readTask: async () => task, storedReply: async () => null,
+      inputSender: async (id, input) => input === 'manual' || (mode === 'callback' && id === 'child') ? null : id === 'child' ? 'opener' : 'child',
+      readMessage: async () => ({ authorId: mode === 'other-bot' ? 'peer' : 'bot', deleted: mode === 'deleted',
+        threadRootId: mode === 'topic' ? 'actual' : null, content: [cards.cardBlock(task)] }),
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const turn = { sessionId: 'child', activeInputClientId: 'delegated', outcome: mode === 'failed' ? 'error' as const : 'done' as const,
+      resultMessageClientId: 'reply', resultText: mode === 'failed' ? 'private error' : 'Report ready' };
+    await cards.noteTurn(turn, false);
+    await cards.sync(true);
+    await cards.noteTurn(turn, false);
+    await cards.noteTurn({ ...turn, activeInputClientId: 'manual' }, false);
+    await cards.noteTurn({ ...turn, sessionId: 'opener', activeInputClientId: 'callback' }, false);
+    await cards.noteTurn({ ...turn, sessionId: 'opener', activeInputClientId: 'another-callback' }, false);
+    await cards.sync(true);
+    const posts = post.mock.calls.map(call => call[2]);
+    if (mode === 'deleted' || mode === 'other-bot') {
+      expect(posts).toEqual([]);
+      return;
+    }
+    expect(posts.filter(body => body.mentions.length)).toEqual([expect.objectContaining({
+      mentions: ['human'], ...(mode === 'callback' ? {} : { threadRootId: mode === 'topic' ? 'actual' : 'card' }),
+      content: [{ type: 'text', text: mode === 'failed' ? 'Failed' : 'Report ready' }],
+    })]);
+    expect(JSON.stringify(posts)).not.toContain('private error');
+  });
+
   it('batches embedded multi-task updates into one PATCH preserving text and media, and routes threads only for single-task replies', async () => {
     const messageId = '70000000-0000-4000-8000-000000000021';
     let stored: Record<string, ChatLiveTaskCardRecord> = {};
