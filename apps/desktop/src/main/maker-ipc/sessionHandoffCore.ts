@@ -170,6 +170,7 @@ export interface SessionHandoffControlDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
@@ -746,6 +747,7 @@ async function handleRemoteSessionControlAction(
         targetSessionId,
         ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
         beforeMutation,
+        reportUnsupportedPiPermissionMode: true,
         patch: normalizedPatch,
       });
     } catch (error) {
