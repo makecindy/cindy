@@ -1985,6 +1985,18 @@ function visualMockSharedTaskSnapshots() {
 }
 
 export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
+  const demoAvatar = process.env.EXPO_PUBLIC_CINDY_COMPANION_AVATAR_DEMO;
+  if (demoAvatar) {
+    if (path === '/v1/me') return {
+      actor: { id: '14963000-0000-4000-8000-000000000001', kind: 'human' }, capabilities: { companionHome: true },
+    } as T;
+    if (path === '/v1/actors') return [
+      ['Demo', demoAvatar], ['Fallback', 'https://cdn.invalid/bad.png'], ['Engineer', '👩🏽‍💻'],
+    ].map(([name, avatar], index) => ({
+      id: `14963000-0000-4000-8000-00000000000${index + 2}`, kind: 'bot', externalId: `visual-avatar-${index}`,
+      name, avatar, homeDeviceId: VISUAL_MOCK_DEVICE_ID,
+    })) as T;
+  }
   if (process.env.EXPO_PUBLIC_CINDY_THREAD_QUOTE_DEMO === '1' && path.startsWith('/v1/')) {
     const { groupThreadVisualFixture } = await import('./groupThreadVisualFixture');
     return groupThreadVisualFixture(path, options?.body) as T;
