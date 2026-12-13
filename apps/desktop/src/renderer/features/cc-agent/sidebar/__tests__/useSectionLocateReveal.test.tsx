@@ -75,4 +75,19 @@ describe('useSectionLocateReveal', () => {
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).toBeNull();
   });
+
+  it('keeps a working-directory request pending while the target is absent, then expands when it appears', () => {
+    const onExpand = vi.fn();
+    act(() => {
+      requestProjectFocus('/some/project');
+    });
+    const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
+      initialProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand },
+    });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).not.toBeNull();
+    rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(getPendingProjectFocus()).toBeNull();
+  });
 });
