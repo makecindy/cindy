@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
+    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+  },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
     "note": "Escaneie o código QR ou abra a página do Google. A tarefa continuará quando o Antigravity confirmar o acesso.",
@@ -2584,6 +2591,19 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Natal branco"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir configurações de aparência"
+        }
+      },
       "appIcon": {
         "label": "Ícone do Dock",
         "description": "Escolha o ícone que o app usa no Dock",
@@ -11157,10 +11177,12 @@
         "stars_other": "{{count}} estrelas",
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
+        "howWasIt": "Como foi a experiência?",
+        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
-        "action": "Avaliar",
+        "action": "Escrever avaliação",
         "distribution": "Distribuição das notas",
         "open": "Avaliar plugin",
         "collapse": "Fechar avaliação",
@@ -14128,6 +14150,7 @@
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {
+          "mentionedYou": "Mencionaram você",
           "title": "Menções a mim",
           "me": "Eu",
           "markAll": "Marcar todas como lidas",
@@ -16732,8 +16755,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Novo começo — apaguei a conversa anterior. Vamos recomeçar!",
-          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Começar do zero (limpa o contexto da conversa atual)\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
+          "new": "🌱 Nova tarefa criada. As mensagens continuam na tarefa anterior.",
+          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Criar uma tarefa e manter as mensagens da tarefa anterior\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
           "unknownCommand": "Não reconheci o comando `{{cmd}}` 🤔\nComandos que eu entendo: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Controle remoto encerrado — voltamos para a nossa conversa privada. Quando quiser controlar o app desktop de novo, é só mandar /ctr",
           "detachedByRevoke": "⚠️ Você encerrou o controle remoto no app desktop. As próximas mensagens voltam para a nossa conversa privada.",
@@ -18836,6 +18859,7 @@
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
+      "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
@@ -20996,6 +21020,7 @@
         "delete": "Excluir",
         "pin": "Fixar",
         "unpin": "Desafixar",
+        "markAsUnread": "Marcar como não lida",
         "muteNotifications": "Silenciar notificações",
         "unmuteNotifications": "Permitir notificações",
         "archived": "Arquivadas",
@@ -24510,7 +24535,8 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
       "localComputerDescription": "Local · Este computador",
@@ -28297,6 +28323,7 @@
       "footerOpenProject": "Ver tarefas",
       "footerBack": "Voltar",
       "footerClose": "Fechar",
+      "footerSwitchStatus": "Alternar",
       "sections": {
         "projects": "Projetos",
         "tasks": "Tarefas",

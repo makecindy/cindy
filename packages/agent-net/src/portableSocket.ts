@@ -387,7 +387,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       || next.identity.transportKey !== previous.identity.transportKey) throw new Error('AGENT_NET_IDENTITY_CHANGED');
     this.options.client = next;
     const old = this.uplink; this.uplink = null; this.lastRelayConnectMs = null; old?.close();
-    if (this.ready) this.acknowledgeHello();
+    if (this.ready) this.acknowledgeHello(false);
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     try { await this.connectRelay(); } catch (error) { if (!this.closed) this.scheduleReconnect(); throw error; }
   }
@@ -783,6 +783,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.relayStalled?.(peerId);
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
+  directStalled(deviceId?: string): void {
+    if (this.closed || !deviceId) return;
+    const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
+    this.peers.get(resolvedId)?.channel.directStalled?.();
+  }
   replaceRelayConnection(): void {
     if (this.closed) return;
     this.retryMs = 500;
@@ -791,9 +796,23 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const old = this.uplink;
     if (old) {
       this.uplink = null; this.lastRelayConnectMs = null; old.close();
-      if (this.ready) this.acknowledgeHello();
+      if (this.ready) this.acknowledgeHello(false);
     }
     this.reconnectRelayNow(!!old);
+  }
+  resetSessionsAfterSuspend(): void {
+    if (this.closed) return;
+    for (const [id, peer] of [...this.peers]) {
+      const key = this.sessionKeys.get(id);
+      const attached = key === undefined ? undefined : this.sessions.get(key);
+      if (attached?.peer === peer) attached.session.dispose('DEVICE_OFFLINE');
+      this.peers.delete(id);
+      this.redialSteps.delete(id);
+      this.options.onPathChanged?.(id, null);
+      peer.channel.close({ drain: false });
+    }
+    this.replaceRelayConnection();
+    this.dialRoster();
   }
   private resendWhenRelayBack = false;
   private reconnectRelayNow(force: boolean): void {
@@ -807,7 +826,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   restartRelay(): void {
     if (this.closed) return;
     const old = this.uplink;
-    if (old) { this.uplink = null; this.lastRelayConnectMs = null; old.close(); if (this.ready) this.acknowledgeHello(); }
+    if (old) { this.uplink = null; this.lastRelayConnectMs = null; old.close(); if (this.ready) this.acknowledgeHello(false); }
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     this.generation++;
     this.resendWhenRelayBack = true;
@@ -902,23 +921,28 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           }
         }
         if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
-        this.acknowledgeHello();
+        if (this.ready) this.acknowledgeHello(false);
         this.scheduleReconnect();
       });
       if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
-      if (this.ready) this.acknowledgeHello();
+      if (this.ready) this.acknowledgeHello(false);
     } finally {
       if (this.connectingRelay === pending) this.connectingRelay = null;
       finishConnecting();
     }
   }
-  private acknowledgeHello(): void {
+  private lastAckCapabilitiesKey: string | null = null;
+  private acknowledgeHello(force = true): void {
+    const capabilities = [
+      ...(this.uplink?.notifications && this.options.bindings.notify ? [SERVER_CAPABILITY_NOTIFY] : []),
+      ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY] : []),
+    ];
+    const key = capabilities.join(',');
+    if (!force && this.lastAckCapabilitiesKey === key) return;
+    this.lastAckCapabilitiesKey = key;
     this.deliver({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
       serverProtocolVersion: PROTOCOL_VERSION, deviceId: this.deviceId, userId: this.options.userId,
-      capabilities: [
-        ...(this.uplink?.notifications && this.options.bindings.notify ? [SERVER_CAPABILITY_NOTIFY] : []),
-        ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY] : []),
-      ],
+      capabilities,
     } });
   }
   private scheduleReconnect(): void {
