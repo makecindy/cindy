@@ -555,7 +555,9 @@ export function evictDeviceProviders(
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
   cache.delete(deviceId);
-  clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
+  if (!options?.retainDisplaySnapshot || options?.keepIdle) {
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
+  }
   if (!options?.retainDisplaySnapshot) {
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
