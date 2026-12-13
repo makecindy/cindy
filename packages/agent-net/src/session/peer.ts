@@ -93,6 +93,7 @@ export class SessionPeer {
       onError: (error) => this.dispose(error.message),
       ...(openBody ? { openBody } : {}),
       onProgress: (id, received, total) => this.progress(id, received >= total),
+      onInlineResultStarted: id => this.resultStarted(this.pending.get(id)),
     });
     options.wire.onData((lane, bytes) => { this.receivedAt = performance.now(); this.lanes.receive(lane, bytes); });
     options.wire.onBody?.((key, bytes) => { this.receivedAt = performance.now(); this.lanes.receiveBody(key, bytes); });
@@ -180,13 +181,20 @@ export class SessionPeer {
     entry.resolve(failure('INVOKE_TIMEOUT', message));
   }
 
+  private resultStarted(entry: Pending | undefined): void {
+    if (!entry?.onResultStarted) return;
+    const notify = entry.onResultStarted;
+    entry.onResultStarted = undefined;
+    notify();
+  }
+
   private progress(id: string, complete: boolean): void {
     const entry = this.pending.get(id);
     if (!entry) return;
     const first = entry.progressAt === undefined;
     entry.progressAt = performance.now();
     entry.complete ||= complete;
-    if (first && !complete) entry.onResultStarted?.();
+    if (first && !complete) this.resultStarted(entry);
     if (!first || !entry.timer) return;
     clearTimeout(entry.timer);
     const check = () => {
