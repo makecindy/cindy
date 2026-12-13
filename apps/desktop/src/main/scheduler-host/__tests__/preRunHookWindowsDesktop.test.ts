@@ -32,6 +32,7 @@ it('does not resolve Windows addon paths on Linux', async () => {
 });
 
 it('skips scope configuration when Electron app paths are unavailable', async () => {
+  // reset-modules: simulate a fresh desktop process without Electron app paths
   vi.resetModules();
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   Reflect.deleteProperty(process, 'resourcesPath');
