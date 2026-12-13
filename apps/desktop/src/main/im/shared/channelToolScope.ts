@@ -30,6 +30,7 @@ export type FeishuToolTransport = Pick<
   | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
+  | 'getCardSetupApp'
   | 'getOwnerOpenId'
   | 'sendText'
   | 'sendMarkdownText'
