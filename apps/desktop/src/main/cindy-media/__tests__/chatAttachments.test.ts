@@ -293,3 +293,44 @@ it.each(['last access', 'creation'] as const)('rechecks %s time before deleting 
   expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
   expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);
 });
+
+it('commitMessageMediaRefsSync pins cache blobs, deduplicates refs and rolls back unknown ledger blobs', async () => {
+  const localDb = freshDb();
+  const store = createBlobStore({ getUserDataDir: () => tmpUserData });
+  const core = createChatAttachments({ blobStore: store });
+  try {
+    const written = await store.writeBlob({ buffer: PNG_BYTES, mimeType: 'image/png' });
+    expect(() =>
+      localDb.$client.transaction(() => {
+        core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+      })(),
+    ).toThrow(/Unknown attachment/);
+    expect(localDb.select().from(schema.mediaRefs).all()).toHaveLength(0);
+
+    localDb.insert(schema.mediaBlobs).values({
+      hash: written.hash,
+      ext: written.ext,
+      mimeType: written.mimeType,
+      bytes: written.bytes,
+      isCache: true,
+      createdAt: 1,
+      lastAccessAt: 1,
+    }).run();
+    localDb.$client.transaction(() => {
+      core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+      core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+    })();
+    expect(localDb.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
+    expect(localDb.select().from(schema.mediaRefs).all()).toEqual([
+      expect.objectContaining({
+        hash: written.hash,
+        refKind: 'session-attachment',
+        refId: 'sess-sync',
+        originSessionId: 'sess-sync',
+        originKind: 'tool',
+      }),
+    ]);
+  } finally {
+    localDb.$client.close();
+  }
+});
