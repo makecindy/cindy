@@ -19,11 +19,11 @@ describe('useSectionLocateReveal', () => {
       requestProjectFocus('', { sessionId: 's1' });
     });
     const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
-      initialProps: { hasTarget: false, shouldExpand: true, onExpand },
+      initialProps: { loaded: false, hasTarget: false, shouldExpand: true, onExpand },
     });
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).not.toBeNull();
-    rerender({ hasTarget: true, shouldExpand: true, onExpand });
+    rerender({ loaded: false, hasTarget: true, shouldExpand: true, onExpand });
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(getPendingProjectFocus()).toBeNull();
   });
@@ -34,7 +34,7 @@ describe('useSectionLocateReveal', () => {
       requestProjectFocus('', { sessionId: 's1' });
     });
     renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
-      initialProps: { hasTarget: true, shouldExpand: true, onExpand },
+      initialProps: { loaded: true, hasTarget: true, shouldExpand: true, onExpand },
     });
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(getPendingProjectFocus()).toBeNull();
@@ -46,7 +46,7 @@ describe('useSectionLocateReveal', () => {
       requestProjectFocus('', { sessionId: 's1' });
     });
     renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
-      initialProps: { hasTarget: true, shouldExpand: false, onExpand },
+      initialProps: { loaded: true, hasTarget: true, shouldExpand: false, onExpand },
     });
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).toBeNull();
@@ -55,8 +55,23 @@ describe('useSectionLocateReveal', () => {
   it('does nothing without a pending request', () => {
     const onExpand = vi.fn();
     renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
-      initialProps: { hasTarget: true, shouldExpand: true, onExpand },
+      initialProps: { loaded: true, hasTarget: true, shouldExpand: true, onExpand },
     });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('clears the request without expanding when loaded and the target is still absent, and never expands later', () => {
+    const onExpand = vi.fn();
+    act(() => {
+      requestProjectFocus('', { sessionId: 's1' });
+    });
+    const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
+      initialProps: { loaded: true, hasTarget: false, shouldExpand: true, onExpand },
+    });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+    rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).toBeNull();
   });

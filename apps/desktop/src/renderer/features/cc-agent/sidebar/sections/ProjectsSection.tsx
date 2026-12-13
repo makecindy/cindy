@@ -221,6 +221,7 @@ export interface ProjectsSectionProps {
   isAllCollapsed: boolean;
   activeSessionId?: string;
   viewedSessionId?: string;
+  locateLoaded?: boolean;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
   runningSessionIds: ReadonlySet<string>;
@@ -309,6 +310,7 @@ export function ProjectsSection({
   remoteDeviceIndex = null,
   onCreateDialogue,
   isCreateDialogueDisabled = false,
+  locateLoaded = true,
 }: ProjectsSectionProps) {
   const { t } = useTranslation();
   const remoteDevices = useRemoteDevices();
@@ -670,6 +672,7 @@ export function ProjectsSection({
       && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
   })();
   useSectionLocateReveal({
+    loaded: locateLoaded,
     hasTarget: locateHasTarget,
     shouldExpand: shouldLocateRevealMainList({
       collapsed: mainListCollapsed,

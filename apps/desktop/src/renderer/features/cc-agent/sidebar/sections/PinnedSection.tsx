@@ -27,6 +27,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useSidebarCardMode, type SidebarViewMode } from '@/hooks/useSidebarCardMode';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { SectionCollapse } from '../SectionCollapse';
+import { useSectionLocateReveal } from '../useSectionLocateReveal';
 import { CardMasonry } from '../CardMasonry';
 import { SessionItem } from '../SessionItem';
 import type { SessionClickHandler } from '../SessionItem';
@@ -180,6 +181,7 @@ export interface PinnedSectionProps {
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onReorder: (newOrderIds: string[]) => void;
+  locateLoaded?: boolean;
 }
 
 export function PinnedSection({
@@ -203,6 +205,7 @@ export function PinnedSection({
   onMoveSession,
   projectOptions,
   onReorder,
+  locateLoaded = true,
 }: PinnedSectionProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
@@ -236,24 +239,30 @@ export function PinnedSection({
   }) : entries;
   const pendingFocus = usePendingProjectFocus();
   const selfDeviceId = useOptionalAuthDeviceId();
-  const [revealNonce, setRevealNonce] = useState<number | null>(null);
-  if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {
+  const pinnedLocateIsTarget = (() => {
+    if (!pendingFocus) return null;
     const platform = projectKeyScope ?? window.electronAPI.platform;
     const comparisonKey = (projectKey: string) =>
       projectKeyComparisonKey(projectKey, platform) ?? projectKey;
     const target = comparisonKey(
       projectKeyForDeepLink(pendingFocus.workingDir, selfDeviceId) ?? `local:${pendingFocus.workingDir}`,
     );
-    const isTarget = (entry: PinnedSidebarEntry) =>
+    return (entry: PinnedSidebarEntry) =>
       entry.kind === 'project'
         ? comparisonKey(entry.project.projectKey) === target
         : entry.session.id === pendingFocus.sessionId;
-    if (entries.some(isTarget) && !visibleEntries.some(isTarget)) {
-      setRevealNonce(pendingFocus.nonce);
+  })();
+  const pinnedHasTarget = pinnedLocateIsTarget ? entries.some(pinnedLocateIsTarget) : false;
+  useSectionLocateReveal({
+    loaded: locateLoaded,
+    hasTarget: pinnedHasTarget,
+    shouldExpand: pinnedLocateIsTarget !== null && collapsed && pinnedHasTarget
+      && !visibleEntries.some(pinnedLocateIsTarget),
+    onExpand: () => {
       setInstantReveal(true);
       setCollapsed(false);
-    }
-  }
+    },
+  });
   const pinnedSessions = useMemo(
     () =>
       entries.flatMap((entry) =>

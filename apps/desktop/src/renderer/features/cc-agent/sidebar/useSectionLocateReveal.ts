@@ -6,12 +6,13 @@ import {
 } from '@/state/pendingProjectFocus';
 
 export interface SectionLocateRevealArgs {
+  loaded: boolean;
   hasTarget: boolean;
   shouldExpand: boolean;
   onExpand: () => void;
 }
 
-export function useSectionLocateReveal({ hasTarget, shouldExpand, onExpand }: SectionLocateRevealArgs): void {
+export function useSectionLocateReveal({ loaded, hasTarget, shouldExpand, onExpand }: SectionLocateRevealArgs): void {
   const pendingFocus = usePendingProjectFocus();
   const [recordedNonce, setRecordedNonce] = useState<number | null>(null);
   if (pendingFocus && pendingFocus.nonce !== recordedNonce && hasTarget) {
@@ -19,9 +20,11 @@ export function useSectionLocateReveal({ hasTarget, shouldExpand, onExpand }: Se
     if (shouldExpand) onExpand();
   }
   useEffect(() => {
-    if (!pendingFocus || recordedNonce !== pendingFocus.nonce) return;
+    if (!pendingFocus) return;
+    const recorded = recordedNonce === pendingFocus.nonce;
+    if (!recorded && !(loaded && !hasTarget)) return;
     if (getPendingProjectFocus()?.nonce === pendingFocus.nonce) {
       consumePendingProjectFocus();
     }
-  }, [pendingFocus, recordedNonce]);
+  }, [pendingFocus, recordedNonce, loaded, hasTarget]);
 }
