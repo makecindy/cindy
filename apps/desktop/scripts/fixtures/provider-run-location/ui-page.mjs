@@ -85,11 +85,14 @@ export default {
         const commands = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands);
         const logins = commands.filter(c => c.action === 'login');
         assert.equal(logins.length, attempt);
-        assert.equal(logins.at(-1).providerId, 'openai');
-        assert.equal(logins.at(-1).accountId, 'default');
+        const login = logins.at(-1);
+        assert.equal(login.providerId, 'openai');
+        assert.equal(login.accountId, 'default');
+        assert.ok(typeof login.loginKey === 'string' && login.loginKey.length > 0);
         assert.equal(commands.some(c => ['add', 'connect', 'create'].includes(c.action)), false);
+        return login.loginKey;
       };
-      await startLogin(1);
+      const loginKey = await startLogin(1);
       const cancel = actions.getByRole('button', { name: await ui.t('settings.providers.button.cancel'), exact: true });
       await cancel.waitFor();
       await actions.getByText(await ui.t('settings.providers.pill.connecting'), { exact: true }).waitFor();
@@ -100,7 +103,9 @@ export default {
           await page.getByRole('button', { name: /^Anthropic/ }).first().click();
         } else await cancel.click();
         await page.waitForFunction(() => !window.providerSourcesFixture.subscriptionControl.pending);
-        assert.ok(await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands.some(c => c.action === 'cancel')));
+        const cancellations = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands.filter(c => c.action === 'cancel'));
+        assert.ok(cancellations.length > 0);
+        assert.ok(cancellations.every(c => c.providerId === 'openai' && c.loginKey === loginKey), 'cancellation must target the active login');
       } else {
         await page.keyboard.press('Escape');
         await page.evaluate(ok => window.providerSourcesFixture.subscriptionControl.finish(ok), ui.case === 'recovery-success');
