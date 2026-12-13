@@ -129,6 +129,14 @@ export function readHostStartupMode(profile: string, lease: Lease) {
   } finally { disk.close(); }
 }
 
+export function hasLocalModeTransition(profile: string) {
+  return fs.lstatSync(path.join(profile, intentFile), { bigint: true, throwIfNoEntry: false }) !== undefined;
+}
+
+export function readsLocalStartup(profile: string, lease: Lease) {
+  try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
+}
+
 interface LocalModePorts<T> {
   profile: string;
   admission(): Lease;
@@ -186,14 +194,13 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
           retain = true;
           held ??= await ports.beginHostOwnerHandoff();
         }
-        const persisted = disk.mode();
+        let persisted = disk.mode();
         if (intent && !disk.read(sessionFile)?.activeMode) unavailable();
         if ((intent || held) && action !== 'recover') unavailable();
         if (!intent && action === 'recover') {
           retain = false;
           return ports.state();
         }
-        if (!intent && persisted !== source.mode) unavailable();
         if (action === 'enter' && source.mode === 'local') {
           disk.verifyLocalFiles(true);
           return ports.state();
@@ -223,13 +230,16 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
         if (target.mode === 'local' && !localDatabase && !ports.confirmNewLocalProfile(disk.path)) unavailable();
         if (action !== 'recover') {
           const from: Owner = { mode: source.mode, owner: source.owner };
-          if (!disk.read(sessionFile)?.activeMode)
-            disk.write(sessionFile, { ...disk.read(sessionFile), activeMode: persisted }, original);
+          if (disk.read(sessionFile)?.activeMode !== source.mode) {
+            disk.write(sessionFile, { ...disk.read(sessionFile), activeMode: source.mode }, original);
+            persisted = source.mode;
+          }
           retain = true;
           disk.write(intentFile, { version: 1, sequence: source.generation + 1, phase: 'pending', from, to: target, profile: disk.identity, localDatabase }, original);
         }
         retain = true;
-        await ports.closeRuntime(verifyFiles);
+        const stop = ports.boundary.begin();
+        try { await ports.closeRuntime(verifyFiles); } finally { stop(); }
         verifyFiles();
         await ports.prepare(target, disk.path, verifyFiles);
         verifyFiles();
