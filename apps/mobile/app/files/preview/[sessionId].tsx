@@ -540,7 +540,7 @@ function RemoteFilePreviewContent() {
   }, [current, lightboxUrl]);
 
   const disableFullScreenPopGesture = current
-    ? blocksFullScreenPopGesture(current.relPath, current.previewKind)
+    ? markdownPagerPageKey === current.key || blocksFullScreenPopGesture(current.relPath, current.previewKind)
     : blocksFullScreenPopGesture(
         singleAbsPath ?? initialRelPath,
         /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
