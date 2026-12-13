@@ -305,14 +305,19 @@ it('preserves an unreadable grant file and leaves the scheduled result on the de
 });
 
 
-it.each([false, true])('distinguishes a refused personal group preflight from an earlier unresolved send (replay=%s)', async (replay) => {
+it.each([
+  { replay: false, denySend: false },
+  { replay: true, denySend: false },
+  { replay: true, denySend: true },
+])('distinguishes personal permissions from an earlier unresolved send (%j)', async ({ replay, denySend }) => {
   const appId = 'cli_0123456789abcdef';
-  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied' });
+  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied', missingPermissions: ['im:chat.members:read'] });
   const native = vi.fn<FeishuToolTransport['callApi']>().mockRejectedValue(refusal);
   if (replay) {
     native.mockResolvedValueOnce({ data: { is_in_chat: true } })
       .mockResolvedValueOnce({ data: { card_id: 'entity' } })
       .mockRejectedValueOnce(new Error('CARD_SEND_UNKNOWN'));
+    if (denySend) native.mockResolvedValueOnce({ data: { is_in_chat: true } });
   }
   personal = true;
   detach = attachPersonalCards({
@@ -338,11 +343,17 @@ it.each([false, true])('distinguishes a refused personal group preflight from an
       await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
       expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
     } else {
-      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId });
+      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId, permissions: ['im:chat.members:read'] });
       expect(readRunDeliveries()(runId)).toEqual({ card: 'FEISHU_99991672' });
       await expect(current.finish('result')).resolves.toContain('99991672');
     }
-    expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+    expect(native).toHaveBeenNthCalledWith(1, { method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+    if (denySend) {
+      expect(native).toHaveBeenCalledTimes(2);
+      expect(native).toHaveBeenNthCalledWith(2, expect.objectContaining({ method: 'POST', path: '/open-apis/im/v1/messages' }));
+    } else {
+      expect(native).toHaveBeenCalledTimes(1);
+    }
   } finally { current.release(); }
 });
 
@@ -350,14 +361,17 @@ it('limits scheduled personal permission instructions per account, binding and e
   const appId = 'cli_0123456789abcdef';
   const groupError = 'FEISHU_99991672';
   const cardError = 'CARD_PERMISSION_MISSING_PERSONAL_APP';
+  const groupCandidates = ['im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read', 'im:chat:readonly'];
+  let missingPermissions = ['cardkit:card:write'];
   let denied: 'group' | 'card' | null = 'card';
+  const refusal = () => new FeishuApiError({ code: 99991672, httpStatus: 403, msg: 'Feishu permission denied', missingPermissions });
   const native = vi.fn<FeishuToolTransport['callApi']>(async ({ path }) => {
     if (path.endsWith('/is_in_chat')) {
-      if (denied === 'group') throw new FeishuApiError({ code: 99991672, msg: 'denied' });
+      if (denied === 'group') throw refusal();
       return { data: { is_in_chat: true } };
     }
     if (path === '/open-apis/cardkit/v1/cards') {
-      if (denied === 'card') throw new FeishuApiError({ code: 99991672, msg: 'denied', missingCardWritePermission: true });
+      if (denied === 'card') throw refusal();
       return { data: { card_id: 'entity' } };
     }
     return { data: { message_id: 'sent', chat_id: 'oc_group' } };
@@ -380,7 +394,7 @@ it('limits scheduled personal permission instructions per account, binding and e
         await expect(result).resolves.toMatchObject({ revision: 1 });
       } else {
         await expect(result).rejects.toHaveProperty('message', expected);
-        if (withSetup) await expect(result).rejects.toMatchObject({ service: 'feishu', appId });
+        if (withSetup) await expect(result).rejects.toMatchObject({ service: 'feishu', appId, permissions: missingPermissions });
         else await expect(result).rejects.toBeInstanceOf(RepeatedScheduledFeishuPermissionError);
       }
       expect(readRunDeliveries()(runId)).toEqual({ card: expected });
@@ -388,9 +402,14 @@ it('limits scheduled personal permission instructions per account, binding and e
   }
 
   await fire(cardError);
+  missingPermissions = ['cardkit:card:write', 'im:message:send_as_bot'];
+  await fire(cardError, false);
+  missingPermissions = [];
   await fire(cardError, false);
   denied = 'group';
+  missingPermissions = groupCandidates;
   await fire(groupError);
+  missingPermissions = [];
   await fire(groupError, false);
   generation++;
   await fire(groupError);

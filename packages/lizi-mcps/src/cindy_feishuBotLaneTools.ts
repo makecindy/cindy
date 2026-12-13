@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { feishuPermissionGuidance } from '@cindy/maker-shared/feishu-card-setup';
 
 import type { FeishuBotLaneScope, FeishuReplyFileScope } from './types.js';
 
@@ -46,6 +47,8 @@ interface ApiErrorLike {
   code?: number;
   httpStatus?: number;
   apiMsg?: string;
+  missingPermissions?: readonly string[];
+  permissionApp?: { service: unknown; appId?: string };
   message?: string;
 }
 
@@ -59,7 +62,9 @@ function failure(err: unknown, action: string): ToolResult {
         action,
         ...(e.code !== undefined ? { code: e.code } : {}),
         ...(e.httpStatus !== undefined ? { http_status: e.httpStatus } : {}),
-        msg: e.apiMsg ?? e.message ?? 'unknown',
+        msg: e.code === 99991672
+          ? feishuPermissionGuidance(e.permissionApp?.service, e.permissionApp?.appId, e.missingPermissions ?? [])
+          : e.apiMsg ?? e.message ?? 'unknown',
       },
       true,
     );

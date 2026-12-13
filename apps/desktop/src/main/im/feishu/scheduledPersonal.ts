@@ -31,9 +31,9 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
           if (!(error instanceof FeishuApiError) || error.code !== 99991672) throw error;
           const current = im.getCardSetupApp?.();
           if (app && app.appId === route.scopeId && current?.appId === app.appId && current.service === app.service) {
-            throw new ScheduledFeishuGroupPermissionError(app.service, app.appId);
+            throw new ScheduledFeishuGroupPermissionError(app.service, app.appId, error.missingPermissions);
           }
-          throw new ScheduledFeishuGroupPermissionError();
+          throw new ScheduledFeishuGroupPermissionError(undefined, undefined, error.missingPermissions);
         });
         if ((response.data as { is_in_chat?: boolean })?.is_in_chat !== true) throw new Error('BOUND_SCOPE_UNAVAILABLE');
       }

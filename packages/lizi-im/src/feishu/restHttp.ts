@@ -15,10 +15,27 @@ function safeCode(value: unknown): number | undefined {
 
 type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
 
-export function missingCardWritePermission(body?: FeishuFailureBody): boolean {
+export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
-  return body?.code === 99991672 && Array.isArray(violations) &&
-    violations.some(item => item?.subject === 'cardkit:card:write');
+  if (body?.code !== 99991672 || !Array.isArray(violations)) return [];
+  const scopes = new Set<string>();
+  for (const item of violations.slice(0, 64)) {
+    const subject: unknown = item?.subject;
+    if (typeof subject === 'string' && subject.length <= 128 &&
+        /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/.test(subject)) scopes.add(subject);
+  }
+  return [...scopes];
+}
+
+function safeFailureBody(body?: FeishuFailureBody) {
+  const permissions = missingFeishuPermissions(body);
+  return {
+    code: safeCode(body?.code),
+    msg: platformFailure,
+    ...(permissions.length > 0 && {
+      error: { permission_violations: permissions.map(subject => ({ subject })) },
+    }),
+  };
 }
 
 async function redactFailure<R>(request: Promise<R>): Promise<R> {
@@ -43,16 +60,19 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),
-        data: {
-          code: safeCode(response.data?.code), msg: platformFailure,
-          ...(missingCardWritePermission(response.data) && { error: { permission_violations: [{ subject: 'cardkit:card:write' }] } }),
-        },
+        data: safeFailureBody(response.data),
       },
     });
   }
-  if (result && typeof result === 'object' && 'msg' in result) {
+  if (result && typeof result === 'object') {
     const code = 'code' in result ? safeCode(result.code) : undefined;
-    return { ...result, ...('code' in result && { code }), msg: code === 0 ? '' : platformFailure };
+    if (code === 99991672) {
+      // The SDK uses the same return type for a successful result and an HTTP 200 business error.
+      return safeFailureBody(result as FeishuFailureBody) as R;
+    }
+    if ('msg' in result) {
+      return { ...result, ...('code' in result && { code }), msg: code === 0 ? '' : platformFailure };
+    }
   }
   return result;
 }

@@ -317,11 +317,11 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         report.card = cardOutcome();
       }
       await record();
-      if (replay && err instanceof ScheduledFeishuGroupPermissionError) throw new Error('CARD_DELIVERY_UNKNOWN');
-      if (permissionReminderBinding &&
-          (err instanceof PersonalFeishuCardPermissionError || err instanceof ScheduledFeishuGroupPermissionError) &&
-          permissionReminders.isRepeat(permissionReminderBinding, reason)) {
-        throw new RepeatedScheduledFeishuPermissionError(err);
+      if (err instanceof PersonalFeishuCardPermissionError || err instanceof ScheduledFeishuGroupPermissionError) {
+        if (replay) throw new Error('CARD_DELIVERY_UNKNOWN');
+        if (permissionReminderBinding && permissionReminders.isRepeat(permissionReminderBinding, reason)) {
+          throw new RepeatedScheduledFeishuPermissionError(err);
+        }
       }
       throw err;
     } finally { cardInFlight = false; }
