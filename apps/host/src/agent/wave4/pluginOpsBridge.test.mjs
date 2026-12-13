@@ -323,6 +323,37 @@ test('panel tokens, publisher confirmations and one-shot install prompts stay on
   assert.equal(releases, 2);
 });
 
+test('a queued panel request can be cancelled by its own registration before a token is granted', async t => {
+  const f = await fixture(t);
+  const a = windowFor(f, 'a'), b = windowFor(f, 'b');
+  const bridge = createWave4PluginOpsBridge(f.ports);
+  const released = [];
+  let settle;
+  const panel = {
+    acquire(key, request, scope) {
+      assert.deepEqual([key, request, scope], [id, 'request', 'scope']);
+      return new Promise(resolve => { settle = resolve; });
+    },
+    release(key, value, scope) {
+      released.push([key, value, scope]);
+      settle({ acquired: false, token: null });
+      return true;
+    },
+  };
+  a.view.panel = b.view.panel = panel;
+  const cancel = w => bridge.interact(w.caller, 'ghosts:release-panel-slot', [id, 'request', 'scope']);
+  const pending = bridge.interact(a.caller, 'ghosts:acquire-panel-slot', [id, 'request', 'scope']);
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(cancel(b));
+  await assert.rejects(bridge.interact(a.caller, 'ghosts:release-panel-slot', [id, 'request', 'other']));
+  assert.deepEqual(released, []);
+  assert.deepEqual(await cancel(a), { released: true });
+  assert.deepEqual(released, [[id, 'request', 'scope']]);
+  assert.deepEqual(await pending, { acquired: false, token: null });
+  await assert.rejects(cancel(a));
+  assert.equal(released.length, 1);
+});
+
 test('a pipe uses the live instance and its revision even when the document survives an update', async t => {
   const f = await fixture(t);
   const a = windowFor(f, 'a');

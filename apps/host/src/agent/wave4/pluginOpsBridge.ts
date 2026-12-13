@@ -93,7 +93,9 @@ function installed(plugins: Plugins, id: string) {
 }
 
 export function createWave4PluginOpsBridge(ports: PluginOpsPorts) {
-  const panels = new WeakMap<Registration, Map<string, { id: string; scope?: string; revision: string; panel: Panel; frame: object | null }>>();
+  type Slot = { id: string; scope?: string; revision: string; panel: Panel; frame: object | null };
+  const panels = new WeakMap<Registration, Map<string, Slot>>();
+  const queues = new WeakMap<Registration, Map<string, Slot>>();
   const windowForDocument = (id: string) => ports.windowForDocument?.(id) ?? null;
   const reply = createPluginWindowReplySource({
     profileDir: ports.profileDir, lease: () => ports.lease(), windowForDocument,
@@ -227,8 +229,10 @@ export function createWave4PluginOpsBridge(ports: PluginOpsPorts) {
       requireOriginal(isPluginInstanceKey(id));
       const target = installed(plugins, id) ?? refuse();
       const scope = args[2] === undefined ? undefined : panelSlotToken(args[2], 'scope', 512);
-      const slots = panels.get(view.registration) ?? new Map();
+      const slots = panels.get(view.registration) ?? new Map<string, Slot>();
       panels.set(view.registration, slots);
+      const queued = queues.get(view.registration) ?? new Map<string, Slot>();
+      queues.set(view.registration, queued);
       const current = () => {
         deliver();
         requireOriginal(view.panel === panel && installed(plugins, id)?.revision === target.revision);
@@ -239,17 +243,20 @@ export function createWave4PluginOpsBridge(ports: PluginOpsPorts) {
           valid();
           if (release) {
             const token = panelSlotToken(args[1], 'token');
-            const entry = slots.get(token);
+            const held = slots.get(token), entry = held ?? queued.get(token);
             requireOriginal(entry?.id === id && entry.scope === scope && entry.revision === target.revision && entry.panel === panel && entry.frame === view.target.document);
-            slots.delete(token);
+            (held ? slots : queued).delete(token);
             const result = releaseDocumentPanelSlot(() => { valid(); return true; }, () => panel.release(id, token, scope));
             if (result.released) committedPanel = () => { current(); return result; };
             return result;
           }
           const request = args[1] === undefined ? undefined : panelSlotToken(args[1], 'requestId');
+          const waiting: Slot = { id, scope, revision: target.revision, panel, frame: view.target.document };
+          if (request !== undefined) queued.set(request, waiting);
           const grant = await acquireDocumentPanelSlot(() => {
             try { valid(); return true; } catch { return false; }
-          }, () => panel.acquire(id, request, scope), token => panel.release(id, token, scope));
+          }, () => panel.acquire(id, request, scope), token => panel.release(id, token, scope))
+            .finally(() => { if (request !== undefined && queued.get(request) === waiting) queued.delete(request); });
           if (grant.acquired && grant.token) {
             slots.set(grant.token, { id, scope, revision: target.revision, panel, frame: view.target.document });
             committedPanel = () => { current(); return grant; };
