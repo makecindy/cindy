@@ -424,20 +424,24 @@ export function parseGitDiffs(raw: string, opts: {
   const rawPart = raw.slice(0, patchStart);
   const rawMetas = parseRawMetas(rawPart);
   const rawMetaByPath = new Map<string, RawMeta>();
+  const patchMetas: RawMeta[] = [];
   for (const meta of rawMetas) {
+    if (meta.rawHeader.startsWith('::')) continue;
+    patchMetas.push(meta);
+    if (meta.status === 'typechange') patchMetas.push(meta);
     if (meta.path) rawMetaByPath.set(meta.path, meta);
     if (meta.oldPath && !rawMetaByPath.has(meta.oldPath)) rawMetaByPath.set(meta.oldPath, meta);
   }
   const patches = raw
     .slice(patchStart)
     .replace(/\0/g, '')
-    .split(/(?=^diff --git )/m)
+    .split(/(?<=\n)(?=diff --git )/)
     .filter(Boolean);
-  const rawMetasMatchPatches = rawMetas.length === patches.length;
+  const matchByOrder = patchMetas.length === patches.length;
   return patches.map((patch, index) => {
     const firstLine = patch.split('\n', 1)[0] ?? '';
     const patchPath = firstLine.startsWith('diff --git ') ? parseDiffGit(firstLine).path : null;
-    const rawMeta = rawMetasMatchPatches ? rawMetas[index] ?? null : patchPath ? rawMetaByPath.get(patchPath) : null;
+    const rawMeta = matchByOrder ? patchMetas[index] ?? null : patchPath ? rawMetaByPath.get(patchPath) : null;
     return parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
   });
 }

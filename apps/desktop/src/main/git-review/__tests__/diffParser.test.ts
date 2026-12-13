@@ -222,6 +222,39 @@ describe('git-review diffParser', () => {
     expect(d?.rawPatch).toContain('+d new');
   });
 
+  it('skips a combined conflict record and matches both patches of a typechange', () => {
+    const diffs = parseGitDiffs(
+      '::100644 100644 100644 b19a1e9 950b81b 0000000 MM\0conflict.txt\0' +
+        ':100644 100644 4a9bd81 0000000 M\0plan b/normal.txt\0' +
+        ':100644 120000 968dfb3 0000000 T\0z.txt\0\0' +
+        'diff --git a/plan b/normal.txt b/plan b/normal.txt\n@@ -1 +1 @@\n-before\n+after\n' +
+        'diff --git a/z.txt b/z.txt\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-file\n' +
+        'diff --git a/z.txt b/z.txt\nnew file mode 120000\n@@ -0,0 +1 @@\n+target\n',
+      { source: 'unstaged' },
+    );
+
+    expect(diffs).toMatchObject([
+      { path: 'plan b/normal.txt', status: 'modified', additions: 1, deletions: 1 },
+      { path: 'z.txt', status: 'deleted', deletions: 1 },
+      { path: 'z.txt', status: 'added', additions: 1 },
+    ]);
+  });
+
+  it.each([
+    ['CR', '\r'],
+    ['U+2028', '\u2028'],
+    ['U+2029', '\u2029'],
+  ])('keeps patch headers and conflict notices after %s inside added lines', (_, separator) => {
+    const first = 'after' + separator + '* Unmerged path a.txt';
+    const second = 'more' + separator + 'diff --git a/b.txt b/b.txt';
+    const patch = 'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n' +
+      '@@ -0,0 +1,2 @@\n+' + first + '\n+' + second + '\n';
+    const diffs = parseGitDiffs(':000000 100644 0000000 2222222 A\0a.txt\0\0' + patch, { source: 'staged' });
+
+    expect(diffs).toMatchObject([{ path: 'a.txt', status: 'added', rawPatch: patch, additions: 2 }]);
+    expect(diffs[0].hunks[0].lines.map((line) => line.content)).toEqual([first, second]);
+  });
+
   it('matches bulk raw metadata for git-quoted patch paths', () => {
     const diffs = parseGitDiffs(
       ':100644 100644 1111111 2222222 M\0tab\tname.txt\0\0' +

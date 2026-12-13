@@ -644,7 +644,7 @@ async function readRawDiffs(
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
   const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
-  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M'];
+  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--diff-filter=u', '--submodule=short', '-z', '--no-color', '-M'];
   if (source === 'staged') args.push('--cached');
   const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES });
   return stdout;

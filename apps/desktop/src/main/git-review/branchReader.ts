@@ -600,6 +600,7 @@ async function readRawBranchDiffs(
     ...whitespaceArgs,
     '--no-ext-diff',
     '--patch-with-raw',
+    '--submodule=short',
     '-z',
     '--no-color',
     '-M',
@@ -666,6 +667,7 @@ export async function readBranchDiff(
       idPrefix: comparison.baseRef,
       kind: 'text',
     })) {
+      if (diff.mode.old === '160000' || diff.mode.new === '160000') continue;
       parsedByPath.set(diff.path, diff);
     }
   } catch {
