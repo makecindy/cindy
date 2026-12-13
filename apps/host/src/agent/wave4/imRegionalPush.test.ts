@@ -559,6 +559,7 @@ test('both production files load in pure Node with zero electron, original-fs or
     'apps/desktop/src/main/im/regionalPushDelivery.ts',
   ].map(entry => path.join(repo, entry));
   const script = `
+    import { isAbsolute } from 'node:path';
     import { registerHooks } from 'node:module';
     import { pathToFileURL } from 'node:url';
     const banned = specifier => specifier === 'electron' || specifier === 'original-fs' || specifier.startsWith('electron/') || /\\.desktop(\\.[cm]?[jt]s)?$/.test(specifier);
@@ -574,8 +575,9 @@ test('both production files load in pure Node with zero electron, original-fs or
     const result = await build({ entryPoints: entries, bundle: true, write: false, metafile: true, platform: 'node', format: 'esm', outdir: 'out', logLevel: 'silent',
       plugins: [{ name: 'scan', setup(b) {
         b.onResolve({ filter: /.*/ }, args => {
+          if (args.kind === 'entry-point') return undefined;
           if (banned(args.path)) { statics.push(args.path); return { path: args.path, external: true }; }
-          if (!args.path.startsWith('.') && !args.path.startsWith('/') && !args.path.startsWith('@cindy/')) return { path: args.path, external: true };
+          if (!args.path.startsWith('.') && !isAbsolute(args.path) && !args.path.startsWith('@cindy/')) return { path: args.path, external: true };
           return undefined;
         });
       } }] });
