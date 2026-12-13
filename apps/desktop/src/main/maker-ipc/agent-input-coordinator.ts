@@ -98,6 +98,7 @@ import {
   autoResumeReasonForSignals,
   codexReconnectRecoveryNote,
   isContinuationOnlyAutoResumeReason,
+  isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -418,7 +419,7 @@ export interface AgentInputCoordinatorDeps {
     outputLimit?: OutputLimitDetails;
   } | undefined;
   getTurnSessionIdentity?: (sessionId: string) => object | null;
-  closeSessionForRebuild?: (sessionId: string) => Promise<void>;
+  closeSessionForRebuild: (sessionId: string) => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
@@ -1376,7 +1377,7 @@ export class AgentInputCoordinator {
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
   private readonly acpTransientRebuildRecoveries = new WeakMap<
     NonNullable<AgentInputRecovery>,
-    { runtimeSession: object | null; freshFirstBeatCatalog?: true }
+    { runtimeSession: object | null; freshFirstBeatCatalog?: true; excluded?: true }
   >();
   private readonly poisonedAcpRuntimeSessions = new WeakSet<object>();
   private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
@@ -4039,7 +4040,7 @@ export class AgentInputCoordinator {
       const runtimeBeforeClose = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
       if (runtimeBeforeClose) this.poisonedAcpRuntimeSessions.delete(runtimeBeforeClose);
       try {
-        await this.deps.closeSessionForRebuild!(sessionId);
+        await this.deps.closeSessionForRebuild(sessionId);
       } catch (err) {
         log.warn('manual retry runtime rebuild close failed', {
           sessionId,
@@ -6654,11 +6655,7 @@ export class AgentInputCoordinator {
       };
       const wireUserMessage = withQueueNotes(combinedMessage);
       const currentRuntime = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
-      if (
-        currentRuntime &&
-        this.poisonedAcpRuntimeSessions.has(currentRuntime) &&
-        this.deps.closeSessionForRebuild
-      ) {
+      if (currentRuntime && this.poisonedAcpRuntimeSessions.has(currentRuntime)) {
         this.poisonedAcpRuntimeSessions.delete(currentRuntime);
         try {
           await this.deps.closeSessionForRebuild(sessionId);
@@ -9105,7 +9102,10 @@ export class AgentInputCoordinator {
       providerId: failure.providerId ?? item?.createOpts.providerId,
     };
     const reason = autoResumeReasonForSignals(enrichedFailure);
-    if (acpTransientRebuildMaxAttemptsForReason(reason) === undefined) return;
+    if (!isInterruptedTurnError(enrichedFailure) || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
+      if (recovery) this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession: null, excluded: true });
+      return;
+    }
     const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
     const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
     if (runtimeSession && isCatalogError) {
@@ -9134,11 +9134,11 @@ export class AgentInputCoordinator {
     state: SessionInputState,
     recovery: NonNullable<AgentInputRecovery>,
   ): boolean {
-    if (!this.deps.closeSessionForRebuild) return false;
     const currentRuntime = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
     if (currentRuntime && this.poisonedAcpRuntimeSessions.has(currentRuntime)) return true;
     const recorded = this.acpTransientRebuildRecoveries.get(recovery);
     if (recorded) {
+      if (recorded.excluded === true) return false;
       if (recorded.runtimeSession !== null && this.deps.getTurnSessionIdentity) {
         return currentRuntime === recorded.runtimeSession;
       }
@@ -9148,14 +9148,18 @@ export class AgentInputCoordinator {
       recovery.kind === 'active-turn'
         ? recovery.item.createOpts.providerId
         : state.pendingQueue.find((item) => item.clientId === recovery.clientId)?.createOpts.providerId;
+    const observed = this.deps.getObservedCurrentTurnTerminal?.(sessionId);
+    const observedError = observed?.kind === 'error' ? observed : undefined;
+    const fallbackSignals: InterruptedTurnErrorSignals = {
+      reason: state.errorReason ?? undefined,
+      message: state.error ?? undefined,
+      providerId,
+      ...(observedError?.sdkError ? { sdkError: observedError.sdkError } : {}),
+      ...(typeof observedError?.errorStatus === 'number' ? { errorStatus: observedError.errorStatus } : {}),
+    };
     return (
-      acpTransientRebuildMaxAttemptsForReason(
-        autoResumeReasonForSignals({
-          reason: state.errorReason ?? undefined,
-          message: state.error ?? undefined,
-          providerId,
-        }),
-      ) !== undefined
+      isInterruptedTurnError(fallbackSignals) &&
+      acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(fallbackSignals)) !== undefined
     );
   }
 

@@ -942,7 +942,16 @@ describe('createChannelModelGroupOverloadFallback', () => {
       expect(decideChannelFallbackRecovery({
         ...baseInput,
         hasRecoverableSessionContext: false,
-      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: false });
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: false,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).not.toHaveProperty('firstBeatCatalog');
       expect(decideChannelFallbackRecovery({
         ...baseInput,
         sameSourceAttempt: 1,

@@ -198,6 +198,42 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(replaced.dispatched[1]?.runtimeId).toBe(replacementRuntime.id);
   });
 
+  it('keeps deterministic catalog errors from poisoning or closing the runtime on follow-up and manual retry', async () => {
+    const followUp = createRebuildHarness();
+    const sid = 'deterministic-catalog';
+    await followUp.coordinator.ensureQueueRestored(sid);
+    followUp.coordinator.enqueue(sid, makeAgyItem('u1', 'first prompt'));
+    await followUp.waitForDispatched(sid, 1);
+    followUp.setRunning(false);
+    followUp.coordinator.onTurnEvent(sid, 'error', AGY_STALE_CATALOG_MESSAGE, {
+      reason: 'acp-request-failed',
+      providerId: AGY_PROVIDER_ID,
+      sdkError: 'model_not_found',
+      hasRecoverableSessionContext: false,
+    });
+    followUp.coordinator.clearError(sid);
+    followUp.coordinator.enqueue(sid, makeAgyItem('u2', 'continue please'));
+    await followUp.waitForDispatched(sid, 2);
+    expect(followUp.closeSessionForRebuild).not.toHaveBeenCalled();
+    expect(followUp.dispatched[1]?.runtimeId).toBe(1);
+
+    const manual = createRebuildHarness();
+    await manual.coordinator.ensureQueueRestored(sid);
+    manual.coordinator.enqueue(sid, makeAgyItem('u3', 'retry me'));
+    await manual.waitForDispatched(sid, 1);
+    manual.setRunning(false);
+    manual.coordinator.onTurnEvent(sid, 'error', AGY_STALE_CATALOG_MESSAGE, {
+      reason: 'acp-request-failed',
+      providerId: AGY_PROVIDER_ID,
+      errorStatus: 429,
+      hasRecoverableSessionContext: false,
+    });
+    await manual.coordinator.retryLastError(sid);
+    await manual.waitForDispatched(sid, 2);
+    expect(manual.closeSessionForRebuild).not.toHaveBeenCalled();
+    expect(manual.dispatched[1]?.runtimeId).toBe(1);
+  });
+
   it('rebuilds a poisoned agy runtime before dispatching a follow-up user message', async () => {
     const h = createRebuildHarness();
     const sid = 'follow-up-after-poison';

@@ -470,6 +470,7 @@ export type ChannelFallbackRecoveryDecision =
       delayMs: number;
       forceContinuation: boolean;
       requireAccountSwitch?: boolean;
+      firstBeatCatalog?: true;
     }
   | {
       action: 'switch-model-group';
@@ -639,6 +640,7 @@ export function decideChannelFallbackRecovery(input: {
         maxAttempts: maxSameSource,
         delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
         forceContinuation: hasRecoverableContext,
+        ...(catalogRecovery && !hasRecoverableContext ? { firstBeatCatalog: true as const } : {}),
       };
     }
   }
