@@ -1,7 +1,7 @@
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { resolveWechatWorkingDir } from './channelSettings';
 import { ui } from './uiText';
-import { sessionIdFor, type WechatIM } from './WechatIM';
+import { sessionIdFor, type WechatIM } from './WechatIMCore.js';
 
 function ensureWorkingDir(botId: string): string {
   return resolveWechatWorkingDir(botId);
