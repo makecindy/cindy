@@ -5,12 +5,19 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { catalogActivity } from '../../../desktop/src/main/model-groups/catalogActivity.ts';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
-import { catalogCachedWindows, catalogPoolAccounts, catalogQuota, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
+import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
 import { codexSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
 import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
+import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../../desktop/src/main/maker-host/model-visibility-mirror.ts';
+import { hostCatalogContext } from './catalog.ts';
 import { describeModelCatalog } from '../../../desktop/src/main/model-groups/modelCatalog.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -147,9 +154,8 @@ test('remote Codex pool and standalone snapshots use the matching model window e
   assert.equal(scoped.account_ref, generic.account_ref);
   assert.equal(getWindow(fromPool, { ...source, account: 'paused' }).remaining, undefined);
   const single = codexSource(view, codexPoolPayload(usage.codex), now);
-  const standalone = read(now, selected => [{ id: 'plan', state: 'remote_snapshot',
-    ...catalogCachedWindows(single, selected.model, now) }]);
-  assert.equal(getWindow(standalone, source).remaining, 0);
+  const standalone = read(now, selected => [catalogStandaloneAccount(single, selected.model, now)]);
+  assert.equal(getWindow(standalone, { ...source, account: undefined }).remaining, 0);
   const expiredAt = now + 19_000_000;
   const expiredUsage = { codex: { buckets: { ...usage.codex.buckets,
     spark: { ...usage.codex.buckets.spark, secondary: { ...usage.codex.buckets.spark.secondary, resetsAt: genericReset / 1000 } },
@@ -187,6 +193,8 @@ test('sharing gates provider account readings independently of the authorized me
 
 test('local display-only plans retain cached quota without using a shared, pooled or remote row', () => {
   const source = { provider: 'coding', device: 'local', agent: 'pi', model: 'qwen3', label: 'Qwen3' };
+  const provider = { id: source.provider, connected: true, auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', catalogPresetId: 'aliyun-bailian-coding' } } };
   const plan = { kind: 'subscription', family: 'bailian-coding', providerId: source.provider, routingAgent: source.agent,
     credits: null, prepaidUsd: null, updatedAtMs: now, windows: [window(10080, 70)] };
   const display = [
@@ -195,16 +203,55 @@ test('local display-only plans retain cached quota without using a shared, poole
     { ...plan, lastSeenAtMs: now - 1000 }, plan,
   ];
   const unrelatedRouting = [{ ...plan, routingAgent: 'claude-code' }];
-  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display), plan);
+  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display, provider), plan);
   const routingPlan = { ...plan, windows: [window(10080, 40)] };
-  assert.equal(findLocalCatalogSubscription(source, [routingPlan], display), routingPlan);
-  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display.slice(0, -1)), undefined);
-  const read = catalogQuota([{ id: source.provider, connected: true, auth: { method: 'apiKey' } }],
-    { now, accounts: () => null, subscription: s => findLocalCatalogSubscription(s, unrelatedRouting, display) });
+  assert.equal(findLocalCatalogSubscription(source, [routingPlan], display, provider), routingPlan);
+  assert.equal(findLocalCatalogSubscription(source, unrelatedRouting, display.slice(0, -1), provider), undefined);
+  const read = catalogQuota([provider],
+    { now, accounts: () => null, subscription: (s, view) => findLocalCatalogSubscription(s, unrelatedRouting, display, view) });
   const result = read(source);
   assert.equal(result.billing, 'subscription');
   assert.deepEqual([...result.pools.values()].map(p => [p.remaining, p.unit, p.reset_at, p.status]),
     [[30, 'percent', now + 604_800_000, 'cached']]);
+});
+
+test('display-only quota applies only to runtimes on the matching plan endpoint', () => {
+  for (const [family, route] of [
+    ['qianfan-personal', { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal' }],
+    ['bailian-personal', { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn' }],
+    ['bailian-coding', { upstream: 'https://coding.dashscope.aliyuncs.com/v1', catalogPresetId: 'aliyun-bailian-coding' }],
+  ]) {
+    const provider = { id: 'mixed', connected: true, auth: { method: 'apiKey' },
+      routing: { pi: route, codex: { upstream: 'https://example.test/v1' }, 'claude-code': { ...route, disabled: true } } };
+    const display = [{ kind: 'subscription', providerId: provider.id, family, windows: [window(10080, 70)],
+      credits: null, prepaidUsd: null, updatedAtMs: now }];
+    const query = catalogQuota([provider], { now, accounts: () => null,
+      subscription: (source, view) => findLocalCatalogSubscription(source, [], display, view) });
+    for (const agent of ['codex', 'claude-code', 'pi']) {
+      const result = query({ device: 'local', provider: provider.id, model: 'One', agent });
+      assert.equal(result.billing, agent === 'pi' ? 'subscription' : 'metered_possible');
+      assert.equal(result.pools.size, agent === 'pi' ? 1 : 0);
+    }
+  }
+});
+
+test('standalone quota projects credits, windows and balances the same way locally and remotely', () => {
+  const source = { provider: 'openai', agent: 'codex', model: 'Astra', label: 'Astra' };
+  const plan = { family: 'codex', updatedAtMs: now, credits: 27, prepaidUsd: 6,
+    windows: [window(300, 90)], balances: [{ currency: 'CNY', amount: 8 }] };
+  for (const entry of [plan, { ...plan, windows: [], prepaidUsd: null, balances: [] },
+    { ...plan, credits: 0 }, { ...plan, credits: null, creditsUnlimited: true }]) {
+    const read = catalogQuota([], { now, accounts: () => null, subscription: () => entry,
+      remote: s => [catalogStandaloneAccount(entry, s.model, now)] });
+    const local = [...read({ ...source, device: 'local' }).pools.values()];
+    const remote = [...read({ ...source, device: 'peer' }).pools.values()];
+    assert.deepEqual(remote.map(({ account_ref, ...value }) => value), local.map(({ account_ref, ...value }) => value));
+    const credits = remote.find(fact => fact.unit === 'credits');
+    assert.equal(credits.remaining, entry.creditsUnlimited ? undefined : entry.credits);
+    assert.equal(credits.unlimited, entry.creditsUnlimited);
+    assert.equal(remote.some(fact => fact.reason === 'no_applicable_window'), false);
+  }
 });
 
 test('pool billing and quota use the same selected account on local and remote devices', () => {
@@ -370,4 +417,26 @@ test('legacy Antigravity names filter model-family windows for direct and groupe
   assert.deepEqual(Object.values(result.pools).map(pool => pool.remaining), [80]);
   const direct = describeModelCatalog({ overview: { query: 'gemini', offset: 0 } }, { ...data, customRoutes: [] }, local);
   assert.deepEqual(Object.values(direct.pools).map(pool => pool.remaining), [80]);
+});
+
+test('Host catalog reads the current model visibility mirror for direct choices', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-catalog-'));
+  configureAppDataDir(root);
+  configureUserDataDir(root);
+  configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 1, boundaryPending: false }), fallbackBaseDir: () => root });
+  const models = ['shown', 'overridden', 'default-hidden'].map(id => ({ id, defaultEnabled: id !== 'default-hidden' }));
+  const visible = { id: 'fixture-visible', name: 'Visible', connected: true, auth: { method: 'apiKey' }, models: { codex: models }, routing: {} };
+  const hidden = { ...visible, id: 'fixture-hidden', name: 'Hidden', hidden: true };
+  setModelVisibilityMirror({ 'codex:fixture-visible:overridden': false });
+  try {
+    const overview = { query: '', offset: 0, scenario: 'all', days: 7 };
+    const host = await hostCatalogContext(overview, 'fixture', [visible, hidden]);
+    const data = { ok: true, codex: models.map(({ id }) => ({ id, label: id, providers: [visible, hidden] })) };
+    const result = describeModelCatalog({ overview }, data, host);
+    assert.deepEqual(result.choices.filter(c => c.kind === 'direct').map(c => [c.select.provider_id, c.select.model]),
+      [['fixture-visible', 'shown']]);
+  } finally {
+    clearModelVisibilityMirror();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

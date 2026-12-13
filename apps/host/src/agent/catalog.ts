@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { getModelVisibilityOverride } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { catalogActivity, catalogDefaults } from '../../../desktop/src/main/model-groups/catalogActivity.js';
 import { catalogQuota, pluginAccounts, type AccountReading } from '../../../desktop/src/main/model-groups/catalogQuota.js';
 import type { CatalogContext, CatalogQuery } from '../../../desktop/src/main/model-groups/modelCatalog.js';
@@ -23,7 +24,7 @@ export async function hostCatalogContext(query: CatalogQuery, sessionId: string,
       usage: !a.paused && (a.status === 'ready' || a.status === 'limited') ? a.usage : null,
     })));
   }));
-  return { providers, config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
+  return { providers, visibility: getModelVisibilityOverride, config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
     activity: await activity, defaults: await catalogDefaults(sessionId).catch(() => ({ reason: 'default_unavailable' })),
     quota: catalogQuota(providers, { now, enterprise, accounts: s => s.agent === 'acp' ? pluginAccounts(s, now) : pools.get(s.provider) ?? null }) };
 }

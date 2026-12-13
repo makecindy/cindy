@@ -1,6 +1,9 @@
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { unifiedModelKeyId, type ProviderView } from '@cindy/model-providers';
+import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
+import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
 import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
 import { claudeSource, pluginEngineUsageWindows, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
@@ -19,21 +22,32 @@ export interface AccountReading {
   balances?: readonly { currency: string; amount: number }[];
   payg?: boolean;
   scope?: string;
+  standalone?: Pick<MenubarSubscriptionInput, 'credits' | 'creditsUnlimited' | 'prepaidUsd' | 'quotaFacts' | 'family' | 'windows' | 'updatedAtMs'>;
 }
 
 export function findLocalCatalogSubscription(source: Source, routing?: readonly MenubarSubscriptionInput[],
-  display?: readonly MenubarSourceInput[]): MenubarSubscriptionInput | undefined {
-  const matches = (row: MenubarSourceInput): row is MenubarSubscriptionInput => row.kind === 'subscription'
-    && !row.shared && !row.device && !row.pooled && row.lastSeenAtMs == null && row.providerId === source.provider
-    && (!row.routingAgent || row.routingAgent === source.agent);
+  display?: readonly MenubarSourceInput[], provider?: ProviderView): MenubarSubscriptionInput | undefined {
+  const route = provider?.routing?.[source.agent as AgentKind];
+  const matches = (row: MenubarSourceInput): row is MenubarSubscriptionInput => {
+    if (row.kind !== 'subscription' || row.shared || row.device || row.pooled || row.lastSeenAtMs != null
+      || row.providerId !== source.provider || (row.routingAgent && row.routingAgent !== source.agent)) return false;
+    if (row.family === 'qianfan-personal') return isQianfanPersonalUsageRoute(route);
+    if (row.family === 'bailian-personal') return isBailianPersonalUsageRoute(route);
+    if (row.family === 'bailian-coding') return isBailianCodingUsageRoute(route);
+    return true;
+  };
   return routing?.find(matches) ?? display?.find(matches);
 }
 
-export function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs' | 'routingAgent'>,
+function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs' | 'routingAgent'>,
   model: string, now: number): Pick<AccountReading, 'windows' | 'updated' | 'scope'> {
   const bucket = matchCodexBucketEntryForModel(source.codexBuckets, model, now);
   const windows = source.codexBuckets && !bucket ? [] : bucket?.[1].windows ?? source.windows;
   return { windows, updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, scope: bucket?.[0] ?? source.routingAgent };
+}
+
+export function catalogStandaloneAccount(source: MenubarSubscriptionInput, model: string, now: number): AccountReading {
+  return { id: 'default', state: 'catalog', ...catalogCachedWindows(source, model, now), balances: source.balances, standalone: source };
 }
 
 export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string, now: number): AccountReading[] {
@@ -63,7 +77,7 @@ export interface QuotaCache {
   wallet?: MenubarBalanceReading | null;
   accounts(source: Source, view?: ProviderView): AccountReading[] | null;
   remote?(source: Source): AccountReading[] | null;
-  subscription?(source: Source): MenubarSubscriptionInput | undefined;
+  subscription?(source: Source, view?: ProviderView): MenubarSubscriptionInput | undefined;
   sharedOut?(provider: string): boolean | undefined;
   received?(device: string, provider: string): { insights: ProviderShareInsights | null; sourceName: string } | null;
 }
@@ -142,6 +156,17 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       if (credits?.balance?.trim() && Number.isFinite(Number(credits.balance))) {
         add(id, 'credits', at, { state, unit: 'credits', remaining: Number(credits.balance) });
       }
+      const plan = account.standalone;
+      if (plan) {
+        if (plan.creditsUnlimited) add(id, 'credits', plan.updatedAtMs, { state, unit: 'credits', unlimited: true });
+        else if (plan.credits !== null) add(id, 'credits', plan.updatedAtMs, { state, unit: 'credits', remaining: plan.credits });
+        if (plan.prepaidUsd !== null) add(id, 'prepaid', plan.updatedAtMs, { state, unit: 'USD', remaining: plan.prepaidUsd });
+        for (const b of plan.quotaFacts?.balances ?? []) {
+          const expiry = plan.windows.find(w => w.expiresAtMs === b.resetsAt && w.resetsAtMs === null)?.expiresAtMs;
+          add(id, [plan.family, b.currency, b.resetsAt], plan.updatedAtMs,
+            { state, unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: expiry ? null : b.resetsAt, expires_at: expiry });
+        }
+      }
       if (pools.size === before) add(id, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });
     };
     if (shared) {
@@ -184,18 +209,11 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     }
     if (!local) return result('unknown', 'remote_incomplete');
     if (s.account && s.account !== 'default') return result('unknown', 'account_unavailable');
-    let source = cache.subscription?.(s);
+    let source = cache.subscription?.(s, view);
     if (view?.id === 'anthropic' && !source) source = claudeSource(view, peekClaudeSubscriptionUsageSnapshot(), now);
     if (view?.id === 'openai' && !source) source = codexSource(view, peekCodexAccountUsageSnapshot(view.id), now, s.model);
     if (source) {
-      windows({ id: 'default', state: 'catalog', ...catalogCachedWindows(source, s.model, now), balances: source.balances });
-      if (source.credits !== null) add('default', 'credits', source.updatedAtMs, { unit: 'credits', remaining: source.credits });
-      if (source.prepaidUsd !== null) add('default', 'prepaid', source.updatedAtMs, { unit: 'USD', remaining: source.prepaidUsd });
-      for (const b of source.quotaFacts?.balances ?? []) {
-        const expiry = source.windows.find(w => w.expiresAtMs === b.resetsAt && w.resetsAtMs === null)?.expiresAtMs;
-        add('default', [source.family, b.currency, b.resetsAt], source.updatedAtMs,
-          { unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: expiry ? null : b.resetsAt, expires_at: expiry });
-      }
+      windows(catalogStandaloneAccount(source, s.model, now));
       return result('subscription');
     }
     return view?.auth.method === 'apiKey' ? result('metered_possible', 'no_reported_quota') : result('unknown');

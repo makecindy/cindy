@@ -120,11 +120,11 @@ export function describeModelCatalog(request: Request, catalog: Catalog, context
   const add = (agent: string, model: string, label: string, provider: string, name: string, available: boolean,
     evidence?: string, isDefault?: boolean) => {
     if (!matches(model, label, provider, name)) return;
-    if (location === 'local' && context?.visibility && agent !== 'acp') {
+    if (location === 'local' && context && agent !== 'acp') {
       const kind = agent as AgentKind;
       const view = context.providers.find(p => p.id === provider);
       const item = view?.models[kind]?.find(m => m.id === model);
-      if (view?.hidden || !isModelVisible(context.visibility(kind, provider, model), item?.defaultEnabled)) return;
+      if (view?.hidden || !isModelVisible(context.visibility?.(kind, provider, model), item?.defaultEnabled)) return;
     }
     const pin = safeProviderId(provider) !== undefined && (agent === 'acp' || (location === 'local' && device === 'local'));
     direct.push(() => ({ kind: 'direct', label, select: { device, provider_device_id: location, agent_kind: agent,
