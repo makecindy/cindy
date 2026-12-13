@@ -30,7 +30,7 @@ export interface Message {
   maskAttribution?: BotGroupMessageView['maskAttribution'];
   id: string; seq: string; authorId: string; replyCount?: number; reactions?: Array<{ emoji: string; count: number; me: boolean }>; author: { kind: string; name: string };
   content: Array<{ type: string; text?: string; fallback?: string; namespace?: string; schemaRevision?: number; data?: Record<string, unknown>; mediaId?: string; caption?: string }>;
-  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; revision?: number;
+  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; replyToId?: string | null; title?: string | null; revision?: number;
   mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   actingFor?: { actorId: string; name: string } | null;
 }
