@@ -333,7 +333,7 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
       try {
         await session.send({ type: 'user', content: 'Read marker.txt' });
         await expect(read.promise).resolves.toEqual({
-          cwd: created.meta.path,
+          cwd: created.meta.path.split(path.sep).join('/'),
           prompt: [{ type: 'text', text: 'Read marker.txt' }],
           marker: 'selected branch only',
         });
@@ -447,7 +447,13 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
+it.each([
+  { name: 'empty', files: [] },
+  { name: 'one exclusion', files: ['.sivi/rules'] },
+  { name: 'excluded', files: ['.claude/settings.json', '.sivi/rules'] },
+  { name: 'ordinary', files: ['marker.txt'] },
+  { name: 'mixed', files: ['.claude/settings.json', 'AGENTS.md', 'marker.txt'] },
+])('checks out $name HEAD synchronously and before the first local ACP prompt', async ({ files }) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const repo = path.join(fixture, 'repo');
@@ -457,21 +463,40 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   await git(repo, 'init', '-b', 'main');
   await git(repo, 'config', 'user.name', 'Test');
   await git(repo, 'config', 'user.email', 'test@example.com');
-  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
-  await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
-  await git(repo, 'add', 'AGENTS.md', 'marker.txt');
-  await git(repo, 'commit', '-m', 'init');
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(repo, file)), { recursive: true });
+    await fs.writeFile(path.join(repo, file), file);
+  }
+  await git(repo, 'add', '.');
+  await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
-  const { createWorktree, ensureBackgroundCheckoutReady } = await import('../worktree/WorktreeManager');
+  const verifyCheckout = async (cwd: string) => {
+    expect(await git(cwd, 'ls-files', '-z')).toBe(files.map(file => file + '\0').join(''));
+    await git(cwd, 'diff', '--cached', '--quiet', 'HEAD');
+    for (const file of files) expect(await fs.readFile(path.join(cwd, file), 'utf8')).toBe(file);
+  };
+  const sync = await createWorktree(
+    { sessionId: 'sync', baseRepo: repo, name: 'sync', sourceBranch: 'main' },
+    { awaitFullCheckout: true },
+  );
+  expect(sync.ok, JSON.stringify(sync)).toBe(true);
+  if (!sync.ok) return;
+  await verifyCheckout(sync.meta.path);
+
   const created = await createWorktree(
     { sessionId: 'local-acp-deferred', baseRepo: repo, name: 'local-acp', sourceBranch: 'main' },
     { trackBackgroundCheckout: true },
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
-  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+  if (files.includes('AGENTS.md')) {
+    expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('AGENTS.md');
+  }
 
-  const read = Promise.withResolvers<string>();
+  const checked = Promise.withResolvers<void>();
+  const prompt = vi.fn((cwd: string) => {
+    void verifyCheckout(cwd).then(checked.resolve, checked.reject);
+  });
   const logger: Logger = {
     trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
   };
@@ -489,10 +514,8 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
         reply({ sessionId: 'deferred-fixture-session' });
       }
       if (method === 'session/prompt') {
-        void fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8').then((content) => {
-          read.resolve(content);
-          reply({ stopReason: 'end_turn' });
-        }, read.reject);
+        prompt(pluginCwd);
+        reply({ stopReason: 'end_turn' });
       }
     },
     onLine(listener) {
@@ -517,8 +540,10 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   });
   try {
     await ensureBackgroundCheckoutReady('local-acp-deferred');
-    await session.send({ type: 'user', content: 'Read marker.txt' });
-    await expect(read.promise).resolves.toBe('deferred full checkout content');
+    expect(metadata.get('local-acp-deferred')).toMatchObject({ path: created.meta.path });
+    expect(metadata.get('local-acp-deferred')).not.toHaveProperty('backgroundCheckoutPending');
+    await Promise.all([session.send({ type: 'user', content: 'Check the worktree' }), checked.promise]);
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(created.meta.path.split(path.sep).join('/'));
   } finally {
     await session.close();
   }

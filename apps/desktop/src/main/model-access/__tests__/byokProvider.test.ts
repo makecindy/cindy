@@ -265,3 +265,34 @@ it('keeps a supplier that needs an upstream application visible but locked out o
   expect(checkModelRoute(views, 'pi', 'byok-b/chat', 'byok-b')).toEqual({ kind: 'pass' });
   expect(pickEnabledFallbackModel(views, 'pi')).toEqual({ model: 'byok-b/chat', providerId: 'byok-b' });
 });
+
+it('shows a plugin-only BYOK model’s own directory rates without an engine quote', () => {
+  const pluginOnlyModel = {
+    ...chatModel, id: 'byok-a/plugin-only', agents: [], perAgent: {},
+    pluginEngine: { wireProtocol: 'anthropic-messages' as const },
+    inputCostPerToken: 0.000001, outputCostPerToken: 0.000002,
+  };
+  const free = { ...pluginOnlyModel, id: 'byok-a/free', inputCostPerToken: 0, outputCostPerToken: 0 };
+  const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
+  const directory = {
+    id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
+    pluginEngine: { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    models: [chatModel, pluginOnlyModel, free, unknown],
+  };
+  const projected = buildByokProvider({ provider: directory, credential });
+  const referencePricing = buildByokPricing([directory]);
+  const priceOf = (modelId: string) => resolveModelPricePresentation({
+    providerId: directory.id, modelId, agent: null, providers: [{ ...projected, connected: true }],
+    gatewayPricing: null, referencePricing,
+  });
+
+  const priced = priceOf(pluginOnlyModel.id);
+  expect(priced?.kind).toBe('priced');
+  if (priced?.kind !== 'priced') throw new Error('missing catalog rates for plugin model');
+  expect(modelPriceDetailRows(priced.current)).toEqual([
+    { kind: 'input', value: '¥1' },
+    { kind: 'output', value: '¥2' },
+  ]);
+  expect(priceOf(free.id)).toEqual({ kind: 'free' });
+  expect(priceOf(unknown.id)).toBeNull();
+});

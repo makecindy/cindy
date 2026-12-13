@@ -21,7 +21,7 @@ import {
   PROJECT_ICON_IMAGE_CHANNEL,
   isProjectIconGradient,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -278,7 +278,7 @@ export function ProjectIcon({
   size?: number;
 }) {
   const gradientId = `project-icon-${useId().replace(/:/g, '')}`;
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const { colors, mode } = useTheme();
   const owner = getMobileAuthOwner();
   const blobSha = extractProjectImageSha(value);
@@ -517,7 +517,7 @@ export function useAutomaticProjectIcon(
   enabled = true,
   retry = false,
 ) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const owner = getMobileAuthOwner();
   const identity = JSON.stringify([owner, deviceId, projectKey]);
   const [state, setState] = useState<{

@@ -204,12 +204,10 @@ export class ScriptScheduleRunner {
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
       if (restore) {
-        await this.targets.restoreScheduledTarget(
-          schedule.targetSessionId,
-          owner,
-          ctx.signal,
-          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
-        );
+        await this.targets.restoreScheduledTarget(schedule.targetSessionId, owner, ctx.signal, {
+          allowUnrestoredWorktreeFallback: !scriptUsesOwnerWorktree,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
       }
     }
 
@@ -271,6 +269,9 @@ export class ScriptScheduleRunner {
       }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
         effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
@@ -749,6 +750,7 @@ export class ScriptScheduleRunner {
     try {
       await this.deps.notifier.notify(schedule, fauxRun);
     } catch {
+      return;
     }
   }
 }

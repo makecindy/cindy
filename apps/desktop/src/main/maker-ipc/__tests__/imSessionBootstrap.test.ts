@@ -26,7 +26,7 @@ import { createScheduledSessionBootstrap, type ScheduledSessionStarter } from '.
 import {
   captureImSessionOwnerGuard,
   createImSessionBootstrap,
-  runDirectSendProviderGroupBeforeSend,
+  runProviderGroupBeforeSend,
 } from '../imSessionBootstrap.js';
 
 type LiveSession = NonNullable<ReturnType<Parameters<typeof createImSessionBootstrap>[0]['getLiveSession']>>;
@@ -199,11 +199,11 @@ describe('createImSessionBootstrap', () => {
   });
 });
 
-describe('runDirectSendProviderGroupBeforeSend', () => {
+describe('runProviderGroupBeforeSend', () => {
   it('returns false when providerGroupService is unavailable', async () => {
     const warn = vi.fn();
     await expect(
-      runDirectSendProviderGroupBeforeSend({
+      runProviderGroupBeforeSend({
         providerGroupService: null,
         sessionId: 'sess-1',
         log: { warn },
@@ -218,7 +218,7 @@ describe('runDirectSendProviderGroupBeforeSend', () => {
     const warn = vi.fn();
 
     await expect(
-      runDirectSendProviderGroupBeforeSend({
+      runProviderGroupBeforeSend({
         providerGroupService: { beforeSend },
         sessionId: 'sess-1',
         signal: controller.signal,
@@ -238,7 +238,7 @@ describe('runDirectSendProviderGroupBeforeSend', () => {
     const warn = vi.fn();
 
     await expect(
-      runDirectSendProviderGroupBeforeSend({
+      runProviderGroupBeforeSend({
         providerGroupService: { beforeSend: async () => { throw blocked; } },
         sessionId: 'sess-1',
         log: { warn },
@@ -250,13 +250,37 @@ describe('runDirectSendProviderGroupBeforeSend', () => {
     });
   });
 
+  it('propagates a reserve rejection to direct send callers', async () => {
+    const blocked = new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"Daily","reasons":["belowReserve"]}');
+    await expect(runProviderGroupBeforeSend({
+      providerGroupService: { beforeSend: async () => { throw blocked; } },
+      sessionId: 'sess-1',
+      log: { warn: vi.fn() },
+    })).rejects.toBe(blocked);
+  });
+
+  it('blocks an ordinary queued send when its assigned member reaches the reserve', async () => {
+    const blocked = new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"Daily","reasons":["belowReserve"]}');
+    const beforeSend = vi.fn().mockRejectedValue(blocked);
+    const progress = vi.fn();
+    await expect(runProviderGroupBeforeSend({
+      providerGroupService: { beforeSend },
+      sessionId: 'sess-1',
+      clientId: 'queued-input',
+      progress,
+      rejectProbeFailure: false,
+      log: { warn: vi.fn() },
+    })).rejects.toBe(blocked);
+    expect(beforeSend).toHaveBeenCalledWith('sess-1', { clientId: 'queued-input', progress });
+  });
+
   it('rethrows when aborted during beforeSend', async () => {
     const controller = new AbortController();
     const abortError = new Error('aborted');
     const warn = vi.fn();
 
     await expect(
-      runDirectSendProviderGroupBeforeSend({
+      runProviderGroupBeforeSend({
         providerGroupService: {
           beforeSend: async () => {
             controller.abort(abortError);
@@ -274,7 +298,7 @@ describe('runDirectSendProviderGroupBeforeSend', () => {
     const warn = vi.fn();
 
     await expect(
-      runDirectSendProviderGroupBeforeSend({
+      runProviderGroupBeforeSend({
         providerGroupService: {
           beforeSend: async () => { throw new Error('probe timed out'); },
         },

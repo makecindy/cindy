@@ -13,12 +13,22 @@ const probe = { type: 'object', properties: {
 } } as const;
 const project = { type: 'object', properties: { path: str, name: str, description: str, missing: flag } } as const;
 
+const executionDevice = { type: 'object', properties: {
+  deviceId: id, name: str, platform: text, supported: flag,
+  supportsAgentDevice: { ...flag, optional: true }, supportsModelGroup: { ...flag, optional: true },
+  supportsCompanionWorker: { ...flag, optional: true },
+} } as const;
+
 export const ORCA_MEMBERS_IPC = [
   { ...local, channel: 'maker:mark-orca-role', access: 'write', params: [id, { ...str, enum: ['lead', 'worker'] }], result: { type: 'void' } },
+  { ...local, channel: 'maker:orca:execution-devices', access: 'read', params: [],
+    result: { type: 'object', properties: { devices: { type: 'array', items: executionDevice } } } },
   { ...local, channel: 'maker:worker:project-context', access: 'read', params: [id, { ...str, maxLength: 32768, optional: true }],
     result: { type: 'oneOf', variants: [probe, { type: 'object', properties: {
       recordedDirectory: str, inherited: probe, selected: probe, dialogue: flag, projects: { type: 'array', items: project },
     } }] } },
+  { ...local, channel: 'maker:worker:project-label', access: 'read', params: [{ ...str, maxLength: 128 }],
+    result: { type: 'object', nullable: true, properties: { name: str, path: str } } },
   { ...local, channel: 'maker:worker:switch-focus', access: 'write',
     params: [{ type: 'object', properties: { leadSessionId: id, workerIdOrLabel: str } }], result: { type: 'object', properties: member } },
   { ...local, channel: 'maker:worker:update', access: 'write',

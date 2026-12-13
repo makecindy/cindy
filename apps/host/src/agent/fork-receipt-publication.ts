@@ -10,13 +10,16 @@ function syncDirectory(directory: string) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-function install(file: string, body: string, beforeRename: () => void) {
+function install(file: string, body: string, check: () => void, beforeRename = check) {
+  check();
   const staged = stageExclusiveFileSync(file, body, 0o600, '.fork.tmp');
   try {
     beforeRename();
     fs.renameSync(staged, file);
-  } finally {
+  } catch (error) {
+    check();
     fs.rmSync(staged, { force: true });
+    throw error;
   }
 }
 
@@ -85,7 +88,7 @@ export class ForkReceiptPublication {
     if (Buffer.byteLength(body) > 32_768) throw new Error('Fork receipt exceeds the size limit');
     let journaled = false;
     try {
-      install(file, body, () => {
+      install(file, body, check, () => {
         check();
         if (!this.redo) return;
         this.redo.prepare(`INSERT INTO publication (name, body) VALUES (?, ?)

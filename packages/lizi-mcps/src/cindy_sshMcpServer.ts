@@ -41,7 +41,7 @@ const D_CALL_TOOL =
 
 const CATEGORY_ENUM = ['ssh'] as const;
 
-function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): void {
+function registerListToolsEntry(server: McpServer, getRegistry: () => SshToolRegistry): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
@@ -54,14 +54,14 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
     },
     async ({ category, name }) => {
       if (name) {
-        const tool = registry.get(name);
+        const tool = getRegistry().get(name);
         const value = tool ? { ok: true, tool: { name: tool.name, description: tool.description,
           inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } }
           : { ok: false, errorCode: 'UNKNOWN_TOOL' };
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
       }
       if (category) {
-        const tools = registry.list(category);
+        const tools = getRegistry().list(category);
         return {
           content: [
             {
@@ -77,7 +77,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
         };
       }
       const counts: Record<string, number> = {};
-      for (const t of registry.list()) {
+      for (const t of getRegistry().list()) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
       return {
@@ -86,7 +86,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().map((c) => ({
+              categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
               })),
@@ -101,7 +101,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
 
 function registerCallToolEntry(
   server: McpServer,
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
 ): void {
   server.tool(
     'call_tool',
@@ -113,7 +113,7 @@ function registerCallToolEntry(
       args: jsonObjectArg('工具参数（JSON 对象）。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      return registry.call(name, args);
+      return getRegistry().call(name, args);
     },
   );
 }
@@ -132,16 +132,16 @@ function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): Ss
 }
 
 function buildSshHostTools(
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    list: () => getRegistry().list().map(({ name, category }) => ({ name, category })),
     describe: (name: string) => {
-      const tool = registry.get(name);
+      const tool = getRegistry().get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    call: (name: string, args?: Record<string, unknown>) => getRegistry().call(name, args),
     close,
   };
 }
@@ -150,7 +150,8 @@ export function createSshHostTools(
   deps: SshMcpDeps,
   getContext: () => LiziMcpSessionContext | undefined,
 ): HostToolRuntime {
-  return buildSshHostTools(createSshRegistry(deps, new InvalidArgsFeedback(getContext)), async () => {});
+  const registry = createSshRegistry(deps, new InvalidArgsFeedback(getContext));
+  return buildSshHostTools(() => registry, async () => {});
 }
 
 export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
@@ -159,10 +160,11 @@ export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
     version: '1.0.0',
   });
 
-  const registry = createSshRegistry(deps);
+  let cached: SshToolRegistry | undefined;
+  const getRegistry = () => cached ??= createSshRegistry(deps);
 
-  registerListToolsEntry(server, registry);
-  registerCallToolEntry(server, registry);
+  registerListToolsEntry(server, getRegistry);
+  registerCallToolEntry(server, getRegistry);
 
-  return Object.assign(server, { hostTools: buildSshHostTools(registry, () => server.close()) });
+  return Object.assign(server, { hostTools: buildSshHostTools(getRegistry, () => server.close()) });
 }

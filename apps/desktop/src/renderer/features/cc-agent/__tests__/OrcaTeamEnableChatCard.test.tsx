@@ -11,6 +11,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
@@ -97,10 +98,13 @@ it('updates the same local card in the background and retries only a definite fa
 
   render(<LeadTimeline sessionId={lead} />);
   expect(screen.getByRole('heading', { name: '正在创建团队' })).toBeTruthy();
-  expect(screen.getByText('0 / 3 就绪')).toBeTruthy();
-  expect(screen.getByText('开发 2')).toBeTruthy();
+  expect(screen.getByText('已就绪 0 / 3 人')).toBeTruthy();
+  const developer = within(screen.getByText('开发 2').closest('li')!);
   expect(screen.queryByText('developer-2')).toBeNull();
-  expect(screen.getByText('Windows 工作站 · Claude Code · Sonnet 4.6')).toBeTruthy();
+  expect(developer.getByText('Windows 工作站')).toBeTruthy();
+  expect(developer.getByText('Sonnet 4.6')).toBeTruthy();
+  expect(developer.getByRole('img', { name: 'Claude Code' }).getAttribute('title')).toBe('Claude Code');
+  expect(developer.queryByText('Claude Code')).toBeNull();
 
   await act(async () => {
     orcaTeamEnableRuns.background(viewId);
@@ -110,8 +114,8 @@ it('updates the same local card in the background and retries only a definite fa
     await finishing;
   });
   expect(screen.getByRole('heading', { name: '团队建好了一部分' })).toBeTruthy();
-  expect(screen.getByText('1 / 3 就绪')).toBeTruthy();
-  expect(screen.getByText('就绪 · 已开始干活')).toBeTruthy();
+  expect(screen.getByText('已就绪 1 / 3 人')).toBeTruthy();
+  expect(screen.getByText('已就绪 · 首条任务已发送')).toBeTruthy();
   expect(screen.getByText(/^待核实/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: '查看进度' }));
@@ -119,16 +123,67 @@ it('updates the same local card in the background and retries only a definite fa
   await act(async () => orcaTeamEnableRuns.complete(run, viewId));
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: '重试没建成的' }));
+    fireEvent.click(screen.getByRole('button', { name: '重试创建失败的成员' }));
     await run.queue.start();
   });
   expect(append.mock.calls.slice(2)).toEqual([[expect.objectContaining({ leadSessionId: lead, label: 'developer-2' })]]);
-  expect(screen.getByText('2 / 3 就绪')).toBeTruthy();
-  expect(screen.getByText('就绪 · 待命')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: '重试没建成的' })).toBeNull();
+  expect(screen.getByText('已就绪 2 / 3 人')).toBeTruthy();
+  expect(screen.getByText('已就绪 · 等待分配任务')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试创建失败的成员' })).toBeNull();
   expect(makerChatStore.getSnapshot(lead).messages).toEqual([localCard]);
   expect(send).not.toHaveBeenCalled();
   expect(persist).not.toHaveBeenCalled();
+});
+
+it.each([
+  { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
+  { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
+  { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
+  { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
+  const lead = `summary-device-${scenario}`;
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, leadDeviceId, members: members.slice(0, 2), enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId, canvas: computer ? { lead: { name: lead, computer }, devices: [], members: {} } : undefined })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [defaultMember, explicitMember] = screen.getAllByRole('listitem');
+  expect(within(defaultMember).getByText(label)).toBeTruthy();
+  expect(within(explicitMember).getByText('Windows 工作站')).toBeTruthy();
+  await act(async () => {
+    receipt.resolve(created(lead, 1, false));
+    await finishing;
+  });
+});
+
+it.each([
+  { ready: 2, title: '成员已添加' },
+  { ready: 1, title: '部分成员已添加' },
+  { ready: 0, title: '添加成员未完成' },
+])('labels an append summary $title for $ready created members', async ({ ready, title }) => {
+  const lead = `append-summary-${ready}`;
+  const release = Promise.withResolvers<void>();
+  const append = vi.fn(async ({ label }): Promise<OrcaMemberCreationResult> => {
+    await release.promise;
+    const index = label === 'developer-2' ? 1 : 2;
+    return index <= ready ? { ...created(lead, index + 1, false), label }
+      : { status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') } };
+  });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 2), expectedTeamId: activeTeam.teamId, append,
+    readActiveTeamState: async () => activeTeam, readRoster: async () => activeTeam,
+  }, draft, undefined, { viewId, appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByRole('heading', { name: '正在添加成员' })).toBeTruthy();
+  await act(async () => {
+    release.resolve();
+    await finishing;
+  });
+  expect(screen.getByRole('heading', { name: title })).toBeTruthy();
+  expect(screen.getByText(`已就绪 ${ready} / 2 人`)).toBeTruthy();
 });
 
 it.each([false, true])('shows the submitted companion model choice in progress and summary (explicit=%s)', async explicit => {
@@ -143,12 +198,18 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
-  const expected = explicit ? 'Windows 工作站 · Claude Code · Sonnet 4.6'
-    : `Windows 工作站 · ${i18n.t('orca.teamChatCard.companionModel')}`;
+  const expectModelChoice = (row: HTMLElement) => {
+    const content = within(row);
+    expect(content.getByText('Windows 工作站')).toBeTruthy();
+    expect(content.getByText(explicit ? 'Sonnet 4.6' : i18n.t('orca.teamChatCard.companionModel'))).toBeTruthy();
+    const mark = content.queryByRole('img', { name: 'Claude Code' });
+    expect(mark?.getAttribute('title') ?? null).toBe(explicit ? 'Claude Code' : null);
+    expect(content.queryByText('Claude Code')).toBeNull();
+  };
   const finishing = run.queue.start();
   try {
     render(<LeadTimeline sessionId={lead} />);
-    expect(within(screen.getByRole('listitem')).getByText(expected)).toBeTruthy();
+    expectModelChoice(screen.getByRole('listitem'));
   } finally {
     await act(async () => {
       receipt.resolve(created(lead, 1, false));
@@ -156,7 +217,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     });
   }
   const summary = screen.getByRole('region', { name: '团队全部建好' });
-  expect(within(summary).getByText(expected)).toBeTruthy();
+  expectModelChoice(within(summary).getByRole('listitem'));
 });
 
 it('rebuilds the Lead timeline with the original card after eviction and leaves the run in the menu', async () => {
@@ -229,10 +290,40 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
 
   render(<LeadTimeline sessionId={lead} />);
   const [first, second, third] = screen.getAllByRole('listitem');
-  expect(within(first).getByText('就绪 · 首条任务已排队')).toBeTruthy();
-  expect(within(second).getByText('首条任务是否派发尚未确认')).toBeTruthy();
-  expect(within(second).queryByText('就绪 · 待命')).toBeNull();
-  expect(within(third).getByText('就绪 · 待命')).toBeTruthy();
+  expect(within(first).getByText('已就绪 · 首条任务已排队')).toBeTruthy();
+  expect(within(second).getByText('暂时无法确认首条任务是否已发送')).toBeTruthy();
+  expect(within(second).queryByText('已就绪 · 等待分配任务')).toBeNull();
+  expect(within(third).getByText('已就绪 · 等待分配任务')).toBeTruthy();
+});
+
+it.each([
+  { wakeKind: 'resumed', label: '已就绪 · 首条任务已发送', otherLabel: '已就绪 · 首条任务已排队' },
+  { wakeKind: 'queued', label: '已就绪 · 首条任务已排队', otherLabel: '已就绪 · 首条任务已发送' },
+])('shows the first deferred assignment as $wakeKind after the Host confirms it', async ({ wakeKind, label, otherLabel }) => {
+  const lead = `first-assignment-chat-card-${wakeKind}`;
+  const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
+  vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), {})!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const first = within(screen.getByRole('listitem'));
+  expect(first.getByText('暂时无法确认首条任务是否已发送')).toBeTruthy();
+  expect(first.queryByText(label)).toBeNull();
+
+  await act(async () => dispatchDeferredUiAssignment(lead, {
+    workerSessionId: 'worker-session-1',
+    initialTask: members[0].form.initialTask,
+    snapshotBeforeMs: 1_000,
+  }));
+
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(lead, 'worker-session-1', members[0].form.initialTask, 1_000, true);
+  expect(first.queryByText('暂时无法确认首条任务是否已发送')).toBeNull();
+  expect(first.getByText(label)).toBeTruthy();
+  expect(first.queryByText(otherLabel)).toBeNull();
 });
 
 it.each([false, true])('binds the card to the confirmed companion Lead and ignores an old owner receipt (switch=%s)', async switchOwner => {
@@ -263,7 +354,7 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
     expect(screen.queryByRole('heading')).toBeNull();
   } else {
     const card = screen.getByRole('region', { name: '团队全部建好' });
-    expect(within(card).getByText('1 / 1 就绪')).toBeTruthy();
+    expect(within(card).getByText('已就绪 1 / 1 人')).toBeTruthy();
     act(() => setDataOwnerGeneration('another-owner'));
     expect(within(timeline.container).queryByRole('region')).toBeNull();
     expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);

@@ -1,4 +1,5 @@
 import type { Maker } from '@cindy/maker-core';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import {
   captureDataOwnerBroadcastScope,
@@ -11,6 +12,7 @@ import {
 } from '../im/accountBoundary.js';
 import {
   ProviderGroupMemberBlockedError,
+  type ProviderGroupBeforeSendOptions,
   type ProviderGroupService,
 } from '../provider-group/service.js';
 import type { ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
@@ -58,11 +60,14 @@ export function createImSessionBootstrap(deps: {
   };
 }
 
-export async function runDirectSendProviderGroupBeforeSend(deps: {
+export async function runProviderGroupBeforeSend(deps: {
   providerGroupService: Pick<ProviderGroupService, 'beforeSend'> | null;
   sessionId: string;
   signal?: AbortSignal;
   scheduled?: boolean;
+  clientId?: string;
+  progress?: ProviderGroupBeforeSendOptions['progress'];
+  rejectProbeFailure?: boolean;
   log: { warn(message: string, context?: Record<string, unknown>): void };
 }): Promise<boolean> {
   if (!deps.providerGroupService) return false;
@@ -70,6 +75,8 @@ export async function runDirectSendProviderGroupBeforeSend(deps: {
     await deps.providerGroupService.beforeSend(deps.sessionId, {
       ...(deps.signal ? { signal: deps.signal } : {}),
       ...(deps.scheduled ? { scheduled: true } : {}),
+      ...(deps.clientId ? { clientId: deps.clientId } : {}),
+      ...(deps.progress ? { progress: deps.progress } : {}),
     });
     return true;
   } catch (error) {
@@ -77,7 +84,8 @@ export async function runDirectSendProviderGroupBeforeSend(deps: {
       sessionId: deps.sessionId,
       error: error instanceof Error ? error.message : String(error),
     });
-    if (deps.signal?.aborted || error instanceof ProviderGroupMemberBlockedError) {
+    if (deps.rejectProbeFailure || deps.signal?.aborted || error instanceof ProviderGroupMemberBlockedError
+      || (error instanceof Error && parseAgentErrorCode(error.message)?.code === 'MODEL_SELECTION_UNAVAILABLE')) {
       throw error;
     }
     return false;

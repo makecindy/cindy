@@ -9,6 +9,15 @@ import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
+import { removeOutboxFiles, retainOutboxFile } from '@/session/durableOutboxFiles';
+import {
+  cancelAdoptedInFlightUploads,
+  outboxUploadAdoptionKey,
+  outboxUploadAdoptionPrefix,
+} from '@/session/inFlightUploadAdoption';
+import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import type { DurableUpload } from '@/session/durableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
@@ -26,7 +35,11 @@ import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServ
 import { useJsonSnapshotState } from '@/utils/useStableValue';
 import { createChatServerUpload } from './chatServerUpload';
 import { uploadPublicAvatar } from './publicAvatarUpload';
-import type { MobileLocalAttachmentUploadDeps } from '@/session/mobileLocalAttachmentUpload';
+import type {
+  MobileAttachmentHandoffReleaseOptions,
+  MobileLocalAttachmentUploadDeps,
+  PreparedOutboxAttachment,
+} from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { useTranslation } from 'react-i18next';
 
@@ -56,6 +69,8 @@ interface ChatAccountSession {
   rateLimitRemainingMs(): number;
   notifyPosted(roomId: string, message: ChatMessage): void;
   subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
+  notifyActorsChanged(): void;
+  subscribeActorsChanged(listener: () => void): () => void;
   optimisticReads: ChatOptimisticReadStore;
   applyOptimisticReads<T extends ChatSnapshot>(roomId: string, snapshot: T): T;
   flushOptimisticReads(roomId?: string): Promise<void>;
@@ -121,6 +136,14 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     postedListeners.add(listener);
     return () => { postedListeners.delete(listener); };
   };
+  const actorListeners = new Set<() => void>();
+  const subscribeActorsChanged = (listener: () => void) => {
+    actorListeners.add(listener);
+    return () => { actorListeners.delete(listener); };
+  };
+  const notifyActorsChanged = () => {
+    if (current()) for (const listener of actorListeners) listener();
+  };
   const optimisticReads = createChatOptimisticReadStore({
     current: () => owner,
     isCurrent: candidate => candidate === owner && current(),
@@ -178,7 +201,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
-    notifyPosted, subscribePosted, optimisticReads, applyOptimisticReads, flushOptimisticReads,
+    notifyPosted, subscribePosted, notifyActorsChanged, subscribeActorsChanged, optimisticReads, applyOptimisticReads, flushOptimisticReads,
     history(human) {
       let opened = histories.get(human);
       if (!opened) {
@@ -240,12 +263,16 @@ export function useChatClient() {
       baseUrl: () => getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), region: BUILD_AUTH_REGION, realm, current,
       apiFetch: (path, options) => deps.current.apiFetch(path, options),
     }), session.identity);
-    const upload = createChatServerUpload({ request, current,
+    const upload = createChatServerUpload({ request: session.request, current: session.current,
       operationId: () => `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      put: async (url, uri, type, signal) => {
+      put: async (url, uri, type, signal, onTransferAttempt, assertCurrent) => {
         const { putMobileAttachmentUploadFromFile } = await import('@/session/mobileAttachmentUpload');
-        check();
-        await putMobileAttachmentUploadFromFile(url, uri, type, {}, { signal, signedHeaders: { 'Content-Type': type } });
+        await putMobileAttachmentUploadFromFile(url, uri, type, {}, {
+          signal,
+          signedHeaders: { 'Content-Type': type },
+          onTransferAttempt,
+          assertCurrent,
+        });
       },
     });
     const uploadAvatar = (file: { uri: string; size: number; mimeType: 'image/jpeg' | 'image/png' }) => uploadPublicAvatar({ current,
@@ -275,6 +302,8 @@ export function useChatClient() {
       noteRateLimit: session.noteRateLimit,
       notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
       subscribePosted: session.subscribePosted,
+      notifyActorsChanged: session.notifyActorsChanged,
+      subscribeActorsChanged: session.subscribeActorsChanged,
       optimisticReads: session.optimisticReads,
       applyOptimisticReads: session.applyOptimisticReads,
       flushOptimisticReads: session.flushOptimisticReads,
@@ -431,6 +460,7 @@ export function useChatServerRoster(enabled: boolean) {
           await read({ reason: 'connected' });
           return { scope: `actor:${actorId}`, cursor };
         }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(); await read({ reason: 'connected' }); }, changed: changes => {
+          if (!changes || changes.some(change => change.type === 'actor.changed')) api.notifyActorsChanged();
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
@@ -439,7 +469,7 @@ export function useChatServerRoster(enabled: boolean) {
             }
           }
           return read({ reason: 'changed' });
-        }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; } });
+        }, available: () => { subscribed = true; api.notifyActorsChanged(); }, unavailable: () => { subscribed = false; } });
       }).catch(() => {});
     };
     start();
@@ -1219,6 +1249,15 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (action === 'cancel') {
       if (row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
       await mobileDurableOutbox.remove(row);
+      cancelAdoptedInFlightUploads(row);
+      for (const upload of row.uploads) {
+        if (upload.pendingTransfer?.transferId) {
+          void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
+        }
+      }
+      if (row.uploads.length > 0) {
+        void removeOutboxFiles(row).catch(() => undefined);
+      }
     } else if (row.state === 'failed' && !row.suspended) {
       await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });
     }
@@ -1314,12 +1353,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
     }
     if (action === 'stop') {
-      if (!enabled || !focused || !valid() || threadRootId) throw new Error('OWNER_CHANGED');
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
       if (input?.scope !== undefined && input.scope !== 'all') throw new Error('INVALID_PARAMS');
       const generation = accessGeneration.current;
       const current = () => valid() && stopOwnerRef.current === stopOwner && accessGeneration.current === generation;
       const operationId = (await import('expo-crypto')).randomUUID();
-      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current); } finally { if (valid()) reload(); }
+      try { await api.client.stop(groupId, operationId, input?.scope as 'all' | undefined, current, threadRootId); } finally { if (valid()) reload(); }
       return { effects: [] };
     }
     if (action === 'dissolve' || action === 'leave' || action === 'hide') {
@@ -1331,10 +1370,26 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         if (valid()) { accessGeneration.current++; page.current = null; setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
           await forgetRemoteResource(api.userId, groupId); await forgetChatMessages(groupId); }
       } else if (action === 'leave') {
-        try { await api.client.leave(groupId, operationId); } catch (error) { if (valid()) reload(); throw error; }
+        const transferToActorId = typeof input?.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
+        try { await api.client.leave(groupId, operationId, transferToActorId); } catch (error) { if (valid()) reload(); throw error; }
         if (valid()) loseAccess();
       } else {
-        try { await api.client.dissolve(groupId, input?.expectedRevision, operationId); } finally { if (valid()) reload(); }
+        try {
+          await api.client.dissolve(groupId, input?.expectedRevision, operationId);
+        } catch (error) {
+          if (valid()) reload();
+          throw error;
+        }
+        api.optimisticReads.forgetRoom(groupId);
+        forgetChatServerMediaRoom(groupId);
+        void hideCachedChatRooms(api.userId, api.realm, [groupId]);
+        if (valid()) {
+          accessGeneration.current++;
+          page.current = null;
+          setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
+          await forgetRemoteResource(api.userId, groupId);
+          await forgetChatMessages(groupId);
+        }
       }
       return { effects: [] };
     }
@@ -1366,21 +1421,97 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
-    const inferAuthor = !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const inferAuthor = !input.quote && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);
     const title = !threadRootId && typeof input.title === 'string' && input.title.trim() ? input.title : undefined;
-    await enqueueChatMessage(mobileDurableOutbox, owner.accountKey, groupId, {
+    const readyAttachments = (input.attachments as RemoteSerializedAttachment[] | undefined) ?? [];
+    const pendingUploads = (input.pendingUploads as PreparedOutboxAttachment[] | undefined) ?? [];
+    const onUploadsCommitted = input.onUploadsCommitted as ((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void) | undefined;
+    const sendInput = {
       ...(latest.page.snapshot.room.kind === 'direct' ? { conversationKind: 'direct' as const } : {}),
       clientId: String(input.clientId), text: String(input.text), ...(title ? { title } : {}), threadRootId,
       ...(threadRootId && !topicMode && input.alsoSendToMain === true ? { alsoSendToMain: true as const } : {}),
-      attachments: input.attachments as RemoteSerializedAttachment[] | undefined,
+      ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       ...(input.quote && typeof input.quote === 'object' && 'messageId' in input.quote
         ? { quote: { messageId: String(input.quote.messageId) } } : {}),
       mentions: { ...mentions, botIds: [...new Set(recipients)] },
-    }, latest.page.messages.length, input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
-    latest.page.messages.reduce<string | undefined>((seq, message) => !seq || BigInt(message.seq) > BigInt(seq) ? message.seq : seq, undefined));
+    };
+    const afterSeq = latest.page.messages.reduce<string | undefined>(
+      (seq, message) => !seq || BigInt(message.seq) > BigInt(seq) ? message.seq : seq,
+      undefined,
+    );
+    if (pendingUploads.length > 0) {
+      const item = buildOutboxItem({
+        clientId: sendInput.clientId,
+        sessionId: groupId,
+        text: sendInput.text,
+        permissionModeAtSend: 'default',
+        readyAttachments: [...readyAttachments],
+        attachmentOrder: input.attachmentOrder as number[] | undefined,
+        claimedUploads: pendingUploads.map(({ localId, source }) => ({
+          localId,
+          failed: false,
+          kind: source.kind,
+          previewUri: source.uri,
+          name: source.name,
+        })),
+      });
+      const draftRecord = {
+        version: 1 as const,
+        accountId: owner.accountKey,
+        deviceId: '',
+        createdAt: Date.now(),
+        state: 'queued' as const,
+        uploads: [] as DurableUpload[],
+        item,
+      };
+      const uploads: DurableUpload[] = [];
+      try {
+        for (const { localId, source } of pendingUploads) {
+          const slot = item.slotByLocalId[localId];
+          if (slot === undefined) continue;
+          uploads.push(await retainOutboxFile(draftRecord, slot, source));
+        }
+        await enqueueChatMessage(
+          mobileDurableOutbox,
+          owner.accountKey,
+          groupId,
+          sendInput,
+          latest.page.messages.length,
+          input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
+          afterSeq,
+          {
+            uploads,
+            item,
+            beforePublish: (saved) => onUploadsCommitted?.((localId) => {
+              const slot = item.slotByLocalId[localId];
+              if (slot === undefined) return null;
+              return {
+                key: outboxUploadAdoptionKey(saved, slot),
+                prefix: outboxUploadAdoptionPrefix(saved),
+              };
+            }),
+          },
+        );
+      } catch (error) {
+        if (uploads.length > 0) {
+          void removeOutboxFiles({ ...draftRecord, uploads }).catch(() => undefined);
+        }
+        throw error;
+      }
+    } else {
+      await enqueueChatMessage(
+        mobileDurableOutbox,
+        owner.accountKey,
+        groupId,
+        sendInput,
+        latest.page.messages.length,
+        input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
+        afterSeq,
+      );
+    }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');
     return { effects: [] };
   }, [enabled, focused, valid, threadRootId, identity, reload, api, groupId, loseAccess]);
@@ -1388,9 +1519,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const generation = accessGeneration.current;
     if (!enabled || !valid() || page.current?.identity !== identity) throw new Error('OWNER_CHANGED');
     try {
-      const attachment = await api.upload(groupId, candidate, uri, options.signal);
-      if (!valid() || generation !== accessGeneration.current) throw new Error('OWNER_CHANGED');
-      return attachment;
+      return await api.upload(groupId, candidate, uri, options.signal, {
+        isCurrent: () => options.isAdopted?.() === true || (valid() && generation === accessGeneration.current),
+      });
     } catch (error) {
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
       if (error instanceof Error && error.message === 'ATTACHMENT_TOO_LARGE') {

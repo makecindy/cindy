@@ -36,7 +36,7 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const github = handlerBlock(source, 'ghosts:install-github-release');
     expect(github).toContain('installLocalFile(event.sender, owner, file,');
     expect(github.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
-    expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('await '));
+    expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('return installGithubPluginRelease('));
     const start = source.indexOf('const installLocalFile = async (');
     expect(start).toBeGreaterThan(-1);
     expect(source.slice(start, source.indexOf('\n  };', start))).toContain('beginGhostMutation(mutationOwner)');

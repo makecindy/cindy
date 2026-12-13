@@ -165,7 +165,7 @@ describe('hook scheduler origins', () => {
     expect(isHookSchedulerOrigin(undefined)).toBe(false);
   });
 
-  it('does not treat hook turns as real automations (no 3-line collapse / short tick)', () => {
+  it('does not treat hook turns as real automations', () => {
     expect(isRealAutomationOrigin(hook)).toBe(false);
     expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
     expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's' })).toBe(false);

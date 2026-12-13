@@ -6,6 +6,7 @@ import {
   type StructuredDiagnosticEventInput,
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
+import { isSyncErrorCode } from './syncErrorCode';
 import { JS_ERROR_NAMES } from './diagnosticEvents';
 
 export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => void;
@@ -79,7 +80,6 @@ export interface SyncFailureDiagnosticInput {
 }
 
 const SYNC_PHASES = new Set(['subscription', 'history', 'pending', 'projection', 'goal']);
-const MOBILE_SYNC_CODE_RE = /^SYNC_[A-Z_]{1,40}$/;
 const EXPECTED_SYNC_STATES = new Set([
   'SYNC_ABORTED',
   'SYNC_DEVICE_OFFLINE',
@@ -89,7 +89,7 @@ const EXPECTED_SYNC_STATES = new Set([
 ]);
 
 export function buildSyncFailureDiagnostic(input: SyncFailureDiagnosticInput): StructuredDiagnosticEventInput | null {
-  const mobileCode = typeof input.errorCode === 'string' && MOBILE_SYNC_CODE_RE.test(input.errorCode)
+  const mobileCode = isSyncErrorCode(input.errorCode)
     ? input.errorCode
     : 'SYNC_FAILED';
   if (EXPECTED_SYNC_STATES.has(mobileCode)) return null;
@@ -118,7 +118,8 @@ export function recordSyncFailureDiagnostic(input: SyncFailureDiagnosticInput, n
   emit(() => {
     const event = buildSyncFailureDiagnostic(input);
     if (!event) return null;
-    const key = `${String(event.code)}:${String((event.meta as Record<string, unknown>).phase)}`;
+    const { phase, reason } = event.meta as StructuredDiagnosticMeta;
+    const key = `${String(event.code)}:${String(phase)}:${String(reason)}`;
     const last = syncThrottle.get(key);
     if (last !== undefined && now - last >= 0 && now - last < SYNC_DIAGNOSTIC_THROTTLE_MS) return null;
     syncThrottle.delete(key);
@@ -280,14 +281,26 @@ export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): voi
   emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
 }
 
-export function buildJsStallDiagnostic(stalledMs: number): StructuredDiagnosticEventInput {
+const MOBILE_ROUTES = new Set([
+  '/', '/(auth)/login', '/settings', '/plugins', '/sessions/new', '/sessions/[sessionId]',
+  '/devices/desktop/[deviceId]', '/resources/[collectionId]', '/resources/[collectionId]/[resourceId]',
+  '/companions/groups/[groupId]', '/companions/direct/[threadId]', '/companions/cloud/[actorId]',
+]);
+
+export function mobileDiagnosticRoute(route: string): string {
+  return MOBILE_ROUTES.has(route) ? route : 'other';
+}
+
+export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: string | null; foregroundElapsedMs?: number }): StructuredDiagnosticEventInput {
   return {
     level: 'warn',
     category: 'runtime-error',
     code: 'JS_STALL_SEVERE',
     message: 'js thread stalled',
+    ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
     meta: compactMeta({
       durationMs: boundedCount(stalledMs),
+      foregroundElapsedMs: boundedCount(context?.foregroundElapsedMs),
       appState: 'active',
     }),
   };

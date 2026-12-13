@@ -83,6 +83,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.REQUEST, generation, request, attempt),
     ice: (generation, attempt, direct) =>
       ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
+    linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
     clipboard: (generation, action) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
@@ -100,7 +101,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preferences: (generation, patch) =>
       ipcRenderer.invoke(REMOTE_VIEWER.PREFERENCES, generation, patch),
     safety: (generation, retry) => ipcRenderer.invoke(REMOTE_VIEWER.SAFETY, generation, retry),
-    clipboardSync: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation),
+    clipboardSync: (generation, intent) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation, intent),
     resolution: (generation, displayId, value) =>
       ipcRenderer.invoke(REMOTE_VIEWER.RESOLUTION, generation, displayId, value),
     onChannelRequest: (cb) => onPayload(REMOTE_VIEWER.CHANNEL_REQUEST, cb),
