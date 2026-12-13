@@ -1672,6 +1672,13 @@ export class Session {
     }
   }
 
+  syncTitle(title: string | null | undefined): Promise<void> {
+    if (this.terminationStarted || this.status === 'closed' || !this.handle.syncTitle) {
+      return Promise.resolve();
+    }
+    return this.handle.syncTitle(title).catch(() => undefined);
+  }
+
   closeIfIdle(): Promise<boolean> {
     if (!this.isIdleForRuntimeRecycling()) return Promise.resolve(false);
     return this.close().then(() => true);

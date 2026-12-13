@@ -48,6 +48,7 @@ import { createSessionArchiveSync, prepareArchiveSessions } from './session-arch
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { setSessionArchiveSyncRequester } from '../localDb/sessionArchiveSync.js';
+import { setSessionTitlePatchedListener } from '../localDb/ipc/sessions.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { remoteCodexProvider } from './ssh-codex-models.js';
 import { getActiveAuthRealm, getAuthState } from '../authManager.js';
@@ -2681,6 +2682,11 @@ export function getMaker(): Maker {
     const archiveSync = _sessionArchiveSync;
     setSessionArchiveSyncRequester(() => { void archiveSync.request(); });
     void archiveSync.request();
+    const titleSyncOwner = activeOwnerScopeKey();
+    setSessionTitlePatchedListener((sessionId, title) => {
+      if (_maker !== makerRef || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== titleSyncOwner) return;
+      makerRef.syncSessionTitle(sessionId, title);
+    });
     _codexModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLogin(),
       hasCodexModels: () =>
@@ -2845,6 +2851,7 @@ export function resetMaker(): void {
   _sessionArchiveSync?.stop();
   _sessionArchiveSync = null;
   setSessionArchiveSyncRequester(null);
+  setSessionTitlePatchedListener(null);
   cancelCodexAuthModeChange();
   setCodexAppliedCustomProviderRoutes([]);
   _maker = null;

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
+import { createCodexThreadNameSync } from './thread-name-sync.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import {
   canonicalMcpFingerprint,
@@ -7173,6 +7174,31 @@ assertRouteCurrent();
     };
     let codexThreadModelProviderId: string | undefined;
     let codexProductPromptDelivery: AgentSessionHandle['codexProductPromptDelivery'];
+    const currentThreadNameTarget = () => (threadId
+      ? {
+          threadId,
+          historyHome: sessionStorage?.historyHome ?? sessionCodexHome,
+          sqliteHome: sessionSqliteHome ?? sessionCodexHome,
+          processToken: threadProcess ?? null,
+        }
+      : null);
+    const threadNameSync = createCodexThreadNameSync({
+      initialTitle: opts.sessionTitle,
+      isActive: () => !closed && isCurrentHost(),
+      getCurrentTarget: currentThreadNameTarget,
+      request: (method, params, requestOpts) => host.request(method, params, requestOpts),
+      logger: log,
+    });
+    const syncNativeThreadName = (resumedName?: unknown, signal?: AbortSignal): Promise<void> => {
+      const target = currentThreadNameTarget();
+      if (target && typeof resumedName === 'string') {
+        threadNameSync.seedAppliedName(target, resumedName);
+      }
+      return threadNameSync.syncCurrentThread({
+        readLatestTitle: opts.readSessionTitle,
+        ...(signal ? { signal } : {}),
+      });
+    };
 
     const withMcpDiscoveryContext = <T>(run: () => Promise<T>): Promise<T> => {
       if (hosted || reviewMode || !sid || !opts.sessionInstanceId || !this.deps.withCodexMcpDiscoveryContext) return run();
@@ -7357,6 +7383,7 @@ assertRouteCurrent();
         modelProvider: codexThreadModelProviderId ?? null,
         serviceTier: serviceTierState.value ?? null,
       });
+      await syncNativeThreadName(resp.thread.name, startup.signal);
     };
 
     let settingsUpdateChain: Promise<void> = Promise.resolve();
@@ -7588,6 +7615,7 @@ assertRouteCurrent();
           modelProvider: codexThreadModelProviderId ?? null,
           serviceTier: serviceTierState.value ?? null,
         });
+        await syncNativeThreadName(resp.thread.name, startup.signal);
       } catch (e) {
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
@@ -7765,8 +7793,14 @@ assertRouteCurrent();
       retainHistory = false,
       beforeDispatch?: () => void,
     ): Promise<void> => {
+      let replacementProcess: object | undefined;
       const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
-        if (beforeDispatch) Object.assign(options, { beforeDispatch });
+        Object.assign(options, {
+          beforeDispatch: (process: object) => {
+            beforeDispatch?.();
+            replacementProcess = process;
+          },
+        });
         return withMcpDiscoveryContext(run);
       };
       const previousThreadId = threadId;
@@ -7847,6 +7881,7 @@ assertRouteCurrent();
           }
           threadId = nextThreadId;
           sdkSessionId = nextThreadId;
+          if (replacementProcess) threadProcess = replacementProcess;
           if (retainHistory) {
             const cursor = acceptedUsageTotalByThread.get(previousThreadId);
             if (cursor) acceptedUsageTotalByThread.set(nextThreadId, {
@@ -7857,6 +7892,7 @@ assertRouteCurrent();
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
+          void syncNativeThreadName(resp.thread.name);
           if (replacementServiceTierGeneration !== serviceTierMutationGeneration) {
             void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
           }
@@ -13127,6 +13163,7 @@ assertRouteCurrent();
         return;
       }
       closed = true;
+      threadNameSync.dispose();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
@@ -13729,10 +13766,15 @@ assertRouteCurrent();
                 ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
                 ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
               };
+              let resumedProcess: object | undefined;
               const resumeResp = await host.request<ThreadResumeResponse>(Method.ThreadResume, resumeParams, {
                 ...criticalThreadRpcOptions(),
                 threadOwner,
+                beforeDispatch: (process: object) => {
+                  resumedProcess = process;
+                },
               });
+              if (resumedProcess) threadProcess = resumedProcess;
               if (mutableModel === resumeModel && resumeModel === 'gpt-5' && resumeResp.model) {
                 mutableModel = resumeResp.model;
                 mutableCatalogModel = resumeResp.model;
@@ -13780,6 +13822,7 @@ assertRouteCurrent();
                 }
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
+              await syncNativeThreadName(resumeResp.thread.name);
               publishModelRequestRetry();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
@@ -14603,10 +14646,18 @@ assertRouteCurrent();
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };
+          let rewindProcess: object | undefined;
           const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, { ...criticalThreadRpcOptions(), ...(beforeDispatch && { beforeDispatch }) },
+            Method.ThreadFork, forkParams, {
+              ...criticalThreadRpcOptions(),
+              beforeDispatch: (process: object) => {
+                beforeDispatch?.();
+                rewindProcess = process;
+              },
+            },
           ));
           replacementThread = forkResp.thread;
+          if (rewindProcess) threadProcess = rewindProcess;
         }
         const nextThreadId = replacementThread.id || previousThreadId;
         await recordNativeThreadLocation(replacementThread);
@@ -14637,6 +14688,7 @@ assertRouteCurrent();
           refreshCodexAutoReviewerRoute(threadId);
           registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
+          void syncNativeThreadName(replacementThread.name);
           await reportExpectedRuntimeMcpAvailability();
         } else {
           sdkSessionId = threadId;
@@ -14728,6 +14780,10 @@ assertRouteCurrent();
       onTurnContinuationChange(listener) {
         yieldContinuationListeners.add(listener);
         return () => yieldContinuationListeners.delete(listener);
+      },
+
+      syncTitle(title: string | null | undefined): Promise<void> {
+        return threadNameSync.setTitle(title);
       },
     };
 

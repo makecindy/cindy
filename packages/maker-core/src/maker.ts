@@ -430,6 +430,7 @@ export class Maker {
     string,
     { promise: Promise<Session>; signal?: AbortSignal }
   >();
+  private readonly pendingSessionTitles = new Map<string, string | null | undefined>();
   private readonly pendingSessionCreations = new Set<Promise<Session>>();
   private readonly localAgentSessions = new Set<Session>();
   private shutdownStarted = false;
@@ -617,6 +618,7 @@ export class Maker {
     } finally {
       if (this.inFlightSessionCreations.get(opts.id) === creation) {
         this.inFlightSessionCreations.delete(opts.id);
+        this.pendingSessionTitles.delete(opts.id);
       }
     }
   }
@@ -807,6 +809,21 @@ export class Maker {
           ...startOpts,
           sessionId: id,
           sessionInstanceId,
+          ...(opts.agentKind === 'codex' && !opts.reviewMode
+            ? {
+                ...(opts.title !== undefined ? { sessionTitle: opts.title } : {}),
+                readSessionTitle: async () => {
+                  if (this.pendingSessionTitles.has(id)) {
+                    return this.pendingSessionTitles.get(id);
+                  }
+                  if (opts.id) {
+                    const stored = await this.storage.get(id).catch(() => null);
+                    if (stored?.title) return stored.title;
+                  }
+                  return opts.title;
+                },
+              }
+            : {}),
           isNewMakerTask: opts.agentKind === 'pi'
             ? async () => !opts.id || (await this.storage.get(id)) === null
             : undefined,
@@ -1222,6 +1239,11 @@ export class Maker {
     });
 
     this.activeSessions.set(meta.id, session);
+    if (this.pendingSessionTitles.has(meta.id)) {
+      const pendingTitle = this.pendingSessionTitles.get(meta.id);
+      this.pendingSessionTitles.delete(meta.id);
+      void session.syncTitle(pendingTitle);
+    }
     this.emit({ type: 'session:created', session });
     observer?.onCreated?.(session);
     return session;
@@ -1315,6 +1337,18 @@ export class Maker {
 
   getSession(id: string): Session | undefined {
     return this.activeSessions.get(id);
+  }
+
+  syncSessionTitle(sessionId: string, title: string | null | undefined): void {
+    if (this.shutdownStarted) return;
+    const live = this.activeSessions.get(sessionId);
+    if (live) {
+      void live.syncTitle(title);
+      return;
+    }
+    if (this.inFlightSessionCreations.has(sessionId)) {
+      this.pendingSessionTitles.set(sessionId, title);
+    }
   }
 
   getSessionRuntimeCapabilities(id: string): PiRuntimeCapabilityManifest | undefined {

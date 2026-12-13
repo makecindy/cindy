@@ -1277,6 +1277,8 @@ export interface StartSessionOptions {
   [LOCAL_AGENT_CLIENT]?: LocalAgentClient;
   sessionId?: string;
   sessionInstanceId?: string;
+  sessionTitle?: string;
+  readSessionTitle?: () => string | null | undefined | Promise<string | null | undefined>;
   isNewMakerTask?: () => Promise<boolean>;
   startupSignal?: AbortSignal;
   workingDir: string;
@@ -1662,6 +1664,8 @@ export interface AgentSessionHandle {
   setEffort?(effort: Effort): Promise<void>;
 
   setPermissionMode?(mode: PermissionMode): Promise<void>;
+
+  syncTitle?(title: string | null | undefined): Promise<void>;
 
   useCindyAutoReviewFallback?(): Promise<void>;
 

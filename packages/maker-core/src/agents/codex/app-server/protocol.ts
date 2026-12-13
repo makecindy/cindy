@@ -326,6 +326,13 @@ export interface ThreadSettingsUpdateParams {
 
 export type ThreadSettingsUpdateResponse = Record<string, unknown>;
 
+export interface ThreadNameSetParams {
+  threadId: string;
+  name: string;
+}
+
+export type ThreadNameSetResponse = Record<string, unknown>;
+
 export interface ThreadSettings {
   serviceTier?: ServiceTier | null;
   model?: string;
@@ -859,6 +866,7 @@ export const Method = {
   ThreadUnsubscribe: 'thread/unsubscribe',
   ThreadBackgroundTerminalsList: 'thread/backgroundTerminals/list',
   ThreadSettingsUpdate: 'thread/settings/update',
+  ThreadNameSet: 'thread/name/set',
   TurnStart: 'turn/start',
   TurnSteer: 'turn/steer',
   TurnInterrupt: 'turn/interrupt',

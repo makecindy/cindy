@@ -463,9 +463,14 @@ export function setSessionStatusPatchedListener(next: ((sessionId: string) => vo
 }
 
 let sessionSnoozePatchedListener: ((sessionId: string) => void) | null = null;
+let sessionTitlePatchedListener: ((sessionId: string, title: string) => void) | null = null;
 
 export function setSessionSnoozePatchedListener(next: ((sessionId: string) => void) | null): void {
   sessionSnoozePatchedListener = next;
+}
+
+export function setSessionTitlePatchedListener(next: ((sessionId: string, title: string) => void) | null): void {
+  sessionTitlePatchedListener = next;
 }
 
 export function broadcastSessionPatched(
@@ -526,6 +531,12 @@ export function broadcastSessionPatched(
   if (('snoozedUntil' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
     try {
       sessionSnoozePatchedListener?.(sessionId);
+    } catch {
+    }
+  }
+  if (typeof patch.title === 'string' && !isProvisionalSession(sessionId)) {
+    try {
+      sessionTitlePatchedListener?.(sessionId, patch.title);
     } catch {
     }
   }
