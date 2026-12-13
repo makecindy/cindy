@@ -342,9 +342,14 @@ export async function writeHistoryDisk(
           ...(row.agentMeta.isStreaming === true ? { isStreaming: false } : {}),
           ...(row.agentMeta.streaming === true ? { streaming: false } : {}),
         } } : row);
-    const summary = (value: HistoryWorkSummary): HistoryWorkSummary => ({ ...value, isStreaming: false,
-      ...(value.preview ? { preview: summary(value.preview) } : {}),
-    });
+    const summary = (value: HistoryWorkSummary): HistoryWorkSummary => {
+      const { hasRunningTools: _dropRunning, ...rest } = value;
+      return {
+        ...rest,
+        isStreaming: false,
+        ...(value.preview ? { preview: summary(value.preview) } : {}),
+      };
+    };
     const items = (values: readonly HistoryViewItem<RemoteMessage>[]): HistoryViewItem<RemoteMessage>[] => values.map(item =>
       item.type === 'messages' ? { ...item, messages: messages(item.messages), ...(item.deferred ? { deferred: summary(item.deferred) } : {}) }
         : { ...item, summary: summary(item.summary), ...(item.children ? { children: items(item.children) } : {}) });

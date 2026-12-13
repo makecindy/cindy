@@ -106,6 +106,7 @@ export function createLiziMcpProviders(
       const baseDeps = opts.browser!;
       return {
         ...baseDeps,
+        getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         recipeFiles: baseDeps.recipeFiles
           ? () => baseDeps.recipeFiles!(resolveLiziMcpSessionContext(ctx).sessionId)
           : undefined,
@@ -354,6 +355,7 @@ export function createLiziMcpProviders(
           workingDir: ctx.workingDir,
           ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
           sessionId: ctx.sessionId,
+          sessionInstanceId: ctx.sessionInstanceId,
           vendorOptions: ctx.vendorOptions,
         }),
       }),

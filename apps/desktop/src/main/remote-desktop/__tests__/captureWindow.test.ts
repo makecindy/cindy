@@ -546,3 +546,93 @@ it('runs beforeDestroy on registered desktop capture windows without blocking a 
   expect(recHook).not.toHaveBeenCalled();
   expect(recWin.destroyed).toBe(true);
 });
+
+it('recognizes only the exact top frame of a gracefully closing window, until that window is destroyed', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'desktop');
+  const ready = owner.start();
+  const first = fake.windows[0];
+  const retiring = event(first);
+  owner.registered(retiring);
+  await ready;
+  expect(owner.retiringSender(retiring)).toBe(false);
+
+  let finishClose!: () => void;
+  owner.dispose((_contents, destroy) => {
+    finishClose = destroy;
+  });
+  expect(first.destroyed).toBe(false);
+  expect(() => owner.assertSender(retiring)).toThrow('PERMISSION_DENIED');
+  expect(owner.retiringSender(retiring)).toBe(true);
+  expect(owner.retiringSender({ ...retiring, sender: {} })).toBe(false);
+  expect(owner.retiringSender({ ...retiring, senderFrame: { ...retiring.senderFrame } })).toBe(false);
+  expect(
+    owner.retiringSender({
+      ...retiring,
+      senderFrame: { ...retiring.senderFrame, parent: retiring.senderFrame },
+    }),
+  ).toBe(false);
+  first.webContents.mainFrame.url = 'https://attacker.invalid/';
+  expect(owner.retiringSender(retiring)).toBe(false);
+  first.webContents.mainFrame.url = 'http://localhost:9988/index.html';
+  expect(owner.retiringSender(retiring)).toBe(true);
+
+  const replacementReady = owner.start();
+  const second = fake.windows[1];
+  const current = event(second);
+  owner.registered(current);
+  await replacementReady;
+  expect(owner.retiringSender(current)).toBe(false);
+  expect(owner.retiringSender(retiring)).toBe(true);
+
+  finishClose();
+  expect(first.destroyed).toBe(true);
+  expect(owner.retiringSender(retiring)).toBe(false);
+  expect(() => owner.assertSender(retiring)).toThrow('PERMISSION_DENIED');
+  owner.assertSender(current);
+
+  let crashedClose!: () => void;
+  owner.dispose((_contents, destroy) => {
+    crashedClose = destroy;
+  });
+  expect(owner.retiringSender(current)).toBe(true);
+  second.webContents.emit('destroyed');
+  expect(owner.retiringSender(current)).toBe(false);
+  crashedClose();
+  expect(second.destroyed).toBe(true);
+  expect(failed).not.toHaveBeenCalled();
+
+  const unregistered = owner.start();
+  const third = fake.windows[2];
+  const neverReady = expect(unregistered).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  const hook = vi.fn();
+  owner.dispose(hook);
+  await neverReady;
+  expect(hook).not.toHaveBeenCalled();
+  expect(owner.retiringSender(event(third))).toBe(false);
+
+  const plainReady = owner.start();
+  const fourth = fake.windows[3];
+  owner.registered(event(fourth));
+  await plainReady;
+  owner.dispose();
+  expect(owner.retiringSender(event(fourth))).toBe(false);
+});
+
+it('forgets and destroys a closing window whose close hook throws, and surfaces that error', async () => {
+  const owner = new DesktopCaptureWindow(vi.fn(), 'desktop');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  const sender = event(win);
+  owner.registered(sender);
+  await ready;
+  const broken = new Error('transport channel unavailable');
+  expect(() =>
+    owner.dispose(() => {
+      throw broken;
+    }),
+  ).toThrow(broken);
+  expect(win.destroyed).toBe(true);
+  expect(owner.retiringSender(sender)).toBe(false);
+  expect(() => owner.assertSender(sender)).toThrow('PERMISSION_DENIED');
+});

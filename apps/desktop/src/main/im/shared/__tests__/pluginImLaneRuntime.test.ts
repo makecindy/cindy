@@ -71,11 +71,11 @@ import {
   pluginImPairingCandidateViews, readPluginImLaneModelOverride, setPluginImPairingCandidates, unbindPluginImConnectionsForBot,
   reportPluginImStatus, resetPluginImLane, setPluginImLaneModel, unbindPluginImConnection,
 } from '../pluginImLaneRuntime.js';
-import { relocatePluginImBindings } from '../pluginImConnectionStoreCore.js';
+import { connectPluginImBinding, relocatePluginImBindings } from '../pluginImConnectionStoreCore.js';
 
 const botId = 'companion';
 const pluginId = 'relay';
-const binding = { channel: 'plugin', botId, pluginId };
+const binding = { channel: 'plugin', botId, pluginId } as const;
 const group = { kind: 'ensureLane', botId, routeKey: 'community:one', chatType: 'group' } as const;
 const model = { agentKind: 'pi', providerId: 'local-provider', model: 'chat-model', effort: 'high', fastMode: false } as const;
 
@@ -100,6 +100,29 @@ afterEach(() => {
 });
 
 describe('bound IM plugin lanes', () => {
+  it.each(['repair', 'clear'] as const)('can %s a legacy pairing that exceeds the relay sender limit', async action => {
+    const legacySender = 'a'.repeat(129);
+    const sender = 'b'.repeat(128);
+    const route = 'r'.repeat(256);
+    const legacy = await connectPluginImBinding({ ...binding, ownerSenderId: legacySender, ownerRouteKey: route }, 'Relay');
+    const edit = { ...binding, connectionId: legacy.id };
+    expect(pluginImConnectionViews(botId)).toMatchObject([{ ownerSenderId: legacySender, ownerRouteKey: route }]);
+    await expect(bindPluginImConnection({ ...edit, ownerSenderId: legacySender, ownerRouteKey: route }))
+      .rejects.toThrow('INVALID_IM_BINDING');
+    const candidate = { label: 'Fixture', senderId: sender, routeKey: route };
+    expect(setPluginImPairingCandidates(pluginId, [candidate])).toEqual({ reported: true });
+    expect(() => setPluginImPairingCandidates(pluginId, [{ ...candidate, senderId: legacySender }]))
+      .toThrow('INVALID_IM_PAIRING_CANDIDATES');
+    expect(pluginImPairingCandidateViews()[pluginId]).toEqual([candidate]);
+    const pair = action === 'repair' ? { ownerSenderId: sender, ownerRouteKey: route } : {};
+    await bindPluginImConnection({ ...edit, ...pair });
+    const current = assertPluginImBinding(pluginId, botId);
+    expect(current.id).toBe(legacy.id);
+    expect(current.ownerSenderId).toBe(pair.ownerSenderId);
+    expect(current.ownerRouteKey).toBe(pair.ownerRouteKey);
+    expect(current.generation).not.toBe(legacy.generation);
+  });
+
   it('needs a fresh binding after source replacement and isolates the previous channel', async () => {
     const privateBinding = { ...binding, ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-dm' };
     const request = { ...group, routeKey: privateBinding.ownerRouteKey, chatType: 'direct', senderId: privateBinding.ownerSenderId } as const;

@@ -66,6 +66,9 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   clearSessionAttention: vi.fn(),
   getSessionAttentionKind: vi.fn(() => undefined),
   hasSessionAttention: vi.fn(() => false),
+  isManualUnreadHeld: vi.fn(() => false),
+  registerActiveViewedSession: vi.fn(() => () => {}),
+  releaseManualUnreadHold: vi.fn(),
   useSessionAttentionSnapshot: () => new Set<string>(),
 }));
 

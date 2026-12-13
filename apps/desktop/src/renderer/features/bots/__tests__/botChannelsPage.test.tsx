@@ -232,7 +232,7 @@ describe('BotChannelsPage', () => {
   });
 
   it('prefills, saves and clears private chat access on the same connection', async () => {
-    const paired = { ...pluginConnection, ownerSenderId: 'my-account', ownerRouteKey: 'my-chat' };
+    const paired = { ...pluginConnection, ownerSenderId: 'a'.repeat(129), ownerRouteKey: 'r'.repeat(256) };
     const api = installApi({ connections: [], pluginConnections: [paired] });
     const bindPlugin = vi.fn(async (input: { ownerSenderId?: string; ownerRouteKey?: string }) => ({
       connections: [], pluginConnections: [{ ...pluginConnection, ownerSenderId: input.ownerSenderId, ownerRouteKey: input.ownerRouteKey }],
@@ -251,18 +251,20 @@ describe('BotChannelsPage', () => {
       };
     };
     let { sender, route, save } = openEdit();
-    expect(sender.value).toBe('my-account');
-    expect(route.value).toBe('my-chat');
-    fireEvent.change(sender, { target: { value: 'new-account' } });
-    fireEvent.change(route, { target: { value: 'new-chat' } });
+    expect(sender.value).toBe(paired.ownerSenderId);
+    expect(route.value).toBe(paired.ownerRouteKey);
+    expect(save.disabled).toBe(true);
+    const validSender = 'b'.repeat(128);
+    fireEvent.change(sender, { target: { value: validSender } });
+    expect(save.disabled).toBe(false);
     fireEvent.click(save);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const target = { channel: 'plugin', botId: mia.id, pluginId, connectionId: pluginConnection.id };
-    expect(bindPlugin).toHaveBeenLastCalledWith({ ...target, ownerSenderId: 'new-account', ownerRouteKey: 'new-chat' });
+    expect(bindPlugin).toHaveBeenLastCalledWith({ ...target, ownerSenderId: validSender, ownerRouteKey: paired.ownerRouteKey });
 
     ({ sender, route, save } = openEdit());
-    expect(sender.value).toBe('new-account');
-    expect(route.value).toBe('new-chat');
+    expect(sender.value).toBe(validSender);
+    expect(route.value).toBe(paired.ownerRouteKey);
     fireEvent.change(sender, { target: { value: '' } });
     expect(save.disabled).toBe(true);
     fireEvent.change(route, { target: { value: '' } });

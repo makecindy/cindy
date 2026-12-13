@@ -2,11 +2,11 @@ import { acceptSharedTurnValue } from '../../remote-agent/sharedTurnValue.js';
 import { createGuestProviderRouteBinder } from '../../remote-agent/host/providerAccess.js';
 import { bindPoolExecutionRoute, registerSessionSubscriptionAccount } from '../../subscription-accounts/session.js';
 import { providerShareGuestPeer } from '@cindy/device-link';
-import type { ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
-import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
@@ -1054,6 +1054,30 @@ describe('production Session event pipeline', () => {
     }
   });
 
+  it('keeps progress but suppresses a split group sentinel before persistence, broadcast and attention', async () => {
+    const h = harness();
+    const close = beginScheduledGroupOutput('check', 'group-run');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 'check', scheduleName: 'Check', runId: 'group-run' };
+    try {
+      h.emit(event('text', { text: 'CI passed', phase: 'commentary', isFinal: true }, { turnOrigin }));
+      for (const text of [' NO', '_RE', 'PLY']) h.emit(event('text', { text }, { turnOrigin }));
+      h.emit(event('text', { text: 'NO_REPLY', isFinal: true, isFullText: true }, { turnOrigin }));
+      const done = event('done', { result: 'NO_REPLY', raw: { status: 'completed' } }, { turnOrigin });
+      h.emit(done);
+      expect(effects.fn('onAssistantTextEvent')).toHaveBeenCalledOnce();
+      const delivered = h.deps.broadcastToAllWindows.mock.calls.flatMap(([channel, payload]) =>
+        channel === 'maker:event' ? [(payload as { event: AgentEvent }).event] : []);
+      expect(delivered.filter(item => item.type === 'text').map(item => item.data)).toEqual([
+        expect.objectContaining({ text: 'CI passed' }),
+      ]);
+      expect(delivered.find(item => item.type === 'done')).toMatchObject({
+        data: { result: '', finalText: '' }, agentMeta: { silentCompletion: true },
+      });
+      expect(done.data).toMatchObject({ result: 'NO_REPLY' });
+    } finally { close(); await h.dispose(); }
+  });
+
   it('suppresses scheduled content before persistence and delivery while preserving unrelated replies', async () => {
     const h = harness();
     const close = beginQuietScheduledOutput('check', 'check-run');
@@ -1988,6 +2012,59 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  it.each([
+    {
+      label: 'ACP cancelled done without assistant text',
+      source: undefined,
+      data: { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' },
+      expectedDiagnostic: 'Turn ended with status: cancelled',
+    },
+    {
+      label: 'Claude is_error done',
+      source: 'claude-code' as const,
+      data: { is_error: true, result: '', message: 'Approval timed out' },
+      expectedDiagnostic: 'Approval timed out',
+    },
+    {
+      label: 'Codex interrupted raw status done',
+      source: 'codex' as const,
+      data: { raw: { id: 'turn-1', status: 'interrupted' } },
+      expectedDiagnostic: 'Turn ended with status: interrupted',
+    },
+  ])('settles Orca Worker terminal as error on $label', async ({ source, data, expectedDiagnostic }) => {
+    const h = harness();
+    h.emit(event('done', data, source ? { source } : {}));
+    await microtasks();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'task',
+        status: 'error',
+        diagnostic: expectedDiagnostic,
+      }),
+    );
+    await h.dispose();
+  });
+
+  it('stashes unsuccessful done with error status when a provider group switch holds the Worker terminal', async () => {
+    const h = harness();
+    const stashWorker = vi.fn();
+    (h.deps as { stashProviderGroupHeldWorkerTerminal?: unknown }).stashProviderGroupHeldWorkerTerminal = stashWorker;
+    h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(7);
+    h.emit(event('done', { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' }));
+    await microtasks();
+    expect(stashWorker).toHaveBeenCalledWith(
+      'task',
+      7,
+      expect.objectContaining({
+        status: 'error',
+        diagnostic: 'Turn ended with status: cancelled',
+      }),
+      null,
+    );
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
   it.each(['claude-code', 'pi'] as const)(
     'keeps a normal %s reply eligible for the successful assistant seal',
     async (source) => {
@@ -2835,6 +2912,73 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('records maxRequestInputTokens for reliable Codex segments', async () => {
+    const h = harness();
+    pricing(false);
+    h.emit(event('done', {
+      usage: {
+        promptTokens: 300_000,
+        completionTokens: 20_000,
+        cachedTokens: 0,
+        segments: [
+          { id: 'c1', model: 'test-model', inputTokens: 140_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          { id: 'c2', model: 'test-model', inputTokens: 160_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        ],
+      },
+    }));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+      turnUsageDetails: expect.objectContaining({ maxRequestInputTokens: 160_000 }),
+    }));
+    await h.dispose();
+  });
+
+  it('prices complete-segment Claude subscription turns when a flat subagent model has no observed segments', async () => {
+    const h = harness();
+    effects.fn('getSessionProvider').mockReturnValue('anthropic');
+    effects.fn('consumeLastAssistantPersistId').mockReturnValue('assistant-row');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    effects.fn('getReferenceModelPricing').mockReturnValue({
+      anthropic: {
+        'claude-opus-5-5\u0000claude-code': {
+          providerId: 'anthropic', modelId: 'claude-opus-5-5', currency: 'USD', source: 'subscription-reference', approximate: true,
+          inputPerMtok: 4, outputPerMtok: 20, cacheReadPerMtok: 0.2, cacheCreatePerMtok: 5,
+        },
+        'claude-sonnet-5-5\u0000claude-code': {
+          providerId: 'anthropic', modelId: 'claude-sonnet-5-5', currency: 'USD', source: 'subscription-reference', approximate: true,
+          inputPerMtok: 2, outputPerMtok: 10, cacheReadPerMtok: 0.1, cacheCreatePerMtok: 2.5,
+        },
+      },
+    });
+    effects.fn('getCodexProviderSubscriptionValuePrice').mockImplementation(
+      (_provider: string, model: string, catalog: Record<string, Record<string, unknown>> | undefined) =>
+        catalog?.anthropic?.[`${model}\u0000claude-code`],
+    );
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    h.emit(event('done', {
+      modelUsageCumulativeStartsAtZero: true,
+      modelUsage: {
+        'claude-opus-5-5': { inputTokens: 100_000, outputTokens: 0, costUSD: 0.4 },
+        'claude-sonnet-5-5': { inputTokens: 50_000, outputTokens: 0, costUSD: 0.1 },
+      },
+      usageSegmentsComplete: true,
+      usageSegments: [{
+        id: 'claude:req-1:__main__',
+        model: 'claude-opus-5-5',
+        inputTokens: 100_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+    }, { source: 'claude-code' }));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+      money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate', amount: expect.closeTo(0.5, 6) }),
+    }));
+    await h.dispose();
+  });
+
   it('records incremental Codex usage receipts (root + subagent + terminal error) without double-counting on done or corrupting quota snapshots', async () => {
     const h = harness(undefined, 'codex');
     pricing(false);
@@ -2926,6 +3070,72 @@ describe('usage through the production event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(effects.fn('recordSessionTurnTokens')).toHaveBeenLastCalledWith('task', 230);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('records usage across continuation-tagged idle status and done before final writable settlement', async () => {
+    const h = harness();
+    pricing(false);
+    const readSegment = {
+      id: 'codex:ro:1',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 10,
+      cacheCreateTokens: 0,
+    };
+    const writeSegment = {
+      id: 'codex:rw:2',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 40,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    };
+    effects.fn('codexUsageToTokens')
+      .mockReturnValueOnce({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 })
+      .mockReturnValueOnce({ inputTokens: 40, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0 });
+    try {
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('status', { isRunning: false }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 100, completionTokens: 20, reasoningTokens: 0, cachedTokens: 10, cacheCreationTokens: 0,
+          segments: [readSegment],
+        },
+      }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 40, completionTokens: 5, reasoningTokens: 0, cachedTokens: 0, cacheCreationTokens: 0,
+          segments: [writeSegment],
+        },
+      }, { source: 'codex' }));
+      await microtasks();
+      expect(h.activity.isSessionInTurn('task')).toBe(false);
+      expect(effects.fn('recordCodexTurnUsage')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 130],
+        ['task', 45],
+      ]);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10 }),
+      );
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 40, outputTokensDelta: 5 }),
+      );
     } finally {
       await h.dispose();
     }

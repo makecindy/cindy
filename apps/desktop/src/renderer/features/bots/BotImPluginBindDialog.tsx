@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   isPluginImExternalId,
+  isPluginImSenderId,
   type BotImConnectionListPayload,
   type BotImPluginConnectionView,
   type BotImPluginPairingCandidate,
@@ -74,7 +75,7 @@ export function BotImPluginBindDialog({
   const invalidPair =
     !!ownerSenderId &&
     !!ownerRouteKey &&
-    (!isPluginImExternalId(ownerSenderId) || !isPluginImExternalId(ownerRouteKey));
+    (!isPluginImSenderId(ownerSenderId) || !isPluginImExternalId(ownerRouteKey));
   const canSubmit = available && !incomplete && !invalidPair && !busy;
   const feedback = !available
     ? t('bots.channels.plugin.bind.unavailable')

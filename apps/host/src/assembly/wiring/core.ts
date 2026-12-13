@@ -4,6 +4,7 @@ import type { SharedWiringServices } from './services.js';
 export interface CoreServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'eventHub' | 'inputQueue' | 'profileDir' | 'runtime' | 'taskWriteAdmission'
 > {
+  readonly admission?: HostAssemblySources['admission'];
   readonly assertHostIpcWritable: HostAssemblySources['assertWritable'];
   readonly currentDeviceId: string | null;
   readonly currentSessionToken: string | null;
@@ -11,6 +12,7 @@ export interface CoreServices extends Pick<SharedWiringServices,
 
 export function wireCore(ports: CoreServices) {
   return {
+    admission: ports.admission,
     profileDir: ports.profileDir,
     runtime: ports.runtime,
     readAccountSnapshot: () => ({

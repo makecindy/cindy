@@ -31,7 +31,7 @@ import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import type { BotWorkspaceOutputFile } from '@/features/bots/useBotWorkspaceData';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
-import { TaskInboxSectionList, type TaskInboxSectionPreview } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
+import type { TaskInboxSectionPreview } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
 import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
@@ -39,6 +39,7 @@ import type { BotImConnectionView } from '../../../../../shared/botImConnection'
 import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../../../shared/botMemory';
 import { cronToHuman } from '../../../../../shared/scheduleCronLabel';
+import { BotGlanceSectionList } from './BotGlanceSectionList';
 
 function scheduleTimingLabel(
   schedule: Schedule,
@@ -81,7 +82,7 @@ export function BotPanelAutomationsSection({
     items[0]?.workingDir ?? (homeDir ? `${homeDir.replace(/[\\/]+$/, '')}/workspace` : null);
 
   return (
-    <TaskInboxSectionList
+    <BotGlanceSectionList
       id="automations"
       testId="bot-glance-automations"
       label={t('bots.automations.title')}

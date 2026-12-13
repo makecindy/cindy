@@ -75,17 +75,27 @@ function normalizeDocument(value: unknown): PluginImConnectionDocument {
   };
 }
 
-const file = createOverrideSettingsFile({
-  filePath: () => ownerScopedUserDataPath('plugin-im-connections.json'),
-  defaults: (): PluginImConnectionDocument => ({ bindings: [], sourceArchives: {} }),
-  normalize: normalizeDocument,
-  log: desktopMakerLogger.child('plugin-im-connections'),
-  label: 'plugin-im-connections',
-  scopeKey: activeOwnerScopeKey,
-  maxBytes: MAX_BYTES,
-  preserveUnreadableFile: true,
-  logLoadedValue: false,
-});
+function createPluginImConnectionFile(
+  scopedPath: (name: string) => string,
+  scopeKey: () => string,
+  log: Parameters<typeof createOverrideSettingsFile<PluginImConnectionDocument>>[0]['log'],
+) {
+  return createOverrideSettingsFile({
+    filePath: () => scopedPath('plugin-im-connections.json'),
+    defaults: (): PluginImConnectionDocument => ({ bindings: [], sourceArchives: {} }),
+    normalize: normalizeDocument,
+    log,
+    label: 'plugin-im-connections',
+    scopeKey,
+    maxBytes: MAX_BYTES,
+    preserveUnreadableFile: true,
+    logLoadedValue: false,
+  });
+}
+
+const file = createPluginImConnectionFile(
+  ownerScopedUserDataPath, activeOwnerScopeKey, desktopMakerLogger.child('plugin-im-connections'),
+);
 
 export function pluginImOwnerGuard(): () => void {
   const owner = activeOwnerScopeKey();
@@ -104,7 +114,9 @@ export function readPluginImBindings(): PluginImBinding[] {
 }
 
 export function listPluginImBindings(): PluginImBinding[] {
-  return isAppSessionBoundaryPending() ? [] : file.read().bindings;
+  if (isAppSessionBoundaryPending()) return [];
+  file.invalidateIfChanged();
+  return file.read().bindings;
 }
 
 async function updateBindings<T>(update: (entries: PluginImBinding[]) => T, assertCurrent = pluginImOwnerGuard()): Promise<T> {
@@ -194,6 +206,24 @@ export function disconnectPluginImBindings(filter: (binding: PluginImBinding) =>
     }
     return [...pluginIds];
   });
+}
+
+async function revokeBindings(
+  settings: ReturnType<typeof createPluginImConnectionFile>, pluginId: string, assertCurrent: () => void,
+): Promise<void> {
+  await settings.commitAtomic(({ value }) => {
+    const bindings = value.bindings.filter(entry => entry.pluginId !== pluginId);
+    return bindings.length === value.bindings.length ? {} : { set: { bindings } };
+  }, { assertCurrent, compactIfOversized: true });
+}
+
+export function revokeUninstalledPluginImBindings(pluginId: string, assertCurrent: () => void): Promise<void> {
+  return revokeBindings(file, pluginId, assertCurrent);
+}
+
+export function createPluginImUninstallRevoker(...args: Parameters<typeof createPluginImConnectionFile>) {
+  const settings = createPluginImConnectionFile(...args);
+  return (pluginId: string, assertCurrent: () => void) => revokeBindings(settings, pluginId, assertCurrent);
 }
 
 export function updatePluginImBinding<T>(

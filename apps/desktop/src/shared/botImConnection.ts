@@ -1,4 +1,5 @@
 import type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
+import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
 export type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
 
 export const BOT_IM_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'] as const;
@@ -159,7 +160,7 @@ export function normalizePluginImPairingCandidates(value: unknown): BotImPluginP
   for (const entry of value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)
       || Object.keys(entry).some(key => !['label', 'senderId', 'routeKey'].includes(key))
-      || typeof entry.label !== 'string' || !isPluginImExternalId(entry.senderId) || !isPluginImExternalId(entry.routeKey)) return null;
+      || typeof entry.label !== 'string' || !isPluginImSenderId(entry.senderId) || !isPluginImExternalId(entry.routeKey)) return null;
     const label = entry.label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
     if (!label || Array.from(label).length > 80) return null;
     candidates.push({ label, senderId: entry.senderId, routeKey: entry.routeKey });
@@ -200,6 +201,10 @@ export interface BotImPluginBindInput {
 export function isPluginImExternalId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256
     && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+export function isPluginImSenderId(value: unknown): value is string {
+  return isPluginImExternalId(value) && value.length <= MESSAGE_SOURCE_RELAY_LIMITS.senderId;
 }
 
 export type BotImConnectionAddInput =

@@ -31,7 +31,7 @@ import {
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
-import { modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
+import { cancelPendingModelGroupAlignment, modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-catalog.js';
@@ -553,8 +553,14 @@ export function createPendingAgentSwitchRegistry(
     const apply = () => {
       const revision = snapshot.revisions.get(sessionId) ?? 0;
       if (expectedRevision !== undefined && revision !== expectedRevision) return null;
-      if (intent) snapshot.pending.set(sessionId, intent);
-      else snapshot.pending.delete(sessionId);
+      if (intent) {
+        if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey) {
+          cancelPendingModelGroupAlignment(sessionId);
+        }
+        snapshot.pending.set(sessionId, intent);
+      } else {
+        snapshot.pending.delete(sessionId);
+      }
       snapshot.revisions.set(sessionId, revision + 1);
       return revision + 1;
     };
@@ -967,7 +973,7 @@ export async function performSessionAgentSwitch(
     preserveModelGroupBinding?: boolean;
     modelGroupPickedKey?: string;
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
-    localSubscriptionAccount?: { changes: boolean; commit(): Promise<void> };
+    localSubscriptionAccount?: { changes: boolean; validate?(): void; prepare?(): Promise<() => Promise<void>>; commit(): Promise<void> };
   },
 ): Promise<SessionAgentSwitchResult> {
   const ownerGeneration = deps.readOwnerGeneration?.();
@@ -1182,6 +1188,7 @@ export async function performSessionAgentSwitch(
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
   const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
+  if (params.applyNow === true) params.localSubscriptionAccount?.validate?.();
   const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
   const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
@@ -1592,7 +1599,7 @@ export async function performSessionAgentSwitch(
       deps.setSessionProvider(sessionId, row.providerId);
       assertTransferCurrent();
     };
-    if (builtinTarget && relocating && !forcedRelocation && !cleanSafetyRebuild && fromDbKind === toDbKind && deps.relocateNativeHistory) {
+    if (builtinTarget && relocating && !forcedRelocation && !cleanSafetyRebuild && !subscriptionAccountChanges && fromDbKind === toDbKind && deps.relocateNativeHistory) {
       const fresh = await deps.getSessionRow(sessionId);
       assertTransferCurrent();
       if (!fresh) throw new Error('Session no longer exists');
@@ -1659,7 +1666,12 @@ export async function performSessionAgentSwitch(
     if (rebuildingRoute) assertTransferCurrent();
     params.assertSelectionCurrent?.();
     params.onRelocationMutationStart?.();
+    const rollbackAccount = await params.localSubscriptionAccount?.prepare?.();
     try {
+      if (rollbackAccount) {
+        throwIfAgentSwitchAborted(signal);
+        params.assertSelectionCurrent?.();
+      }
       await deps.applyAgentSwitchToDb(sessionId, pluginTarget
         ? {
             agentKind: toDbKind,
@@ -1684,6 +1696,9 @@ export async function performSessionAgentSwitch(
               : {}),
           }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
     } catch (error) {
+      await rollbackAccount?.().catch(() => {
+        deps.log.warn('agent-switch: subscription binding rollback failed', { sessionId });
+      });
       if (nativeBootstrapReady) await restoreNativeProbeSource(error);
       throw error;
     }

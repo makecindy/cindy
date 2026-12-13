@@ -66,6 +66,30 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      let valid = true;
+      const check = () => { if (!valid) throw new Error('original grant retired'); };
+      const remove = vi.fn(async () => {});
+      const waiting = kind === 'cancel' ? cancelWorkspaceMove(owner, bot, check)
+        : kind === 'delete' ? withWorkspaceMoveDeletion(owner, bot, check, remove)
+        : requestWorkspaceMove(owner, bot, target, check);
+      valid = false;
+      await expect(waiting).rejects.toThrow('original grant retired');
+      expect(remove).not.toHaveBeenCalled();
+      expect((await workspaceMoveStatus(owner, bot)).phase).toBe('none');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
   it('publishes a managed receipt only after pairing and checks it under the writer lock before every recovery mutation', async () => {
     await expect(requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
       throw new Error('lost coverage');

@@ -21,6 +21,10 @@ export const FILE_PEER_PREVIEW_MIN_WIDTH = 128;
 export const FILE_PEER_PREVIEW_MAX_WIDTH = 1600;
 export const FILE_PEER_PREVIEW_DEFAULT_WIDTH = 1024;
 export type FilePeerPreviewFormat = "webp";
+export type FilePeerVideoCompat = "mp4";
+export function parseFilePeerVideoCompat(value: unknown): FilePeerVideoCompat | undefined {
+  return value === "mp4" ? "mp4" : undefined;
+}
 export interface FilePeerPreview {
   maxWidth?: number;
   format?: FilePeerPreviewFormat;
@@ -53,7 +57,7 @@ export function parseFilePeerPreview(value: unknown): NormalizedFilePeerPreview 
 export type FilePeerRequest =
   | { action: "caps" }
   | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
-  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview }
+  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview; videoCompat?: FilePeerVideoCompat }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
   | { action: "stream-open"; sessionBound?: boolean }
@@ -122,12 +126,14 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
   ) {
     const range = v.range !== undefined ? parseFilePeerRange(v.range) : undefined;
     const preview = range === undefined ? parseFilePeerPreview(v.preview) : undefined;
+    const videoCompat = parseFilePeerVideoCompat(v.videoCompat);
     return {
       action: "open",
       connection: v.connection,
       url: v.url,
       ...(range !== undefined ? { range } : {}),
       ...(preview !== undefined ? { preview } : {}),
+      ...(videoCompat !== undefined ? { videoCompat } : {}),
     };
   }
   throw new Error("INVALID_FILE_PEER_REQUEST");

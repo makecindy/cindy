@@ -4,6 +4,7 @@ import { PLUGIN_IM_BINDINGS_CHANGED } from '@cindy/plugin-protocol';
 
 import {
   isPluginImExternalId,
+  isPluginImSenderId,
   normalizePluginImPairingCandidates,
   type BotImConnectionLanesPayload,
   type BotImPluginBindInput,
@@ -128,7 +129,7 @@ export async function bindPluginImConnection(payload: unknown): Promise<void> {
     || !isPluginImExternalId(botId) || !isPluginImExternalId(pluginId)
     || (connectionId !== undefined && (typeof connectionId !== 'string' || !/^[a-f0-9]{12}$/.test(connectionId)))
     || ((ownerSenderId !== undefined || ownerRouteKey !== undefined)
-      && (!isPluginImExternalId(ownerSenderId) || !isPluginImExternalId(ownerRouteKey)))) {
+      && (!isPluginImSenderId(ownerSenderId) || !isPluginImExternalId(ownerRouteKey)))) {
     throwIpcError('INVALID_PARAMS', 'INVALID_IM_BINDING');
   }
   const assertOwner = pluginImOwnerGuard();

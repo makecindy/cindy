@@ -1,4 +1,7 @@
-import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
+import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
+import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
+import { listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -131,6 +134,7 @@ import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
+import { renderHtmlScreenshot } from '../doc-tools/htmlScreenshotRenderer.js';
 import { writeDocsOutput } from '../doc-tools/docsOutputWriter.js';
 import { inspectPdf } from '../doc-tools/pdfInspector.js';
 import { getAndroidMcpDeps } from './android.js';
@@ -240,6 +244,7 @@ import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
+import { verifiedReplyInput } from '../im/shared/replyInput';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
@@ -763,13 +768,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return result;
   };
 
+  const writeHostOutput: typeof writeDocsOutput = (input) => {
+    const plugin = getPluginHostToolCaller();
+    if (!plugin) return writeDocsOutput(input);
+    const current = input.isCurrent;
+    return writeDocsOutput({
+      ...input,
+      isCurrent: () => {
+        try { plugin.assertCurrent(); return current?.() !== false; } catch { return false; }
+      },
+    });
+  };
+
   const providers = createLiziMcpProviders({
     enabled: BUILTIN_LIZI_MCP_IDS,
     android: getAndroidMcpDeps({
       isAndroidAutomationEnabled: (context) =>
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('android'),
     }),
-    browser: getBrowserMcpDeps(),
+    browser: {
+      ...getBrowserMcpDeps(),
+      renderHtmlScreenshot,
+      writeRenderOutput: writeHostOutput,
+    },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('computer'),
@@ -921,7 +942,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const lane = readChannelToolScope({ sessionId, sessionInstanceId: getTaskActionSession(sessionId)?.instanceId });
         const topicInput = lane?.channel === 'feishu' && lane.threadId ? { clientId: lane.inputClientId } : undefined;
         const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
-        const request = channelReplyRequestFor(captured.autoReviewUserText);
+        const request = await verifiedReplyInput(channelReplyRequestFor(captured.autoReviewUserText));
         return withScheduleReplyOrigin({ targetSessionId: sessionId,
           ...(request?.sessionId === sessionId ? { request } : {}) }, work, topicInput);
       },
@@ -1131,14 +1152,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     docs: {
       logger: createLogger('mcp/cindy_docs'),
-      writeDocsOutput: input => {
-        const plugin = getPluginHostToolCaller();
-        if (!plugin) return writeDocsOutput(input);
-        const current = input.isCurrent;
-        return writeDocsOutput({ ...input, isCurrent: () => {
-          try { plugin.assertCurrent(); return current?.() !== false; } catch { return false; }
-        } });
-      },
+      writeDocsOutput: writeHostOutput,
       renderHtmlToPdf,
       inspectPdf,
     },
@@ -2658,6 +2672,42 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       captureRosterReceipt: id => orcaTeamRosterNotes.captureReceipt(id),
       getWorkerBatchStore: deps.getWorkerBatchStore,
       requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
+      isSavedTeamsSupported: supportsDesktopOrcaSavedTeamsTools,
+      savedTeams: createOrcaSavedTeamsToolPort({
+        service: getDesktopOrcaSavedTeamsService,
+        readWorkers: listWorkersByLead,
+        readWorkerPlacement: createSavedTeamWorkerPlacementReader({
+          readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession,
+          listWorktrees: WorktreeManager.listAll, dialogueRoots: dialogueWorkspaceRoots,
+        }),
+        confirmDelete: (id, target, signal) => confirmTaskAction(id, 'delete_saved_team',
+          { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }, signal),
+        async admit(context) {
+          const id = context.sessionId;
+          const db = tryGetDbClient();
+          const owner = activeOwnerScopeKey();
+          const instance = context.sessionInstanceId;
+          const input = getTaskActionInputState(id);
+          if (!db || isAppSessionBoundaryPending()) return;
+          return admitOrcaSavedTeamsTask({
+            isAccountInputCurrent() {
+              const current = getTaskActionInputState(id);
+              return Boolean(instance && getTaskActionSession(id)?.instanceId === instance &&
+                current.key === input.key && current.boundary === input.boundary &&
+                isActiveInputAccountScoped(id) && !isSharedGuestTurnActive(id));
+            },
+            assertOwner() {
+              if (isAppSessionBoundaryPending() || db !== tryGetDbClient() || owner !== activeOwnerScopeKey())
+                throw new Error('Saved teams owner changed');
+            },
+            readTask: () => getSessionRowSnapshotStrict(id),
+            captureGroupAccess: () => sharedTaskCallerAccess.captureGroupAccess(context),
+            async assertTaskAllowed() {
+              if (await resolveHelperSurface(db, id) === 'restricted') throw new Error('Task cannot access account data');
+            },
+          });
+        },
+      }),
       authorizeCall: authorizeTaskToolCall,
       startTeam: wrap((s, params) => s.startTeam(params)),
       createWorker: wrap((s, params) => s.createWorker(params)),
