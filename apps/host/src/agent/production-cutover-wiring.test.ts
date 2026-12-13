@@ -94,11 +94,15 @@ test('vanished post-handshake profile and unreadable directory raise AdmissionEr
 test('authenticated instance registration stays separate while a write to the original migration lock revokes the attachment', {
   timeout: 10_000,
 }, async t => {
-  const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-registration-')));
-  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-registration-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const lockName = 'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite';
+  const staging = join(root, 'staging');
+  mkdirSync(staging);
+  writeFileSync(join(staging, lockName), '');
+  const profile = join(root, 'profile');
+  renameSync(staging, profile);
   const file = join(profile, lockName);
-  writeFileSync(file, '');
   const before = lstatSync(file, { bigint: true });
   const monitor = monitorOriginalRegistration(profile);
   t.after(() => monitor.close());
