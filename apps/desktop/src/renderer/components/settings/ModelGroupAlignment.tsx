@@ -4,6 +4,7 @@ import { ArrowRight, ChevronRight } from 'lucide-react';
 import { useProviders } from '@/hooks/useProviders';
 import { Button } from '@/components/ui/button';
 import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupStrategy } from '../../../shared/modelGroups';
 import { describeProviderTaskTarget, localProviderTaskIndex, type ProviderTaskRouteIndex } from './providerTaskRows';
@@ -14,7 +15,8 @@ const key = 'modelGroups.alignment';
 export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, taskRouteIndex }: {
   routeId: string; strategy: ModelGroupStrategy; revision: object; sourceLabels: ReadonlyMap<string, string>; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
-  if (strategy !== 'weighted' && strategy !== 'rotate') return null;
+  const remoteTarget = useModelGroupsTarget();
+  if (remoteTarget || (strategy !== 'weighted' && strategy !== 'rotate')) return null;
   return <AlignmentEntry key={routeId} routeId={routeId} revision={revision} sourceLabels={sourceLabels} taskRouteIndex={taskRouteIndex} />;
 }
 

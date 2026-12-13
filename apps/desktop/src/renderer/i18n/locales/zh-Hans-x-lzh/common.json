@@ -27361,14 +27361,14 @@
         "not-needed": "无需移"
       },
       "unchangedCount": {
-        "context": "{count} 事：目标不容",
-        "unavailable": "{count} 事：目标不可用",
-        "engine": "{count} 事：引擎不同",
-        "running": "{count} 事：行中",
-        "at-target": "{count} 事：已在目标之源",
-        "pending": "{count} 事：已有换源之约",
-        "unassigned": "{count} 事：待分",
-        "not-needed": "{count} 事：无需移"
+        "context": "{{count}} 事：目标不容",
+        "unavailable": "{{count}} 事：目标不可用",
+        "engine": "{{count}} 事：引擎不同",
+        "running": "{{count}} 事：行中",
+        "at-target": "{{count}} 事：已在目标之源",
+        "pending": "{{count}} 事：已有换源之约",
+        "unassigned": "{{count}} 事：待分",
+        "not-needed": "{{count}} 事：无需移"
       }
     },
     "hideAccounts": "隐名籍",

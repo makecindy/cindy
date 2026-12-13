@@ -27361,14 +27361,14 @@
         "not-needed": "이동 불필요"
       },
       "unchangedCount": {
-        "context": "{count}개: 대상 컨텍스트 창이 작음",
-        "unavailable": "{count}개: 대상을 사용할 수 없음",
-        "engine": "{count}개: 엔진이 다름",
-        "running": "{count}개: 실행 중",
-        "at-target": "{count}개: 이미 목표 소스 사용 중",
-        "pending": "{count}개: 이미 전환 예정",
-        "unassigned": "{count}개: 미할당",
-        "not-needed": "{count}개: 이동 불필요"
+        "context": "{{count}}개: 대상 컨텍스트 창이 작음",
+        "unavailable": "{{count}}개: 대상을 사용할 수 없음",
+        "engine": "{{count}}개: 엔진이 다름",
+        "running": "{{count}}개: 실행 중",
+        "at-target": "{{count}}개: 이미 목표 소스 사용 중",
+        "pending": "{{count}}개: 이미 전환 예정",
+        "unassigned": "{{count}}개: 미할당",
+        "not-needed": "{{count}}개: 이동 불필요"
       }
     },
     "hideAccounts": "계정 정보 숨기기",

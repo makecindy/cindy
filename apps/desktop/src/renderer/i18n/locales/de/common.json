@@ -27527,14 +27527,14 @@
         "not-needed": "Kein Wechsel nötig"
       },
       "unchangedCount": {
-        "context": "{count}: Zielfenster zu klein",
-        "unavailable": "{count}: Ziel nicht verfügbar",
-        "engine": "{count}: Andere Engine",
-        "running": "{count}: Läuft",
-        "at-target": "{count}: Schon bei der Zielquelle",
-        "pending": "{count}: Wechsel bereits geplant",
-        "unassigned": "{count}: Nicht zugewiesen",
-        "not-needed": "{count}: Kein Wechsel nötig"
+        "context": "{{count}}: Zielfenster zu klein",
+        "unavailable": "{{count}}: Ziel nicht verfügbar",
+        "engine": "{{count}}: Andere Engine",
+        "running": "{{count}}: Läuft",
+        "at-target": "{{count}}: Schon bei der Zielquelle",
+        "pending": "{{count}}: Wechsel bereits geplant",
+        "unassigned": "{{count}}: Nicht zugewiesen",
+        "not-needed": "{{count}}: Kein Wechsel nötig"
       }
     },
     "hideAccounts": "Kontodaten ausblenden",
