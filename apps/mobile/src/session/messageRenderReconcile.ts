@@ -14,6 +14,7 @@ function sameDeferred(a?: DeferredHistoryWork, b?: DeferredHistoryWork): boolean
   if (!a || !b) return a === b;
   return a.owner === b.owner && a.key === b.key && a.revision === b.revision
     && a.expanded === b.expanded && a.loading === b.loading && a.failed === b.failed
+    && a.hasRunningTools === b.hasRunningTools
     && a.previewComplete === b.previewComplete && a.awaitingDetails === b.awaitingDetails;
 }
 
@@ -125,6 +126,7 @@ function reconcileRenderItem(
         children === prior.children
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
+        && prior.hasRunningTools === next.hasRunningTools
         && prior.startedAtMs === next.startedAtMs
         && prior.openTail === next.openTail
         && sameDeferred(prior.deferred, next.deferred)

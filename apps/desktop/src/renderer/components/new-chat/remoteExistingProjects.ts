@@ -40,8 +40,16 @@ export function recentProjectsSnapshot(deviceId: string): RecentProjectsSnapshot
   const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
   let entry = devices.get(deviceId);
   if (!entry || entry.epoch !== epoch) {
-    entry = { epoch, revision: 0 };
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    entry = {
+      epoch,
+      revision: 0,
+      ...(seeded ? { rows: recentWorkdirsToProjects(seeded) } : {}),
+    };
     devices.set(deviceId, entry);
+  } else if (!entry.rows && entry.revision === 0) {
+    const seeded = remoteProjectsStore.getRecentWorkdirs().get(deviceId);
+    if (seeded) entry.rows = recentWorkdirsToProjects(seeded);
   }
   return entry;
 }

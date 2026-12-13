@@ -58,6 +58,11 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:review:start')).toBe(true);
   });
 
+  it('allows remote model auto-refresh while keeping manual provider refresh local', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:provider:models-auto-refresh')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:provider:models-refresh')).toBe(false);
+  });
+
   it('allows the read-only OpenCode Go quota query', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:opencode-go')).toBe(true);
   });

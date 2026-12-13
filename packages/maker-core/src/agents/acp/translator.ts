@@ -418,6 +418,12 @@ export class AcpUpdateTranslator {
     return count;
   }
 
+  openTools(): AcpToolCallFields[] {
+    const open: AcpToolCallFields[] = [];
+    for (const tool of this.tools.values()) if (!tool.settled) open.push(tool);
+    return open;
+  }
+
   settleOpenTools(result: 'done' | 'interrupted'): AgentEvent[] {
     const events: AgentEvent[] = [];
     for (const tool of this.tools.values()) {

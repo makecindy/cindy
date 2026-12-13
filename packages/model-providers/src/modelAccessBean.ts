@@ -42,6 +42,7 @@ export const MODEL_ACCESS_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ModelEffort = (typeof MODEL_ACCESS_EFFORTS)[number];
 

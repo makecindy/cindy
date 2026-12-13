@@ -104,6 +104,10 @@ import {
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
+import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
+import { startIdleImWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
+import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
@@ -256,6 +260,8 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
+  stopIdleImMaintenance?.();
+  stopIdleImMaintenance = undefined;
   stopWorktreeRecycleMaintenance();
   stopMultiboxAutoUpdate();
   await waitForTurnChangeSetActions();
@@ -470,12 +476,13 @@ import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
-import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
+import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
   collectDatabaseSizeWarningStatus,
   type DatabaseSizeWarningStatus,
 } from './database-size-warning-status';
 import {
+  draftProtectionRevision,
   getAllRegisteredDraftUrls,
   reportDraftUrls as registerWindowDraftUrls,
 } from './cindy-media/draftUrlRegistry';
@@ -1085,6 +1092,7 @@ import {
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
   registerModelVisibilitySyncIpc,
+  registerComposerDraftSyncIpc,
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
@@ -1123,6 +1131,7 @@ import {
   refreshProviderModelsManually,
   requestProviderModelAutoRefresh,
   resetProviderModelAutoRefreshCooldowns,
+  stopProviderModelBackgroundCatalogChecks,
 } from './maker-host/provider-model-auto-refresh.js';
 import {
   discoverAccountProviderModels,
@@ -4824,6 +4833,7 @@ app.on('before-quit', () => {
   disposeLinuxQuotaPanel();
   linuxTray.dispose();
   disposeUpdatePresentationRecovery();
+  stopProviderModelBackgroundCatalogChecks();
   authCredentialRecovery.dispose();
 });
 
@@ -8813,6 +8823,10 @@ const registerIpcHandlers = () => {
 
   {
     const appIconCache = new Map<string, string | null>();
+    const cacheAppIcon = (key: string, icon: string | null) => {
+      appIconCache.set(key, icon);
+      if (appIconCache.size > 256) appIconCache.delete(appIconCache.keys().next().value!);
+    };
     const getAppIcon = async (exePath: string): Promise<string | null> => {
       const key = exePath.toLowerCase();
       const cached = appIconCache.get(key);
@@ -8823,10 +8837,10 @@ const registerIpcHandlers = () => {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
         ]);
         const dataUrl = icon && !icon.isEmpty() ? icon.toDataURL() : null;
-        appIconCache.set(key, dataUrl);
+        cacheAppIcon(key, dataUrl);
         return dataUrl;
       } catch {
-        appIconCache.set(key, null);
+        cacheAppIcon(key, null);
         return null;
       }
     };
@@ -8915,12 +8929,7 @@ const registerIpcHandlers = () => {
       const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | noFollow);
       return {
         stat: () => handle.stat({ bigint: true }),
-        copyTo: async (targetPath) => {
-          await pipeline(
-            handle.createReadStream({ autoClose: false, start: 0 }),
-            fs.createWriteStream(targetPath, { flags: 'wx' }),
-          );
-        },
+        copyTo: (target) => target.writeFile(handle.createReadStream({ autoClose: false, start: 0 })),
         close: () => handle.close(),
       };
     },
@@ -9597,7 +9606,7 @@ const registerIpcHandlers = () => {
     };
 
     ipcMain.on('cindy-media:report-draft-urls', (event, urls: string[]) => {
-      registerWindowDraftUrls(event.sender, urls);
+      registerWindowDraftUrls(event.sender, urls, event.senderFrame);
     });
 
     const storageHandlers = createStorageIpcHandlers({
@@ -9607,6 +9616,7 @@ const registerIpcHandlers = () => {
       getRegisteredDraftUrls: () => [
         ...new Set([...getAllRegisteredDraftUrls(), ...getDesktopProtectedComposerMediaUrlsSync()]),
       ],
+      draftRevision: draftProtectionRevision,
       openLegacyImagesDir: () => openFixedDirectory(imageCacheStore.getCacheRoot()),
       clearLegacyImagesDir: () => clearFixedDirectory(imageCacheStore.getCacheRoot()),
       getLegacyImagesDirStats: () => getFixedDirectoryStats(imageCacheStore.getCacheRoot()),
@@ -10533,7 +10543,7 @@ app.on('ready', async () => {
       void deliverPendingAgentAppUpdateResult();
       if (dbClientTakeover.mode === 'unchanged') {
         if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-          localDbCloseDb({ preserveSchemaMigrationLease: true });
+          localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
           dbClientLog.info('[DbClient] duplicate owner ensure released reopened main db', {
             userId,
           });
@@ -10565,7 +10575,7 @@ app.on('ready', async () => {
       }
       logStartupPhase('pi-subagent-cleanup-recovery');
       if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-        localDbCloseDb({ preserveSchemaMigrationLease: true });
+        localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
         dbClientLog.info('[DbClient] main-side _db released after worker takeover');
       }
       const accountSwitchLog = createLogger('custom-mcp-account-switch');
@@ -10829,6 +10839,7 @@ app.on('ready', async () => {
   registerGitReviewDeviceOp();
   registerModelVisibilityOwnerClaimIpc();
   registerModelVisibilitySyncIpc();
+  if (!hostClientMode) registerComposerDraftSyncIpc();
   registerSidebarSettingsIpc();
   registerTaskManagementIpc();
   registerProjectOrderIpc();
@@ -11129,15 +11140,30 @@ app.on('ready', async () => {
   const eventLoopDelayHistogram = monitorEventLoopDelay({ resolution: 20 });
   eventLoopDelayHistogram.enable();
   const eventLoopDelay = createEventLoopDelayCounters(eventLoopDelayHistogram);
+  const stopDelaySuspend = onPowerMonitorEvent('suspend', () => eventLoopDelayHistogram.disable());
+  const stopDelayResume = onPowerMonitorEvent('resume', () => {
+    eventLoopDelayHistogram.reset();
+    eventLoopDelayHistogram.enable();
+  });
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
+    getProcessMemoryInfo: () => process.getProcessMemoryInfo(),
     memoryUsage: () => process.memoryUsage(),
-    counters: () => ({ mcpBridgeSessions: countLiveBridgeMcpSessions(), ...eventLoopDelay.counters() }),
+    counters: () => ({
+      mcpBridgeSessions: countLiveBridgeMcpSessions(),
+      ...remoteMediaMemoryCounters(),
+      ...eventLoopDelay.counters(),
+    }),
     log: createLogger('memory-usage'),
     intervalMs: app.isPackaged ? 10 * 60_000 : 30_000,
   });
-  onQuit('memory-usage-log', () => { stopMemoryLog(); eventLoopDelay.stop(); }, 'sync');
-  if (!app.isPackaged && readMainHeapSamplingFlag(getLogDir())) {
+  onQuit('memory-usage-log', () => {
+    stopMemoryLog();
+    stopDelaySuspend();
+    stopDelayResume();
+    eventLoopDelay.stop();
+  }, 'sync');
+  if (readMainHeapSamplingFlag(getLogDir())) {
     const stopHeapSampling = startMainHeapSampling({
       dir: path.join(getLogDir(), 'heap-sampling'),
       intervalMs: 30 * 60_000,
@@ -11521,6 +11547,7 @@ if (
   require.cache[__filename] = module;
 }
 
+let stopIdleImMaintenance: (() => void) | undefined;
 let worktreeRuntimeCloseReady = false;
 let lastWorktreeMaintenanceDb: ReturnType<typeof tryGetDbClient> = null;
 const worktreeMaintenanceReadyWindows = new WeakSet<BrowserWindow>();
@@ -11530,6 +11557,19 @@ function startReadyWorktreeMaintenance(): void {
     && worktreeMaintenanceReadyWindows.has(mainWindowRef)
     && worktreeRuntimeCloseReady && getMakerIfReady() !== null && tryGetDbClient() !== null;
   if (!isReady()) return;
+  stopIdleImMaintenance ??= startIdleImWorktreeMaintenance(() => {
+    const client = tryGetDbClient();
+    if (!client || !isReady()) return null;
+    return {
+      client,
+      assertCurrent() {
+        if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
+      },
+      hasBinding: (id, location) => hasActiveHookBinding(id, location),
+      hibernation: desktopHibernationPorts(),
+      policy: () => getWorktreeAutoCleanupPolicy(),
+    };
+  });
   startWorktreeRecycleMaintenance({
     isReady,
     onReady: async () => {

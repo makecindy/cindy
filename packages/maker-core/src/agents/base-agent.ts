@@ -162,7 +162,7 @@ export type PiNativeApi =
   | 'mistral-conversations'
   | 'openai-codex-responses';
 
-export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra'>;
+export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra' | 'persistent'>;
 
 export interface PiNativeModelCost {
   input: number;
@@ -211,6 +211,15 @@ export interface RemoteAgentFileOps {
 export interface PiRemoteFileOps extends RemoteAgentFileOps {
   mkdirp(dir: string): Promise<void>;
   writeFile(file: string, content: string, mode?: number): Promise<void>;
+  writeFileAtomic?(
+    file: string,
+    content: string,
+    opts?: { mode?: number; expectedWriter?: string },
+  ): Promise<boolean>;
+  rmFileIfWriterMatches?(
+    file: string,
+    expectedWriter: string,
+  ): Promise<boolean>;
   rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void>;
 }
 
@@ -1258,6 +1267,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
@@ -1290,6 +1300,10 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  imProjectQuery?: {
+    requested: boolean;
+    invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
+  };
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;
   planMode?: boolean;
@@ -1490,6 +1504,11 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export interface ExtraDirsUpdateOptions {
+  rollback?: true;
+  assertCurrent?(): void;
+}
+
 export type AgentMcpSyncResult =
   | { status: 'unchanged' }
   | { status: 'synced'; added: readonly string[]; removed: readonly string[]; updated?: readonly string[] }
@@ -1643,7 +1662,7 @@ export interface AgentSessionHandle {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    options?: { rollback: true },
+    options?: ExtraDirsUpdateOptions,
   ): Promise<void>;
 
   requiresRuntimeRecycleForExtraDirs?(): boolean;
@@ -1654,6 +1673,7 @@ export interface AgentSessionHandle {
 
   getFastMode?(): boolean | 'ultrafast';
   getEffort?(): Effort | null;
+  getEffectiveEffort?(): Effort | null;
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 

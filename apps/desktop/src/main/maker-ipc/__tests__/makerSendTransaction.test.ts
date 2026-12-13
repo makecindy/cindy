@@ -1,9 +1,11 @@
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -4394,6 +4396,28 @@ describe('maker SEND transaction', () => {
     expect(lazySession.send).toHaveBeenCalled();
   });
 
+  it('uses the promoted IM task checkout instead of the client scratch path or stale runtime', async () => {
+    const path = '/project/.cindy-worktrees/owned';
+    const previous = createSession({ id: 'session-1', workDir: '/scratch/2026-12-12/session-1' });
+    const replacement = createSession({ id: 'session-1', workDir: path });
+    let live: typeof previous | undefined = previous;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => live),
+      promoteProjectQuery: vi.fn(async () => { live = undefined; return path; }),
+      readSessionWorkingDirFromDb: vi.fn(async () => path),
+      bootstrapSession: vi.fn(async () => ({ session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue', {
+      id: 'session-1', agentKind: 'codex', workingDir: previous.workDir, resumeSessionId: 'stale', permissionMode: 'ask',
+    });
+    expect(result.accepted).toBe(true);
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0]?.[0]).toMatchObject({
+      id: 'session-1', workingDir: path, resumeSessionId: undefined, permissionMode: 'ask',
+    });
+    expect(previous.send).not.toHaveBeenCalled();
+    expect(replacement.send).toHaveBeenCalledOnce();
+  });
+
   it('waits for task restoration before route switching and lazy resume', async () => {
     let release!: () => void;
     const restored = new Promise<void>(resolve => { release = resolve; });
@@ -4783,7 +4807,10 @@ describe('maker SEND transaction', () => {
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
       expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
-      expect(history[1]).toEqual([{ type: 'text', text: briefing }, { type: 'text', text: entry }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
+        { type: 'text', text: entry },
+      ]);
       const results = await Promise.all(toolResults);
       expect(results).toHaveLength(1);
       const resultText = (results[0]?.content as Array<{ text: string }>)[0]!.text;
@@ -6607,6 +6634,7 @@ describe('session-agent-switch handoff injection', () => {
         parseOrcaRemoteLead,
         throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
         providerGroupService: { beforeSend }, agentInputCoordinatorHolder: null,
+        runProviderGroupBeforeSend,
         log: { warn: vi.fn() },
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
         runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),

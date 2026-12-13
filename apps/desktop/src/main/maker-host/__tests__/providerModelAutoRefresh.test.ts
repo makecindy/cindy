@@ -5,9 +5,11 @@ import type { BuiltinRefreshableProviderId } from '../../../shared/providerModel
 
 import {
   createAppFocusAutoRefreshTracker,
+  createBackgroundCatalogCheckScheduler,
   createProviderModelRefreshCoordinator,
   PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS,
   PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
+  PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
   PROVIDER_MODEL_FOREGROUND_BACKGROUND_THRESHOLD_MS,
 } from '../provider-model-auto-refresh.js';
 
@@ -475,5 +477,113 @@ describe('app focus auto-refresh tracker', () => {
 
     tracker.sync(true);
     expect(onMeaningfulForeground).not.toHaveBeenCalled();
+  });
+});
+
+describe('change-driven background catalog checks', () => {
+  it('skips upstream provider refreshes when the conditional catalog check reports unchanged', async () => {
+    let now = 10_000;
+    const listProviders = vi.fn(async () => [view('xd', true), view('openai', true)]);
+    const refreshProvider = vi.fn(async () => undefined);
+    const refreshCatalog = vi.fn(async () => ({ changed: false }));
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders,
+      refreshProvider,
+      refreshCatalog,
+      now: () => now,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    const first = await coordinator.checkCatalogInBackground();
+    expect(first).toEqual({
+      checked: true,
+      changed: false,
+      nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+    });
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+    expect(listProviders).not.toHaveBeenCalled();
+    expect(refreshProvider).not.toHaveBeenCalled();
+
+    now += 60 * 60_000;
+    const skipped = await coordinator.checkCatalogInBackground();
+    expect(skipped).toEqual({
+      checked: false,
+      changed: false,
+      nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS - 60 * 60_000,
+    });
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+  });
+
+  it('forces connected built-in provider refreshes only when the catalog actually changed', async () => {
+    let now = 1_000;
+    const refreshProvider = vi.fn(async () => undefined);
+    const refreshCatalog = vi
+      .fn<() => Promise<{ changed: boolean }>>()
+      .mockResolvedValueOnce({ changed: false })
+      .mockResolvedValueOnce({ changed: true });
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('xd', true), view('anthropic', true), view('xai', false)],
+      refreshProvider,
+      refreshCatalog,
+      now: () => now,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await coordinator.requestAutoRefresh('startup');
+    expect(refreshProvider).toHaveBeenCalledTimes(2);
+
+    now += PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+    await expect(coordinator.checkCatalogInBackground()).resolves.toMatchObject({
+      checked: true,
+      changed: false,
+    });
+    expect(refreshProvider).toHaveBeenCalledTimes(2);
+
+    now += PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+    await expect(coordinator.checkCatalogInBackground()).resolves.toMatchObject({
+      checked: true,
+      changed: true,
+    });
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+    expect(refreshProvider).toHaveBeenCalledTimes(4);
+    expect(refreshProvider).toHaveBeenNthCalledWith(3, 'xd');
+    expect(refreshProvider).toHaveBeenNthCalledWith(4, 'anthropic');
+  });
+
+  it('schedules jittered background checks, honors remaining nextDelayMs, and stops cleanly', async () => {
+    vi.useFakeTimers();
+    try {
+      const check = vi
+        .fn<() => Promise<{ checked: boolean; changed: boolean; nextDelayMs: number }>>()
+        .mockResolvedValueOnce({ checked: false, changed: false, nextDelayMs: 60 * 60_000 })
+        .mockResolvedValueOnce({
+          checked: true,
+          changed: false,
+          nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+        });
+      const scheduler = createBackgroundCatalogCheckScheduler({
+        check,
+        intervalMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+        jitterMs: 10_000,
+        random: () => 0.5,
+      });
+
+      scheduler.start();
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS + 4_999);
+      expect(check).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 5_000);
+      expect(check).toHaveBeenCalledTimes(2);
+
+      scheduler.stop();
+      await vi.advanceTimersByTimeAsync(PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS * 3);
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
