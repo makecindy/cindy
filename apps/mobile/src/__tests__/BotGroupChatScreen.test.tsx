@@ -6327,6 +6327,7 @@ describe('Topic Mode interactive UI flows', () => {
       chatMode: 'standard',
       replyMode: 'all',
       supportsTopicMode: true,
+      supportsBotReplyInThread: true, revision: 1,
       members: [
         { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
       ],
@@ -6338,6 +6339,8 @@ describe('Topic Mode interactive UI flows', () => {
     await click('botGroup.settings.manage');
 
     expect(byId('botGroup.settings.topicPostPermission')).toBeNull();
+    await click('botGroup.settings.botReplyInThread');
+    expect(act).toHaveBeenCalledWith('update', { botReplyInThread: true });
     await click('botGroup.settings.topicMode');
     expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({
       title: 'groupChat.settings.topicModeSwitchTitle',
@@ -6349,5 +6352,6 @@ describe('Topic Mode interactive UI flows', () => {
     h.management = { group: topicGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
+    expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
   });
 });

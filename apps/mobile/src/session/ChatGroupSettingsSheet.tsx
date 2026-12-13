@@ -549,6 +549,11 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
         { id: 'mentioned', title: t('groupChat.settings.replyModeMentioned') }, { id: 'all', title: t('groupChat.settings.replyModeAll') },
       ], 'replyMode', 'botGroup.settings.replyMode')}
     </SettingsGroup>
+    {group.supportsBotReplyInThread && !topicMode ? <SettingsGroup footer={t('groupChat.settings.botReplyInThreadHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.botReplyInThread')} value={group.botReplyInThread === true}
+        disabled={!writable || busy || group.revision === undefined} switchTestID="botGroup.settings.botReplyInThread"
+        onValueChange={botReplyInThread => { void settings('update', { botReplyInThread }); }} />
+    </SettingsGroup> : null}
     {group.supportsGroupAssistant && typeof group.assistantEnabled === 'boolean' ? <SettingsGroup footer={k('assistantHint')}>
       <SettingsSwitchRow label={k('assistant')} value={group.assistantEnabled}
         disabled={!writable || busy || (!direct && !group.supportsAssistantManagement) || group.revision === undefined} switchTestID="botGroup.settings.assistant"

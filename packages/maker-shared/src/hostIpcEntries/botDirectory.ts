@@ -97,6 +97,8 @@ const GROUP = {
     organizerBotId: nullableText,
     supportsGroupAssistant: optionalFlag,
     assistantEnabled: optionalFlag,
+    supportsBotReplyInThread: optionalFlag,
+    botReplyInThread: optionalFlag,
     supportsTopicMode: optionalFlag,
     chatMode: { ...optionalText, enum: ['standard', 'topic'] },
     topicPostPermission: { ...optionalText, enum: ['all', 'managers'] },

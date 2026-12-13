@@ -9,7 +9,7 @@ export default {
   entry: './group-settings-fixture.tsx',
   viewport: { width: 1040, height: 860 },
   real: 'BotGroupSettingsDrawer, ChatGroupSettings (群设置 | 成员, 群管理, 编辑群资料, 本群资料, 伙伴在本群), ChatGroupMembersTab, ChatGroupInviteMenu, ChatBotAccessField, ProfileEditDialog',
-  notCovered: 'Server writes (every chatServer.manage call is forbidden), the invite link dialog, AI 代答 (see group-mask), full chat host/entry, real accounts and mobile rendering',
+  notCovered: 'Server writes (settings updates are simulated), the invite link dialog, AI 代答 (see group-mask), full chat host/entry, real accounts and mobile rendering',
   stubs: {
     'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
     'src/renderer/features/bots/BotRosterView': 'export const BotRosterView = () => null;',
@@ -18,6 +18,7 @@ export default {
     'unregistered-folder': { about: 'Group management shows how to add an unregistered folder', data: { role: 'owner', unregisteredFolder: true } },
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
+    'bot-replies': { about: 'Admin moves group Cindy and companion replies into threads and restores the default', data: { role: 'admin', assistant: 'on', botReplyPosition: true } },
     'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
     default: { about: 'Owner: streamlined danger card with transfer+leave and dissolve, member menus, invite menu', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
@@ -87,6 +88,19 @@ export default {
       await toggle.waitFor();
       assert.equal(await toggle.getAttribute('aria-checked'), 'true');
       await ui.capture('member-invites');
+      return;
+    }
+    if (ui.case === 'bot-replies') {
+      await manage.click();
+      const toggle = dialog.getByRole('switch', { name: await t('botReplyInThread') });
+      await toggle.scrollIntoViewIfNeeded();
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+      await ui.capture('bot-replies-default');
+      for (const checked of ['true', 'false']) {
+        await toggle.click();
+        await dialog.getByRole('switch', { name: await t('botReplyInThread'), checked: checked === 'true', disabled: false }).waitFor();
+        if (checked === 'true') await ui.capture('bot-replies-enabled');
+      }
       return;
     }
     if (ui.case === 'topic-mode') {

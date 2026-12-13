@@ -14779,6 +14779,8 @@
               "resume": "恢复"
             }
           },
+          "botReplyInThread": "机器人于话题中答",
+          "botReplyInThreadHint": "启之，群中 Cindy 与同伴皆于原言下作答。已有话题如故。",
           "topicModeSection": "话题之制",
           "topicMode": "话题之制",
           "topicModeHint": "主堂每一发皆成一题，诸议尽归其内。群长与管事可随时改易。",

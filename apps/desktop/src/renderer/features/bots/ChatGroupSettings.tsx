@@ -48,7 +48,7 @@ const REPLY_MODE_LABELS = { all: shared('replyModeAll'), mentioned: shared('repl
 const SPEAKING_MODE_LABELS = { auto: shared('speakingModeAuto'), sequential: shared('speakingModeSequential') } as const;
 const api = () => window.electronAPI.maker.chatServer;
 const COMPANION_PAGE = 'companion:';
-type GroupSwitch = 'allowMemberInvites' | 'allowMemberMentionAll' | 'assistantEnabled' | 'allowMentionAllBots';
+type GroupSwitch = 'botReplyInThread' | 'allowMemberInvites' | 'allowMemberMentionAll' | 'assistantEnabled' | 'allowMentionAllBots';
 
 export type ChatGroupSettingsPage =
   | { kind: 'manage' | 'edit' | 'profile' }
@@ -419,6 +419,9 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
               options={(['mentioned', 'all'] as const).map(value => ({ value,
                 label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]) }))}
               onValueChange={value => void saveRules({ replyMode: value as typeof replyMode })} />} />
+          {group.supportsBotReplyInThread && chatMode !== 'topic' && <SettingsRow wrap title={t(key('botReplyInThread'))} hint={t(key('botReplyInThreadHint'))}
+            trailing={<Switch data-testid="bot-group-reply-in-thread" aria-label={t(key('botReplyInThread'))} checked={switchOn('botReplyInThread')}
+              disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void saveSwitch('botReplyInThread', on)} />} />}
           {group.supportsMentionAudiences && owner && <SettingsRow wrap title={t(shared('allowMentionAllBots'))} hint={t(shared('allowMentionAllBotsHint'))}
             trailing={<Switch aria-label={t(shared('allowMentionAllBots'))} checked={switchOn('allowMentionAllBots')}
               disabled={busy || group.revision === undefined} onCheckedChange={on => void saveSwitch('allowMentionAllBots', on)} />} />}

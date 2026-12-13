@@ -14978,6 +14978,8 @@
               "resume": "Reprendre"
             }
           },
+          "botReplyInThread": "Réponses des bots dans les fils",
+          "botReplyInThreadHint": "Cindy du groupe et les amis répondent dans le fil du message initial. Les fils existants restent inchangés.",
           "topicModeSection": "Mode sujet",
           "topicMode": "Mode sujet",
           "topicModeHint": "Chaque publication principale crée un sujet et les réponses restent à l’intérieur. Le propriétaire et les administrateurs peuvent changer de mode à tout moment.",

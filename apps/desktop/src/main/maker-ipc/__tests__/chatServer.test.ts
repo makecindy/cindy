@@ -2557,7 +2557,7 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
-  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+  it.each([null, '70000000-0000-4000-8000-000000000009', execution.source_message_id])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
     const cardId = '70000000-0000-4000-8000-000000000001';
     const members = [
       { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
@@ -2567,11 +2567,11 @@ describe('Chat Server result delivery and refresh', () => {
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
     deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
     fixture.handle.mockImplementation((route, method, body) => {
-      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, ...(threadRootId === execution.source_message_id ? { target_thread_root_id: threadRootId } : {}), requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
       if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
       if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
         id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
-        origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
+        origin: 'user', deleted: false, threadRootId: threadRootId === execution.source_message_id ? null : threadRootId, content: [{ type: 'text', text: request.excerpt }],
       } };
       if (route.endsWith('/members')) return { body: members };
       if (route.endsWith(`/executions/${execution.id}`) && method === 'POST' && body?.action === 'complete') {
@@ -9208,6 +9208,30 @@ describe('Chat Server result delivery and refresh', () => {
       content: [{ type: 'text', text: `body ${id}` }], ...extra,
     });
 
+    it.each([true, false])('only sends bot reply position when advertised (%s)', async supported => {
+      const standard = { ...room(roomId), bot_reply_in_thread: true };
+      const members = [makeMember(selfId, 'human', 'Admin', 'admin')];
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: supported ? { groupBotReplyInThread: 1 } : {} } };
+        if (route === '/conversations?limit=100') return { body: [standard] };
+        if (route.endsWith('/snapshot')) return { body: { room: standard, members, messages: [], cursor: '1' } };
+        if (method === 'PATCH') return { body: {} };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error(detail.errorCode);
+      expect(detail.group.supportsBotReplyInThread === true).toBe(supported);
+      expect(detail.group.botReplyInThread === true).toBe(supported);
+      const result = await service.chatServer!.manage({ groupId: roomId, action: {
+        type: 'update', name: 'Group', topic: '', description: '', expectedRevision: 1, botReplyInThread: false,
+      } });
+      expect(result.ok).toBe(supported);
+      const patches = fixture.handle.mock.calls.filter(([, method]) => method === 'PATCH');
+      expect(patches).toHaveLength(supported ? 1 : 0);
+      if (supported) expect(patches[0]?.[2]).toMatchObject({ botReplyInThread: false, expectedRevision: 1 });
+    });
+
     it('projects optional title, topic settings, and role-scoped canDelete when server advertises capabilities', async () => {
       const members = [
         makeMember(ownerId, 'human', 'Owner', 'owner'),
@@ -9311,8 +9335,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(postCall?.[2]).toMatchObject({ title: 'Weekly Status Update' });
     });
 
-    it('routes companion replies for a topic root post into threadRootId = source.id without mainGroupContext leakage', async () => {
-      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'all', response_mode: 'mentioned' };
+    it.each(['topic', 'standard'])('routes companion replies for a %s root post into its assigned thread without mainGroupContext leakage', async chatMode => {
+      const topicRoom = { ...room(roomId), chat_mode: chatMode, topic_post_permission: 'all', response_mode: 'mentioned' };
       const topicRoot = makeMessage(rootMsgId, 1, selfId, {
         title: 'Release Plan',
         content: [{ type: 'text', text: '@Bot please summarize' }],

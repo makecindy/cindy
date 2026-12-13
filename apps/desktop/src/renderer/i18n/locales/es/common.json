@@ -14978,6 +14978,8 @@
               "resume": "Reanudar"
             }
           },
+          "botReplyInThread": "Respuestas de bots en hilos",
+          "botReplyInThreadHint": "Cindy del grupo y los amigos responden en el hilo del mensaje original. Los hilos existentes no cambian.",
           "topicModeSection": "Modo temas",
           "topicMode": "Modo temas",
           "topicModeHint": "Cada publicación principal abre un tema y las respuestas se mantienen dentro. El propietario y los administradores pueden cambiarlo en cualquier momento.",

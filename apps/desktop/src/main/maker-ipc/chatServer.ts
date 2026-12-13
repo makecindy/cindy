@@ -438,6 +438,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsBotReplyInThread = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
   let supportsPublicAddress = false;
@@ -587,7 +588,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsTopicMode, supportsMessageDelete,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -1309,6 +1310,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
+      supportsBotReplyInThread = groupCaps.supportsBotReplyInThread === true;
       supportsTopicMode = groupCaps.supportsTopicMode === true;
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
@@ -3509,6 +3511,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       allowMemberMentionAll: room.allow_member_mention_all === true,
       supportsMentionAudiences,
       allowMentionAllBots: room.allow_mention_all_bots === true,
+      ...(supportsBotReplyInThread ? { supportsBotReplyInThread: true, botReplyInThread: room.bot_reply_in_thread === true } : {}),
       ...(supportsTopicMode ? {
         supportsTopicMode: true,
         chatMode: room.chat_mode ?? 'standard',

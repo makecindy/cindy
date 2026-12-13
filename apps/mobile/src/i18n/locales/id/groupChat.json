@@ -378,6 +378,8 @@
     "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
     "allowMentionAllBots": "Izinkan @semua Rekan",
     "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
+    "botReplyInThread": "Balasan bot di utas",
+    "botReplyInThreadHint": "Cindy grup dan rekan membalas di utas pesan asli. Utas yang ada tidak berubah.",
     "topicModeSection": "Mode Topik",
     "topicMode": "Mode Topik",
     "topicModeHint": "Mengatur beranda grup menjadi daftar topik. Balasan tetap di dalam masing-masing topik dan tidak bisa dibagikan ke beranda grup.",

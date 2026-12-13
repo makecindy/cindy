@@ -14848,6 +14848,8 @@
               "resume": "Fortsetzen"
             }
           },
+          "botReplyInThread": "Bot-Antworten in Threads",
+          "botReplyInThreadHint": "Gruppen-Cindy und Freunde antworten im Thread der ursprünglichen Nachricht. Bestehende Threads bleiben unverändert.",
           "topicModeSection": "Themenmodus",
           "topicMode": "Themenmodus",
           "topicModeHint": "Jeder Hauptbeitrag startet ein Thema und Antworten bleiben darin. Gruppenbesitzer und Admins können jederzeit wechseln.",

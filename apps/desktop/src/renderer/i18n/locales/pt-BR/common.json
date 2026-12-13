@@ -14978,6 +14978,8 @@
               "resume": "Retomar"
             }
           },
+          "botReplyInThread": "Respostas de bots em conversas",
+          "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem na conversa da mensagem original. As conversas existentes não mudam.",
           "topicModeSection": "Modo de tópicos",
           "topicMode": "Modo de tópicos",
           "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar quando quiserem.",

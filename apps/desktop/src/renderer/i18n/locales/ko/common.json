@@ -14779,6 +14779,8 @@
               "resume": "재개"
             }
           },
+          "botReplyInThread": "봇이 스레드에서 답장",
+          "botReplyInThreadHint": "그룹 Cindy와 동반자가 원본 메시지의 스레드에 답장합니다. 기존 스레드는 그대로 유지됩니다.",
           "topicModeSection": "토픽 모드",
           "topicMode": "토픽 모드",
           "topicModeHint": "메인 타임라인의 각 글이 하나의 토픽이 되며 모든 답글은 해당 토픽 안에 모입니다. 그룹 소유자와 관리자는 언제든 전환할 수 있습니다.",

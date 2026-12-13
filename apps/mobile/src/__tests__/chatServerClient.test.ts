@@ -2076,6 +2076,7 @@ describe('topic mode projection, optional title send, and delete capability', ()
     await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic' }, 'op-1')).rejects.toThrow('CHAT_UNAVAILABLE');
     await expect(client.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-2')).rejects.toThrow('CHAT_UNAVAILABLE');
 
+    await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, botReplyInThread: true }, 'op-thread')).rejects.toThrow('CHAT_UNAVAILABLE');
     caps = { groupTopicMode: 1, groupMessageDelete: 1 };
     const client2 = createChatServerClient(request as never);
     await client2.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic', topicPostPermission: 'managers' }, 'op-3');

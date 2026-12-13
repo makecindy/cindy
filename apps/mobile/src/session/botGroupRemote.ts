@@ -480,6 +480,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
+    ...(record.supportsBotReplyInThread === true ? { supportsBotReplyInThread: true, botReplyInThread: record.botReplyInThread === true } : {}),
     ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
     ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
     ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),

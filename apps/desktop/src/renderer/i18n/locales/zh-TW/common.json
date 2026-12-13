@@ -14779,6 +14779,8 @@
               "resume": "恢復"
             }
           },
+          "botReplyInThread": "機器人在話題中回覆",
+          "botReplyInThreadHint": "開啟後，群組 Cindy 和夥伴會在原訊息下回覆。既有話題內的對話不變。",
           "topicModeSection": "話題模式",
           "topicMode": "話題模式",
           "topicModeHint": "主時間軸每則訊息作為一個話題，所有討論留在對應話題內。群主和管理員可隨時切換。",

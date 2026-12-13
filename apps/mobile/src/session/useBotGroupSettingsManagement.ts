@@ -39,7 +39,7 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       if (valid() && sequence.current === run) setState({ binding, loading: false, failed: true });
     }
   }, [api, binding, groupId, valid]);
-  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId, source.chatMode, source.topicPostPermission,
+  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId, source.chatMode, source.topicPostPermission, source.botReplyInThread,
     source.members.map(member => [member.actorId, member.role, member.status])]);
   useEffect(() => { void refresh(); }, [refresh, sourceVersion]);
 
@@ -88,6 +88,7 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
         if (typeof input.name === 'string') action.name = input.name;
         if (typeof input.topic === 'string') action.topic = input.topic;
         if (typeof input.description === 'string') action.description = input.description;
+        if (typeof input.botReplyInThread === 'boolean') action.botReplyInThread = input.botReplyInThread;
         if (typeof input.allowMemberInvites === 'boolean') action.allowMemberInvites = input.allowMemberInvites;
         if (typeof input.allowMemberMentionAll === 'boolean') action.allowMemberMentionAll = input.allowMemberMentionAll;
         if (typeof input.allowMentionAllBots === 'boolean') action.allowMentionAllBots = input.allowMentionAllBots;

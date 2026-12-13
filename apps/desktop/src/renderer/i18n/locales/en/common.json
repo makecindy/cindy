@@ -14847,6 +14847,8 @@
               "resume": "Resume"
             }
           },
+          "botReplyInThread": "Bot replies in threads",
+          "botReplyInThreadHint": "Group Cindy and buddies reply in a thread under the original message. Existing threads stay as they are.",
           "topicModeSection": "Topic mode",
           "topicMode": "Topic mode",
           "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",

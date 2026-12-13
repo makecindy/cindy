@@ -411,3 +411,16 @@ it('forwards chatMode and topicPostPermission updates when server advertises gro
     id(2),
   ]);
 });
+
+it('restores the group bot reply position independently of topic mode', async () => {
+  request.mockImplementation(async (route: string) => {
+    if (route === '/me') return { actor: { id: id(2), kind: 'human' }, capabilities: { groupBotReplyInThread: 1 } };
+    if (route.endsWith('/snapshot')) return { ...snapshot, room: { ...snapshot.room, bot_reply_in_thread: true } };
+    return {};
+  });
+  await render();
+  expect(result.group).toMatchObject({ supportsBotReplyInThread: true, botReplyInThread: true });
+  await act(async () => { await result.act('update', { botReplyInThread: false }); });
+  expect(writes().at(-1)?.[2]).toMatchObject({ botReplyInThread: false });
+  expect(writes().at(-1)?.[2]).not.toHaveProperty('chatMode');
+});

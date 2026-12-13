@@ -14832,6 +14832,8 @@
               "resume": "Lanjutkan"
             }
           },
+          "botReplyInThread": "Balasan bot di utas",
+          "botReplyInThreadHint": "Cindy grup dan rekan membalas di utas pesan asli. Utas yang ada tidak berubah.",
           "topicModeSection": "Mode topik",
           "topicMode": "Mode topik",
           "topicModeHint": "Setiap kiriman utama memulai satu topik dan balasan tetap berada di dalamnya. Pemilik grup dan admin dapat beralih kapan saja.",

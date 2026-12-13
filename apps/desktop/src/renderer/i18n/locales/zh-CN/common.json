@@ -14779,6 +14779,8 @@
               "resume": "恢复"
             }
           },
+          "botReplyInThread": "机器人在话题中回复",
+          "botReplyInThreadHint": "开启后，群 Cindy 和伙伴会在原消息下回复。已有话题内的对话不变。",
           "topicModeSection": "话题模式",
           "topicMode": "话题模式",
           "topicModeHint": "主时间线每条消息作为一个话题，所有讨论留在对应话题内。群主和管理员可随时切换。",

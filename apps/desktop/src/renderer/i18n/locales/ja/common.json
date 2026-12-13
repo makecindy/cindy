@@ -14779,6 +14779,8 @@
               "resume": "再開"
             }
           },
+          "botReplyInThread": "ボットがスレッドで返信",
+          "botReplyInThreadHint": "グループの Cindy と仲間が元のメッセージのスレッドに返信します。既存のスレッドには影響しません。",
           "topicModeSection": "トピックモード",
           "topicMode": "トピックモード",
           "topicModeHint": "メインタイムラインの各投稿がトピックとなり、返信はそのトピック内にまとまります。グループオーナーと管理者はいつでも切り替えられます。",
