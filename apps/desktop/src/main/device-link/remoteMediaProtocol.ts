@@ -5,19 +5,29 @@ import fs from 'node:fs/promises';
 
 import { createLogger } from '../logger';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from '../lightboxMediaActions';
-import { parseRemoteMediaUrl, REMOTE_MEDIA_SCHEME } from '../../shared/remoteMediaUrl';
+import {
+  parseRemoteMediaPreview,
+  parseRemoteMediaUrl,
+  REMOTE_MEDIA_SCHEME,
+} from '../../shared/remoteMediaUrl';
 import { parseRangeHeader } from '../videoProtocol';
 import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
 import { remoteInvoke } from './index';
-import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL } from '@cindy/device-link';
+import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
 import { activeOwnerScopeKey } from '../appSessionState';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
-import { captureRemoteMediaCacheValidity, captureRemoteMediaOwner, isImmutableRemoteMedia, remoteMediaPersistentCache } from './remoteMediaPersistentCache';
+import {
+  captureRemoteMediaCacheValidity,
+  captureRemoteMediaOwner,
+  isImmutableRemoteMedia,
+  remoteMediaPersistentCache,
+  remoteMediaPreviewPersistentCache,
+} from './remoteMediaPersistentCache';
 
 const log = createLogger('device-link:remoteMediaProtocol');
 
@@ -34,6 +44,57 @@ function isStreamable(mimeType: string): boolean {
 }
 
 const LOCAL_BUFFER_MAX = 64 * 1024 * 1024;
+const ACTIVE_PEER_STREAM_CAP = 16;
+const NON_IMAGE_PERSISTENT_CACHE_RE =
+  /\.(?:mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|aac|glb|gltf)(?:[?#]|$)/i;
+
+type RemoteMediaPreviewSpec = { maxWidth: number; format: 'webp' };
+
+function previewCacheUrl(origUrl: string, preview: RemoteMediaPreviewSpec): string {
+  return `${origUrl}\0preview:${preview.format}:${preview.maxWidth}`;
+}
+
+function isNonImagePersistentUrl(url: string): boolean {
+  return (
+    url.startsWith('xdt-video://') ||
+    url.startsWith('xdt-audio://') ||
+    NON_IMAGE_PERSISTENT_CACHE_RE.test(url)
+  );
+}
+
+const activePeerStreams = new Map<string, PeerStreamFileResult>();
+
+function peerStreamCacheKey(deviceId: string, origUrl: string): string {
+  return `${activeOwnerScopeKey()}\0${deviceId}\0${origUrl}`;
+}
+
+function lookupActivePeerStream(deviceId: string, origUrl: string): PeerStreamFileResult | null {
+  if (!isImmutableRemoteMedia(origUrl)) return null;
+  const key = peerStreamCacheKey(deviceId, origUrl);
+  const existing = activePeerStreams.get(key);
+  if (!existing) return null;
+  if (!existing.isAvailable()) {
+    activePeerStreams.delete(key);
+    return null;
+  }
+  activePeerStreams.delete(key);
+  activePeerStreams.set(key, existing);
+  return existing;
+}
+
+function recordActivePeerStream(deviceId: string, origUrl: string, stream: PeerStreamFileResult): void {
+  if (!isImmutableRemoteMedia(origUrl) || !stream.isAvailable()) return;
+  for (const [key, value] of activePeerStreams) {
+    if (!value.isAvailable()) activePeerStreams.delete(key);
+  }
+  const key = peerStreamCacheKey(deviceId, origUrl);
+  activePeerStreams.delete(key);
+  activePeerStreams.set(key, stream);
+  if (activePeerStreams.size > ACTIVE_PEER_STREAM_CAP) {
+    const oldest = activePeerStreams.keys().next().value;
+    if (oldest !== undefined) activePeerStreams.delete(oldest);
+  }
+}
 
 async function serveLocalCindyMediaBlob(
   origUrl: string,
@@ -94,31 +155,63 @@ function inflightKeyOf(deviceId: string, origUrl: string, guard?: () => void): s
   return `${activeOwnerScopeKey()} ${deviceId} ${origUrl}`;
 }
 
-async function ensureEntry(deviceId: string, origUrl: string, guard?: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+async function ensureEntry(
+  deviceId: string,
+  origUrl: string,
+  guard?: () => void,
+  preview?: RemoteMediaPreviewSpec,
+): Promise<RemoteMediaEntry | PeerStreamFileResult> {
   guard?.();
   const hit = cache.lookup(deviceId, origUrl);
   if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) return hit;
-  const k = inflightKeyOf(deviceId, origUrl, guard);
+  if (!preview) {
+    const activeStream = lookupActivePeerStream(deviceId, origUrl);
+    if (activeStream) return activeStream;
+  }
+  const previewKey = preview ? previewCacheUrl(origUrl, preview) : undefined;
+  if (previewKey) {
+    const previewHit = cache.lookup(deviceId, previewKey);
+    if (previewHit && isImmutableRemoteMedia(origUrl)) return previewHit;
+  }
+  const k = inflightKeyOf(deviceId, previewKey ?? origUrl, guard);
   const pending = inflight.get(k);
   if (pending) return pending;
   const assertCurrent = captureRemoteMediaOwner();
   const cacheValid = captureRemoteMediaCacheValidity();
   const assertCacheCurrent = () => { guard?.(); cacheValid(); };
   const p = (async () => {
+    const skipDiskImageCache = isNonImagePersistentUrl(origUrl);
     let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
-    try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
+    if (!skipDiskImageCache) {
+      try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
+    }
     const saved = await disk?.get(LOCAL_BUFFER_MAX).catch(() => null);
     assertCurrent();
     if (saved) {
       assertCacheCurrent();
       return cache.recordLocal(deviceId, origUrl, saved.bytes, saved.mimeType);
     }
+    let previewDisk: ReturnType<typeof remoteMediaPreviewPersistentCache> = null;
+    if (preview && !skipDiskImageCache) {
+      try { previewDisk = remoteMediaPreviewPersistentCache(deviceId, origUrl, preview, guard); } catch { }
+      const savedPreview = await previewDisk?.get(LOCAL_BUFFER_MAX).catch(() => null);
+      assertCurrent();
+      if (savedPreview) {
+        assertCacheCurrent();
+        return cache.recordLocal(deviceId, previewKey!, savedPreview.bytes, savedPreview.mimeType);
+      }
+    }
     guard?.();
-    const entry = await fetchAndCache(deviceId, origUrl, assertCacheCurrent, guard);
+    const { entry, isPreview } = await fetchAndCache(deviceId, origUrl, assertCacheCurrent, guard, preview);
     assertCurrent();
+    if (entry.kind === 'peer-stream') {
+      recordActivePeerStream(deviceId, origUrl, entry);
+      return entry;
+    }
     if (entry.kind === 'local') {
       assertCacheCurrent();
-      await disk?.put(entry.bytes, entry.mimeType).catch(() => undefined);
+      const targetDisk = isPreview ? previewDisk : disk;
+      await targetDisk?.put(entry.bytes, entry.mimeType).catch(() => undefined);
       assertCacheCurrent();
     }
     assertCurrent();
@@ -165,13 +258,14 @@ function toEntry(
   origUrl: string,
   fetched: MediaFetchResult,
   assertCurrent: () => void,
+  cacheUrl = origUrl,
 ): Promise<RemoteMediaEntry | PeerStreamFileResult> {
   if (fetched.inlineBase64 !== undefined) {
     assertCurrent();
     return Promise.resolve(
       cache.recordLocal(
         deviceId,
-        origUrl,
+        cacheUrl,
         Buffer.from(fetched.inlineBase64, 'base64'),
         fetched.mimeType,
       ),
@@ -185,7 +279,13 @@ function toEntry(
   return downloadLocalEntry(deviceId, origUrl, fetched, assertCurrent);
 }
 
-async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurrent: () => void, guard?: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+async function fetchAndCache(
+  deviceId: string,
+  origUrl: string,
+  assertCacheCurrent: () => void,
+  guard?: () => void,
+  preview?: RemoteMediaPreviewSpec,
+): Promise<{ entry: RemoteMediaEntry | PeerStreamFileResult; isPreview: boolean }> {
   const assertCurrent = captureRemoteMediaOwner();
   const fetched = await readRemoteDeviceFile(deviceId, origUrl, (target, channel, args) => {
     if (!(channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown })?.action === 'close')) guard?.();
@@ -194,34 +294,49 @@ async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurre
     maxPeerBytes: LOCAL_BUFFER_MAX,
     stream: true,
     playback: true,
+    ...(preview ? { preview } : {}),
     assertCacheCurrent,
   });
-  if ('kind' in fetched && fetched.kind === 'peer-stream') return fetched;
+  if ('kind' in fetched && fetched.kind === 'peer-stream') {
+    return { entry: fetched, isPreview: false };
+  }
   if ('path' in fetched) {
     try {
       const bytes = await fs.readFile(fetched.path);
       assertCacheCurrent();
-      return cache.recordLocal(
-        deviceId,
-        origUrl,
-        bytes,
-        fetched.mimeType,
+      const isPreview = Boolean(
+        preview && (fetched.preview === true || !validFileVersion(fetched.version)),
       );
+      const cacheUrl = isPreview && preview ? previewCacheUrl(origUrl, preview) : origUrl;
+      return {
+        entry: cache.recordLocal(deviceId, cacheUrl, bytes, fetched.mimeType),
+        isPreview,
+      };
     } finally {
       await fetched.dispose();
     }
   }
   assertCurrent();
+  const isPreview = Boolean(
+    preview && fetched.inlineBase64 !== undefined && !validFileVersion(fetched.version),
+  );
+  const cacheUrl = isPreview && preview ? previewCacheUrl(origUrl, preview) : origUrl;
   try {
     guard?.();
-    return await toEntry(deviceId, origUrl, fetched, assertCacheCurrent);
+    return {
+      entry: await toEntry(deviceId, origUrl, fetched, assertCacheCurrent, cacheUrl),
+      isPreview,
+    };
   } catch (err) {
     assertCacheCurrent();
     log.warn(`remote media download failed, retrying with skipCache: ${String(err)}`);
     const refetched = await invokeMediaFetch(deviceId, origUrl, true);
     assertCurrent();
     guard?.();
-    return toEntry(deviceId, origUrl, refetched, assertCacheCurrent);
+    return {
+      entry: await toEntry(deviceId, origUrl, refetched, assertCacheCurrent),
+      isPreview: false,
+    };
   }
 }
 
@@ -332,6 +447,7 @@ async function handleRemoteMedia(
   signal?: AbortSignal,
   forSave = false,
   guard?: () => void,
+  allowPreview = !forSave,
 ): Promise<Response> {
   const parsed = parseRemoteMediaUrl(url);
   if (!parsed) return new Response(null, { status: 400 });
@@ -340,6 +456,7 @@ async function handleRemoteMedia(
     return serveSshRemoteMedia(parsed.origin, parsed.origUrl, rangeHeader);
   }
   const deviceId = parsed.origin.deviceId;
+  const preview = allowPreview ? parseRemoteMediaPreview(url) : undefined;
   const assertCurrent = captureRemoteMediaOwner();
   try {
     if (parsed.origUrl.startsWith('cindy-media://')) {
@@ -347,10 +464,17 @@ async function handleRemoteMedia(
       assertCurrent();
       if (local) return local;
     }
-    const entry = await ensureEntry(deviceId, parsed.origUrl, guard);
+    const entry = await ensureEntry(deviceId, parsed.origUrl, guard, preview);
     guard?.();
     assertCurrent();
-    if (entry.kind === 'peer-stream') return entry.serve(rangeHeader, signal);
+    if (entry.kind === 'peer-stream') {
+      try {
+        return await entry.serve(rangeHeader, signal);
+      } catch (err) {
+        if (!entry.isAvailable()) activePeerStreams.delete(peerStreamCacheKey(deviceId, parsed.origUrl));
+        throw err;
+      }
+    }
     if (entry.kind === 'local') return serveLocal(entry, rangeHeader);
     try {
       return await serveStream(entry, rangeHeader, signal);
@@ -405,7 +529,7 @@ async function handleRemoteMedia(
 }
 
 export function openRemoteMediaForSave(url: string, signal: AbortSignal): Promise<Response> {
-  return handleRemoteMedia(url, null, signal, true);
+  return handleRemoteMedia(url, null, signal, true, undefined, false);
 }
 
 export async function fetchRemoteMediaImageBytes(
@@ -413,7 +537,7 @@ export async function fetchRemoteMediaImageBytes(
   guard?: () => void,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   guard?.();
-  const res = await handleRemoteMedia(url, null, undefined, false, guard);
+  const res = await handleRemoteMedia(url, null, undefined, false, guard, false);
   if (!res.ok) {
     throw new Error(`remote media fetch failed: HTTP ${res.status}`);
   }
@@ -449,7 +573,7 @@ let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export function registerRemoteMediaProtocolHandler(): void {
   protocol.handle(REMOTE_MEDIA_SCHEME, (request) =>
-    handleRemoteMedia(request.url, request.headers.get('range'), request.signal),
+    handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true),
   );
   if (!sweepTimer) {
     sweepTimer = setInterval(() => {
@@ -460,4 +584,12 @@ export function registerRemoteMediaProtocolHandler(): void {
   }
 }
 
-export const __testing = { handleRemoteMedia, ensureEntry, isStreamable, serveLocal, serveStream };
+export const __testing = {
+  handleRemoteMedia,
+  ensureEntry,
+  isStreamable,
+  serveLocal,
+  serveStream,
+  previewCacheUrl,
+  clearActivePeerStreams: () => activePeerStreams.clear(),
+};

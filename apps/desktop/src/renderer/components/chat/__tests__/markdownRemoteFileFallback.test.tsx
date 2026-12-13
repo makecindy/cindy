@@ -111,4 +111,24 @@ describe('remote references that cannot be fetched', () => {
     expect(await screen.findByText(label('chat.imageMissing.loading'))).toBeTruthy();
     expect(screen.queryByText(label('chat.imageMissing.remote'))).toBeNull();
   });
+
+  it('decodes the remote media filename and exposes a working retry button when alt is empty', async () => {
+    const hash = 'c'.repeat(64);
+    const { container } = renderMarkdown(
+      `![](cindy-media://blobs/${hash}.png)`,
+      { kind: 'device', deviceId: 'dev-1' },
+      '/work',
+    );
+    const img = await waitFor(() => {
+      const el = container.querySelector('img');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    fireEvent.error(img);
+    expect(await screen.findByText(`${hash}.png`)).toBeTruthy();
+    expect(screen.queryByText(/Y2luZHktbWVkaWE/)).toBeNull();
+    const retryBtn = await screen.findByRole('button', { name: `${label('commonUi.retry')}: ${hash}.png` });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(container.querySelector('img')).toBeTruthy());
+  });
 });

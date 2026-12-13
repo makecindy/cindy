@@ -147,8 +147,19 @@ interface WatchArgs extends RemoteRoutedArgs {
   showIgnoredDirs?: boolean;
 }
 
-async function deviceOpInvoke<T>(deviceId: string, opArgs: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-  const options = signal ? { preSend: () => signal.throwIfAborted() } : undefined;
+async function deviceOpInvoke<T>(
+  deviceId: string,
+  opArgs: Record<string, unknown>,
+  signal?: AbortSignal,
+  invokeOptions?: { background?: boolean },
+): Promise<T> {
+  const options =
+    signal || invokeOptions?.background !== undefined
+      ? {
+          ...(signal ? { preSend: () => signal.throwIfAborted() } : {}),
+          ...(invokeOptions?.background !== undefined ? { background: invokeOptions.background } : {}),
+        }
+      : undefined;
   const payload = options
     ? await remoteInvoke(deviceId, FILE_BROWSER_REMOTE_OP_CHANNEL, [opArgs], options)
     : await remoteInvoke(deviceId, FILE_BROWSER_REMOTE_OP_CHANNEL, [opArgs]);
@@ -783,10 +794,24 @@ export function registerFileBrowserIpc(): void {
     }
   });
 
+  const chatStatDeps: ChatFileDeps = {
+    ...chatFileDeps,
+    deviceStat: (deviceId, workdir, relPath) =>
+      deviceOpInvoke<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>(
+        deviceId,
+        {
+          op: 'stat',
+          workdir,
+          relPath,
+        },
+        undefined,
+        { background: true },
+      ),
+  };
   ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, async (event, args: ChatFileFetchArgs) => {
     assertTrustedAppRendererEvent(event);
     try {
-      return { verdict: await statChatFile(args, chatFileDeps) };
+      return { verdict: await statChatFile(args, chatStatDeps) };
     } catch (err) {
       log.warn('chat-file stat failed', { absPath: args?.absPath, error: String(err) });
       return { verdict: 'unknown' as const };

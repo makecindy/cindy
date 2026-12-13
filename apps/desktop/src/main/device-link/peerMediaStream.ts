@@ -1,7 +1,15 @@
 import { promises as fs } from 'node:fs';
-import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
+import {
+  FILE_PEER_MAX_BYTES,
+  FILE_PEER_RANGE_BYTES,
+  FILE_PEER_WRITE_BATCH_BYTES,
+  validFileVersion,
+  type DeviceFileResult,
+} from '@cindy/device-link';
 import { parseRangeHeader } from '../httpRange';
 import { tryPeerFileRange } from './filePeer';
+
+export const PEER_STREAM_INITIAL_PROBE_BYTES = FILE_PEER_WRITE_BATCH_BYTES;
 
 export interface PeerStreamFileResult extends DeviceFileResult {
   kind: 'peer-stream';
@@ -13,25 +21,25 @@ export async function openRemotePeerMediaStream(device: string, url: string,
   current: () => boolean, signal?: AbortSignal): Promise<PeerStreamFileResult | null> {
   if (!validFileVersion(metadata.version) || !Number.isSafeInteger(metadata.size) ||
     metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES) return null;
-  const read = async (start: number, end: number, signal?: AbortSignal) => {
-    if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-    const file = await tryPeerFileRange(device, url, invoke, { start, end, version: metadata.version! }, signal);
+  const read = async (start: number, end: number, readSignal?: AbortSignal) => {
+    if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+    const file = await tryPeerFileRange(device, url, invoke, { start, end, version: metadata.version! }, readSignal);
     if (!file) return null;
     try {
-      if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+      if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       const bytes = await fs.readFile(file.path);
-      if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+      if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       if (bytes.length !== end - start + 1) throw new Error('FILE_PEER_SIZE');
       return bytes;
     } finally { await file.dispose(); }
   };
-  let first = await read(0, Math.min(metadata.size, FILE_PEER_RANGE_BYTES) - 1, signal);
+  let first = await read(0, Math.min(metadata.size, PEER_STREAM_INITIAL_PROBE_BYTES) - 1, signal);
   if (!first) return null;
   let available = true;
   return { ...metadata, kind: 'peer-stream', ossKey: '',
     isAvailable: () => available && current() && !signal?.aborted,
-    async serve(header, signal) {
-      if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+    async serve(header, serveSignal) {
+      if (!current() || serveSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       if (!available) throw new Error('FILE_PEER_UNAVAILABLE');
       const range = parseRangeHeader(header, metadata.size);
       const headers = { 'Content-Type': metadata.mimeType, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
@@ -40,26 +48,61 @@ export async function openRemotePeerMediaStream(device: string, url: string,
       let offset = range?.kind === 'range' ? range.start : 0;
       const end = range?.kind === 'range' ? range.end : metadata.size - 1;
       const abort = new AbortController();
-      const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+      const combined = serveSignal ? AbortSignal.any([serveSignal, abort.signal]) : abort.signal;
+      let prefetched: {
+        start: number;
+        end: number;
+        result: Promise<{ ok: true; bytes: Buffer | null } | { ok: false; error: unknown }>;
+      } | null = null;
+      const startPrefetch = (nextStart: number) => {
+        if (nextStart > end || combined.aborted || !current() || !available) return;
+        const nextEnd = Math.min(end, nextStart + FILE_PEER_RANGE_BYTES - 1);
+        const result = read(nextStart, nextEnd, combined).then(
+          (bytes) => ({ ok: true as const, bytes }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        prefetched = { start: nextStart, end: nextEnd, result };
+      };
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
             if (combined.aborted || !current()) throw new Error('FILE_PEER_CANCELLED');
             if (!available) throw new Error('FILE_PEER_UNAVAILABLE');
+            if (first && offset < first.length) {
+              const sliceEnd = Math.min(end, first.length - 1);
+              controller.enqueue(first.subarray(offset, sliceEnd + 1));
+              offset = sliceEnd + 1;
+              if (offset > end) controller.close();
+              return;
+            }
             const to = Math.min(end, offset + FILE_PEER_RANGE_BYTES - 1);
             let bytes: Buffer | null;
-            if (first && to < first.length) bytes = first.subarray(offset, to + 1);
-            else { first = null; bytes = await read(offset, to, combined); }
+            if (prefetched && prefetched.start === offset && prefetched.end === to) {
+              const pending = prefetched;
+              prefetched = null;
+              const settled = await pending.result;
+              if (!settled.ok) throw settled.error;
+              bytes = settled.bytes;
+            } else {
+              prefetched = null;
+              bytes = await read(offset, to, combined);
+            }
             if (!bytes) throw new Error('FILE_PEER_UNAVAILABLE');
             if (combined.aborted || !current()) throw new Error('FILE_PEER_CANCELLED');
-            controller.enqueue(bytes); offset = to + 1;
+            controller.enqueue(bytes);
+            offset = to + 1;
             if (offset > end) controller.close();
+            else startPrefetch(offset);
           } catch (error) {
+            prefetched = null;
             if (!combined.aborted && current()) { available = false; first = null; }
             controller.error(error);
           }
         },
-        cancel() { abort.abort(); },
+        cancel() {
+          prefetched = null;
+          abort.abort();
+        },
       }, { highWaterMark: 0 });
       return new Response(body, { status: range ? 206 : 200, headers: { ...headers,
         'Content-Length': String(end - offset + 1),

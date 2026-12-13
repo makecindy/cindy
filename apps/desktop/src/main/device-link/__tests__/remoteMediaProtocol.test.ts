@@ -71,7 +71,7 @@ vi.mock('../../lightboxMediaActions', async (importOriginal) => {
 });
 
 import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave } from '../remoteMediaProtocol';
-import { buildRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import { buildRemoteMediaUrl, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
 import { invalidateRemoteMediaPersistentWrites } from '../remoteMediaPersistentCache';
 
 const { handleRemoteMedia } = __testing;
@@ -80,6 +80,7 @@ const URL_VID = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __testing.clearActivePeerStreams();
   owner.current = true;
   owner.key = 'owner:1';
   persistentGet.mockResolvedValue(null);
@@ -926,5 +927,118 @@ describe('fetchRemoteMediaImageBytes', () => {
       }),
     );
     await expect(fetchRemoteMediaImageBytes(URL_IMG)).rejects.toThrow('图片过大');
+  });
+
+  it('isolates preview cache from original cache and keeps save/fetchBytes on original', async () => {
+    const previewUrl = toRemoteMediaPreviewUrl(URL_IMG);
+    const thumbBytes = Buffer.from('webp-thumb');
+    const origBytes = Buffer.from('full-png');
+    const version = 'b'.repeat(64);
+    const cacheMap = new Map<string, { kind: 'local'; bytes: Buffer; mimeType: string }>();
+    lookup.mockImplementation((dev: string, url: string) => cacheMap.get(`${dev}\0${url}`));
+    recordLocal.mockImplementation((dev: string, url: string, bytes: Buffer, mimeType: string) => {
+      const entry = { kind: 'local' as const, bytes, mimeType };
+      cacheMap.set(`${dev}\0${url}`, entry);
+      return entry;
+    });
+
+    remoteInvoke.mockImplementation(async (_dev: string, _ch: string, [req]: [{ prepareOnly?: boolean; thumbnail?: boolean }]) => {
+      if (req.prepareOnly) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: 2_000_000, mimeType: 'image/png', version, transferRequired: true },
+        };
+      }
+      if (req.thumbnail) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: thumbBytes.length, mimeType: 'image/webp', inlineBase64: thumbBytes.toString('base64') },
+        };
+      }
+      return {
+        ok: true,
+        result: { ossKey: 'oss/full', size: origBytes.length, mimeType: 'image/png', version },
+      };
+    });
+    downloadToBuffer.mockResolvedValue({ bytes: origBytes });
+
+    const previewRes = await handleRemoteMedia(previewUrl, null);
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.headers.get('Content-Type')).toBe('image/webp');
+    expect(Buffer.from(await previewRes.arrayBuffer())).toEqual(thumbBytes);
+    expect(persistentPut).not.toHaveBeenCalled();
+    expect(cacheMap.has('dev-1\0xdt-image://s/a.png')).toBe(false);
+
+    const fetched = await fetchRemoteMediaImageBytes(previewUrl);
+    expect(fetched.mimeType).toBe('image/png');
+    expect(fetched.buffer).toEqual(origBytes);
+    expect(cacheMap.has('dev-1\0xdt-image://s/a.png')).toBe(true);
+    expect(persistentPut).toHaveBeenCalledWith(origBytes, 'image/png');
+
+    const saveRes = await openRemoteMediaForSave(previewUrl, new AbortController().signal);
+    expect(saveRes.headers.get('Content-Type')).toBe('image/png');
+    expect(Buffer.from(await saveRes.arrayBuffer())).toEqual(origBytes);
+
+    const previewAfterOriginal = await handleRemoteMedia(previewUrl, null);
+    expect(previewAfterOriginal.headers.get('Content-Type')).toBe('image/png');
+    expect(Buffer.from(await previewAfterOriginal.arrayBuffer())).toEqual(origBytes);
+  });
+
+  it('reuses active peer-stream across range requests for immutable video blobs and evicts when unavailable', async () => {
+    const hash = 'f'.repeat(64);
+    const blobVideo = `cindy-media://blobs/${hash}.mp4`;
+    const remoteBlobVideo = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, blobVideo);
+    const version = 'e'.repeat(64);
+    let streamAvailable = true;
+    const serve = vi.fn(async (range: string | null) => {
+      if (!streamAvailable) throw new Error('FILE_PEER_UNAVAILABLE');
+      return new Response(new Uint8Array([1, 2]), {
+        status: range ? 206 : 200,
+        headers: { 'Content-Type': 'video/mp4' },
+      });
+    });
+    const peerStreamEntry = {
+      kind: 'peer-stream' as const,
+      ossKey: '',
+      size: 4 * 1024 * 1024,
+      mimeType: 'video/mp4',
+      version,
+      isAvailable: () => streamAvailable,
+      serve,
+    };
+    const fileAccess = await import('../fileAccess');
+    const readSpy = vi.spyOn(fileAccess, 'readRemoteDeviceFile');
+    readSpy.mockResolvedValueOnce(peerStreamEntry);
+
+    try {
+      const r1 = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-1');
+      expect(r1.status).toBe(206);
+      const r2 = await handleRemoteMedia(remoteBlobVideo, 'bytes=2-3');
+      expect(r2.status).toBe(206);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(serve).toHaveBeenCalledTimes(2);
+      expect(persistentGet).not.toHaveBeenCalled();
+
+      streamAvailable = false;
+      readSpy.mockResolvedValueOnce({
+        ossKey: 'oss/fallback.mp4',
+        size: 4 * 1024 * 1024,
+        mimeType: 'video/mp4',
+      });
+      recordStream.mockReturnValueOnce({
+        kind: 'stream',
+        ossKey: 'oss/fallback.mp4',
+        mimeType: 'video/mp4',
+        size: 4 * 1024 * 1024,
+      });
+      openMediaStream.mockResolvedValueOnce(
+        new Response(new Uint8Array([3, 4]), { status: 206, headers: { 'content-type': 'video/mp4' } }),
+      );
+      const r3 = await handleRemoteMedia(remoteBlobVideo, 'bytes=4-5');
+      expect(r3.status).toBe(206);
+      expect(readSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });
