@@ -131,6 +131,8 @@ async function fixture(t: TestContext, mode: Mode = 'delivery') {
     onRefresh?: () => void;
     onDiscovery?: () => void;
     afterMarker?: () => void;
+    onMarkerWrite?: (target: number, data: string | NodeJS.ArrayBufferView, write: typeof fs.writeFileSync) => void;
+    onMarkerFsync?: (target: number, fsync: typeof fs.fsyncSync) => void;
   } = {};
   function change(reason: Change) {
     switch (reason) {
@@ -138,7 +140,11 @@ async function fixture(t: TestContext, mode: Mode = 'delivery') {
       case 'release': occupancy.release(); break;
       case 'ledger': {
         const file = join(profile, WRITER_ADMISSION_LEDGER_FILE);
-        fs.renameSync(file, file + '.old');
+        try { fs.renameSync(file, file + '.old'); }
+        catch (error) {
+          if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) throw error;
+          return false;
+        }
         fs.writeFileSync(file, '');
         break;
       }
@@ -151,6 +157,7 @@ async function fixture(t: TestContext, mode: Mode = 'delivery') {
       case 'abort': controller.abort(); break;
       case 'boundary': endBoundary = beginAppSessionBoundary(); break;
     }
+    return true;
   }
   const markerNames = () => fs.existsSync(intents) ? fs.readdirSync(intents).filter(n => /^[a-f0-9]{64}$/.test(n)) : [];
   function marker() {
@@ -214,12 +221,28 @@ async function fixture(t: TestContext, mode: Mode = 'delivery') {
     });
   });
   const open = fs.openSync;
+  const write = fs.writeFileSync;
+  const fsync = fs.fsyncSync;
   const close = fs.closeSync;
   let fd = -1;
   t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
     const value = open(...args);
     if (typeof args[0] === 'string' && dirname(args[0]) === intents && args[1] === 'wx') fd = value;
     return value;
+  });
+  t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    if (fd !== -1 && args[0] === fd && events.onMarkerWrite) {
+      events.onMarkerWrite(args[0], args[1], write);
+      return;
+    }
+    return write(...args);
+  });
+  t.mock.method(fs, 'fsyncSync', (value: number) => {
+    if (fd !== -1 && value === fd && events.onMarkerFsync) {
+      events.onMarkerFsync(value, fsync);
+      return;
+    }
+    return fsync(value);
   });
   t.mock.method(fs, 'closeSync', (value: number) => {
     close(value);
@@ -535,10 +558,18 @@ for (const reason of ['release', 'ledger', 'cutover', 'generation', 'account', '
   'organization', 'navigation', 'abort', 'boundary'] as const) {
   test('an accepted POST cannot deliver after ' + reason, async t => {
     const f = await fixture(t);
-    f.events.onPost = () => f.change(reason);
-    await assert.rejects(f.run());
+    let applied = true;
+    f.events.onPost = () => { applied = f.change(reason); };
+    const [outcome] = await Promise.allSettled([f.run()]);
     assert.equal(f.posts().length, 1);
     assert.equal(f.state.cancelled, true);
+    if (!applied) {
+      assert.equal(outcome.status, 'fulfilled');
+      assert.equal(f.reply(), true);
+      assert.deepEqual(f.markerNames(), []);
+      return;
+    }
+    assert.equal(outcome.status, 'rejected');
     assert.equal(f.reply(), false);
     assert.equal(f.markerNames().length, 1);
   });
@@ -706,3 +737,55 @@ test('a fresh nonce binds each strict cancellation to its release and file', asy
   assert.equal(fs.readFileSync(marker, 'utf8'), changed);
   assert.equal(f.posts().length, 2);
 });
+
+for (const failure of ['write', 'partial-write', 'fsync'] as const) {
+  test('intent persistence failure during ' + failure + ' cleans up and allows retry after recovery', async t => {
+    const f = await fixture(t);
+    const code = failure === 'fsync' ? 'EIO' : 'ENOSPC';
+    const failOnce = () => Object.assign(new Error(failure + ' failed'), { code });
+    if (failure === 'fsync') {
+      f.events.onMarkerFsync = () => {
+        f.events.onMarkerFsync = undefined;
+        throw failOnce();
+      };
+    } else {
+      f.events.onMarkerWrite = (target, data, write) => {
+        f.events.onMarkerWrite = undefined;
+        if (failure === 'partial-write' && typeof data === 'string') write(target, data.slice(0, 16), 'utf8');
+        throw failOnce();
+      };
+    }
+    await assert.rejects(f.run(), { code });
+    assert.equal(f.posts().length, 0);
+    assert.deepEqual(f.markerNames(), []);
+    const retried = await f.run();
+    assert.ok('reviewStatus' in retried && retried.reviewStatus === 'cancelled');
+    assert.equal(f.posts().length, 1);
+    assert.deepEqual(f.markerNames(), []);
+  });
+}
+
+for (const obstacle of ['replaced', 'held', 'tampered'] as const) {
+  test('incomplete intent cleanup preserves disk state when ' + obstacle, async t => {
+    const f = await fixture(t);
+    f.events.onMarkerWrite = (target, _data, write) => {
+      f.events.onMarkerWrite = undefined;
+      if (obstacle === 'held') f.change('hold');
+      if (obstacle === 'tampered') write(target, 'foreign', 'utf8');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    };
+    if (obstacle === 'replaced') {
+      f.events.afterMarker = () => {
+        f.events.afterMarker = undefined;
+        const marker = f.marker();
+        fs.renameSync(marker, marker + '.old');
+        fs.writeFileSync(marker, 'next', 'utf8');
+      };
+    }
+    await assert.rejects(f.run(), { code: 'ENOSPC' });
+    assert.equal(f.posts().length, 0);
+    assert.equal(f.markerNames().length, 1);
+    if (obstacle === 'replaced') assert.equal(fs.readFileSync(f.marker(), 'utf8'), 'next');
+    if (obstacle === 'tampered') assert.equal(fs.readFileSync(f.marker(), 'utf8'), 'foreign');
+  });
+}

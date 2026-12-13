@@ -18,9 +18,9 @@ function cancellationProof(file: string, releaseId: string, identity: fs.BigIntS
   return JSON.stringify({ kind: 'cindy.cancel-review.v1', releaseId, nonce, digest });
 }
 
-function sameIntentVersion(a: fs.BigIntStats | undefined, b: fs.BigIntStats) {
-  return a?.isFile() && a.nlink === 1n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino &&
-    a.birthtimeNs === b.birthtimeNs && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+function sameIntentVersion(a: fs.BigIntStats | undefined, b: fs.BigIntStats): boolean {
+  return Boolean(a?.isFile() && a.nlink === 1n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino &&
+    a.birthtimeNs === b.birthtimeNs && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs);
 }
 
 function readCancellationProof(file: string, releaseId: string, expected: fs.BigIntStats) {
@@ -275,13 +275,35 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
         if (original && original !== marker) throwIpcError('OWNER_CHANGED', 'Contribution subject changed');
         const directory = path.dirname(marker);
         let claimedMarker: fs.BigIntStats | undefined;
+        let incompleteMarker: fs.BigIntStats | undefined;
         const unchanged = (expected: fs.BigIntStats) => proof !== undefined &&
           readCancellationProof(marker, release.releaseId, expected) === proof && sameIntentVersion(inspect(marker), expected);
-        const settle = (expected: fs.BigIntStats | undefined) => {
+        const matchesIncomplete = (expected: fs.BigIntStats) => {
+          if (!sameIntentVersion(inspect(marker), expected)) return false;
+          if (expected.size === 0n) return true;
+          if (proof === undefined) return false;
+          const expectedBytes = Buffer.from(proof, 'utf8');
+          if (expected.size > BigInt(expectedBytes.length)) return false;
+          try {
+            const fd = fs.openSync(marker, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+            try {
+              if (!sameIntentVersion(fs.fstatSync(fd, { bigint: true }), expected)) return false;
+              const length = Number(expected.size);
+              const bytes = Buffer.alloc(length + 1);
+              if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== length) return false;
+              return bytes.subarray(0, length).equals(expectedBytes.subarray(0, length));
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return false;
+          }
+        };
+        const settle = (expected: fs.BigIntStats | undefined, verify: (target: fs.BigIntStats) => boolean = unchanged) => {
           if (!expected) return;
           try {
             ports.assertWritableInstance();
-            if (!unchanged(expected)) return;
+            if (!verify(expected)) return;
             ports.assertWritableInstance();
             fs.rmSync(marker, { force: true });
           } catch {
@@ -315,20 +337,30 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
                 if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
                 throwIpcError('RESULT_UNKNOWN', 'Awaiting confirmation of the previous cancellation');
               }
+              let created: fs.BigIntStats | undefined;
               try {
+                created = fs.fstatSync(fd, { bigint: true });
                 if (strict) {
-                  proof = cancellationProof(marker, release.releaseId, fs.fstatSync(fd, { bigint: true }), crypto.randomUUID());
+                  incompleteMarker = created;
+                  proof = cancellationProof(marker, release.releaseId, created, crypto.randomUUID());
                   ports.assertWritableInstance();
                   fs.writeFileSync(fd, proof, 'utf8');
                   fs.fsyncSync(fd);
                 }
                 claimedMarker = fs.fstatSync(fd, { bigint: true });
+                incompleteMarker = undefined;
+              } catch (error) {
+                if (strict) {
+                  try { incompleteMarker = fs.fstatSync(fd, { bigint: true }); }
+                  catch { incompleteMarker = created; }
+                }
+                throw error;
               } finally { fs.closeSync(fd); }
               if (strict && !unchanged(claimedMarker)) throwIpcError('PRECONDITION_FAILED', 'Cancellation intent changed');
             },
             settleRejection() {
               definitivelyRejected = true;
-              if (strict) return settle(claimedMarker);
+              if (strict) return claimedMarker ? settle(claimedMarker) : settle(incompleteMarker, matchesIncomplete);
               if (!claimedMarker) return;
               ports.assertWritableInstance();
               const named = fs.lstatSync(marker, { bigint: true, throwIfNoEntry: false });
