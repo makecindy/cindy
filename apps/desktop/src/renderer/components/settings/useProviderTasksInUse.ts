@@ -57,8 +57,10 @@ function useProviderTaskUsages(
     for (const session of sessions) {
       if (providerKey === null) {
         const binding = session.modelGroupBinding;
-        if (!binding || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) continue;
-        if ((binding.parentId ?? binding.selection.id) !== providerOrRouteId) continue;
+        const current = session.modelGroupCurrentBinding;
+        const selection = current?.currentSelection ?? binding?.selection;
+        if (!selection || (selection.deviceId && selection.deviceId !== selfDeviceId)) continue;
+        if ((current?.parentId ?? binding?.parentId ?? selection.id) !== providerOrRouteId) continue;
       }
       const attribution = attributeProviderTask(session, currentIndex);
       if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;

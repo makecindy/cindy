@@ -112,7 +112,8 @@ function providerTaskDeviceId(deviceId: string | null | undefined, index: Provid
 
 function currentTaskRouteSelection(session: Session) {
   const binding = session.modelGroupBinding;
-  return binding?.pendingSwitch ? binding.currentSelection : binding?.selection;
+  return session.modelGroupCurrentBinding?.currentSelection
+    ?? (binding?.pendingSwitch ? binding.currentSelection : binding?.selection);
 }
 
 function currentTaskDeviceId(session: Session, index: ProviderTaskRouteIndex) {
@@ -304,7 +305,7 @@ export function resolveProviderTaskNextTurn(
   const currentDeviceId = currentTaskDeviceId(session, index);
   const pendingProfile = session.runtimePending?.source === 'agent' ? session.runtimePending.profile : null;
   const binding = session.modelGroupBinding;
-  const currentTarget = { ...current, providerId: current.providerId ?? null, deviceId: currentDeviceId, accountId: binding?.currentAccountId };
+  const currentTarget = { ...current, providerId: current.providerId ?? null, deviceId: currentDeviceId, accountId: binding?.currentAccountId ?? session.modelGroupCurrentBinding?.currentAccountId };
   const alignmentTarget = !pendingProfile && (!intent || intent.preparation === 'failed') ? binding?.alignmentTarget : undefined;
   const pending: TaskRouteTarget | null = intent?.preparation !== 'failed' && intent
     ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,

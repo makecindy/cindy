@@ -1324,9 +1324,12 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   }) as Session;
   const sessions = [
     session('Managed child', local.id, binding('src:child', routeId)),
-    { ...session('Managed pending', local.id, binding('src:child', routeId)), runtimePending: {
-      generation: 1, source: 'agent', profile: { providerId: account.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
-    } } satisfies Session,
+    { ...session('Managed pending', local.id, null),
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'src:child' }, parentId: routeId },
+      runtimePending: {
+        generation: 1, source: 'agent', profile: { providerId: account.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
+      },
+    } satisfies Session,
     session('Managed remote', remote.id, binding(routeId), 'other-computer'),
     session('Managed share', share.id, binding(routeId), 'share:alex'),
     session('Selected directly', local.id),
@@ -1416,6 +1419,9 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     const routeRowMarkup = taskRow(dialog).innerHTML;
     const currentTaskDetails = managedTaskDetails(dialog);
     const pendingDetails = managedTaskDetails(dialog, 'Managed pending');
+    const pendingRow = taskRow(dialog, 'Managed pending');
+    expect(within(pendingRow).getAllByRole('button', routingLabel)).toHaveLength(1);
+    expect(pendingRow.querySelector('[data-provider-task-next-turn] button')).toBeNull();
     expect(pendingDetails).toEqual({
       status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for local', engine: 'Codex',
       nextTurn: 'settings.providers.tasksInUse.nextTurnTarget:Catalog model for account-pool · account-pool',

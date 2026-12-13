@@ -14,6 +14,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
+  type ModelGroupSessionListBindingView,
 } from '../../shared/modelGroups.js';
 import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -574,5 +575,22 @@ export function projectModelGroupSessionBinding(params: {
     } } : {}),
     ...currentAccountFields,
     ...taskEffortFields,
+  };
+}
+
+export function projectModelGroupSessionListBinding(
+  params: Parameters<typeof projectModelGroupSessionBinding>[0] & { deferredManual?: boolean },
+): ModelGroupSessionListBindingView {
+  const modelGroupBinding = params.deferredManual ? null : projectModelGroupSessionBinding(params);
+  const current = !modelGroupBinding && (params.deferredManual || params.pending)
+    ? projectModelGroupSessionBinding({ ...params, pending: null, deferredRoute: undefined, includeAlignment: false })
+    : null;
+  return {
+    modelGroupBinding,
+    modelGroupCurrentBinding: current ? {
+      currentSelection: current.selection,
+      ...(current.parentId ? { parentId: current.parentId } : {}),
+      ...(current.currentAccountId ? { currentAccountId: current.currentAccountId } : {}),
+    } : null,
   };
 }

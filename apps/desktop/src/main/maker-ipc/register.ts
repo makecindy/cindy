@@ -1809,7 +1809,7 @@ import {
   isModelGroupSessionDetachedForDispatch,
   markModelGroupSessionTaskEffort,
   peekModelGroupSessionBinding,
-  projectModelGroupSessionBinding,
+  projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
@@ -8423,11 +8423,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) => {
     if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
-    if (saved?.kind === 'manual' || (saved?.kind === 'applied' && !saved.binding)) return null;
+    const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
+    if (saved?.kind === 'applied' && !saved.binding) return empty;
     const entry = saved?.kind === 'applied' && saved.binding
       ? { ...saved.binding, at: 0 } : peekModelGroupSessionBinding(sessionId);
     try {
-      return projectModelGroupSessionBinding({
+      return projectModelGroupSessionListBinding({
+        deferredManual: saved?.kind === 'manual',
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
@@ -8438,7 +8440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
     } catch {
-      return null;
+      return empty;
     }
   };
   const { broadcastSessionRuntimeProjection, projectScheduledPreferences } =
@@ -8455,7 +8457,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingWorkerQuestion: id => isKnownOrcaWorkerSession(id) ? hasPendingWorkerQuestion(id) : undefined,
     projectModelGroupBinding: (sessionId, target) => {
       const projected = projectTaskModelGroupBinding(sessionId, target);
-      return projected ?? undefined;
+      return projected?.modelGroupBinding || projected?.modelGroupCurrentBinding ? projected : undefined;
     },
   }));
   const broadcastWorktreeProvisioningChanged = (

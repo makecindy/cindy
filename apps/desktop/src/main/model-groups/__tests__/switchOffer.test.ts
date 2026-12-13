@@ -44,6 +44,7 @@ import {
   MODEL_GROUP_SESSION_BINDINGS_MAX,
   modelGroupBindingMatchesTarget,
   projectModelGroupSessionBinding,
+  projectModelGroupSessionListBinding,
   readModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
@@ -1074,6 +1075,31 @@ describe('model group session bindings', () => {
     };
     expect(projectModelGroupSessionBinding(params)).toMatchObject({
       selection: deferredRoute, currentSelection: binding.selection, currentAccountId: 'default', pendingSwitch: true,
+    });
+  });
+
+  it('keeps the effective route for the task list while a direct source choice is pending', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const pending = { ...current, providerId: 'acct-b', pickedKey: null };
+    const sourceRoute = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const selection = { type: 'route' as const, id: sourceRoute.id };
+    const params = {
+      binding: { selection, pickedKey: modelGroupCandidateKey({ ...current, accountId: 'old' }), at: 5 },
+      current, config: { routes: [sourceRoute] }, readTaskAccount: () => 'default',
+    };
+    const view = {
+      modelGroupBinding: null,
+      modelGroupCurrentBinding: { currentSelection: selection, parentId: 'auto:openai', currentAccountId: 'default' },
+    };
+
+    expect(projectModelGroupSessionBinding({ ...params, pending })).toBeNull();
+    expect(projectModelGroupSessionListBinding({ ...params, pending })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, deferredManual: true })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, current: pending, pending })).toEqual({
+      modelGroupBinding: null, modelGroupCurrentBinding: null,
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, pending: null })).toMatchObject({
+      modelGroupBinding: { selection }, modelGroupCurrentBinding: null,
     });
   });
 
