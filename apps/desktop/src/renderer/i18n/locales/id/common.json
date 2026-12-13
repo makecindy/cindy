@@ -1388,6 +1388,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "networkRoundTrip": "Waktu bolak-balik {{value}} ms",
     "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {

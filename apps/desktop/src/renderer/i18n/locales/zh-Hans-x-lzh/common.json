@@ -1377,6 +1377,7 @@
     "directConnection": "直连此机",
     "videoRelay": "经服务器转影",
     "screenshotRelay": "经服务器转图",
+    "networkRoundTrip": "网络往返 {{value}} ms",
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",

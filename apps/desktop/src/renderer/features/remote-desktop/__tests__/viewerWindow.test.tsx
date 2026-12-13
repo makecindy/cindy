@@ -432,10 +432,10 @@ it('hides view-only controls and enables desktop actions only after control is c
 });
 
 it.each([
-  ['direct', '电脑直连', false, true],
-  ['relay', '服务器视频中转', true, false],
-  ['screenshots', '服务器截图中转', true, false],
-] as const)('toggles the picture overlay for %s without changing the panel or session', async (transport, label, isFullscreen, controlling) => {
+  ['direct', '电脑直连', false, true, 12.4],
+  ['relay', '服务器视频中转', true, false, 0],
+  ['screenshots', '服务器截图中转', true, false, null],
+] as const)('toggles the picture overlay for %s without changing the panel or session', async (transport, label, isFullscreen, controlling, latency) => {
   const storageKey = 'remoteDesktop.viewer.showConnectionInfo';
   onTestFinished(() => localStorage.removeItem(storageKey));
   if (transport === 'relay') localStorage.setItem(storageKey, 'invalid');
@@ -479,12 +479,12 @@ it.each([
       ready: true,
       controlling,
       controlPending: false,
-      status: 'live',
+      status: transport === 'screenshots' ? 'compatibility' : 'live',
       error: null,
       caps: null,
       displayId: 'one',
       transport,
-      latency: 12,
+      latency,
       settings: { fps: 30, quality: 'auto', audio: false },
     }),
   );
@@ -493,9 +493,13 @@ it.each([
   const display = toolbar.getByRole('button', { name: '影音' });
   const checkConnectionText = (surface: HTMLElement | null) => {
     const text = surface?.textContent?.replace(/\s+/g, ' ');
-    expect(text).toContain(`${label} · 142 KB/s · 12 ms`);
-    if (transport === 'screenshots') expect(text).not.toMatch(/FPS|丢包/);
-    else expect(text).toContain('· 1.4 FPS · 丢包 0.4%');
+    expect(text).toContain(`${label} · 142 KB/s`);
+    if (transport === 'screenshots') {
+      expect(text).not.toMatch(/网络往返|\d+ ms|FPS|丢包/);
+    } else {
+      const roundTrip = transport === 'direct' ? '12 ms' : '0 ms';
+      expect(text).toContain(`142 KB/s · 网络往返 ${roundTrip} · 1.4 FPS · 丢包 0.4%`);
+    }
   };
 
   if (controlling) expect(toolbar.getByText('正在控制')).toBeDefined();
