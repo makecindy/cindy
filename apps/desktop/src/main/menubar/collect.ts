@@ -42,6 +42,7 @@ import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
   topModels,
   type MenubarBalanceInput,
+  type CodexCreditReading,
   type MenubarCodexBucketInput,
   type MenubarHarness,
   type MenubarPaygInput,
@@ -540,6 +541,15 @@ function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarW
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
+export function codexCreditReading(credits: RateLimitSnapshot['credits']): CodexCreditReading | undefined {
+  if (!credits || typeof credits.unlimited !== 'boolean' || typeof credits.hasCredits !== 'boolean') return undefined;
+  if (credits.unlimited) return { remaining: null, unlimited: true };
+  if (!credits.hasCredits) return { remaining: 0, unlimited: false };
+  const raw: unknown = credits.balance;
+  const balance = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+  return Number.isFinite(balance) ? { remaining: balance, unlimited: false } : undefined;
+}
+
 function codexQuotaProjection(
   full: CodexAccountUsagePayload | null,
   nowMs: number,
@@ -561,7 +571,8 @@ function codexQuotaProjection(
         ...(item === own ? {} : { windows: codexWindows(item, nowMs), updatedAtMs: item.updatedAt ?? null }),
       }]))
     : null;
-  return { bucket, windows, codexBuckets, updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null };
+  return { bucket, windows, codexBuckets, credits: codexCreditReading(bucket?.credits ?? full?.credits),
+    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null };
 }
 
 export function codexSource(
@@ -571,14 +582,7 @@ export function codexSource(
   modelId?: string,
 ): MenubarSubscriptionInput {
   const full = payload as CodexAccountUsagePayload | null;
-  const { bucket, windows, codexBuckets, updatedAtMs } = codexQuotaProjection(full, nowMs, modelId);
-  const credits = bucket?.credits ?? full?.credits ?? null;
-  const balance = credits?.balance != null ? Number(credits.balance) : NaN;
-  const creditAmount = !credits || credits.unlimited
-    ? null
-    : !credits.hasCredits
-      ? 0
-      : Number.isFinite(balance) ? balance : null;
+  const { bucket, windows, codexBuckets, credits, updatedAtMs } = codexQuotaProjection(full, nowMs, modelId);
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -592,7 +596,7 @@ export function codexSource(
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
     ...(codexBuckets ? { codexBuckets } : {}),
-    credits: creditAmount,
+    credits: credits?.remaining ?? null,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
     updatedAtMs,
@@ -674,6 +678,7 @@ export function subscriptionPoolRoutingAccounts(
         status: account.status,
         windows,
         ...(codex?.codexBuckets ? { codexBuckets: codex.codexBuckets } : {}),
+        ...(codex?.credits ? { codexCredits: codex.credits } : {}),
         ...(codex?.updatedAtMs != null ? { updatedAtMs: codex.updatedAtMs } : {}),
         ...(coolingScopes ? { coolingScopes } : {}),
         ...(account.apiKey ? { payAsYouGo: true } : {}),

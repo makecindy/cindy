@@ -100,6 +100,11 @@ export interface MenubarCurrencyBalance {
   amount: number;
 }
 
+export interface CodexCreditReading {
+  remaining: number | null;
+  unlimited: boolean;
+}
+
 export interface MenubarSubscriptionInput {
   kind: 'subscription';
   id: string;
@@ -149,6 +154,7 @@ export interface QuotaRoutingPoolAccount {
   status: QuotaRoutingPoolAccountStatus;
   windows: MenubarWindowInput[];
   codexBuckets?: MenubarSubscriptionInput['codexBuckets'];
+  codexCredits?: CodexCreditReading;
   updatedAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;

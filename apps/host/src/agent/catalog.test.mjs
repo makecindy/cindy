@@ -12,7 +12,7 @@ import test from 'node:test';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
 import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
-import { codexSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
+import { codexSource, copilotSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
 import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -251,6 +251,61 @@ test('standalone quota projects credits, windows and balances the same way local
     assert.equal(credits.remaining, entry.creditsUnlimited ? undefined : entry.credits);
     assert.equal(credits.unlimited, entry.creditsUnlimited);
     assert.equal(remote.some(fact => fact.reason === 'no_applicable_window'), false);
+  }
+});
+
+test('Codex credits retain known values across local usage, remote pool snapshots and standalone subscriptions', () => {
+  const provider = { id: 'openai', source: 'builtin', auth: { method: 'oauth' }, routing: {} };
+  const source = { provider: provider.id, agent: 'codex', model: 'Astra', label: 'Astra' };
+  const cases = [
+    [{ hasCredits: true, unlimited: false, balance: '27' }, { unit: 'credits', remaining: 27 }],
+    [{ hasCredits: false, unlimited: false, balance: null }, { unit: 'credits', remaining: 0 }],
+    [{ hasCredits: true, unlimited: true, balance: null }, { unit: 'credits', unlimited: true }],
+    [{ hasCredits: true, unlimited: false, balance: ' ' }, null],
+    [null, null],
+  ];
+  for (const [credits, expected] of cases) {
+    const codex = { credits, buckets: { codex: { updatedAt: now, primary: {
+      usedPercent: 10, resetsAt: (now + 18_000_000) / 1000, windowMinutes: 300,
+    } } } };
+    const account = { id: 'plan', paused: false, status: 'ready', usage: { codex } };
+    const configured = { providerId: provider.id, kind: 'openai', accounts: [
+      account, { ...account, id: 'paused', paused: true }, { ...account, id: 'api-key', apiKey: {} },
+    ] };
+    const pool = { ...configured, accounts: subscriptionPoolRoutingAccounts(provider, configured, now) };
+    const read = catalogQuota([], { now, accounts: () => [{ id: account.id, state: 'ready', usage: account.usage }],
+      remote: s => catalogPoolAccounts(pool, s.model, now) });
+    const standalone = catalogQuota([], { now, accounts: () => null,
+      remote: s => [catalogStandaloneAccount(codexSource(provider, codexPoolPayload(codex), now), s.model, now)] });
+    const result = quota => [...quota.pools.values()].map(({ unit, remaining, unlimited }) => ({
+      unit, ...(remaining !== undefined ? { remaining } : {}), ...(unlimited !== undefined ? { unlimited } : {}),
+    }));
+    const query = { ...source, device: 'remote', account: 'plan' };
+    const expectedFacts = [{ unit: 'percent', remaining: 90 }, ...(expected ? [expected] : [])];
+    assert.deepEqual(result(read(query)), expectedFacts);
+    assert.deepEqual(result(read({ ...query, device: 'local' })), expectedFacts);
+    assert.deepEqual(result(standalone({ ...query, account: undefined })), expectedFacts);
+    for (const account of ['paused', 'api-key']) {
+      assert.equal(result(read({ ...query, account })).some(fact => fact.unit === 'credits'), false);
+    }
+  }
+});
+
+test('unlimited plan quota survives without numeric windows, balances or Codex credits', () => {
+  const provider = { id: 'copilot', source: 'user', auth: { method: 'oauth' }, routing: {} };
+  const reading = copilotSource(provider, { status: 'ready', stale: false, snapshot: {
+    kind: 'copilot-quota', plan: 'individual', unit: null, state: 'unlimited', hasQuota: true,
+    used: null, remaining: null, percentRemaining: null, resetsAt: null, fetchedAt: now,
+  } }, now);
+  const read = catalogQuota([], { now, accounts: () => null, subscription: () => reading,
+    remote: s => [catalogStandaloneAccount(reading, s.model, now)],
+    received: () => ({ sourceName: 'Copilot', insights: { capabilities: { quota: true }, status: { quota: 'ready' },
+      quota: { accounts: [{ state: 'unlimited', updatedAt: now }] } } }),
+  });
+  for (const device of ['local', 'remote', 'share:peer']) {
+    const result = read({ device, provider: provider.id, agent: 'pi', model: 'One' });
+    assert.equal(result.reason, undefined);
+    assert.deepEqual([...result.pools.values()].map(p => [p.unlimited, p.remaining, p.unit]), [[true, undefined, undefined]]);
   }
 });
 

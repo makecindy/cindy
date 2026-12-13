@@ -6,8 +6,8 @@ import type { ProviderShareInsights } from '../../shared/providerShareInsights.j
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
 import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
-import { claudeSource, pluginEngineUsageWindows, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
-import { DAILY_SOFT_LIMIT_FACTOR, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
+import { claudeSource, pluginEngineUsageWindows, codexCreditReading, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
+import { DAILY_SOFT_LIMIT_FACTOR, type CodexCreditReading, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
 import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
 import type { ClaudeAccountUsageSnapshot } from '../usage/organizationAccountUsageCore.js';
 import { catalogRef, type CatalogContext, type Facts, type Source } from './modelCatalog.js';
@@ -22,7 +22,10 @@ export interface AccountReading {
   balances?: readonly { currency: string; amount: number }[];
   payg?: boolean;
   scope?: string;
-  standalone?: Pick<MenubarSubscriptionInput, 'credits' | 'creditsUnlimited' | 'prepaidUsd' | 'quotaFacts' | 'family' | 'windows' | 'updatedAtMs'>;
+  credits?: CodexCreditReading;
+  creditsUpdatedAt?: number | null;
+  unlimited?: boolean;
+  standalone?: Pick<MenubarSubscriptionInput, 'prepaidUsd' | 'quotaFacts' | 'family' | 'windows' | 'updatedAtMs'>;
 }
 
 export function findLocalCatalogSubscription(source: Source, routing?: readonly MenubarSubscriptionInput[],
@@ -47,14 +50,19 @@ function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' |
 }
 
 export function catalogStandaloneAccount(source: MenubarSubscriptionInput, model: string, now: number): AccountReading {
-  return { id: 'default', state: 'catalog', ...catalogCachedWindows(source, model, now), balances: source.balances, standalone: source };
+  const remaining = typeof source.credits === 'number' && Number.isFinite(source.credits) ? source.credits : null;
+  return { id: 'default', state: 'catalog', ...catalogCachedWindows(source, model, now), balances: source.balances,
+    ...(source.creditsUnlimited || remaining !== null
+      ? { credits: { remaining, unlimited: source.creditsUnlimited === true }, creditsUpdatedAt: source.updatedAtMs } : {}),
+    unlimited: source.quotaFacts?.unlimited, standalone: source };
 }
 
 export function catalogPoolAccounts(pool: QuotaRoutingPoolSummary, model: string, now: number): AccountReading[] {
   return pool.accounts.filter(account => !account.routingModelIds || account.routingModelIds.includes(model)).map(account => {
     const usable = !account.paused && (account.status === 'ready' || account.status === 'limited');
     return { id: account.id, state: account.paused ? 'paused' : account.status, payg: account.payAsYouGo,
-      ...(usable ? catalogCachedWindows({ ...account, updatedAtMs: account.updatedAtMs ?? null }, model, now) : { windows: [] }),
+      ...(usable ? { ...catalogCachedWindows({ ...account, updatedAtMs: account.updatedAtMs ?? null }, model, now),
+        credits: account.codexCredits, creditsUpdatedAt: account.updatedAtMs ?? null } : { windows: [] }),
       balances: usable ? account.balances : undefined };
   });
 }
@@ -152,14 +160,15 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       for (const b of account.balances ?? []) {
         if (Number.isFinite(b.amount)) add(id, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
       }
-      const credits = usage?.codex?.credits;
-      if (credits?.balance?.trim() && Number.isFinite(Number(credits.balance))) {
-        add(id, 'credits', at, { state, unit: 'credits', remaining: Number(credits.balance) });
+      const credits = account.credits ?? codexCreditReading(usage?.codex?.credits);
+      if (credits) {
+        const observed = account.creditsUpdatedAt === undefined ? at : account.creditsUpdatedAt;
+        if (credits.unlimited) add(id, 'credits', observed, { state, unit: 'credits', unlimited: true });
+        else if (credits.remaining !== null) add(id, 'credits', observed, { state, unit: 'credits', remaining: credits.remaining });
       }
+      if (account.unlimited) add(id, 'unlimited_plan', at, { state, unlimited: true });
       const plan = account.standalone;
       if (plan) {
-        if (plan.creditsUnlimited) add(id, 'credits', plan.updatedAtMs, { state, unit: 'credits', unlimited: true });
-        else if (plan.credits !== null) add(id, 'credits', plan.updatedAtMs, { state, unit: 'credits', remaining: plan.credits });
         if (plan.prepaidUsd !== null) add(id, 'prepaid', plan.updatedAtMs, { state, unit: 'USD', remaining: plan.prepaidUsd });
         for (const b of plan.quotaFacts?.balances ?? []) {
           const expiry = plan.windows.find(w => w.expiresAtMs === b.resetsAt && w.resetsAtMs === null)?.expiresAtMs;
@@ -186,6 +195,10 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       info.quota.accounts.forEach((row, index) => {
         if (row.routing && !row.routing.models.includes(s.model)) return;
         const id = String(index);
+        if (row.state === 'unlimited') {
+          windows({ id, state: row.state, updated: row.updatedAt, unlimited: true });
+          return;
+        }
         if (row.state !== 'ready') {
           add(id, 'state', row.updatedAt, { state: row.state });
           return;
