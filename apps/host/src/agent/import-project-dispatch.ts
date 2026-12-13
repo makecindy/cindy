@@ -12,31 +12,35 @@ export function bindProjectDispatch(scheduler: Scheduler, capture: CaptureProjec
 
 export function runRegisteredProject(scheduler: Scheduler | null, runner: ScheduleRunner,
   schedule: Parameters<ScheduleRunner['fire']>[0], ctx: Parameters<ScheduleRunner['fire']>[1]) {
-  const directory = schedule.workingDir;
-  if (!scheduler || !directory || isTeammateProjectPath(directory.toLowerCase())) return null;
+  if (!scheduler) return null;
   const capture = grants.get(scheduler);
   if (!capture) return null;
-  let resource: ProjectOperationResource;
-  try { resource = capture(directory); } catch { return null; }
-  const current = () => {
-    try {
-      resource.assertCurrent();
-      return grants.get(scheduler) === capture && !ctx.signal.aborted && ctx.canDispatch?.() !== false;
-    } catch { return false; }
-  };
-  const expired = new Error('Project automation authorization expired');
-  const assertFireContext = () => {
-    ctx.assertFireContext?.();
-    if (!current()) throw expired;
-  };
+  const directory = schedule.workingDir;
+  if (directory && isTeammateProjectPath(directory.toLowerCase())) return null;
+  const skipped = { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' };
+  if (!directory) return Promise.resolve(skipped);
   return (async () => {
+    ctx.assertFireContext?.();
+    let resource: ProjectOperationResource;
+    try { resource = capture(directory); } catch { return skipped; }
+    const current = () => {
+      try {
+        resource.assertCurrent();
+        return grants.get(scheduler) === capture && !ctx.signal.aborted && ctx.canDispatch?.() !== false;
+      } catch { return false; }
+    };
+    const expired = new Error('Project automation authorization expired');
+    const assertFireContext = () => {
+      ctx.assertFireContext?.();
+      if (!current()) throw expired;
+    };
     try {
       assertFireContext();
       return await runner.fire(schedule, { ...ctx, assertFireContext, canDispatch: current,
         confirmDispatch: async () => (await ctx.confirmDispatch?.()) !== false && current() });
     } catch (error) {
       if (error !== expired) throw error;
-      return { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' };
+      return skipped;
     } finally { resource.close(); }
   })();
 }

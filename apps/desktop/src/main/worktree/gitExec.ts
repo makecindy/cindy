@@ -36,8 +36,23 @@ export function withWorktreeGitAdmission<T>(
 }
 
 export async function readCommittedGitResult<T>(read: (readOnly: boolean) => Promise<T>): Promise<T> {
-  const scope = worktreeAdmission.getStore()?.committedRead;
-  if (!scope) return read(false);
+  const admission = worktreeAdmission.getStore();
+  const scope = admission?.committedRead;
+  if (!admission || !scope) return read(false);
+  scope.assertCurrent();
+  let writable = true;
+  try { admission.assertCurrent(); } catch { writable = false; }
+  if (writable) {
+    try {
+      const result = await read(false);
+      scope.assertCurrent();
+      return result;
+    } catch (error) {
+      let stillWritable = true;
+      try { admission.assertCurrent(); } catch { stillWritable = false; }
+      if (stillWritable) throw error;
+    }
+  }
   scope.assertCurrent();
   const result = await worktreeAdmission.run({ ...scope, readingResult: true }, () => read(true));
   scope.assertCurrent();

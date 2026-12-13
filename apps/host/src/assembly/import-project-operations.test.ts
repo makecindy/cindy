@@ -768,3 +768,126 @@ test('Host session import keeps registered project images and refuses an unregis
     assert.deepEqual(reopened.prepare('SELECT hash FROM media_refs').pluck().all(), [hash]);
   } finally { reopened.close(); }
 });
+
+test('registered project dispatch skips instead of falling through when authorization capture fails', async () => {
+  const { bindProjectDispatch, runRegisteredProject } = await import('../agent/import-project-dispatch.ts');
+  const scheduler = {} as Scheduler;
+  let fires = 0;
+  let closed = 0;
+  let allowCapture = false;
+  const release = bindProjectDispatch(scheduler, directory => {
+    if (!allowCapture) throw Object.assign(Error('Project resource unavailable'), { code: 'PRECONDITION_FAILED' });
+    return {
+      identity: directory,
+      assertCurrent() {},
+      pathFor: file => file,
+      close() { closed += 1; },
+    };
+  });
+  const runner = {
+    async fire() {
+      fires += 1;
+      return { sessionId: 's1', resultText: 'ok' };
+    },
+  };
+  const ctx = { runId: 'r1', firedAt: 1, signal: new AbortController().signal };
+  const baseSchedule = { id: 'sch-1', source: 'project', workingDir: '/tmp/project' } as Parameters<typeof runRegisteredProject>[2];
+  try {
+    const failedCapture = runRegisteredProject(scheduler, runner, baseSchedule, ctx);
+    assert.notEqual(failedCapture, null);
+    assert.deepEqual(await failedCapture, { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' });
+    assert.equal(fires, 0);
+
+    const missingDir = runRegisteredProject(scheduler, runner, { ...baseSchedule, workingDir: undefined }, ctx);
+    assert.notEqual(missingDir, null);
+    assert.deepEqual(await missingDir, { sessionId: '', skipped: true, resultText: 'Skipped: project authorization changed' });
+    assert.equal(fires, 0);
+
+    allowCapture = true;
+    const allowed = runRegisteredProject(scheduler, runner, baseSchedule, ctx);
+    assert.notEqual(allowed, null);
+    assert.deepEqual(await allowed, { sessionId: 's1', resultText: 'ok' });
+    assert.equal(fires, 1);
+    assert.equal(closed, 1);
+  } finally {
+    release();
+  }
+  assert.equal(runRegisteredProject(scheduler, runner, baseSchedule, ctx), null);
+});
+
+test('checkout and branch sync succeed on a repository with a populated submodule while writable', { timeout: 30_000 }, async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { randomUUID } = await import('node:crypto');
+  const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+  const { pinImportProjectDirectory } = await import('../agent/import-project-sources.ts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-submodule-git-')));
+  const submoduleSource = path.join(root, 'sub-origin');
+  const repo = path.join(root, 'project');
+  const origin = path.join(root, 'origin');
+  const db = new Database(path.join(root, 'owner.db'));
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const commit = (cwd: string, message: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', message);
+  fs.mkdirSync(submoduleSource);
+  git(submoduleSource, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(submoduleSource, 'sub.txt'), 'sub\n');
+  git(submoduleSource, 'add', 'sub.txt');
+  commit(submoduleSource, 'sub-init');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'init');
+  git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', submoduleSource, 'deps/sub');
+  git(repo, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'add-submodule');
+  git(repo, 'branch', 'feature');
+  git(root, 'clone', '--quiet', '--local', repo, origin);
+  commit(origin, 'upstream');
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'));
+  const grant = await captureProjectRoot(repo);
+  const pin = (dir: string) => {
+    assert.equal(dir, grant.path);
+    return pinImportProjectDirectory(grant, () => assert.equal(db.open, true));
+  };
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  const ops = createImportProjectOperations({
+    profileDir: root,
+    lockRoot: root,
+    pin,
+    pinGit: pin,
+    capture: () => ({ client, lease: { profile: root, assertCurrent() {}, assertReply() {} } }),
+  });
+  t.after(() => ops.drain());
+  const { checkout, sync } = ops.worktree({
+    getCallerScope: () => 'owner',
+    listActivity: async () => [],
+    isDeviceLinkInvoke: () => false,
+    assertTrustedAppRendererEvent() {},
+  });
+  const before = await checkout({}, { baseRepo: repo, branch: 'feature', action: 'status' });
+  assert.ok('status' in before);
+  const switchReq = {
+    baseRepo: repo,
+    branch: 'feature',
+    action: 'switch',
+    operationId: randomUUID(),
+    strategy: 'carry',
+    expected: before.status.current,
+    fingerprint: before.status.fingerprint,
+  };
+  let switched = await checkout({}, switchReq);
+  while ('pending' in switched) switched = await checkout({}, { ...switchReq, action: 'result' });
+  assert.equal(switched.receipt?.to, 'feature');
+  assert.equal(switched.status.current, 'feature');
+
+  const undoReq = { baseRepo: repo, action: 'undo', receiptId: switched.receipt!.id, operationId: randomUUID() };
+  let undone = await checkout({}, undoReq);
+  while ('pending' in undone) undone = await checkout({}, { ...undoReq, action: 'result' });
+  assert.equal(undone.undoApplied, true);
+  assert.equal(undone.status.current, 'main');
+
+  const syncReq = { baseRepo: repo, branch: 'main', waitForResult: true };
+  let synced = await sync({}, syncReq);
+  while ('pending' in synced) synced = await sync({}, { ...syncReq, operationId: synced.operationId });
+  assert.equal(synced.updated, 1);
+  assert.equal(synced.status.blocked, undefined);
+});
