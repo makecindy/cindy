@@ -57,6 +57,7 @@ import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSetting
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
 
 export type InternalRuntimeSelectionOptions = {
+  switchOfferAdmission?: import('./sessionRuntimeFallback.js').SwitchOfferAdmission;
   source: 'user' | SessionRuntimeMutationSource;
   pendingSelectionAccess?: ReturnType<typeof createSharedTaskSettingGuard>;
   runtimeSource?: 'agent';
@@ -191,7 +192,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     const {
       maker: makerPort,
       agentSwitchPending,
-      broadcastSessionRuntimeProjection,
+      broadcastSessionRuntimeProjection: publishProjection,
       assertReviewSettingsUnlocked,
       canApplyAutomaticRuntimeSelection,
       applyAgentDeviceRuntimeSelection,
@@ -215,8 +216,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       registerPendingCredentialSwitchForSession,
       agentInputCoordinatorHolder,
       getSessionDbAgentKind,
-      broadcastSessionPatched,
-      persistSessionFields,
+      broadcastSessionPatched: publishPatch,
+      persistSessionFields: persistFields,
       markRemoteSettingPersistedInsideHandler,
       getDesktopProviderService,
       resolveConfiguredContextWindow,
@@ -225,6 +226,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       getCodexProxyAuthInjectionState,
       recordSessionContextSnapshot,
     } = bindPorts();
+    const admission = internalOptions.switchOfferAdmission;
+    const broadcastSessionRuntimeProjection = admission?.publishProjection ?? publishProjection;
+    const broadcastSessionPatched: typeof publishPatch = admission ? (...args) => {
+      admission.assertCurrent();
+      publishPatch(...args);
+    } : publishPatch;
+    const persistSessionFields: typeof persistFields = admission
+      ? (id, patch, options) => persistFields(id, patch, { ...options, assertCurrent: admission.assertCurrent })
+      : persistFields;
     if (typeof sessionId !== 'string' || typeof model !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + model required');
     }
@@ -312,6 +322,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       }
     };
     const supersededByOwnerBoundary = (): boolean => {
+      admission?.assertCurrent();
       assertSharedTaskCurrent();
       if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) return false;
       if (internalOptions.source === 'user') {
@@ -876,6 +887,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         liveSessionBeforeRouteChange !== undefined &&
         (liveSessionBeforeRouteChange.model !== model || currentProviderId !== targetProviderId);
       const restoreControlStores = () => {
+        admission?.assertCurrent();
         if (previousRuntime.hadProviderRoute) {
           setSessionProvider(sessionId, previousRuntime.providerId);
         } else {
@@ -1738,6 +1750,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
             persistedRoute = true;
           } catch (persistenceError) {
+            admission?.assertCurrent();
             if (!internalOptions.applyingPiCredentialPending) pendingCredentialSwitchHolder?.clear(sessionId);
             restoreControlStores();
             let recoveryError: unknown;

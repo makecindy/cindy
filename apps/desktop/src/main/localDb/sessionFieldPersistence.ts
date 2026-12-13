@@ -35,6 +35,7 @@ export const REMOTE_PERSIST_FIELDS = new Set([
 export interface PersistSessionFieldsOptions {
   allowEmptyEffort?: boolean;
   beforeDirectoryCommit?: () => void;
+  assertCurrent?: () => void;
   modelChoiceCommit?: SessionModelChoiceCommit;
 }
 
@@ -92,14 +93,19 @@ export async function persistSessionFieldsWith(
   if (Object.keys(setObj).length > 0) {
     const update = db.update(sessions).set(setObj)
       .where(commit ? sessionChoiceCommitPredicate(sessionId, commit) : eq(sessions.id, sessionId));
-    if (options?.beforeDirectoryCommit) {
+    if (options?.beforeDirectoryCommit || options?.assertCurrent) {
       const { sql, params } = update.toSQL();
-      await client.exec(sql, params, options.beforeDirectoryCommit);
+      const result = await client.exec(sql, params, () => {
+        options.assertCurrent?.();
+        options.beforeDirectoryCommit?.();
+      });
+      if (commit) assertModelChoiceCurrent(result.changes === 1);
     } else if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
     else await update;
   } else if (!hasBudgetChange) {
     return;
   }
+  options?.assertCurrent?.();
   const budgetOnlyPatch = Object.keys(rowPatch).length === 0;
   const budgetScopeCurrent = isOwnerScopeCurrent(ownerScope);
   let budgetWritten = false;
@@ -134,6 +140,7 @@ export async function persistSessionFieldsWith(
       });
     }
   }
+  options?.assertCurrent?.();
   if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, {
     ...clean,
     ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),

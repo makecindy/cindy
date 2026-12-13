@@ -56,6 +56,7 @@ import {
   type OneShotOptions,
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -2808,6 +2809,7 @@ assertRouteCurrent();
   }
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
+    assertModelRefreshCurrent(options);
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
     if (!credentialMode) return this.refreshLocalModelsWithinDeadline(options);
@@ -2863,7 +2865,9 @@ assertRouteCurrent();
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
+      assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
+      assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
@@ -2871,6 +2875,7 @@ assertRouteCurrent();
       let cursor: string | null = null;
       try {
         do {
+          assertModelRefreshCurrent(options);
           const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
             Method.ModelList,
             {
@@ -2900,11 +2905,13 @@ assertRouteCurrent();
         throw error;
       }
 
+      assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
+      assertModelRefreshCurrent(options);
       return true;
     });
   }
