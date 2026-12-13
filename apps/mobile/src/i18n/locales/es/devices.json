@@ -294,9 +294,15 @@
         "never": "Nunca en línea",
         "unknown": "Última conexión desconocida",
         "justNow": "En línea hace un momento",
-        "minutesAgo": "En línea hace {{count}} minutos",
-        "hoursAgo": "En línea hace {{count}} horas",
-        "daysAgo": "En línea hace {{count}} días",
+        "minutesAgo_one": "En línea hace {{count}} minuto",
+        "minutesAgo_other": "En línea hace {{count}} minutos",
+        "minutesAgo_many": "En línea hace {{count}} minutos",
+        "hoursAgo_one": "En línea hace {{count}} hora",
+        "hoursAgo_other": "En línea hace {{count}} horas",
+        "hoursAgo_many": "En línea hace {{count}} horas",
+        "daysAgo_one": "En línea hace {{count}} día",
+        "daysAgo_other": "En línea hace {{count}} días",
+        "daysAgo_many": "En línea hace {{count}} días",
         "onDate": "Última conexión: {{date}}"
       }
     },
