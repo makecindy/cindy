@@ -729,6 +729,33 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('records the localized policy rejection and category once for a Feishu topic', async () => {
+    const h = createSessionHarness(async () => {
+      throw new TurnPermissionPolicyUnsupportedError('acp', 'ask');
+    });
+    mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
+    const record = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
+    const opener = vi.fn(() => true);
+    try {
+      await getRunner().runAgentTurn({
+        botContextId: 'cli_bot', userId: 'g/oc_chat/omt_policy', userMessageId: 'om_policy',
+        text: 'test question', attachments: [], onEarlyReject: opener,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'feishu' }, confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        },
+      });
+      const reason = 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask';
+      expect(opener).toHaveBeenCalledExactlyOnceWith(reason, ui.error.agentUnsupported);
+      expect(record).toHaveBeenCalledExactlyOnceWith('feishu-session', ui.error.agentUnsupported,
+        expect.any(String), { source: 'feishu-runner', reason });
+      expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+      expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+    } finally {
+      record.mockRestore();
+    }
+  });
+
   it('keeps private wiring diagnostics out of the Feishu topic opener and its error receipt', async () => {
     const topic = 'g/oc_chat/omt_wire';
     mocks.getMaker.mockReturnValue({
@@ -2078,6 +2105,11 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expected: 'AGENT_UNSUPPORTED_COPY',
     },
     {
+      capabilities: {} as Capabilities,
+      mode: 'bypassPermissions' as const,
+      expected: 'MODE_UNSUPPORTED_COPY:bypassPermissions',
+    },
+    {
       capabilities: {
         turnPermissionPolicy: {
           supported: { supported: true },
@@ -2092,12 +2124,13 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     async ({ capabilities, mode, expected }) => {
       const h = createSessionHarness(
         async () => {
-          throw new TurnPermissionPolicyUnsupportedError('claude-code', mode);
+          throw new TurnPermissionPolicyUnsupportedError('acp', mode);
         },
         'feishu-session',
         { capabilities },
       );
       mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
       const localRunner = createTurnRunner(
         {
           ...fakeAdapter,
@@ -2113,6 +2146,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         },
         fakeRepo,
         fakeCards,
+        {
+          canUseModelGroupOverloadFallback: async () => mode === 'bypassPermissions',
+          tryModelGroupOverloadFallback,
+        },
       );
 
       try {
@@ -2129,11 +2166,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           },
         });
 
+        expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
         expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
           'ou_user',
           expected,
           expect.anything(),
         );
+        if (mode === 'ask') {
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', expect.objectContaining({
+            message: expected, reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }));
+        }
       } finally {
         localRunner.disposeAllSessions();
       }
@@ -5048,12 +5091,16 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
-  it('switches a claimed queued IM input to the fallback model when the provider rejects it before dispatch', async () => {
+  it.each(['provider', 'policy'])('switches a claimed queued IM input after a pre-dispatch %s rejection', async failure => {
     vi.useFakeTimers();
     const runtime = readImRuntimePorts();
     runtime.claimQueuedInput = () => () => true;
     const dispatch = vi.fn();
-    runtime.persistQueuedClaim = () => dispatch;
+    let claimId = '';
+    runtime.persistQueuedClaim = (_sessionId, clientId) => {
+      claimId = clientId;
+      return dispatch;
+    };
     runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
       check?.();
       markerWritten?.(1);
@@ -5068,6 +5115,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.persistUserMessage.mockResolvedValue({ clientId: 'queued-row' });
     first.send.mockImplementation(async (_message, options) => {
       await options?.afterTurnReserved?.();
+      if (failure === 'policy' && first.send.mock.calls.length > 1) {
+        throw new TurnPermissionPolicyUnsupportedError('acp', 'auto');
+      }
       await options?.beforeProviderStart?.();
       await options?.onAccepted?.();
       options?.onDispatching?.();
@@ -5088,13 +5138,25 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const reject = vi.fn((_reason: string, _notice: string) => false);
     try {
       await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
-      await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject });
+      await getRunner().runAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'ou_user', attachments: [],
+        userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject,
+        turnPermissionPolicy: failure === 'policy' ? {
+          origin: { kind: 'im', channel: 'feishu' }, confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        } : undefined,
+      });
       first.emit({ type: 'done', data: {} });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(first.send).toHaveBeenCalledTimes(2);
+      expect(claimId).toBeTruthy();
+      if (failure === 'policy') {
+        const inputs = mocks.persistUserMessage.mock.calls.filter(([input]) => input.text === 'synthetic queued');
+        expect(inputs).toEqual([[expect.objectContaining({ existingClientId: claimId, claimIsNew: true })]]);
+      }
       expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
         first.session.id,
-        expect.objectContaining({ retryClientId: 'queued-row' }),
+        expect.objectContaining({ retryClientId: failure === 'policy' ? claimId : 'queued-row' }),
       );
       expect(fallback.send).toHaveBeenCalledTimes(1);
       expect(reject).not.toHaveBeenCalled();
@@ -7916,7 +7978,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await localRunner.disposeAllSessions();
     });
 
-    it('releases send lock before Smart Routing fallback when session.send is rejected pre-dispatch', async () => {
+    it.each(['rate-limit', 'turn-policy', 'legacy-policy'])('releases the send lock before Smart Routing fallback for %s', async failure => {
       const handle = {
         messageId: 'stream-startup-reject',
         append: vi.fn(),
@@ -7933,11 +7995,24 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           lockHeld = false;
         };
       });
-      const firstHarness = createSessionHarness(async () => ({
-        accepted: false,
-        reason: 'provider-rejected-before-dispatch',
-        upstreamStatus: 429,
-      }), SESSION_ID);
+      const firstHarness = createSessionHarness(async () => {
+        if (failure === 'turn-policy') throw new TurnPermissionPolicyUnsupportedError('acp', 'auto');
+        return { accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429 };
+      }, SESSION_ID);
+      if (failure === 'legacy-policy') {
+        firstHarness.send.mockImplementationOnce(async (_message, opts) => {
+          await opts?.afterTurnReserved?.();
+          await opts?.beforeProviderStart?.();
+          await opts?.onAccepted?.();
+          opts?.onDispatching?.();
+          throw new TurnPermissionPolicyUnsupportedError('acp', 'auto');
+        });
+      }
+      mocks.persistUserMessage.mockResolvedValue({ clientId: 'original-row' });
+      const policy: TurnPermissionPolicy | undefined = failure !== 'rate-limit' ? {
+        origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'channel',
+        forceConfirmToolCall: () => true,
+      } : undefined;
       const secondHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
       let activeSession = firstHarness.session;
       mocks.getMaker.mockReturnValue({
@@ -7972,6 +8047,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         text: '首派被拒测试',
         attachments: [],
         userMessageId: 'msg-im-startup-reject',
+        turnPermissionPolicy: policy,
         onTurnComplete,
       });
 
@@ -7979,6 +8055,21 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(lockHeldDuringFallback).toBe(false);
       expect(secondHarness.send).toHaveBeenCalledTimes(1);
 
+      if (policy) {
+        expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining({
+          turnPolicyUnsupported: true, accountUnavailable: false, allowBotFallback: false,
+        }));
+        expect(secondHarness.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBe(policy);
+        const writes = mocks.persistUserMessage.mock.calls.map(([input]) => input.existingClientId);
+        if (failure === 'legacy-policy') {
+          expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(SESSION_ID,
+            expect.objectContaining({ retryClientId: 'original-row' }));
+          expect(writes).toEqual([undefined, 'original-row']);
+        } else {
+          expect(writes).toEqual([undefined]);
+        }
+        expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+      }
       secondHarness.emit({ type: 'text', data: { text: '首派切源成功。', isFinal: true } });
       secondHarness.emit({ type: 'done', data: {} });
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));

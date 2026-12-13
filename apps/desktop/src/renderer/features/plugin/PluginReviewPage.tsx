@@ -10,6 +10,7 @@ type ReviewNavigationProps = {
   name: string;
   installedVersion?: string;
   onChanged?: () => void;
+  onShowDetails?: () => void;
   children: (navigation: {
     openReviews?: MouseEventHandler<HTMLButtonElement>;
     showShortcut?: boolean;
@@ -33,7 +34,7 @@ export function PluginDetailReviewNavigation(props: ReviewNavigationProps) {
     : props.children({});
 }
 
-function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, children }: ReviewNavigationProps & { pluginId: string }) {
+function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, onShowDetails, children }: ReviewNavigationProps & { pluginId: string }) {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
@@ -46,7 +47,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
   const [pastTabs, setPastTabs] = useState(false);
   const route = location.state?.pluginReview;
   const currentUrl = { pathname: location.pathname, search: location.search, hash: location.hash };
-  const showingReviews = route?.pluginId === pluginId;
+  const showingReviews = Boolean(onShowDetails) || route?.pluginId === pluginId;
 
   useEffect(() => {
     const node = tabs.current;
@@ -98,6 +99,11 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
   }
   function showDetails() {
     if (!showingReviews) return;
+    if (onShowDetails) {
+      onShowDetails();
+      detailTab.current?.focus({ preventScroll: true });
+      return;
+    }
     focusDetailTab.current = true;
     void navigate(-1);
   }
