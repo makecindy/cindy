@@ -9,6 +9,7 @@ export default {
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
   cases: {
+    'append-composer-archive': { about: 'Archive remote and local members, refresh capacity, and close after the last member' },
     'append-composer-open': { about: 'Open the append canvas from a Lead composer beside the collaboration sidebar' },
     'append-composer-collapsed': { about: 'Open the same append canvas with the collaboration sidebar absent' },
     'append-composer-limit': { about: 'View the existing team when all Worker slots are occupied' },
@@ -42,7 +43,8 @@ export default {
     const composerPermission = ui.case === 'append-composer-permission';
     if (ui.case.startsWith('append-composer') && !composerPermission) {
       const hasSidebar = ui.case === 'append-composer-open';
-      const atLimit = ui.case === 'append-composer-limit';
+      const archiving = ui.case === 'append-composer-archive';
+      const atLimit = ui.case === 'append-composer-limit' || archiving;
       const button = page.getByRole('button', { name: await ui.t('orca.newTaskTeam.teamCount', { count: 2 }), exact: true });
       const sidebar = page.getByTestId('fixture-collaboration-sidebar');
       const dialog = page.getByRole('dialog', { name: await ui.t('orca.teamView.appendTitle'), exact: true });
@@ -53,7 +55,7 @@ export default {
       await button.click();
       await roster.last().waitFor();
       assert.equal(await roster.count(), 2);
-      assert.equal(await roster.getByRole('button').count(), 0);
+      assert.equal(await roster.getByRole('button').count(), 2);
       assert.equal(await dialog.getByRole('button', {
         name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true,
       }).isDisabled(), true);
@@ -65,6 +67,33 @@ export default {
       }
       assert.deepEqual(await page.evaluate(() => window.collabStart.appendWrites()), []);
       await ui.capture('append-canvas');
+      if (archiving) {
+        const template = dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true });
+        const single = dialog.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });
+        const archive = async (name) => {
+          const card = roster.filter({ hasText: name });
+          await card.getByRole('button', { name: await ui.t('orca.rolePill.archiveWorkerAria', { name }), exact: true }).click();
+          const confirmation = page.getByRole('alertdialog');
+          await confirmation.waitFor();
+          return confirmation;
+        };
+        const developer = await ui.t('orca.createWorker.templates.developer.name');
+        const confirmText = await ui.t('newChat.collaboration.archiveWorkerConfirmConfirm');
+        const remote = await archive('调研');
+        await remote.getByText(await ui.t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: 'Mac Studio' }), { exact: true }).waitFor();
+        await ui.capture('archive-confirmation');
+        await remote.getByRole('button', { name: confirmText, exact: true }).click();
+        await roster.filter({ hasText: '调研' }).waitFor({ state: 'detached' });
+        assert.equal(await roster.count(), 1);
+        assert.equal(await single.isEnabled(), true);
+        assert.equal(await template.isDisabled(), true);
+        await ui.capture('archive-updated-roster');
+        const local = await archive(developer);
+        await local.getByRole('button', { name: confirmText, exact: true }).click();
+        await dialog.waitFor({ state: 'detached' });
+        assert.deepEqual(await page.evaluate(() => window.collabStart.appendWrites()), []);
+        return;
+      }
       await dialog.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true }).click();
       await dialog.waitFor({ state: 'detached' });
       if (hasSidebar) {
@@ -105,7 +134,7 @@ export default {
       assert.equal(await allCards.count(), 2);
       const existingNames = await existing.locator('span.text-13 > span[title]').allTextContents();
       assert.deepEqual(existingNames, ['开发', '调研']);
-      assert.equal(await existing.getByRole('button').count(), 0);
+      assert.equal(await existing.getByRole('button').count(), 2);
       assert.equal(await dialog.getByRole('dialog', { name: await ui.t('orca.teamView.addMember') }).count(), 0);
       assert.equal(await canvas.getByRole('button', { name: '开发 2', exact: true }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: templateLabel, exact: true }).getAttribute('aria-pressed'), 'false');
@@ -260,25 +289,33 @@ export default {
       await grid.waitFor();
       assert.equal(await canvas.locator('.worker-team-device').count(), 0);
       await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
-      const particles = canvas.locator('.worker-team-creation-particle');
-      await particles.first().waitFor({ state: 'attached' });
-      assert.deepEqual(await particles.evaluateAll(nodes => nodes.map(node => {
-        const { animationDelay, animationDuration } = getComputedStyle(node);
-        return [animationDelay, animationDuration, Array.from(node.children, circle => circle.getAttribute('r'))];
-      })), ['0s', '0.4s', '0.8s'].map(delay => [delay, '1.2s', ['5', '2.8']]));
-      assert.equal(await particles.first().evaluate(particle => {
-        const animation = particle.getAnimations()[0];
-        const core = particle.lastElementChild;
-        const wire = particle.closest('svg').querySelector('path').getBoundingClientRect();
+      const particle = canvas.locator('.worker-team-creation-particle');
+      await particle.waitFor({ state: 'attached' });
+      assert.equal(await particle.count(), 1);
+      assert.equal(await particle.evaluate(node => {
+        const animation = node.getAnimations()[0];
+        const core = node.querySelector('circle');
+        const wire = node.closest('svg').querySelector('path');
+        const line = wire.getBoundingClientRect();
+        const target = node.closest('.worker-team-canvas').querySelector('.worker-team-members').getBoundingClientRect();
+        const position = time => {
+          animation.currentTime = time;
+          const dot = core.getBoundingClientRect();
+          return { x: dot.x + dot.width / 2, y: dot.y + dot.height / 2, width: dot.width };
+        };
         animation.pause();
-        animation.currentTime = 300;
-        const first = core.getBoundingClientRect();
-        animation.currentTime = 900;
-        const last = core.getBoundingClientRect();
+        const first = position(288);
+        const middle = position(480);
+        const arrival = position(960);
+        const fade = position(1080);
         animation.play();
-        return Math.abs(first.x + first.width / 2 - wire.x) < 1
-          && Math.abs(first.y + first.height / 2 - wire.y - 10) < 1
-          && Math.abs(last.y - first.y - 20) < 1;
+        return getComputedStyle(node).animationDuration === '1.2s'
+          && getComputedStyle(core).fill === getComputedStyle(wire).stroke
+          && getComputedStyle(wire).strokeOpacity === '0.35'
+          && Math.abs(first.x - line.x) < 1 && Math.abs(first.y - line.y - 12) < 1
+          && Math.abs(middle.y - line.y - 20) < 1
+          && Math.abs(arrival.y - target.top) < 1 && Math.abs(fade.y - target.top) < 1
+          && fade.width < arrival.width;
       }), true);
       assert.equal(await grid.getByRole('button').count(), 3);
 
@@ -347,7 +384,7 @@ export default {
       assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
       for (const step of steps) {
         assert.equal(step.devices, 2);
-        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 3)
+        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 1)
           .fill({ duration: '1.2s', animation: 'worker-team-particle-travel' }));
         assert.equal(step.dashed, false);
         assert.equal(step.wire, '0s');

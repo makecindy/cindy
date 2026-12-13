@@ -60,3 +60,22 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   }
   return delivered;
 }
+
+export function isHostPreferencePush(channel: string) {
+  return channel === 'maker:new-maker-worktree-branch:changed' || channel === 'maker:worker-creation-prefs:apply';
+}
+
+export function deliverHostPreferencePush<W extends HostPluginPushWindow>(
+  channel: string, payload: unknown, stamp: unknown, windows: readonly W[],
+  trusted: (win: W) => boolean, current: () => HostIpcOwnerStamp | null,
+) {
+  if (!isHostPreferencePush(channel)) return;
+  for (const win of windows) {
+    if (!trusted(win)) continue;
+    const owner = current();
+    if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(stamp, owner)) return;
+    if (channel === 'maker:worker-creation-prefs:apply' &&
+        !matchesHostIpcOwnerStamp((payload as { ownerStamp?: unknown } | null)?.ownerStamp, owner)) return;
+    win.webContents.send(channel, payload, stamp);
+  }
+}
