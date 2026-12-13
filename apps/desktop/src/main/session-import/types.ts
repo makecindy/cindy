@@ -76,6 +76,7 @@ export interface ReadContext {
 
 export interface NativeMaterialization {
   sdkSessionId: string;
+  accountId?: string;
   model?: string;
   tokensUsed?: number;
 }

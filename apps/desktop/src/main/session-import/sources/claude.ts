@@ -5,6 +5,9 @@ import path from 'node:path';
 import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
 
 import { claudeConfigDir } from '../../remote-agent/controller/projectFiles.js';
+import { pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { pickSubscriptionPoolAccountId } from '../../subscription-accounts/runtime.js';
+import { accountDirectory, readPool } from '../../subscription-accounts/store.js';
 
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
 import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
@@ -34,6 +37,29 @@ interface ClaudeLocator {
 
 export function resolveClaudeProjectsRoot(): string {
   return path.join(claudeConfigDir(), 'projects');
+}
+
+export async function resolveImportClaudeHome(
+  route?: ReadContext['route'],
+): Promise<{ dir: string; accountId?: string }> {
+  const providerId = route?.providerId?.trim() || null;
+  const ref = providerId ? resolveSubscriptionPoolProvider(providerId) : null;
+  if (!ref || ref.kind !== 'anthropic') return { dir: claudeConfigDir() };
+  const pool = readPool('anthropic');
+  if (!pool || (pool.disconnected && ref.providerId === 'anthropic')) return { dir: claudeConfigDir() };
+  let accountId: string | null = null;
+  try {
+    accountId = await pickSubscriptionPoolAccountId(ref.providerId, route?.model || undefined, { agent: 'claude-code' });
+  } catch {
+    const unpaused = providerAccounts('anthropic', pool.accounts, ref.providerId).filter((account) => !account.paused);
+    const own = unpaused.length === 0 ? pinnedOwnAccount(ref) : undefined;
+    accountId = unpaused[0]?.id ?? (own && !pool.accounts.find((account) => account.id === own)?.paused ? own : null);
+  }
+  if (!accountId) return { dir: claudeConfigDir() };
+  return {
+    accountId,
+    dir: accountDirectory('anthropic', accountId, 'execution'),
+  };
 }
 
 function sessionIdFromFile(file: string): string {
@@ -317,8 +343,9 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const oldId = session.sourceSessionId;
   const context = importContext(oldId, ctx);
   const newId = context.id(oldId);
+  const claudeHome = await resolveImportClaudeHome(ctx.route);
   const cwd = session.cwd || os.homedir();
-  const targetDir = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd));
+  const targetDir = path.join(claudeHome.dir, 'projects', sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
   await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent);
   const sidecar = path.join(path.dirname(file), oldId);
@@ -333,14 +360,18 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
       ctx.assertCurrent,
     );
   }
-  return { sdkSessionId: newId };
+  return {
+    sdkSessionId: newId,
+    ...(claudeHome.accountId ? { accountId: claudeHome.accountId } : {}),
+  };
 }
 
 async function verify(m: NativeMaterialization, session: SourceSession): Promise<VerifyOutcome> {
   const cwd = session.cwd || os.homedir();
-  const target = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd), `${m.sdkSessionId}.jsonl`);
   let sawOwnRecord = false;
   try {
+    const claudeDir = m.accountId ? accountDirectory('anthropic', m.accountId, 'execution') : claudeConfigDir();
+    const target = path.join(claudeDir, 'projects', sanitizeClaudeProjectKey(cwd), `${m.sdkSessionId}.jsonl`);
     for await (const line of readLines(target, { maxBytes: HEAD_MAX_BYTES })) {
       const obj = parseJsonLine(line);
       if (!obj) continue;

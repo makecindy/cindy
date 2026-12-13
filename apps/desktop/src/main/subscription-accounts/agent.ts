@@ -33,6 +33,7 @@ import {
   type SubscriptionAccountLease,
 } from './runtime.js';
 import { readAccountBinding, readPool, writeAccountBindings, readLegacyCodexProviderId } from './store.js';
+import { findUnboundClaudeHistoryAccount } from './claudeHistoryAccount.js';
 import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 import {
   readMergedProviderAccount,
@@ -545,9 +546,15 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 if (target.kind !== 'pi' || options.deviceHosted) return startLegacy();
                 selectingFirstPiAccount = true;
               } else {
-                if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
-                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-                await writeAccountBindings(keys, kind, 'default');
+                if (readPool(kind)?.accounts.some(account => account.id === 'default')) {
+                  await writeAccountBindings(keys, kind, 'default');
+                } else {
+                  const recovered = !options.deviceHosted ? findUnboundClaudeHistoryAccount(options.resumeSessionId) : undefined;
+                  if (!recovered)
+                    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                  await writeAccountBindings(keys, kind, recovered, ref?.providerId);
+                  imported = recovered;
+                }
               }
             }
           } catch (error) {

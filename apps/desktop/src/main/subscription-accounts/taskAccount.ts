@@ -1,5 +1,6 @@
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { readAccountBinding } from './store.js';
+import { findUnboundClaudeHistoryAccount } from './claudeHistoryAccount.js';
 import { accountProviderId, pinnedOwnAccount, resolveSubscriptionPoolProvider } from './placement.js';
 import { legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
@@ -40,6 +41,7 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
     ?? (provider === 'openai' ? legacyApiKeyPoolBinding(sessionId, ref.providerId) : undefined)
     ?? (ref.providerId === 'openai' && row.agentKind === 'codex' && row.sdkSessionId ? codexHistoryAccountId : undefined)
     ?? pinnedOwnAccount(ref)
+    ?? (provider === 'anthropic' && row.sdkSessionId ? findUnboundClaudeHistoryAccount(row.sdkSessionId) : undefined)
     ?? (ref.providerId === 'anthropic' && row.sdkSessionId ? 'default' : undefined);
   if (!accountId) return null;
   const providerId = accountProviderId(provider, accountId);

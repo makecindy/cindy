@@ -11,6 +11,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPa
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
+import { writeAccountBindings } from '../subscription-accounts/store.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
@@ -375,6 +376,26 @@ async function importOne(
       } else {
         nativeIssue = 'native-unloadable';
         log.warn('native copy failed verification, falling back to handoff', { key, detail: outcome.detail });
+      }
+    }
+    if (mode === 'native' && materialized?.accountId && sdkSessionId) {
+      try {
+        await writeAccountBindings(
+          [`task:${sessionId}`, `native:${sdkSessionId}`],
+          'anthropic',
+          materialized.accountId,
+          route.providerId ?? undefined,
+          job.request.preSend,
+        );
+      } catch (err) {
+        if (err instanceof ImportAdmissionError || !importAdmitted(job)) throw err;
+        mode = 'handoff';
+        sdkSessionId = null;
+        nativeIssue = 'native-unloadable';
+        log.warn('native account binding write failed, falling back to handoff', {
+          key,
+          detail: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     job.request.preSend();

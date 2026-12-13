@@ -1543,6 +1543,44 @@ describe('maker SEND transaction', () => {
     },
   );
 
+  it.each(['send', 'prewarm'] as const)('logs a warning with diagnostics on subscription-account-unavailable during %s', async phase => {
+    const error = new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => { throw error; }),
+    });
+    const tx = createMakerSendTransaction(deps);
+    const createOpts = {
+      id: 'session-unavail',
+      agentKind: 'claude-code' as const,
+      workingDir: 'C:\\repo',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      resumeSessionId: 'resume-unavail',
+    };
+    if (phase === 'prewarm') {
+      await expect(tx.prewarmSession('session-unavail', createOpts)).resolves.toBe(false);
+    } else {
+      const result = await tx.sendToAgentAccepted('session-unavail', 'hello', createOpts);
+      expect(result).toMatchObject({
+        accepted: false,
+        outcome: { kind: 'host-send', code: 'LAZY_CREATE_FAILED', startupAdmission: 'subscription-account-unavailable' },
+      });
+    }
+    expect(deps.log.warn).toHaveBeenCalledWith(
+      'subscription account unavailable during session start',
+      expect.objectContaining({
+        sessionId: 'session-unavail',
+        code: 'LAZY_CREATE_FAILED',
+        admission: 'subscription-account-unavailable',
+        phase,
+        provider: 'anthropic',
+        missingBindingKeys: expect.any(Array),
+        poolAccountCount: expect.any(Number),
+      }),
+    );
+  });
+
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
       expect(liveSharedNativeId({

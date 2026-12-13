@@ -6,6 +6,7 @@ import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import { describeSubscriptionAccountUnavailable } from '../subscription-accounts/claudeHistoryAccount.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
@@ -1000,6 +1001,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const admission = stoppedSubscriptionAdmission(startupError);
       if (admission && err instanceof Error) {
+        if (admission === 'subscription-account-unavailable') {
+          deps.log.warn('subscription account unavailable during session start', {
+            sessionId,
+            code: 'REHYDRATE_FAILED',
+            admission,
+            phase: 'rehydrate',
+            ...describeSubscriptionAccountUnavailable({
+              sessionId,
+              providerId: createOpts.providerId,
+              agentKind: createOpts.agentKind,
+              resumeSessionId: createOpts.resumeSessionId,
+            }),
+          });
+        }
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
@@ -1077,6 +1092,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
     preferFallbackOnMissing = false,
+    phase: 'send' | 'prewarm' = 'send',
   ): Promise<ResolveSessionResult> {
     const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
@@ -1140,6 +1156,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const admission = stoppedSubscriptionAdmission(startupError);
       if (admission && err instanceof Error) {
+        if (admission === 'subscription-account-unavailable') {
+          deps.log.warn('subscription account unavailable during session start', {
+            sessionId,
+            code: 'LAZY_CREATE_FAILED',
+            admission,
+            phase,
+            ...describeSubscriptionAccountUnavailable({
+              sessionId,
+              providerId: createOpts.providerId,
+              agentKind: createOpts.agentKind,
+              resumeSessionId: createOpts.resumeSessionId,
+            }),
+          });
+        }
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
@@ -1245,7 +1275,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     },
     async prewarmSession(sessionId, createOpts) {
       if (deps.getSession(sessionId)) return false;
-      const lazy = await lazyCreateSession(sessionId, createOpts);
+      const lazy = await lazyCreateSession(sessionId, createOpts, undefined, undefined, false, 'prewarm');
       return lazy.kind === 'session';
     },
     async hydrateActiveOrcaSession(sessionId, createOpts) {
