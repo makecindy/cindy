@@ -6,7 +6,7 @@ import { normalizeProviderGroupConfig, type ProviderGroupMember } from '../../..
 import { ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { createProviderGroupDirectory } from '../directory';
 import { createProviderGroupRouter, type ProviderGroupRouterDeps } from '../router';
-import { providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights } from '../usage';
+import { createProviderGroupUsageReader, providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights, providerGroupUsageSnapshot } from '../usage';
 
 const NOW = 1_000_000;
 const OPUS = 'claude-opus-5-5';
@@ -543,6 +543,66 @@ describe('provider-group quota routing', () => {
     h.advance(11 * 60_000);
     h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
     expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
+  });
+
+  it('recovers a skipped idle member through the real reader forced refresh without it being selected first', async () => {
+    let now = NOW;
+    let sourceUpdatedAt = NOW;
+    const readLocal = vi.fn(async (_providerId: string, options?: { fresh?: boolean }) => {
+      if (options?.fresh) sourceUpdatedAt = now;
+      return { updatedAt: sourceUpdatedAt, fiveHour: { utilization: 10, resetsAt: 3_000 }, sevenDay: { utilization: 10, resetsAt: 80_000 } };
+    });
+    const reader = createProviderGroupUsageReader({
+      readLocal, readRemote: async () => null, parseSnapshot: providerGroupUsageSnapshot, cacheLocal: true,
+      now: () => now, isCurrent: () => true,
+    });
+    const config = normalizeProviderGroupConfig({
+      strategy: 'order', staleQuotaAction: 'skip',
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic' }],
+    }, 'anthropic')!;
+    const remote = config.members[1].key;
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local',
+      listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
+        isSelf: false, platform: 'darwin', appVersion: null, lastSeenAt: null, busy: false }],
+      readDeviceProviders: async () => [view('anthropic')], listReceivedShares: () => [],
+      isMobilePlatform: () => false, now: () => now,
+      readClaudeUsage: async (m) => m.kind === 'local' ? reader.read(m) : { ...snapshot(10, 10), updatedAt: now },
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false,
+      refreshMemberUsage: (m) => reader.refresh(m),
+      coolingStore: { read: () => ({}), write: vi.fn() }, now: () => now,
+    });
+    const pick = () => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS });
+    now += 11 * 60_000;
+    expect(await pick()).toMatchObject({ member: { key: remote } });
+    await vi.waitFor(() => expect(sourceUpdatedAt).toBe(now));
+    expect(readLocal).toHaveBeenCalledWith('anthropic', { fresh: true });
+    expect(await pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('does not stale-skip a native Claude member that has no snapshot reader', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const config = normalizeProviderGroupConfig({
+      strategy: 'order', staleQuotaAction: 'skip',
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic-sub-x' }],
+    }, 'anthropic-sub-x')!;
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [view('anthropic-sub-x')], localDeviceName: () => 'local',
+      listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
+        isSelf: false, platform: 'darwin', appVersion: null, lastSeenAt: null, busy: false }],
+      readDeviceProviders: async () => [view('anthropic-sub-x')], listReceivedShares: () => [],
+      isMobilePlatform: () => false, now: () => NOW,
+      readClaudeUsage: async (m) => m.kind === 'local' ? null : snapshot(10, 10),
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false, refreshMemberUsage,
+      coolingStore: { read: () => ({}), write: vi.fn() }, now: () => NOW,
+    });
+    expect(await router.pick({ providerId: 'anthropic-sub-x', agentKind: 'claude-code', model: OPUS }))
+      .toMatchObject({ member: { key: 'local' } });
     expect(refreshMemberUsage).not.toHaveBeenCalled();
   });
 

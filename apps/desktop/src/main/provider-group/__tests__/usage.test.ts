@@ -295,7 +295,8 @@ describe('providerGroupClaudeQuotaSnapshotFresh', () => {
     key: 'm', kind, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false,
   });
   const fresh = (resolved: { member: ProviderGroupMember; claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
-    shareQuota?: Parameters<typeof providerGroupClaudeQuotaSnapshotFresh>[0]['shareQuota'] },
+    shareQuota?: Parameters<typeof providerGroupClaudeQuotaSnapshotFresh>[0]['shareQuota'];
+    view?: { auth?: { native?: string }; subscriptionPool?: unknown; subscriptionAccountPool?: unknown } },
     now: number, model: string | null = 'claude-opus-5-5', agentKind = 'claude-code') =>
     providerGroupClaudeQuotaSnapshotFresh(resolved, model, now, agentKind);
 
@@ -312,6 +313,17 @@ describe('providerGroupClaudeQuotaSnapshotFresh', () => {
     const at = (offset: number) => ({ member: member('local'), claudeUsage: { ...snapshot(), updatedAt: NOW + offset } });
     expect(fresh(at(60_000), NOW)).toBe(true);
     expect(fresh(at(60_001), NOW)).toBe(false);
+  });
+
+  it('treats native Claude members without a snapshot reader as not applicable', () => {
+    const subMember: ProviderGroupMember = { ...member('local'), providerId: 'anthropic-sub-x' };
+    const view = { auth: { native: 'claude' } };
+    expect(fresh({ member: subMember, claudeUsage: null, view }, NOW)).toBeNull();
+    expect(fresh({ member: subMember, claudeUsage: null, view: { ...view, subscriptionPool: true } }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: null, view: { ...view, subscriptionAccountPool: true } }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: snapshot(), view }, NOW)).toBe(true);
+    expect(fresh({ member: member('local'), claudeUsage: null, view }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: null }, NOW)).toBe(false);
   });
 
   it('applies the same age boundary to Claude share snapshots and ignores other snapshot kinds', () => {

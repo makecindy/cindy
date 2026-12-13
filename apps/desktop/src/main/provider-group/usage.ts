@@ -463,6 +463,7 @@ export function providerGroupClaudeQuotaSnapshotFresh(
     member: ProviderGroupMember;
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
     shareQuota?: ProviderGroupShareQuotaSnapshot | null;
+    view?: { auth?: { native?: string }; subscriptionPool?: unknown; subscriptionAccountPool?: unknown };
   },
   model: string | null | undefined,
   now: number,
@@ -481,7 +482,13 @@ export function providerGroupClaudeQuotaSnapshotFresh(
     return agentKind === 'claude-code' || claudeModelFamily(model) !== null ? false : null;
   }
   if (!('claudeUsage' in member)) return null;
-  return providerGroupUsageSnapshot(member.claudeUsage, now) !== null;
+  if (providerGroupUsageSnapshot(member.claudeUsage, now) !== null) return true;
+  // A native-Claude provider outside the subscription pool has no working snapshot
+  // reader (the account-usage path only builds readers for xAI), so its snapshot is
+  // permanently missing rather than stopped. Treat it as not applicable, not stale.
+  if (member.view?.auth?.native === 'claude' && member.member.providerId !== 'anthropic'
+    && !member.view.subscriptionPool && !member.view.subscriptionAccountPool) return null;
+  return false;
 }
 
 export interface ProviderGroupUsageReaderDeps<T> {
