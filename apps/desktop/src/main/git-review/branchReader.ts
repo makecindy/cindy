@@ -1,6 +1,6 @@
 import { isSafeBranchBaseRef } from '../../shared/reviewBranchRef.js';
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -571,7 +571,7 @@ async function readRawBranchDiff(
   const pathspecs = [change.oldPath, change.path]
     .filter((p): p is string => Boolean(p))
     .map(literalPathspec);
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   const { stdout } = await runGit([
     'diff',
     ...whitespaceArgs,
@@ -594,7 +594,7 @@ async function readRawBranchDiffs(
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
   if (!comparison.mergeBaseOid || !comparison.headOid) return '';
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   const { stdout } = await runGit([
     'diff',
     ...whitespaceArgs,

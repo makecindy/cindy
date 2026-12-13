@@ -1,5 +1,5 @@
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import { indexTreeDiffs, isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
 import {
   buildCappedDiffData,
@@ -289,7 +289,7 @@ async function readRawCommitDiff(
   const pathspecs = [change.oldPath, change.path]
     .filter((p): p is string => Boolean(p))
     .map(literalPathspec);
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
@@ -309,7 +309,7 @@ async function readRawCommitDiffs(
   identity: CommitIdentity,
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid],

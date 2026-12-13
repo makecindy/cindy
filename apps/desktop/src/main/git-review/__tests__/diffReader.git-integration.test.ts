@@ -510,6 +510,29 @@ describe('git-review diffReader', () => {
     expect(substantive?.rawPatch).not.toContain('a-space.txt');
   });
 
+  it('keeps whitespace-filtered patches aligned with single reads under custom diff prefixes', async () => {
+    const cwd = repoPath;
+    const file = 'plan b/normal.txt';
+    await runGit(['config', 'diff.srcPrefix', 'old/'], { cwd });
+    await runGit(['config', 'diff.dstPrefix', 'new/'], { cwd });
+    await fs.mkdir(path.join(cwd, 'plan b'));
+    await fs.writeFile(path.join(cwd, file), 'added\n');
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed  \n');
+    await runGit(['add', '--', file, 'seed.txt'], { cwd });
+    await fs.writeFile(path.join(cwd, file), 'edited\n');
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed   \n');
+
+    const status = await readStatus(scope());
+    const options = { ignoreWhitespace: true };
+    const diffs = await readDiffs(scope(), status, options);
+    for (const source of ['staged', 'unstaged'] as const) {
+      const single = await readFileDiff(scope(), source, status.files.find((entry) => entry.path === file)!, options);
+      expect(single.rawPatch).toContain('diff --git a/plan b/normal.txt b/plan b/normal.txt\n');
+      expect(diffs[source].find((entry) => entry.path === file)).toMatchObject({ rawPatch: single.rawPatch, additions: 1 });
+      expect(diffs[source].find((entry) => entry.path === 'seed.txt')?.rawPatch).toBe('');
+    }
+  });
+
   it('keeps only substantive hunks for mixed whitespace and content changes when ignoreWhitespace is enabled', async () => {
     await fs.writeFile(path.join(repoPath, 'mixed.txt'), 'alpha\nbeta\ngamma\n');
     await runGit(['add', 'mixed.txt'], { cwd: repoPath });

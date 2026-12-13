@@ -1,5 +1,7 @@
 import type { DiffChangeKind, DiffLine, FileDiff, Hunk } from './types.js';
 
+export const IGNORE_WHITESPACE_PATCH_ARGS = ['-w', '--src-prefix=a/', '--dst-prefix=b/'] as const;
+
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
 interface RawMeta {
