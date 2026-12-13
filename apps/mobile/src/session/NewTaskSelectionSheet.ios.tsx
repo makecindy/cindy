@@ -19,15 +19,6 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const glassStyle = useNativeGlassButtonStyle({ prominent: true });
-  const readIconSpecs = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'useProjectPickerIconSpecs')
-    ? ProjectPickerIconModule.useProjectPickerIconSpecs
-    : null;
-  const resolveLetterColors = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'resolveNativeProjectLetterColors')
-    ? ProjectPickerIconModule.resolveNativeProjectLetterColors
-    : null;
-  const workspaceIconSpecs = readIconSpecs
-    ? readIconSpecs(p.selectedDeviceId, p.workspaces)
-    : null;
   const [closingPage, setClosingPage] = useState<NewTaskSelectionSheetProps['page']>(p.page);
   useEffect(() => {
     if (p.page !== null) setClosingPage(p.page);
@@ -37,6 +28,15 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
     p.onClosed?.();
   }, [p.onClosed]);
   const renderedPage = p.page ?? closingPage;
+  const readIconSpecs = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'useProjectPickerIconSpecs')
+    ? ProjectPickerIconModule.useProjectPickerIconSpecs
+    : null;
+  const resolveLetterColors = Object.prototype.hasOwnProperty.call(ProjectPickerIconModule, 'resolveNativeProjectLetterColors')
+    ? ProjectPickerIconModule.resolveNativeProjectLetterColors
+    : null;
+  const workspaceIconSpecs = readIconSpecs
+    ? readIconSpecs(p.selectedDeviceId, p.workspaces, renderedPage === 'workspace')
+    : null;
   const browsing = renderedPage === 'directory';
   const unavailable = p.busy || p.loading;
   const nativeDirectoryText = useNativeState(p.directoryInputValue ?? '');

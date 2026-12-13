@@ -544,7 +544,7 @@ export function refreshHomeSessionPr(
   load: (
     previous: HomeSessionPrInfo | null,
     options?: { reuseStatuses: boolean },
-  ) => Promise<HomeSessionPrInfo | null> & { cancel?: () => void },
+  ) => Promise<HomeSessionPrInfo | null> & { cancel?: () => void; isCancelled?: () => boolean },
   options: {
     now: number;
     refreshKey?: string;
@@ -586,6 +586,7 @@ export function refreshHomeSessionPr(
         && options.now - entry.statusAt < HOST_STATUS_CACHE_MS;
     }
   }
+  const previousEntry = entry;
   const previousSnapshot = entry?.value ?? null;
   const startedPushSeq = pushSeq;
   const parsedKey = parseHomeSessionPrCacheKey(key);
@@ -603,9 +604,19 @@ export function refreshHomeSessionPr(
   trimEntries();
   const pending = load(next.value, { reuseStatuses });
   next.cancelLoad = pending.cancel;
+  let cancelled = false;
   void pending
     .then((value) => {
       if (entries.get(key) !== next) return;
+      if (pending.isCancelled?.()) {
+        cancelled = true;
+        if (previousEntry) {
+          entries.set(key, { ...previousEntry, inflight: false, cancelLoad: undefined });
+        } else {
+          entries.delete(key);
+        }
+        return;
+      }
       const knownBeforeMerge = next.value;
       const merged = keepKnownStatus(value, knownBeforeMerge, parsedKey, startedPushSeq);
       next.value = parsedKey?.kind === 'strip' && merged
@@ -634,7 +645,9 @@ export function refreshHomeSessionPr(
     .finally(() => {
       next.inflight = false;
       next.cancelLoad = undefined;
-      listeners.get(key)?.forEach((listener) => listener());
+      if (!cancelled) {
+        listeners.get(key)?.forEach((listener) => listener());
+      }
     });
   return 0;
 }
@@ -784,21 +797,19 @@ async function loadDevicePrRefsForSession(
     entry = await task;
   }
   if (signal.aborted) return [];
-  if (entry.unsupported || entry.bySession === null) {
+  if (entry.unsupported || entry.bySession === null || entry.truncated) {
     return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
   }
-  const matched = entry.bySession.get(sessionId);
-  if (matched) return matched;
-  if (!entry.truncated) return [];
-  return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  return entry.bySession.get(sessionId) ?? [];
 }
 
 async function runWithDevicePrStatusSlot<T>(
   deviceId: string,
   signal: AbortSignal,
   task: () => Promise<T>,
+  shouldContinue?: () => boolean,
 ): Promise<T> {
-  if (signal.aborted) throw new Error('PR read superseded');
+  if (signal.aborted || (shouldContinue && !shouldContinue())) throw new Error('PR read superseded');
   let queue = devicePrStatusQueues.get(deviceId);
   if (!queue) {
     queue = { active: 0, waiters: [] };
@@ -822,9 +833,9 @@ async function runWithDevicePrStatusSlot<T>(
       queue!.waiters.push(wake);
     });
   }
-  if (signal.aborted) throw new Error('PR read superseded');
   queue.active += 1;
   try {
+    if (signal.aborted || (shouldContinue && !shouldContinue())) throw new Error('PR read superseded');
     return await task();
   } finally {
     queue.active = Math.max(0, queue.active - 1);
@@ -839,6 +850,7 @@ async function runWithDevicePrStatusSlot<T>(
 
 export interface LoadHomeSessionPrOptions {
   batchGenerationKey?: string;
+  shouldContinue?: () => boolean;
 }
 
 export function loadHomeSessionPr(
@@ -850,8 +862,9 @@ export function loadHomeSessionPr(
   reuseStatuses = false,
   periodic = false,
   options?: LoadHomeSessionPrOptions,
-): Promise<HomeSessionPrInfo | null> & { cancel: () => void } {
+): Promise<HomeSessionPrInfo | null> & { cancel: () => void; isCancelled: () => boolean } {
   const controller = new AbortController();
+  const state = { cancelled: false };
   return Object.assign(
     loadHomeSessionPrData(
       invoke,
@@ -863,9 +876,14 @@ export function loadHomeSessionPr(
       periodic,
       controller.signal,
       options,
+      state,
     ),
     {
-      cancel: () => controller.abort(),
+      cancel: () => {
+        state.cancelled = true;
+        controller.abort();
+      },
+      isCancelled: () => state.cancelled || controller.signal.aborted,
     },
   );
 }
@@ -879,12 +897,21 @@ async function loadHomeSessionPrData(
   reuseStatuses: boolean,
   periodic: boolean,
   signal: AbortSignal,
-  options?: LoadHomeSessionPrOptions,
+  options: LoadHomeSessionPrOptions | undefined,
+  state: { cancelled: boolean },
 ): Promise<HomeSessionPrInfo | null> {
+  const isCancelled = () => {
+    if (signal.aborted || (options?.shouldContinue && !options.shouldContinue())) {
+      state.cancelled = true;
+      return true;
+    }
+    return false;
+  };
+  if (isCancelled()) return previous;
   const refs = options?.batchGenerationKey
     ? await loadDevicePrRefsForSession(invoke, deviceId, sessionId, options.batchGenerationKey, signal)
     : await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
-  if (signal.aborted) return previous;
+  if (isCancelled()) return previous;
   const ref = latestPrRef(refs);
   if (!ref) return null;
   const previousRows = previous ? [previous, ...(previous.additional ?? [])] : [];
@@ -915,14 +942,15 @@ async function loadHomeSessionPrData(
   let statuses: PrStatusResult[];
   const readStatuses = () =>
     remotePrStatuses(queries, sessionId, async (channel, args) => {
-      if (signal.aborted) throw new Error('PR read superseded');
+      if (isCancelled()) throw new Error('PR read superseded');
       return invoke(deviceId, channel, args);
     });
   try {
     statuses = options?.batchGenerationKey
-      ? await runWithDevicePrStatusSlot(deviceId, signal, readStatuses)
+      ? await runWithDevicePrStatusSlot(deviceId, signal, readStatuses, options.shouldContinue)
       : await readStatuses();
   } catch {
+    if (isCancelled()) return previous;
     return build(null);
   }
   for (const status of statuses) {

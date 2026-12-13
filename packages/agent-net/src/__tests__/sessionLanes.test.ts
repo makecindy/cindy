@@ -370,6 +370,36 @@ it('v2: writes the same frame bytes as v1 to a v1 peer and for messages below a 
   }
 });
 
+it('detaches oversized head and tail buffers across many fragments without rescanning retained chunks', () => {
+  const delivered: unknown[] = [];
+  const receiver = new SessionLanes({ write() {}, deliver: (message) => { delivered.push(message); }, onError(error) { throw error; } });
+  const payload = JSON.stringify({ m: 'x'.repeat(30_000), c: 'push' });
+  const encoded = Buffer.from(payload);
+  const frame1 = Buffer.alloc(4 + encoded.length);
+  frame1.writeUInt32BE(encoded.length, 0);
+  encoded.copy(frame1, 4);
+  const tailHeader = Buffer.alloc(4);
+  tailHeader.writeUInt32BE(64_000, 0);
+  const combined = Buffer.concat([frame1, tailHeader, Buffer.alloc(60, 0x61)]);
+  const oversized = new Uint8Array(2 * 1024 * 1024);
+  oversized.set(combined, 0);
+  receiver.receive('normal', oversized.subarray(0, combined.length));
+  expect(delivered).toHaveLength(1);
+  const state = (receiver as unknown as { inbound: Array<{ chunks: Uint8Array[] }> }).inbound[1];
+  expect(state.chunks).toHaveLength(1);
+  expect(state.chunks[0].buffer.byteLength).toBeLessThanOrEqual(state.chunks[0].byteLength * 2);
+
+  for (let i = 0; i < 400; i += 1) {
+    const slab = new Uint8Array(64 * 1024);
+    slab.fill(0x62, 0, 128);
+    receiver.receive('normal', slab.subarray(0, 128));
+  }
+  expect(state.chunks.length).toBe(401);
+  for (const chunk of state.chunks) {
+    expect(chunk.buffer.byteLength).toBeLessThanOrEqual(chunk.byteLength * 2);
+  }
+});
+
 function bodyPeers() {
   const bodies = new Map<number, { bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number }>();
   let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void, toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;

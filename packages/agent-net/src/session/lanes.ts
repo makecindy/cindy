@@ -207,9 +207,14 @@ export class SessionLanes {
       this.heldBytes += length;
     }
     if (this.heldBytes + state.length > MAX_SESSION_HELD_BYTES) { this.fail(new Error('AGENT_NET_SESSION_BACKLOG')); return; }
-    for (let i = 0; i < state.chunks.length; i++) {
-      const chunk = state.chunks[i];
-      if (chunk.buffer.byteLength > chunk.byteLength * 2) state.chunks[i] = chunk.slice();
+    const chunkCount = state.chunks.length;
+    if (chunkCount > 0) {
+      const head = state.chunks[0];
+      if (head.buffer.byteLength > head.byteLength * 2) state.chunks[0] = head.slice();
+      if (chunkCount > 1) {
+        const tail = state.chunks[chunkCount - 1];
+        if (tail.buffer.byteLength > tail.byteLength * 2) state.chunks[chunkCount - 1] = tail.slice();
+      }
     }
     this.pump();
   }

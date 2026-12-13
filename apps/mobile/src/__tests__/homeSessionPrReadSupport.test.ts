@@ -180,6 +180,122 @@ describe('home row PR reads from a computer that does not offer them', () => {
     expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
     expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(2);
   });
+
+  it('falls back to per-session pr-refs:list even for matched sessions when list-all is truncated', async () => {
+    const pinnedOld = { ...ref, id: 'pinned-old', sessionId: 's-1', prNumber: 10, pinned: true, lastSeenAt: 100 };
+    const newerUnpinned = { ...ref, id: 'newer', sessionId: 's-1', prNumber: 20, pinned: false, lastSeenAt: 500 };
+    const truncatedBatch = Array.from({ length: 2_000 }, (_, i) =>
+      i === 0 ? pinnedOld : { ...ref, id: `other-${i}`, sessionId: `other-${i}`, prNumber: i + 100, lastSeenAt: 1 },
+    );
+    const remote = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list-all') return truncatedBatch;
+      if (channel === REFS && args[0] === 's-1') return [pinnedOld, newerUnpinned];
+      if (channel === STATUS) {
+        const queries = (args[0] as { queries: Array<{ prNumber: number }> }).queries;
+        return queries.map((q) => ({
+          ok: true,
+          owner: 'o',
+          repo: 'r',
+          prNumber: q.prNumber,
+          status: 'open',
+          title: `PR ${q.prNumber}`,
+          htmlUrl: `https://github.com/o/r/pull/${q.prNumber}`,
+          branch: 'main',
+          unresolvedCount: 0,
+        }));
+      }
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-trunc');
+    const result = await loadHomeSessionPr(invoke, 'big-mac', 's-1', null, false, false, false, { batchGenerationKey: 'gen-trunc' });
+    expect(result?.ref.prNumber).toBe(20);
+    expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(1);
+  });
+
+  it('skips queued pr-status RPCs when Home hides or unmounts and leaves cache unfetched for resume', async () => {
+    const statusReleases: Array<() => void> = [];
+    const statusSessions: string[] = [];
+    const remote = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list-all') {
+        return ['s-1', 's-2', 's-3', 's-4'].map((sid, i) => ({
+          ...ref,
+          id: `pr-${i + 1}`,
+          sessionId: sid,
+          prNumber: i + 1,
+        }));
+      }
+      if (channel === STATUS) {
+        const req = args[0] as { sessionId: string; queries: Array<{ prNumber: number }> };
+        statusSessions.push(req.sessionId);
+        await new Promise<void>((resolve) => statusReleases.push(resolve));
+        return req.queries.map((q) => ({
+          ok: true,
+          owner: 'o',
+          repo: 'r',
+          prNumber: q.prNumber,
+          status: 'open',
+          title: `PR ${q.prNumber}`,
+          htmlUrl: `https://github.com/o/r/pull/${q.prNumber}`,
+          branch: 'main',
+          unresolvedCount: 0,
+        }));
+      }
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-hide');
+    let homeVisible = true;
+    const key3 = homeSessionPrCacheKey('1', 'hide-mac', 's-3', false);
+    const key4 = homeSessionPrCacheKey('1', 'hide-mac', 's-4', false);
+    let cancel4: (() => void) | undefined;
+
+    refreshHomeSessionPr(
+      homeSessionPrCacheKey('1', 'hide-mac', 's-1', false),
+      (prev) => loadHomeSessionPr(invoke, 'hide-mac', 's-1', prev, false, false, false, { batchGenerationKey: 'gen-hide', shouldContinue: () => homeVisible }),
+      { now: 1_000 },
+    );
+    refreshHomeSessionPr(
+      homeSessionPrCacheKey('1', 'hide-mac', 's-2', false),
+      (prev) => loadHomeSessionPr(invoke, 'hide-mac', 's-2', prev, false, false, false, { batchGenerationKey: 'gen-hide', shouldContinue: () => homeVisible }),
+      { now: 1_000 },
+    );
+    refreshHomeSessionPr(
+      key3,
+      (prev) => loadHomeSessionPr(invoke, 'hide-mac', 's-3', prev, false, false, false, { batchGenerationKey: 'gen-hide', shouldContinue: () => homeVisible }),
+      { now: 1_000 },
+    );
+    refreshHomeSessionPr(
+      key4,
+      (prev) => {
+        const pending = loadHomeSessionPr(invoke, 'hide-mac', 's-4', prev, false, false, false, { batchGenerationKey: 'gen-hide', shouldContinue: () => homeVisible });
+        cancel4 = pending.cancel;
+        return pending;
+      },
+      { now: 1_000 },
+    );
+
+    await vi.waitFor(() => expect(statusReleases).toHaveLength(2));
+    cancel4?.();
+    homeVisible = false;
+    while (statusReleases.length > 0) {
+      statusReleases.shift()!();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    }
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    expect(statusSessions).toEqual(['s-1', 's-2']);
+    expect(readHomeSessionPr(key3)).toBeNull();
+    expect(readHomeSessionPr(key4)).toBeNull();
+
+    homeVisible = true;
+    const resumed = refreshHomeSessionPr(
+      key3,
+      (prev) => loadHomeSessionPr(invoke, 'hide-mac', 's-3', prev, false, false, false, { batchGenerationKey: 'gen-hide', shouldContinue: () => homeVisible }),
+      { now: 2_000, eventful: true, reuseRecentStatuses: true },
+    );
+    expect(resumed).toBe(0);
+    await vi.waitFor(() => expect(statusReleases).toHaveLength(1));
+    statusReleases.shift()!();
+    await vi.waitFor(() => expect(readHomeSessionPr(key3)?.ref.prNumber).toBe(3));
+  });
 });
 
 describe('PR status synchronization, push updates and periodic refresh clock', () => {
