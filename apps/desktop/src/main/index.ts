@@ -21,6 +21,7 @@ import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js'
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
+import { linuxCutoverPaths, linuxDesktopTarget } from './linuxCutoverBinding.js';
 import { launchDesktop } from './desktopStartupLifecycle.js';
 import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
@@ -106,17 +107,27 @@ async function startDesktop(): Promise<void> {
     appVersion: app.getVersion(),
   });
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
-  const requiresAttach = app.isPackaged && !instanceConfig && isHostProfileAdopted(app.getPath('userData'));
-  const earlyGpuPolicy = requiresAttach ? configureGpu(false) : undefined;
-  if (requiresAttach) {
-    bufferCindyVersionOpenEvents();
-    try { await attachAdoptedDesktop(app.getPath('userData'), process.env); }
-    catch (error) {
-      if (!(error instanceof AdmissionError)) throw error;
-      const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-      dialog.showErrorBox('Cindy', t('profileHandover.' + error.code));
-      exit(1);
+  const source = app.getPath('userData');
+  const linuxPaths = app.isPackaged && !instanceConfig && process.platform === 'linux'
+    ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
+  let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
+  try {
+    const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
+    const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
+    if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
+      earlyGpuPolicy = configureGpu(false);
+      bufferCindyVersionOpenEvents();
+      await attachAdoptedDesktop(linuxTarget ?? source, process.env);
+      if (linuxPaths && linuxTarget) {
+        if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        app.setPath('userData', linuxTarget);
+      }
     }
+  } catch (error) {
+    if (!(error instanceof AdmissionError)) throw error;
+    const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+    dialog.showErrorBox('Cindy', t('profileHandover.' + error.code));
+    exit(1);
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
