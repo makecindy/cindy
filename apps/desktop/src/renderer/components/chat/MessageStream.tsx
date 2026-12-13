@@ -73,6 +73,7 @@ export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
   computePinnedScrollTop,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
 } from '@cindy/maker-shared/turn-top-anchor';
 import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
@@ -5205,6 +5206,7 @@ export function MessageStream({
       el.clientHeight > 0;
     let anchorTopInContent: number | null = null;
     let replyHeightPx: number | null = null;
+    let resolvedAnchorKey: string | null = span?.startKey ?? null;
     if (allowTopAnchor && itemsRef.current && span) {
       const startEl = findRenderItemElement(itemsRef.current, span.startKey);
       if (startEl) {
@@ -5215,13 +5217,35 @@ export function MessageStream({
               ? findRenderItemElement(itemsRef.current, span.endKey)
               : null;
           const endRect = endEl ? endEl.getBoundingClientRect() : null;
-          const spanHeight =
+          const containerTop = el.getBoundingClientRect().top;
+          const replyBottom =
             endRect && endRect.height > 0
-              ? Math.max(startRect.height, endRect.bottom - startRect.top)
-              : startRect.height;
-          replyHeightPx = spanHeight;
-          anchorTopInContent =
-            startRect.top - el.getBoundingClientRect().top + el.scrollTop;
+              ? Math.max(startRect.bottom, endRect.bottom)
+              : startRect.bottom;
+          const readableViewportHeight = Math.max(
+            0,
+            el.clientHeight - Math.max(0, bottomPaddingRef.current || 0),
+          );
+          const questionEl = span.questionKey
+            ? findRenderItemElement(itemsRef.current, span.questionKey)
+            : null;
+          const questionRect = questionEl ? questionEl.getBoundingClientRect() : null;
+          const leadHeightPx =
+            questionRect && questionRect.height > 0
+              ? startRect.top - questionRect.top
+              : -1;
+          const useQuestionAnchor =
+            questionRect !== null &&
+            questionRect.height > 0 &&
+            shouldAnchorTurnToQuestion({
+              leadHeightPx,
+              readableViewportHeightPx: readableViewportHeight,
+            });
+          const anchorRect = useQuestionAnchor ? questionRect : startRect;
+          resolvedAnchorKey =
+            useQuestionAnchor && span.questionKey ? span.questionKey : span.startKey;
+          replyHeightPx = Math.max(anchorRect.height, replyBottom - anchorRect.top);
+          anchorTopInContent = anchorRect.top - containerTop + el.scrollTop;
         }
       }
     }
@@ -5249,11 +5273,11 @@ export function MessageStream({
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
       const applyAnchoredReplyTopSnapshot = () => {
-        if (!span || !itemsRef.current) {
+        if (!resolvedAnchorKey || !itemsRef.current) {
           refreshViewportAnchor();
           return;
         }
-        const startTarget = findRenderItemElement(itemsRef.current, span.startKey);
+        const startTarget = findRenderItemElement(itemsRef.current, resolvedAnchorKey);
         if (!startTarget || !el) {
           refreshViewportAnchor();
           return;
@@ -5262,7 +5286,7 @@ export function MessageStream({
         const containerRect = el.getBoundingClientRect();
         const rootCId = readViewportChildAnchorClientId(startTarget);
         lastViewportTopRef.current = {
-          viewportTopKey: span.startKey,
+          viewportTopKey: resolvedAnchorKey,
           offset: containerRect.top - startTargetRect.top,
           ...(rootCId ? { messageClientId: rootCId, messageOffset: containerRect.top - startTargetRect.top } : {}),
         };

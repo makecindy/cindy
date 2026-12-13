@@ -6,8 +6,10 @@ import {
 } from '@cindy/maker-shared/message-window';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
+  MIN_VISIBLE_REPLY_OPENING_PX,
   evaluateMobileTurnTopAnchor,
   findLatestTurnReplyKey,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
   type MobileTurnTopAnchorDecision,
   type MobileTurnTopAnchorInput,
@@ -22,8 +24,10 @@ import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
 export {
   DEFAULT_TURN_TOP_PADDING_PX,
+  MIN_VISIBLE_REPLY_OPENING_PX,
   evaluateMobileTurnTopAnchor,
   findLatestTurnReplyKey,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
   type MobileTurnTopAnchorDecision,
   type MobileTurnTopAnchorInput,
@@ -587,6 +591,98 @@ export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
   return strippedProse.replace(/__CODE_BLOCK_(\d+)__/g, (_, idx) => codeBlocks[Number(idx)] ?? '');
 }
 
+export interface MobileTurnQuestionLead {
+  questionKey: string;
+  questionIndex: number;
+  leadHeightPx: number;
+}
+
+function estimateMobileItemHeightPx(item: MobileMessageRenderItem, isQuestion: boolean): number {
+  if (item.type === 'message' || item.type === 'pending_send') {
+    const body = extractMessageBody(item);
+    const visibleText = visibleMarkdownTextForHeightEstimate(body);
+    let lines = 0;
+    if (visibleText.length > 0) {
+      for (const line of visibleText.split('\n')) {
+        if (!line) {
+          lines += 1;
+          continue;
+        }
+        let w = 0;
+        for (let i = 0; i < line.length; i += 1) {
+          w += line.charCodeAt(i) > 127 ? 2 : 1;
+        }
+        lines += Math.max(1, Math.ceil(w / 24));
+      }
+    }
+    const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
+    const imgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    const anyItem = item as any;
+    const attachmentCount =
+      (Array.isArray(anyItem.message?.attachments) ? anyItem.message.attachments.length : 0)
+      + (Array.isArray(anyItem.message?.images) ? anyItem.message.images.length : 0)
+      + (Array.isArray(anyItem.attachments) ? anyItem.attachments.length : 0);
+    const imageCount = (imgMatches ? imgMatches.length : 0) + attachmentCount;
+    const effectiveLines = lines > 0 ? lines : (imageCount > 0 ? 0 : 1);
+    return effectiveLines * 26 + imageCount * 113 + (isQuestion ? 32 : 24);
+  }
+  return 48;
+}
+
+export function findMobileTurnQuestionLead(
+  items: readonly MobileMessageRenderItem[],
+  replyIndex: number,
+): MobileTurnQuestionLead | null {
+  if (replyIndex <= 0 || replyIndex >= items.length) return null;
+  const replyItem = items[replyIndex];
+  if (replyItem.type === 'message' && isNewTurnAssistant(replyItem.message, false)) {
+    return null;
+  }
+
+  let questionIndex = -1;
+  let questionKey: string | null = null;
+  for (let i = replyIndex - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    if (item.type === 'pending_send') {
+      questionIndex = i;
+      questionKey = key;
+      break;
+    }
+    if (item.type === 'message') {
+      const role = item.message?.role;
+      const messageKind = item.message?.kind;
+      const isSynthetic = isMessageSyntheticTrigger(item.message);
+      if (role === 'user' || messageKind === 'user' || isSynthetic) {
+        if (isSynthetic) return null;
+        questionIndex = i;
+        questionKey = key;
+        break;
+      }
+      if (
+        (role === 'assistant' || messageKind === 'assistant')
+        && !item.message?.systemCardType
+        && (item.message?.turnCompleted === true || item.message?.isTurnFinalAssistant === true)
+      ) {
+        return null;
+      }
+    }
+  }
+
+  if (questionIndex < 0 || !questionKey) return null;
+
+  let leadHeightPx = 0;
+  for (let k = questionIndex; k < replyIndex; k += 1) {
+    leadHeightPx += estimateMobileItemHeightPx(items[k], k === questionIndex);
+  }
+
+  return {
+    questionKey,
+    questionIndex,
+    leadHeightPx,
+  };
+}
+
 export function doesMobileReplyOverflowViewport(input: {
   textLength: number;
   lineCount: number;
@@ -597,6 +693,7 @@ export function doesMobileReplyOverflowViewport(input: {
   topInsetPx?: number;
   bottomInsetPx?: number;
   measuredReplyHeightPx?: number | null;
+  leadHeightPx?: number;
   text?: string;
 }): boolean {
   const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
@@ -606,8 +703,11 @@ export function doesMobileReplyOverflowViewport(input: {
   if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight || unobscuredHeight <= 0) {
     return false;
   }
+  const leadHeight = typeof input.leadHeightPx === 'number' && Number.isFinite(input.leadHeightPx) && input.leadHeightPx > 0
+    ? input.leadHeightPx
+    : 0;
   if (typeof input.measuredReplyHeightPx === 'number' && Number.isFinite(input.measuredReplyHeightPx) && input.measuredReplyHeightPx > 0) {
-    return input.measuredReplyHeightPx > Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
+    return input.measuredReplyHeightPx + leadHeight > Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   }
   const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   let wrappedLineCount = 0;
@@ -629,6 +729,6 @@ export function doesMobileReplyOverflowViewport(input: {
   const imagesHeight = typeof input.imageCount === 'number' && Number.isFinite(input.imageCount) && input.imageCount > 0
     ? input.imageCount * 113
     : 0;
-  const estimatedHeight = estimatedLines * 26 + imagesHeight;
+  const estimatedHeight = estimatedLines * 26 + imagesHeight + leadHeight;
   return estimatedHeight > threshold;
 }

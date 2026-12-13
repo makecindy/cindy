@@ -453,6 +453,7 @@ import {
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  findMobileTurnQuestionLead,
   isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
@@ -465,6 +466,7 @@ import {
   mobileMessageListBottomPadding,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
+  shouldAnchorTurnToQuestion,
   shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
   shouldResetTurnTopOverride,
@@ -2217,6 +2219,19 @@ export function MessageRenderer({
       : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+    const unobscuredViewportHeight = Math.max(
+      0,
+      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+    );
+    const questionLead = findMobileTurnQuestionLead(currentItems, reply.index);
+    const useQuestionAnchor =
+      questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx,
+        readableViewportHeightPx: unobscuredViewportHeight,
+      });
+    const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
+    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
@@ -2226,10 +2241,12 @@ export function MessageRenderer({
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      leadHeightPx: anchorLeadHeightPx,
     });
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
+      anchorIndex: targetAnchorIndex,
       contentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
