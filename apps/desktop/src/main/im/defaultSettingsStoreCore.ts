@@ -18,6 +18,7 @@ import {
   isImDefaultEffort,
   isImDefaultPermissionMode,
   isImDefaultPluginEngineEffort,
+  isImReplyFormat,
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -36,6 +37,7 @@ import { validateOptionalSettingsFields } from '../maker-host/settings-inspectio
 function validateInspectionSettings(raw: Record<string, unknown>): void {
   const nullableText = (value: unknown) => value === null || typeof value === 'string';
   validateOptionalSettingsFields(raw, { agentKind: isImDefaultAgentKind, permissionMode: isImDefaultPermissionMode,
+    replyFormat: isImReplyFormat,
     groupPermissionMode: isImDefaultPermissionMode, groupCtrPermissionMode: isImDefaultPermissionMode,
     modelGroup: nullableText,
     providerId: nullableText, model: value => typeof value === 'string', effort: isImDefaultEffort, agents: isRecord });
@@ -113,6 +115,10 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
     permissionMode: isImDefaultPermissionMode(r.permissionMode)
       ? r.permissionMode
       : IM_DEFAULT_SETTINGS.permissionMode,
+    // 旧文件没有这个键: 缺省 card = 升级后行为不变。
+    replyFormat: isImReplyFormat(r.replyFormat)
+      ? r.replyFormat
+      : IM_DEFAULT_SETTINGS.replyFormat,
     groupPermissionMode: readGroupPermissionMode(r),
     ...(modelGroup ? { modelGroup } : {}),
     agents: {
@@ -592,6 +598,9 @@ function settingsOverrides(
   if (value.permissionMode !== defaults.permissionMode) {
     overrides.permissionMode = value.permissionMode;
   }
+  if (value.replyFormat !== defaults.replyFormat) {
+    overrides.replyFormat = value.replyFormat;
+  }
   if (value.groupPermissionMode !== defaults.groupPermissionMode) {
     overrides.groupPermissionMode = value.groupPermissionMode;
   }
@@ -613,6 +622,7 @@ function settingsCustomizedKeys(value: ImDefaultSettings, defaults: ImDefaultSet
   const keys: string[] = [];
   if (value.agentKind !== defaults.agentKind) keys.push('agentKind');
   if (value.permissionMode !== defaults.permissionMode) keys.push('permissionMode');
+  if (value.replyFormat !== defaults.replyFormat) keys.push('replyFormat');
   if (value.groupPermissionMode !== defaults.groupPermissionMode) {
     keys.push('groupPermissionMode');
   }
@@ -635,6 +645,7 @@ function cloneSettings(settings: ImDefaultSettings): ImDefaultSettings {
   return {
     agentKind: settings.agentKind,
     permissionMode: settings.permissionMode,
+    replyFormat: settings.replyFormat,
     groupPermissionMode: settings.groupPermissionMode,
     ...(settings.modelGroup ? { modelGroup: settings.modelGroup } : {}),
     agents: {
