@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import { admitHostProfile } from './handover-admission.js';
+import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { authenticateCutoverClient, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { openLinuxCutover } from './linux-production-cutover.js';
+import { captureCutoverStartup, listenForCutoverClient, startHostProfileCutover } from './production-cutover.js';
+
+async function registerDesktop(profile: string) {
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    return next(specifier === 'original-fs' ? 'node:fs' : specifier, context);
+  } });
+  try {
+    const { beginDesktopDevInstance } = await import('../../../desktop/src/main/devStartupStatus.js');
+    return await beginDesktopDevInstance({ userDataDir: profile, dbFilePrefix: 'cindy', rootDir: profile, passive: false, isolated: false });
+  } finally { hook.deregister(); }
+}
+
+function fixture(t: TestContext, publish = true) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-source-')));
+  const paths = linuxCutoverPaths(home, 'global');
+  const registry = join(paths.source, '.dev-instances');
+  mkdirSync(registry, { recursive: true, mode: 0o700 });
+  writeFileSync(join(paths.source, 'settings.json'), '{"enabled":true}');
+  writeFileSync(join(paths.source, 'host-api-token'), 'old-fixture');
+  t.after(() => { try { chmodSync(registry, 0o700); } finally { rmSync(home, { recursive: true, force: true }); } });
+  if (publish) publishLinuxRetirement(paths, paths.source, 'linux:01234567-89ab-4cde-8123-0123456789ab', 'fixture', 7);
+  const startNs = lstatSync(registry, { bigint: true }).mtimeNs + 1n;
+  return { paths, registry, clock: async () => ({ boot: 'linux:next', startNs }) };
+}
+
+test('a Linux source receipt accepts only the fixed physical target and the next clean boot', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { paths, registry, clock } = fixture(t);
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'WRITER_RESTART_REQUIRED' });
+  await assert.rejects(openLinuxCutover(paths, async () => ({ ...await clock(), boot: 'linux:01234567-89ab-4cde-8123-0123456789ab' })), { code: 'WRITER_RESTART_REQUIRED' });
+  await assert.rejects(openLinuxCutover(paths, async () => ({ ...await clock(), startNs: 0n })), { code: 'WRITER_RESTART_REQUIRED' });
+  const real = paths.target + '-moved';
+  renameSync(paths.target, real);
+  symlinkSync(real, paths.target);
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'HANDOVER_UNVERIFIED' });
+  rmSync(paths.target);
+  mkdirSync(paths.target);
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'HANDOVER_UNVERIFIED' });
+  assert.ok(lstatSync(registry).mode & 0o200);
+});
+
+test('a Linux receipt admits independent profiles and refuses physical aliases of its source or target', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { paths } = fixture(t);
+  const home = dirname(paths.source);
+  const id = JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8')).id as string;
+  const refused = (source: string, resetId?: string) =>
+    assert.throws(() => linuxDesktopTarget(paths, source, resetId), { code: 'HANDOVER_UNVERIFIED' }, source);
+  const independent = join(home, 'Independent');
+  mkdirSync(independent);
+  assert.equal(linuxDesktopTarget(paths, independent), undefined);
+  assert.equal(linuxDesktopTarget(paths, join(home, 'fresh', 'profile')), undefined);
+  symlinkSync(paths.source, join(home, 'source-alias'));
+  symlinkSync(join(paths.source, '.dev-instances'), join(home, 'registry-hop'));
+  symlinkSync(paths.target, join(home, 'target-alias'));
+  symlinkSync(join(home, 'missing'), join(home, 'dangling'));
+  mkdirSync(join(paths.source, 'nested'));
+  symlinkSync(join(paths.source, 'nested'), join(home, 'nested-alias'));
+  for (const source of [join(home, 'source-alias'), join(home, 'source-alias', 'fresh'), join(paths.source, 'nested'), join(home, 'nested-alias'),
+    join(paths.source, 'fresh', 'profile'), join(home, 'registry-hop') + '/..', join(home, 'registry-hop') + '/../fresh',
+    join(home, 'target-alias'), join(paths.target, 'fresh'), join(home, 'dangling'), join(home, 'dangling', 'fresh'), 'relative']) refused(source);
+  assert.throws(() => linuxDesktopTarget(paths, paths.target), { code: 'WRITER_RESTART_REQUIRED' });
+  refused(independent, id);
+  refused(paths.target, id);
+  assert.ok(existsSync(join(paths.receipt, 'record.json')));
+  const movedSource = join(home, 'moved-source');
+  renameSync(paths.source, movedSource);
+  try { refused(movedSource); refused(join(movedSource, 'fresh')); } finally { renameSync(movedSource, paths.source); }
+  const movedTarget = join(home, 'moved-target');
+  renameSync(paths.target, movedTarget);
+  try { refused(movedTarget); } finally { renameSync(movedTarget, paths.target); }
+  chmodSync(join(paths.receipt, 'record.json'), 0o644);
+  try { refused(independent); } finally { chmodSync(join(paths.receipt, 'record.json'), 0o600); }
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'WRITER_RESTART_REQUIRED' });
+  assert.equal(linuxDesktopTarget(paths, independent), undefined);
+});
+
+test('without a Linux receipt a sealed registry refuses aliases of the source but not independent profiles', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { paths, registry } = fixture(t, false);
+  const home = dirname(paths.source);
+  const alias = join(home, 'source-alias');
+  symlinkSync(paths.source, alias);
+  assert.equal(linuxDesktopTarget(paths, alias), undefined);
+  chmodSync(registry, 0o500);
+  for (const source of [paths.source, alias])
+    assert.throws(() => linuxDesktopTarget(paths, source), { code: 'HANDOVER_UNVERIFIED' }, source);
+  assert.equal(linuxDesktopTarget(paths, join(home, 'Independent')), undefined);
+});
+
+test('Linux retries interrupted import and publication, denies released registration and attaches at the target', {
+  skip: process.platform !== 'linux' || process.getuid?.() === 0, timeout: 20_000,
+}, async t => {
+  const { paths, registry, clock } = fixture(t);
+  const oldAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  const appData = join(paths.source, '..');
+  process.env.CINDY_HOST_APP_DATA_DIR = appData;
+  t.after(() => {
+    if (oldAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = oldAppData;
+  });
+  const drizzle = join(appData, 'drizzle');
+  mkdirSync(drizzle);
+  writeFileSync(join(drizzle, '0000_test.sql'), 'SELECT 1');
+  const account = 'cindy-synthetic.db';
+  const db = new DatabaseSync(join(paths.source, account));
+  db.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0')");
+  db.close();
+  prepareMigrationRuntimeManifest(join(paths.source, account), drizzle, 0);
+  const captured = await captureCutoverStartup(paths.target, true);
+  const ledger = join(paths.target, 'writer-admission.sqlite');
+  const ledgerBefore = readFileSync(ledger);
+  const moved = paths.receipt + '-moved';
+  renameSync(paths.receipt, moved);
+  await assert.rejects(startHostProfileCutover(paths.target, captured, drizzle, () => false, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(readFileSync(ledger), ledgerBefore);
+  renameSync(moved, paths.receipt);
+  for (const point of ['before-copy', 'after-copy', 'after-fence', 'published'] as const) {
+    const live = await openLinuxCutover(paths, clock);
+    let copied = false;
+    let interrupted: string | undefined;
+    const stop = (at: string): never => { interrupted = at; throw new Error(at); };
+    const admit = () => admitHostProfile(paths.target, drizzle, {
+      ...live.cutover,
+      async prepareProfile(root) {
+        if (point === 'before-copy') stop(point);
+        const imported = await live.cutover.prepareProfile!(root);
+        copied = true;
+        if (point === 'after-copy') stop(point);
+        return imported;
+      },
+      sealRetirement() {
+        live.cutover.sealRetirement!();
+        if (point === 'after-fence') stop(point);
+      },
+    });
+    try {
+      if (point !== 'published') {
+        await assert.rejects(admit(), { code: 'HANDOVER_UNVERIFIED' });
+        assert.equal(interrupted, point);
+        assert.equal(copied, point !== 'before-copy');
+        assert.equal(!!(lstatSync(registry).mode & 0o200), point !== 'after-fence');
+        continue;
+      }
+      const occupancy = await admit();
+      try {
+        assert.throws(() => writeFileSync(join(registry, 'legacy.json.tmp'), '{}', { flag: 'wx' }), { code: 'EACCES' });
+        assert.equal(readFileSync(join(paths.target, 'settings.json'), 'utf8'), '{"enabled":true}');
+        assert.equal(lstatSync(join(paths.target, 'host-api-token'), { throwIfNoEntry: false }), undefined);
+        const token = 'dedicated-target-fixture';
+        writeFileSync(join(paths.target, 'host-api-token'), token, { mode: 0o600 });
+        const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid };
+        const close = await listenForCutoverClient(occupancy.admission!, endpoint, token, async () => undefined);
+        try {
+          await assert.rejects(authenticateCutoverClient(paths.source, endpoint));
+          const grant = await authenticateCutoverClient(linuxDesktopTarget(paths, paths.source)!, endpoint);
+          assert.equal(grant.directory, join(paths.target, 'host-client-singleton'));
+          const revoked = once(live.signal, 'abort');
+          chmodSync(registry, 0o700);
+          assert.throws(live.cutover.assertCurrent, { code: 'HANDOVER_UNVERIFIED' });
+          await revoked;
+          await assert.rejects(authenticateCutoverClient(paths.target, endpoint));
+        } finally { await close(); }
+      } finally { occupancy.release(); }
+    } finally { live.release(); }
+  }
+});
+
+test('an occupied Linux target leaves the original Desktop registration available', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { paths } = fixture(t, false);
+  mkdirSync(paths.target, { recursive: true });
+  const settings = join(paths.target, 'settings.json');
+  writeFileSync(settings, 'existing');
+  assert.throws(() => publishLinuxRetirement(paths, paths.source, 'linux:' + randomUUID(), 'fixture', 8), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(existsSync(paths.receipt), false);
+  assert.equal(linuxDesktopTarget(paths, paths.source), undefined);
+  const quit = await registerDesktop(paths.source);
+  quit();
+  assert.equal(readFileSync(settings, 'utf8'), 'existing');
+});
+
+test('a pending Linux import rejects stale registration proof and a fresh retirement can finish', {
+  skip: process.platform !== 'linux' || process.getuid?.() === 0, timeout: 20_000,
+}, async t => {
+  const { paths, registry, clock } = fixture(t);
+  const appData = join(paths.source, '..');
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = appData;
+  t.after(() => { if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR; else process.env.CINDY_HOST_APP_DATA_DIR = previous; });
+  const first = await openLinuxCutover(paths, clock);
+  const id = () => JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8')).id as string;
+  const original = id();
+  let lockedReset: string | undefined;
+  try {
+    await assert.rejects(admitHostProfile(paths.target, appData, { ...first.cutover, async prepareProfile() {
+      try { linuxDesktopTarget(paths, paths.source, original); }
+      catch (error) { lockedReset = (error as NodeJS.ErrnoException).code; }
+      throw new Error('before-copy');
+    } }), { code: 'HANDOVER_UNVERIFIED' });
+  } finally { first.release(); }
+  const stamp = () => JSON.parse(readFileSync(join(paths.receipt, 'registry', 'record.json'), 'utf8')).stamp;
+  const initialStamp = stamp();
+  const quit = await registerDesktop(paths.source);
+  quit();
+  assert.deepEqual(readdirSync(registry), []);
+  const nextBoot = 'linux:' + randomUUID();
+  const reboot = async () => ({ boot: nextBoot, startNs: lstatSync(registry, { bigint: true }).mtimeNs + 1n });
+  await assert.rejects(openLinuxCutover(paths, reboot), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(linuxDesktopTarget(paths, paths.source, original), undefined);
+  assert.equal(lockedReset, 'WRITER_STILL_RUNNING');
+  assert.equal(linuxDesktopTarget(paths, paths.source), undefined);
+  const owner = () => ({ dataOwnerId: 'fixture', generation: 9 });
+  await assert.rejects(retireDesktopTransports(paths.source, owner, () => true, async () => { throw new Error('still connected'); }, paths), /still connected/);
+  assert.equal(existsSync(paths.receipt), false);
+  await retireDesktopTransports(paths.source, owner, () => true, async () => {}, paths);
+  const { boot } = JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8'));
+  assert.notEqual(id(), original);
+  assert.throws(() => linuxDesktopTarget(paths, paths.source, original), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(openLinuxCutover(paths, async () => ({ ...await reboot(), boot })), { code: 'WRITER_RESTART_REQUIRED' });
+  const next = await openLinuxCutover(paths, reboot);
+  assert.equal(stamp(), String(lstatSync(registry, { bigint: true }).mtimeNs));
+  assert.notEqual(stamp(), initialStamp);
+  try {
+    const occupancy = await admitHostProfile(paths.target, appData, next.cutover);
+    occupancy.release();
+    assert.equal(linuxDesktopTarget(paths, paths.source), paths.target);
+    assert.equal(linuxDesktopTarget(paths, paths.target), paths.target);
+    assert.throws(() => linuxDesktopTarget(paths, paths.target, id()), { code: 'HANDOVER_UNVERIFIED' });
+    assert.throws(() => linuxDesktopTarget(paths, paths.source, id()), { code: 'HOST_PROFILE_ADOPTED' });
+    assert.equal(readFileSync(join(paths.target, 'settings.json'), 'utf8'), '{"enabled":true}');
+  } finally { next.release(); }
+});
+
+test('withdrawal preserves a partial Linux copy and imports fresh source bytes after retirement', {
+  skip: process.platform !== 'linux' || process.getuid?.() === 0, timeout: 20_000,
+}, async t => {
+  const { paths, clock } = fixture(t);
+  const first = await openLinuxCutover(paths, clock);
+  const receipt = JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8'));
+  try { await first.cutover.prepareProfile!(paths.target); } finally { first.release(); }
+  assert.equal(linuxDesktopTarget(paths, paths.source, receipt.id), undefined);
+  const archived = join(paths.receipt + '.withdrawn-' + receipt.id, 'withdrawing', 'import', 'settings.json');
+  assert.equal(readFileSync(archived, 'utf8'), '{"enabled":true}');
+  writeFileSync(join(paths.source, 'settings.json'), 'updated');
+  publishLinuxRetirement(paths, paths.source, 'linux:' + randomUUID(), 'fixture', 9);
+  const next = await openLinuxCutover(paths, clock);
+  try { await next.cutover.prepareProfile!(paths.target); } finally { next.release(); }
+  assert.equal(readFileSync(join(paths.target, 'settings.json'), 'utf8'), 'updated');
+});
+
+test('a fresh Linux receipt preserves the pending adoption marker and rejects it without its ledger', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { paths, clock } = fixture(t);
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = join(paths.source, '..');
+  t.after(() => {
+    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+  });
+  let reachedCopy = false;
+  const live = await openLinuxCutover(paths, clock);
+  try {
+    await assert.rejects(admitHostProfile(paths.target, paths.target, {
+      ...live.cutover, async prepareProfile() {
+        reachedCopy = true;
+        throw new Error('interrupted');
+      },
+    }), { code: 'HANDOVER_UNVERIFIED' });
+  } finally { live.release(); }
+  assert.equal(reachedCopy, true);
+  const marker = join(paths.target, WRITER_ADMISSION_MARKER_FILE);
+  const bytes = readFileSync(marker);
+  const reset = () => linuxDesktopTarget(paths, paths.source, JSON.parse(readFileSync(join(paths.receipt, 'record.json'), 'utf8')).id);
+  const publish = () => publishLinuxRetirement(paths, paths.source, 'linux:' + randomUUID(), 'fixture', 8);
+  reset();
+  publish();
+  assert.deepEqual(readFileSync(marker), bytes);
+  reset();
+  rmSync(join(paths.target, WRITER_ADMISSION_LEDGER_FILE));
+  assert.throws(publish, { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(existsSync(paths.receipt), false);
+  assert.deepEqual(readFileSync(marker), bytes);
+});
