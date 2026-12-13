@@ -510,6 +510,17 @@ describe('newSessionPreferenceStore', () => {
     });
   });
 
+  it('keeps the synchronous snapshot current when only a project worktree mode is saved', async () => {
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const key = remoteWorktreeProjectKey('device-1', '/project/a')!;
+    await readNewSessionPreferences();
+    await saveNewSessionPreferences({ worktreeForProject: { key, mode: 'on-demand' } });
+    expect(peekNewSessionPreferences()?.worktreeModeByProject).toEqual({ [key]: 'on-demand' });
+    await saveNewSessionPreferences({ agentKind: 'codex', worktreeForProject: { key, mode: 'main' } });
+    expect(peekNewSessionPreferences()).toMatchObject({ agentKind: 'codex', worktreeModeByProject: { [key]: 'main' } });
+  });
+
   it('hydrates peekNewSessionPreferences synchronously after read or save and clears on owner change or reset', async () => {
     const {
       clearNewSessionPreferences,

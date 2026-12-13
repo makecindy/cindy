@@ -238,15 +238,22 @@ async function writeNewSessionPreferences(
   relayGeneration: number,
 ): Promise<void> {
   await waitForSelfHostedRelayRoute();
-  const current = await loadNewSessionPreferences(owner.accountKey);
+  let current = await loadNewSessionPreferences(owner.accountKey);
   if (patch.worktreeForProject && owner.accountKey && isMobileAuthOwnerCurrent(owner)
     && relayGeneration === getSelfHostedRelayRouteGeneration()) {
     const { key, mode } = patch.worktreeForProject;
     const modes = { ...current.worktreeModeByProject };
     delete modes[key];
     modes[key] = mode;
-    await AsyncStorage.setItem(worktreeStorageKey(owner.accountKey), JSON.stringify(normalizeWorktreeModes(modes))).catch(() => undefined);
-    if (Object.keys(patch).length === 1) return;
+    const normalizedModes = normalizeWorktreeModes(modes);
+    await AsyncStorage.setItem(worktreeStorageKey(owner.accountKey), JSON.stringify(normalizedModes)).catch(() => undefined);
+    current = { ...current, worktreeModeByProject: normalizedModes };
+    if (Object.keys(patch).length === 1) {
+      if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+        cachedPreferences = { accountKey: owner.accountKey, relayGeneration, preferences: current };
+      }
+      return;
+    }
   }
   const permissionPatch = patch.permissionModeForAgent;
   const unifiedPermissionMode =
@@ -334,6 +341,7 @@ async function writeNewSessionPreferences(
     modelGroupByDevice: modelGroupPatch && modelGroupDeviceId
       ? withModelGroupSelection(current.modelGroupByDevice ?? {}, modelGroupDeviceId, modelGroupPatch.selection)
       : (current.modelGroupByDevice ?? {}),
+    worktreeModeByProject: current.worktreeModeByProject ?? {},
   };
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(serializePreferences(next))).catch(() => undefined);
   if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
