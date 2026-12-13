@@ -373,17 +373,95 @@ static NSString *standardCursorShape(NSCursor *cursor) {
   return @"default";
 }
 
-// Window-only views report the cursor relative to the window's live frame.
-static CGRect windowBounds(CGWindowID window) {
+static BOOL windowPlacement(CGWindowID window, CGRect *boundsOut, BOOL *onScreenOut) {
+  if (boundsOut) *boundsOut = CGRectNull;
+  if (onScreenOut) *onScreenOut = NO;
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window);
-  CGRect bounds = CGRectNull;
+  BOOL found = NO;
   if (list && CFArrayGetCount(list) > 0) {
+    found = YES;
     CFDictionaryRef info = CFArrayGetValueAtIndex(list, 0);
     CFDictionaryRef raw = CFDictionaryGetValue(info, kCGWindowBounds);
-    if (!raw || !CGRectMakeWithDictionaryRepresentation(raw, &bounds)) bounds = CGRectNull;
+    CGRect bounds = CGRectNull;
+    if (raw && CGRectMakeWithDictionaryRepresentation(raw, &bounds) && boundsOut) *boundsOut = bounds;
+    CFTypeRef onscreen = CFDictionaryGetValue(info, kCGWindowIsOnscreen);
+    if (onscreen && CFGetTypeID(onscreen) == CFBooleanGetTypeID() && onScreenOut) {
+      *onScreenOut = CFBooleanGetValue((CFBooleanRef)onscreen) ? YES : NO;
+    } else if (onscreen && CFGetTypeID(onscreen) == CFNumberGetTypeID() && onScreenOut) {
+      int value = 0;
+      if (CFNumberGetValue((CFNumberRef)onscreen, kCFNumberIntType, &value)) *onScreenOut = value != 0;
+    }
   }
   if (list) CFRelease(list);
+  return found;
+}
+
+static CGRect windowBounds(CGWindowID window) {
+  CGRect bounds = CGRectNull;
+  windowPlacement(window, &bounds, NULL);
   return bounds;
+}
+
+@protocol ExcludedWindowIdentity <NSObject>
+@property(nonatomic, readonly) CGWindowID windowID;
+@end
+
+static NSArray<NSNumber *> *parseExcludedWindowIDs(NSString *excluded) {
+  if (!excluded.length) return @[];
+  NSArray<NSString *> *parts = [excluded componentsSeparatedByString:@","];
+  NSMutableArray<NSNumber *> *result = [NSMutableArray arrayWithCapacity:parts.count];
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:parts.count];
+  for (NSString *part in parts) {
+    const char *raw = part.UTF8String;
+    if (!raw || raw[0] < '0' || raw[0] > '9') return nil;
+    char *end = NULL;
+    unsigned long value = strtoul(raw, &end, 10);
+    if (!end || *end != '\0' || value == 0 || value > UINT32_MAX) return nil;
+    NSNumber *number = @((uint32_t)value);
+    if (![seen containsObject:number]) {
+      [seen addObject:number];
+      [result addObject:number];
+    }
+  }
+  return result.count ? result : nil;
+}
+
+static BOOL isExcludedWindowOffDisplay(
+  CGWindowID window,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *)
+) {
+  if (CGRectIsNull(displayBounds) || CGRectIsEmpty(displayBounds)) return NO;
+  CGRect bounds = CGRectNull;
+  BOOL onScreen = NO;
+  if (!inspect(window, &bounds, &onScreen)) return NO;
+  if (!onScreen || CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) return NO;
+  return !CGRectIntersectsRect(bounds, displayBounds);
+}
+
+static BOOL selectExcludedWindows(
+  NSArray<NSNumber *> *targetIDs,
+  NSArray *shareableWindows,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *),
+  NSMutableArray *matchedOut
+) {
+  if (!targetIDs.count) return NO;
+  NSMutableSet<NSNumber *> *remaining = [NSMutableSet setWithArray:targetIDs];
+  for (id window in shareableWindows) {
+    CGWindowID wid = [(id<ExcludedWindowIdentity>)window windowID];
+    NSNumber *key = @(wid);
+    if ([remaining containsObject:key]) {
+      [matchedOut addObject:window];
+      [remaining removeObject:key];
+    }
+  }
+  for (NSNumber *missing in remaining) {
+    if (!isExcludedWindowOffDisplay((CGWindowID)missing.unsignedIntValue, displayBounds, inspect)) {
+      return NO;
+    }
+  }
+  return YES;
 }
 
 // The pointer moves constantly but its image rarely changes. Encode the PNG
@@ -467,8 +545,8 @@ static void appendText(NSMutableData *data, const char *text) { [data appendByte
 
 // SCShareableContent can fail while macOS switches login state (unlock, fast
 // user switching). Retry briefly inside this helper before failing the capture.
-static const int contentAttempts = 4;
-static const int64_t contentRetryDelay = 300 * NSEC_PER_MSEC;
+static const int contentAttempts = 6;
+static const int64_t contentRetryDelay = 200 * NSEC_PER_MSEC;
 // `start` runs on the lifetime queue; it returns NO to retry with fresh content.
 API_AVAILABLE(macos(12.3))
 static void loadShareableContent(CaptureLifetime *lifetime, BOOL excludeDesktop, BOOL onScreenOnly,
@@ -486,6 +564,41 @@ static void loadShareableContent(CaptureLifetime *lifetime, BOOL excludeDesktop,
     }];
 }
 
+static BOOL parseCaptureMode(
+  int argc,
+  const char *argv[],
+  BOOL *configuredOut,
+  BOOL *separateCursorOut,
+  BOOL *onRequestOut
+) {
+  BOOL configured = NO;
+  BOOL separateCursor = NO;
+  BOOL onRequest = NO;
+  if (argc == 7 || argc == 8) {
+    if (strcmp(argv[2], "cursor-overlay") == 0) {
+      configured = YES;
+      separateCursor = YES;
+    } else if (strcmp(argv[2], "cursor-overlay-demand") == 0) {
+      configured = YES;
+      separateCursor = YES;
+      onRequest = YES;
+    } else if (strcmp(argv[2], "video") == 0) {
+      configured = YES;
+    } else if (strcmp(argv[2], "video-demand") == 0) {
+      configured = YES;
+      onRequest = YES;
+    } else {
+      return NO;
+    }
+  } else if (argc != 2 && argc != 3) {
+    return NO;
+  }
+  if (configuredOut) *configuredOut = configured;
+  if (separateCursorOut) *separateCursorOut = separateCursor;
+  if (onRequestOut) *onRequestOut = onRequest;
+  return YES;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     // SkyLight can deadlock in initDisplayState() on some macOS 13 systems
@@ -496,11 +609,12 @@ int main(int argc, const char *argv[]) {
     // avoids it, so warm up before validating the display id.
     CGMainDisplayID();
     // Desktop sessions and local recordings opt into deferred encoding.
-    // Overlay: <display> cursor-overlay[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
-    BOOL onRequest = (argc == 7 || argc == 8) && strcmp(argv[2], "cursor-overlay-demand") == 0;
-    BOOL overlay = onRequest || ((argc == 7 || argc == 8) && strcmp(argv[2], "cursor-overlay") == 0);
-    if (argc != 2 && argc != 3 && !overlay) return 2;
-    NSString *excluded = (overlay && argc == 8) || (!overlay && argc == 3)
+    // Configured: <display> (cursor-overlay|video)[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
+    BOOL configured = NO;
+    BOOL separateCursor = NO;
+    BOOL onRequest = NO;
+    if (!parseCaptureMode(argc, argv, &configured, &separateCursor, &onRequest)) return 2;
+    NSString *excluded = (configured && argc == 8) || (!configured && argc == 3)
       ? [NSString stringWithUTF8String:argv[argc - 1]] : @"";
     // 代输入 live view: only this one window is captured, never the rest of the screen.
     CGWindowID onlyWindow = 0;
@@ -508,15 +622,15 @@ int main(int argc, const char *argv[]) {
       char *windowEnd = NULL;
       const char *digits = argv[argc - 1] + 7;
       unsigned long id = strtoul(digits, &windowEnd, 10);
-      if (!overlay || !*digits || *windowEnd || id == 0 || id > UINT32_MAX) return 2;
+      if (!separateCursor || !*digits || *windowEnd || id == 0 || id > UINT32_MAX) return 2;
       onlyWindow = (CGWindowID)id;
       excluded = @"";
     }
-    int fps = overlay && strcmp(argv[3], "60") == 0 ? 60 : (overlay ? 30 : 15);
-    double quality = overlay ? atof(argv[4]) : 0.55;
+    int fps = configured && strcmp(argv[3], "60") == 0 ? 60 : (configured ? 30 : 15);
+    double quality = configured ? atof(argv[4]) : 0.55;
     if (quality < 0.1 || quality > 1) return 2;
-    long physicalEdge = overlay ? atol(argv[5]) : 0;
-    long frameLimit = overlay ? atol(argv[6]) : 180000;
+    long physicalEdge = configured ? atol(argv[5]) : 0;
+    long frameLimit = configured ? atol(argv[6]) : 180000;
     if (physicalEdge < 0 || physicalEdge > 8192 || frameLimit < 100000 || frameLimit > 4000000) return 2;
     char *end = NULL;
     unsigned long value = strtoul(argv[1], &end, 10);
@@ -537,7 +651,7 @@ int main(int argc, const char *argv[]) {
     if (!width || !height) return 2;
     // CGDisplayPixelsWide reports logical points on HiDPI modes. Higher tiers
     // capture backing pixels instead, bounded by the requested long edge.
-    double edgeLimit = overlay ? 4096.0 : 1280.0;
+    double edgeLimit = configured ? 4096.0 : 1280.0;
     if (physicalEdge) {
       CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
       if (mode) {
@@ -549,11 +663,7 @@ int main(int argc, const char *argv[]) {
       double logicalEdge = (double)MAX(CGDisplayPixelsWide(display), CGDisplayPixelsHigh(display));
       edgeLimit = MAX((double)physicalEdge, MIN(edgeLimit, logicalEdge));
     }
-    // This is a negotiated capture mode, not a snapshot of cursor availability.
-    // A temporarily hidden/unreadable cursor must not permanently bake the
-    // cursor into video or stop subsequent shape/visibility polling.
-    BOOL separateCursor = overlay;
-    // Preserve full selected display resolution for the cursor-overlay path.
+    // Preserve full selected display resolution for configured capture modes.
     // The legacy compatibility path retains its original inexpensive bounds.
     double scale = MIN(1.0, edgeLimit / MAX(width, height));
     width = MAX(1, (size_t)(width * scale)); height = MAX(1, (size_t)(height * scale));
@@ -576,7 +686,7 @@ int main(int argc, const char *argv[]) {
     CIContext *context = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }];
     CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CaptureFrameStore *frames = [[CaptureFrameStore alloc] initWithOnRequest:onRequest encoder:^NSData *(IOSurfaceRef surface) {
-      return encodeCaptureSurface(context, color, surface, quality, frameLimit, overlay);
+      return encodeCaptureSurface(context, color, surface, quality, frameLimit, configured);
     }];
     __block BOOL requested = NO;
     // The picture version the parent last received in full.
@@ -616,8 +726,8 @@ int main(int argc, const char *argv[]) {
         if (!same && !latest) return;
         requested = NO;
         NSMutableData *data;
-        if (overlay) {
-          refreshCursor();
+        if (configured) {
+          if (separateCursor) refreshCursor();
           data = [NSMutableData dataWithCapacity:(latest.length + 2) / 3 * 4 + cursorJSON.length + 64];
           if (same) appendText(data, "{\"same\":true");
           else {
@@ -722,20 +832,23 @@ int main(int argc, const char *argv[]) {
             return YES;
           });
     } else if (excluded.length) {
-      NSArray<NSString *> *ids = [excluded componentsSeparatedByString:@","];
-      // Explicit exclusion is mandatory: NSWindowSharingNone alone is ignored
-      // by modern ScreenCaptureKit. Never fall back to an unfiltered stream.
+      NSArray<NSNumber *> *excludedIDs = parseExcludedWindowIDs(excluded);
+      if (!excludedIDs.count) return 2;
       if (@available(macOS 12.3, *))
       loadShareableContent(lifetime, NO, NO, 0, ^BOOL(SCShareableContent *content) {
             SCDisplay *selected = nil;
             for (SCDisplay *candidate in content.displays) if (candidate.displayID == display) selected = candidate;
             NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
-            for (SCWindow *window in content.windows)
-              if ([ids containsObject:[NSString stringWithFormat:@"%u", window.windowID]]) [windows addObject:window];
-            // ScreenCaptureKit may omit windows belonging to another display from
-            // this display's shareable-content snapshot. A partial match is
-            // still valid; an empty match is fail-closed.
-            if (!selected || windows.count == 0) return NO;
+            if (!selected || !selectExcludedWindows(
+                  excludedIDs,
+                  content.windows,
+                  CGDisplayBounds(selected.displayID),
+                  ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+                    return windowPlacement(wid, boundsOut, onScreenOut);
+                  },
+                  windows)) {
+              return NO;
+            }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:windows];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             config.width = width; config.height = height;
@@ -759,7 +872,7 @@ int main(int argc, const char *argv[]) {
         (__bridge CFDictionaryRef)@{(__bridge NSString *)*intervalKey: @(1.0/fps), (__bridge NSString *)*cursorKey: separateCursor ? @NO : @YES}, queue, receiveFrame);
       if (!stream || start(stream) != kCGErrorSuccess) return 5;
     }
-    if (overlay) dispatch_async(queue, refreshCursor);
+    if (separateCursor) dispatch_async(queue, refreshCursor);
     signal(SIGPIPE, SIG_IGN);
     // stdin is a private parent pipe: one byte asks for one latest frame. EOF
     // and a stalled parent both stop capture before exiting the helper.
