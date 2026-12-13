@@ -44,7 +44,9 @@ export class MakerMemoryStore {
   private readonly logger: Logger;
   private initialized = false;
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
-  private ftsStale = false;
+  private ftsStaleGeneration = 0;
+  private ftsRepairedGeneration = 0;
+  private ftsRepair: Promise<void> | null = null;
   readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -167,7 +169,7 @@ export class MakerMemoryStore {
 
   private skipHeldIndex(canIndex?: () => boolean): boolean {
     if (!canIndex || canIndex()) return false;
-    this.ftsStale = true;
+    this.ftsStaleGeneration++;
     return true;
   }
 
@@ -251,20 +253,25 @@ export class MakerMemoryStore {
         this.syncedFileStats = currentStats;
       }
     }
-    if (this.ftsStale) {
-      this.ftsStale = false;
-      try {
-        const records = await this.storage.list();
-        this.assertScopeOk();
-        this.fts.rebuild(records);
-      } catch (e) {
-        this.ftsStale = true;
-        throw e;
-      }
-    }
+    await this.repairStaleFts();
     const hits = await this.fts.search(query, opts);
     this.assertScopeOk();
     return hits;
+  }
+
+  private async repairStaleFts(): Promise<void> {
+    while (this.ftsRepairedGeneration !== this.ftsStaleGeneration) {
+      this.ftsRepair ??= this.rebuildStaleFts().finally(() => { this.ftsRepair = null; });
+      await this.ftsRepair;
+    }
+  }
+
+  private async rebuildStaleFts(): Promise<void> {
+    const generation = this.ftsStaleGeneration;
+    const records = await this.storage.list();
+    this.assertScopeOk();
+    this.fts.rebuild(records);
+    this.ftsRepairedGeneration = generation;
   }
 
   async consolidate(opts: ConsolidateOptions): Promise<ConsolidateResult> {

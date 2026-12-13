@@ -112,7 +112,10 @@ for (const action of ['update', 'delete']) {
       assert.match(fs.readFileSync(f.file, 'utf8'), /revised/);
       assert.equal(await f.refreshed.promise, 'session-A');
     } else assert.equal(fs.existsSync(f.file), false);
-    const found = await f.invoke(prefix + 'list', 'bot', action === 'update' ? 'revised' : 'old') as Array<{ filename: string }>;
+    const query = action === 'update' ? 'revised' : 'old';
+    const searches = await Promise.all([1, 2].map(() => f.store.search(query)));
+    for (const hits of searches) assert.deepEqual(hits.map(hit => hit.filename), action === 'update' ? [filename] : []);
+    const found = await f.invoke(prefix + 'list', 'bot', query) as Array<{ filename: string }>;
     assert.deepEqual(found.map(row => row.filename), action === 'update' ? [filename] : []);
     const summary = await f.store.getIndex();
     if (action === 'update') assert.match(summary, /After/);
