@@ -66,6 +66,7 @@ import {
 } from '../cindy-brain/dirDeposit.js';
 
 import { GhostHandoffQuotaError, handoffMimeType } from '../cindy-brain/handoffStore.js';
+import { readImageCacheOriginalName } from '../imageCacheStore.js';
 
 import {
   getGhostGrantConfirmBridge as desktopGrantBridge,
@@ -1198,7 +1199,9 @@ async function prepareHandoffAttachments(params: {
     if (c.kind !== 'inside-workdir' && c.kind !== 'outside-workdir') {
       return { ok: false, message: '附件读取失败(文件不可读或已被移动)' };
     }
-    if (isDepositExcludedFileName(c.name)) {
+    const originalName = managed ? await readImageCacheOriginalName(managed.absPath, params.sessionId!) : c.name;
+    if (!originalName) return { ok: false, message: '附件原始文件名无法核验,不可交接' };
+    if (isDepositExcludedFileName(c.name) || isDepositExcludedFileName(originalName)) {
       return { ok: false, message: `该文件不能交给插件(${c.name}):凭证与系统文件不交接` };
     }
     if (c.size > GHOST_HANDOFF_MAX_BYTES_PER_FILE) {
@@ -1215,7 +1218,7 @@ async function prepareHandoffAttachments(params: {
         return { ok: false, message: '附件授权状态已变化，请重试' };
       }
     }
-    candidates.push({ ...c, url, managed: !!managed });
+    candidates.push({ ...c, name: originalName, url, managed: !!managed });
   }
   try {
     await getGhostHandoffStore().assertQuota(params.ghostId, candidates.map((c) => c.size));

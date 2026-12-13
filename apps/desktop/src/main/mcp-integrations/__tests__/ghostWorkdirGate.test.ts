@@ -252,12 +252,12 @@ vi.mock('../../cindy-brain/attachmentGrant.js', async (importOriginal) => ({
   MAX_GRANT_ATTACHMENTS: 4,
   MAX_GRANT_ONLY_ATTACHMENTS: 32,
 }));
-vi.mock('../../cindy-brain/dirDeposit.js', () => ({
+vi.mock('../../cindy-brain/dirDeposit.js', async importOriginal => ({
   collectDirFiles: () => ({ ok: true, files: [], totalBytes: 0 }),
   getDirDepositVault: () => ({ deposit: dirDepositMock }),
   getSaveDepositVault: () => ({ deposit: saveDepositMock }),
   isPathInsideDir: isPathInsideDirMock,
-  isDepositExcludedFileName: (name: string) => name === '.env' || name.startsWith('.env.'),
+  isDepositExcludedFileName: (await importOriginal<typeof import('../../cindy-brain/dirDeposit.js')>()).isDepositExcludedFileName,
 }));
 vi.mock('../../cindy-brain/ghostGrantConfirmBridge.js', () => ({
   getGhostGrantConfirmBridge: () => ({ request: confirmRequestMock }),
@@ -4937,14 +4937,19 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [handoffTool] })]);
   });
 
-  const managedFile = async (extension: string, sessionId = 's1') => {
+  const managedFile = async (extension: string, sessionId = 's1', originalName = `anonymous.${extension}`, writer = 'buffer') => {
     const profile = fs.mkdtempSync(path.join(tmpUserData, 'managed-chat-'));
     const images = createImageCacheStore(() => profile);
     const blobs = createBlobStore({ getUserDataDir: () => profile });
     resolveGhostAttachmentUrlMock.mockImplementation(createGhostAttachmentResolver(blobs, images));
     const bytes = Buffer.from('anonymous attachment bytes');
-    const { url } = await images.writeBuffer({ sessionId, buffer: bytes,
-      mimeType: 'application/octet-stream', suggestedName: `anonymous.${extension}` });
+    const sourcePath = path.join(profile, 'source');
+    fs.writeFileSync(sourcePath, bytes);
+    const { url } = writer === 'copy'
+      ? await images.copyFromPath({ sessionId, sourcePath, originalName, lifecycle: 'draft' })
+      : await images.writeBuffer({ sessionId, buffer: bytes,
+        mimeType: 'application/octet-stream', suggestedName: originalName, lifecycle: 'draft' });
+    await images.markFilesCommitted([url]);
     return { url, file: images.resolveSafe(url).absPath, bytes };
   };
   const invokeHandoff = async (attachment: string) => {
@@ -4964,11 +4969,15 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     }
   };
 
-  it.each(['txt', 'csv'])('hands managed %s bytes through the complete MCP call for paths and URIs', async (extension) => {
-    const source = await managedFile(extension);
+  it.each([
+    { extension: 'txt', writer: 'buffer' }, { extension: 'csv', writer: 'buffer' },
+    { extension: 'txt', writer: 'copy' }, { extension: 'csv', writer: 'copy' },
+  ])('hands managed $extension from $writer through the complete MCP call for paths and URIs', async ({ extension, writer }) => {
+    const source = await managedFile(extension, 's1', `anonymous.${extension}`, writer);
     for (const attachment of [source.file, source.url]) {
       dispatchMock.mockImplementationOnce(async ({ args }) => {
-        const [file] = args.cindy_handoff_files as Array<{ ref: string }>;
+        const [file] = args.cindy_handoff_files as Array<{ ref: string; name: string }>;
+        expect(file.name).toBe(`anonymous.${extension}`);
         const opened = await store.open('art', file.ref);
         expect(opened).not.toBeNull();
         try { expect(await opened!.file.readFile()).toEqual(source.bytes); }
@@ -4981,6 +4990,41 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(confirmRequestMock).not.toHaveBeenCalled();
     expect(grantAttachmentsMock).not.toHaveBeenCalled();
     expect(await store.list('art')).toHaveLength(2);
+  });
+
+  it.each(['buffer', 'copy'])('rejects excluded original names from %s uploads before copying or dispatching', async (writer) => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null });
+    for (const name of ['.env', '.env.production', '.npmrc', '.gitignore', '.gitattributes', '.DS_Store', 'Thumbs.db']) {
+      const source = await managedFile('txt', 's1', name, writer);
+      for (const attachment of [source.file, source.url]) {
+        expect(await invokeHandoff(attachment)).toMatchObject({ ok: false });
+      }
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toHaveLength(0);
+  });
+
+  it.each(['missing-name', 'missing-meta', 'invalid-json', 'wrong-session', 'wrong-file', 'linked', 'oversized'])('rejects unverified upload provenance: %s', async (fault) => {
+    const source = await managedFile('txt');
+    const metadataPath = `${source.file}.xdt-meta.json`;
+    const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+    if (fault === 'missing-name') delete metadata.originalName;
+    if (fault === 'wrong-session') metadata.sessionId = 'another-task';
+    if (fault === 'wrong-file') metadata.filename = 'another.txt';
+    fs.writeFileSync(metadataPath, JSON.stringify(metadata));
+    if (fault === 'missing-meta') fs.unlinkSync(metadataPath);
+    if (fault === 'invalid-json') fs.writeFileSync(metadataPath, '{');
+    if (fault === 'oversized') fs.writeFileSync(metadataPath, ' '.repeat(16385));
+    if (fault === 'linked') {
+      fs.renameSync(metadataPath, `${metadataPath}.target`);
+      fs.symlinkSync(`${metadataPath}.target`, metadataPath);
+    }
+    for (const attachment of [source.file, source.url]) {
+      expect(await invokeHandoff(attachment)).toMatchObject({ ok: false });
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toHaveLength(0);
   });
 
   it('rejects another task cache even under full access', async () => {
