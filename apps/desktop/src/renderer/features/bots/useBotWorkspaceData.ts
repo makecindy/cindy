@@ -171,7 +171,12 @@ function buildTaskInput(
   const localActivity = isRemote ? null : (localActivityMap.get(session.id) ?? null);
   const runningInfo = isRemote ? null : (localRunningSnapshot.get(session.id) ?? null);
 
-  const rawAttention = attentionKinds.get(session.id) ?? null;
+  const sharedAttention = attentionKinds.get(session.id) ?? null;
+  const rawAttention: AttentionKind | null = isRemote
+    ? sharedAttention && sharedAttention !== 'done'
+      ? sharedAttention
+      : null
+    : sharedAttention;
   const isRunning = isRemote
     ? Boolean(
         remoteActivity &&
