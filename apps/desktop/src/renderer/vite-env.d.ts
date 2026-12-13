@@ -1386,6 +1386,7 @@ interface ElectronAPI {
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
     ) => () => void;
   };
+  openSettingsNavigation?: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab) => Promise<{ ok: true; deviceId: string }>;
   companionWallpapers?: {
     getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
     get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
