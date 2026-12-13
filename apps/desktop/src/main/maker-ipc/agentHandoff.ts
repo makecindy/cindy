@@ -1471,6 +1471,14 @@ export function buildHandoff(
   messages: HandoffSourceMessage[],
   options: BuildHandoffOptions,
 ): BuildHandoffResult {
+  return buildHandoffWithReplayUser(messages, options);
+}
+
+function buildHandoffWithReplayUser(
+  messages: HandoffSourceMessage[],
+  options: BuildHandoffOptions,
+  replayUserClientId?: string,
+): BuildHandoffResult {
   const requestedMode: 'full' | 'delta' = options.mode === 'delta' ? 'delta' : 'full';
   const parkedDowngradedToFresh =
     requestedMode === 'delta' &&
@@ -1481,13 +1489,15 @@ export function buildHandoff(
     : messages;
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
   const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
+  const keepMessage = (row: HandoffSourceMessage) => !droppedRefusalFragments.has(row)
+    && !(replayUserClientId && row.role === 'user' && row.clientId === replayUserClientId);
   const cleanedWorkStateMessages = options.workStateMessages
-    ? (droppedRefusalFragments.size > 0
-      ? options.workStateMessages.filter((row) => !droppedRefusalFragments.has(row))
+    ? (droppedRefusalFragments.size > 0 || replayUserClientId
+      ? options.workStateMessages.filter(keepMessage)
       : options.workStateMessages)
     : undefined;
-  const effectiveMessages = droppedRefusalFragments.size > 0
-    ? effectiveMessagesRaw.filter((row) => !droppedRefusalFragments.has(row))
+  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserClientId
+    ? effectiveMessagesRaw.filter(keepMessage)
     : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
     ...options,
@@ -1582,25 +1592,9 @@ export function buildUserReplayHandoff(
   source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
 ): UserReplayHandoff | undefined {
   if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
-  const dropScope = options.workStateMessages ?? source;
-  const dropped = refusedTurnFragmentSet(dropScope, options.stripAfterRefusedUserClientId);
-  const cleanedSource = dropped.size > 0 ? source.filter((row) => !dropped.has(row)) : source;
-  const cleanedWorkState = options.workStateMessages
-    ? (dropped.size > 0 ? options.workStateMessages.filter((row) => !dropped.has(row)) : options.workStateMessages)
-    : undefined;
-  const replayOptions: BuildHandoffOptions = {
-    ...options,
-    stripAfterRefusedUserClientId: undefined,
-    ...(cleanedWorkState
-      ? { workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId) }
-      : {}),
-  };
   return {
     userClientId,
-    text: buildHandoff(
-      cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-      replayOptions,
-    ).handoff,
+    text: buildHandoffWithReplayUser(source, options, userClientId).handoff,
   };
 }
 
@@ -1875,7 +1869,7 @@ function assembleHandoffSections(
   const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
     ? messages
     : opts.workStateMessages ?? messages;
-  const work = extractWorkState(stripRefusedTurnFragments(workSource, opts.stripAfterRefusedUserClientId));
+  const work = extractWorkState(workSource);
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];

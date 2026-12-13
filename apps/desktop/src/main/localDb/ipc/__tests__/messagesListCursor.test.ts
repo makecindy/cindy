@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
-import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
+import { buildHandoffText, buildUserReplayHandoff } from '../../../maker-ipc/agentHandoff';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -491,6 +491,9 @@ describe('local-db:messages:list cursor', () => {
       expect(text).toContain('Successful C response.');
       expect(text).not.toMatch(/Suppressed [AB] partial output|Refused plan output|Private reasoning|foreign-switch/);
       expect(text).toContain('Original request.');
+      const retry = buildUserReplayHandoff(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }, 'a');
+      expect(retry?.text).toContain('Keep the approved normal plan.');
+      expect(retry?.text).not.toMatch(/Original request\.|Suppressed [AB] partial output|Refused plan output/);
       expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
         .toEqual(['switch-a', 'switch-b']);
       expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
@@ -506,6 +509,28 @@ describe('local-db:messages:list cursor', () => {
         .toEqual(['switch-a']);
       sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', 5)").run();
       expect((await read()).messages.some(row => row.role === 'agent_switch')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['full', 'delta'] as const)('preserves earlier decisions in a truncated retry handoff (%s)', async mode => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier approved plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Original retry request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Failed tool fragment"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused partial output.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay', detectTruncation: true });
+      expect(page.complete).toBe(false);
+      const options = { fromLabel: 'Pi', toLabel: 'Claude Code', mode, workStateMessages: page.messages };
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the earlier approved plan.');
+      const retry = buildUserReplayHandoff(page.messages, options, 'a');
+      expect(retry?.userClientId).toBe('a');
+      expect(retry?.text).toContain('Keep the earlier approved plan.');
+      expect(retry?.text).not.toMatch(/Original retry request|Refused partial output|Failed tool fragment/);
     } finally {
       sqlite.close();
     }
