@@ -2127,6 +2127,13 @@ import {
 } from '../localDb/ipc/pluginWorkspaceSessions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
+import {
+  classifyChildTaskTerminalFailure,
+  createDeferredChildTaskFailureTracker,
+  deliverChildTaskFailureReceipt,
+  type ChildTaskFailureExecutionKey,
+  type ChildTaskTerminalFailureKind,
+} from './childTaskFailureReceiptCore.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
@@ -2334,6 +2341,7 @@ function forgetSavedUsageLimitWait(sessionId: string): void {
 export function suspendUsageLimitWaits(): void {
   usageLimitRecoverySuspended = true;
   usageLimitAutoResume.suspend();
+  deferredChildTaskFailures.clearAll();
   for (const [sessionId, pending] of savedUsageLimitWaits) agentInputCoordinatorHolder?.unloadUsageLimitRecovery(sessionId, pending.token);
   savedUsageLimitWaits.clear();
 }
@@ -2528,7 +2536,9 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     return true;
   },
   cancel: (sessionId, token) => {
+    const hadUsageLimitRecovery = agentInputCoordinatorHolder?.hasUsageLimitRecovery(sessionId, token) === true;
     agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId, token);
+    if (hadUsageLimitRecovery) settleDeferredChildTaskFailureAfterUsageLimit(sessionId);
   },
   continueSession: async (sessionId, token, info) => {
     const scope = activeOwnerScopeKey();
@@ -4067,7 +4077,7 @@ const {
 
 function settleDeferredProductTurnFailure(sessionId: string): void {
   reconcileHeldTurnEndForAutoResume(sessionId);
-  deferredProductTurnFailureGate.settle(
+  const settled = deferredProductTurnFailureGate.settle(
     sessionId,
     isCurrentProductTurnFailureOwner,
     (owner) => {
@@ -4075,6 +4085,13 @@ function settleDeferredProductTurnFailure(sessionId: string): void {
         log.warn('Could not interrupt product turn follow-up'));
     },
   );
+  if (!settled) {
+    queueMicrotask(() => {
+      if (!deferredChildTaskFailures.peek(sessionId)) {
+        settleUndispatchedChildTaskFailureFromProjection(sessionId);
+      }
+    });
+  }
 }
 
 function settleDeferredBotGroupTerminal(terminal: BotGroupLaneTerminal): void {
@@ -7721,7 +7738,15 @@ interface WiredSessionCloseContext {
   holdTurnEndForAutoResume: boolean;
 }
 
-const deferredProductTurnFailureGate = createDeferredProductTurnFailureGate();
+const baseDeferredProductTurnFailureGate = createDeferredProductTurnFailureGate();
+const deferredChildTaskFailures = createDeferredChildTaskFailureTracker<NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>>();
+const deferredProductTurnFailureGate: typeof baseDeferredProductTurnFailureGate = {
+  ...baseDeferredProductTurnFailureGate,
+  clearSession(sessionId, session, options) {
+    baseDeferredProductTurnFailureGate.clearSession(sessionId, session, options);
+    if (!options?.preserveRecovery) deferredChildTaskFailures.clear(sessionId);
+  },
+};
 
 const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSessionCloseContext>({
   log,
@@ -7888,10 +7913,108 @@ function isCurrentProductTurnFailureOwner(owner: ProductTurnFailureOwner): boole
   }
 }
 
+let deliverChildTaskFailure: ((
+  input: {
+    sessionId: string;
+    failureKind: ChildTaskTerminalFailureKind;
+    execution: ChildTaskFailureExecutionKey;
+    assertExecutionCurrent: () => void;
+  },
+  db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>,
+) => Promise<boolean>) | undefined;
+
+function isChildTaskRecoveryPending(sessionId: string): boolean {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator) return false;
+  return (
+    coordinator.isAutoResumePending(sessionId) ||
+    coordinator.isAutoResumeDeferred(sessionId) ||
+    coordinator.hasProviderGroupSwitchHold(sessionId) ||
+    coordinator.hasUsageLimitRecovery(sessionId) ||
+    coordinator.hasNetworkRecoveryCandidate(sessionId)
+  );
+}
+
+function recoveryFailureClientId(
+  recovery: ReturnType<AgentInputCoordinator['getProjection']>['recovery'] | undefined,
+): string | null {
+  if (!recovery) return null;
+  return recovery.kind === 'queue-head' ? recovery.clientId : recovery.item.clientId;
+}
+
+function dispatchChildTaskTurnFailure(
+  sessionId: string,
+  owner: ProductTurnFailureOwner,
+  failureKind: ChildTaskTerminalFailureKind,
+  db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>,
+): void {
+  void deliverChildTaskFailure?.({
+    sessionId,
+    failureKind,
+    execution: owner.originalExecution ?? { instanceId: owner.instanceId, generation: owner.generation },
+    assertExecutionCurrent: () => {
+      if (!isCurrentProductTurnFailureOwner(owner) || isChildTaskRecoveryPending(sessionId)) {
+        throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
+      }
+    },
+  }, db).catch(() => log.warn('Child task failure receipt could not be delivered', { sessionId, failureKind }));
+}
+
+function dispatchChildTaskUndispatchedFailure(
+  sessionId: string,
+  clientId: string,
+  failureKind: ChildTaskTerminalFailureKind,
+  db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>,
+): void {
+  void deliverChildTaskFailure?.({
+    sessionId,
+    failureKind,
+    execution: { undispatchedClientId: clientId },
+    assertExecutionCurrent: () => {
+      if (isChildTaskRecoveryPending(sessionId)) {
+        throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
+      }
+      const projection = agentInputCoordinatorHolder?.getProjection(sessionId);
+      if (recoveryFailureClientId(projection?.recovery) !== clientId) {
+        throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
+      }
+    },
+  }, db).catch(() => log.warn('Child task undispatched failure receipt could not be delivered', { sessionId, failureKind }));
+}
+
+function settleUndispatchedChildTaskFailureFromProjection(sessionId: string): void {
+  const db = getCurrentDbClientSnapshot();
+  if (!db || isAppSessionBoundaryPending() || isChildTaskRecoveryPending(sessionId)) return;
+  const projection = agentInputCoordinatorHolder?.getProjection(sessionId);
+  const failedClientId = recoveryFailureClientId(projection?.recovery);
+  if (!failedClientId || !projection?.error) return;
+  const failureKind = classifyChildTaskTerminalFailure(projection.error);
+  if (!failureKind) return;
+  dispatchChildTaskUndispatchedFailure(sessionId, failedClientId, failureKind, db);
+}
+
+function settleDeferredChildTaskFailureAfterUsageLimit(sessionId: string): void {
+  const deferred = deferredChildTaskFailures.take(sessionId);
+  if (deferred) {
+    if (
+      deferred.db !== getCurrentDbClientSnapshot() ||
+      isAppSessionBoundaryPending() ||
+      !isCurrentProductTurnFailureOwner(deferred.owner) ||
+      isChildTaskRecoveryPending(sessionId)
+    ) {
+      return;
+    }
+    dispatchChildTaskTurnFailure(sessionId, deferred.owner, deferred.failureKind, deferred.db);
+    return;
+  }
+  settleUndispatchedChildTaskFailureFromProjection(sessionId);
+}
+
 async function finishProductTurn(
   sessionId: string,
   owner?: ProductTurnFailureOwner,
 ): Promise<void> {
+  deferredChildTaskFailures.clear(sessionId);
   if (owner) {
     deferredProductTurnFailureGate.clear(owner);
     if (!isCurrentProductTurnFailureOwner(owner)) return;
@@ -7905,8 +8028,19 @@ const interruptProductTurn = createProductTurnFailureFinalizer({
   commitActivity: (sessionId) => sessionListActivityTracker.commit(sessionId),
   settlePluginTasks: (sessionId, execution, inputClientIds) =>
     settlePluginTaskTerminal(sessionId, execution, 'failed', undefined, inputClientIds),
-  interrupt: async (sessionId) => {
+  interrupt: async (sessionId, owner) => {
     await interruptUpstreamMergeTurn(sessionId);
+    const failureKind = owner?.childTaskFailure?.kind;
+    if (!owner || !failureKind) return;
+    const db = getCurrentDbClientSnapshot();
+    if (!db || isAppSessionBoundaryPending() || !isCurrentProductTurnFailureOwner(owner)) return;
+    if (agentInputCoordinatorHolder?.hasUsageLimitRecovery(sessionId) === true) {
+      deferredChildTaskFailures.defer(sessionId, { owner, failureKind, db });
+      return;
+    }
+    if (isChildTaskRecoveryPending(sessionId)) return;
+    deferredChildTaskFailures.clear(sessionId);
+    dispatchChildTaskTurnFailure(sessionId, owner, failureKind, db);
   },
 });
 
@@ -15910,7 +16044,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (sharedClaude || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
-        const durableDelivery = qClientId.startsWith('schedule-delivery:') || qClientId.startsWith('teammate-refusal:');
+        const durableDelivery = qClientId.startsWith('schedule-delivery:')
+          || qClientId.startsWith('teammate-refusal:')
+          || qClientId.startsWith('child-task-failure:');
         if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);
@@ -16455,6 +16591,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);
+
+  deliverChildTaskFailure = (input, db) => deliverChildTaskFailureReceipt(input, {
+    db: db.client,
+    root: ownerScopedUserDataPath(),
+    deviceId: getDeviceId(),
+    isSharedTask: isSessionSharedTaskActive,
+    isBotShadowed: isCompanionShadowed,
+    assertCurrent: () => {
+      if (isAppSessionBoundaryPending() || db !== getCurrentDbClientSnapshot()) {
+        throw new Error('STALE_CHILD_TASK_FAILURE_RECEIPT');
+      }
+      input.assertExecutionCurrent();
+    },
+    send: receipt => sendToSessionInternal({
+      ...receipt,
+      autoReviewUserText: { kind: 'delegated-continuation' },
+      forceQueue: true,
+      inheritTargetPlanMode: true,
+      resumeWithStoredPermissionMode: true,
+      silent: true,
+    }),
+  });
   setVoiceCallMemoryReader(async botId =>
     (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)).catch(() => undefined))?.getIndex() ?? '');
   setVoiceCallUserMemoryReader(async () => {
@@ -25079,15 +25237,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       interruptedTurnAutoResumeHooks.onRejectedUserTurn(sessionId, item);
     },
     onUndispatchedInputFailure: (sessionId, item, error, location) => {
-      if (item.origin?.kind !== 'orca' || item.orcaReportDelivery) return;
-      void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
-        sessionId,
-        clientId: item.clientId,
-        error,
-        location,
-      }).catch(() => {
-        log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
-      });
+      if (item.orcaReportDelivery) return;
+      if (item.origin?.kind === 'orca') {
+        void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
+          sessionId,
+          clientId: item.clientId,
+          error,
+          location,
+        }).catch(() => {
+          log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
+        });
+        return;
+      }
+      const failureKind = classifyChildTaskTerminalFailure(error);
+      if (!failureKind) return;
+      const db = getCurrentDbClientSnapshot();
+      if (!db || isAppSessionBoundaryPending()) return;
+      deferredChildTaskFailures.clear(sessionId);
+      dispatchChildTaskUndispatchedFailure(sessionId, item.clientId, failureKind, db);
     },
     persistTerminalSendError: (sessionId, message, attemptToken) => {
       if (attemptToken !== undefined) {
@@ -26531,6 +26698,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, remote, opts);
       usageLimitAutoResume.clear(sid);
+      deferredChildTaskFailures.clear(sid);
       networkRecoveryAutoResume.noteUserAction(sid);
       cancelSavedNetworkRecoveryWaitForUser(sid);
       return inputCoordinator.cancelUsageLimitWait(sid);
