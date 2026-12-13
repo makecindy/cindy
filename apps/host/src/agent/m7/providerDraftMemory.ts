@@ -10,7 +10,7 @@ import { syncHostProviderModelMemory } from '../remote-draft-preferences.js';
 export interface ProviderAuthority {
   authority: HostTaskWriteAdmissionDeps;
   captureDocument(caller: HostIpcHandlerContext): { identity: object; assertCurrent(): void } | null;
-  admission(): AdmissionLease | null;
+  admission(): (AdmissionLease & { readonly assertDeliveryCurrent?: () => void }) | null;
 }
 
 export function captureProviderDocument(ports: ProviderAuthority, caller: HostIpcHandlerContext, assertOpen?: () => void) {
@@ -22,7 +22,7 @@ export function captureProviderDocument(ports: ProviderAuthority, caller: HostIp
   if (!original || !lease || !owner.dataOwnerId || !document || !assertCallerAuthorized)
     throwIpcError('PERMISSION_DENIED', 'Authorized provider document required');
   const write = captureHostTaskWriteAdmission(ports.authority, { owner, signal });
-  const reply = () => {
+  const current = () => {
     assertOpen?.();
     signal.throwIfAborted();
     assertCallerAuthorized();
@@ -30,9 +30,9 @@ export function captureProviderDocument(ports: ProviderAuthority, caller: HostIp
     assertHostTaskOwner(ports.authority, owner);
     if (ports.admission() !== lease || lease.profile !== realpathSync.native(getUserDataDir()))
       throwIpcError('PRECONDITION_FAILED', 'Provider profile changed');
-    lease.assertCurrent();
   };
-  const admit = () => { reply(); write(); };
+  const reply = () => { current(); (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease); };
+  const admit = () => { current(); lease.assertCurrent(); write(); };
   admit();
   caller.registerReplyCheck?.(() => { try { reply(); return true; } catch { return false; } });
   return { document, identity: original.identity, lease, scope: { dataOwnerId: owner.dataOwnerId, generation: owner.ownerGeneration }, admit, reply };

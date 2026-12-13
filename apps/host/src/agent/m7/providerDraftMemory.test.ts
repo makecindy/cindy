@@ -23,6 +23,11 @@ test('provider memory event replaces the original draft and publishes its matchi
     async fenceDatabases(p) { assert.equal(fs.existsSync(path.join(p, 'cindy-memory-owner.db')), false); },
   }, true);
   t.after(occupancy.release);
+  const inner = occupancy.admission!;
+  let held = false;
+  let holdOnPublish = false;
+  const lease = { profile: inner.profile, release: inner.release, assertDeliveryCurrent: inner.assertCurrent,
+    assertCurrent() { inner.assertCurrent(); assert.ok(!held, 'WRITER_STILL_RUNNING'); } };
   let hold = 1;
   let authorized = true;
   let sent = 0;
@@ -34,12 +39,13 @@ test('provider memory event replaces the original draft and publishes its matchi
     authority: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
       profileHoldGeneration: () => hold, assertWritable() { assert.ok(occupancy.admission); } },
     captureDocument: () => ({ identity: caller, assertCurrent: caller.assertCallerAuthorized }),
-    admission: () => occupancy.admission,
+    admission: () => lease,
     publish(channel, defaults) {
       assert.equal(channel, 'maker:new-maker-draft:changed');
       assert.equal(defaults.pi.providerModelMemory?.['pi:*']?.effortByModel.m ?? '', expected);
       hold++;
       sent++;
+      held ||= holdOnPublish;
     },
   });
   await applyHostNewMakerDraftPref({ agent: 'pi', modelId: 'm', providerId: 'p', effort: 'low',
@@ -60,7 +66,18 @@ test('provider memory event replaces the original draft and publishes its matchi
   login('other-memory-owner');
   await assert.rejects(retired);
   assert.deepEqual((await getHostNewMakerDefaultsByVendor()).pi.providerModelMemory, {});
+  login('memory-owner');
+  const current = { ...caller, owner: getActiveDataOwnerPushStamp() };
+  holdOnPublish = true;
+  expected = 'high';
+  await send(current, memory);
+  assert.equal(held, true);
+  assert.equal(getNewMakerModelTuning(activeOwnerScopeKey(), 'pi', 'p', 'm').effort, 'high');
+  expected = '';
+  await assert.rejects(async () => send(current, {}), /WRITER_STILL_RUNNING/);
+  assert.equal((await getHostNewMakerDefaultsByVendor()).pi.providerModelMemory?.['pi:*']?.effortByModel.m, 'high');
+  held = false;
   controller.abort();
-  await assert.rejects(async () => send(caller, memory));
-  assert.equal(sent, 2);
+  await assert.rejects(async () => send(current, memory));
+  assert.equal(sent, 3);
 });
