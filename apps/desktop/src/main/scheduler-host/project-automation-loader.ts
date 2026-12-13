@@ -566,7 +566,7 @@ export class ProjectAutomationLoader {
     try {
       if (scoped) {
         let directory = workingDir;
-        let parent = pinDirectory(workingDir, directory);
+        let parent = pinDirectory(workingDir, directory, { allowChildChanges: true });
         pins.push(parent);
         for (const component of PROJECT_AUTOMATION_REL_SEGMENTS.slice(0, -1)) {
           directory = path.join(directory, component);
@@ -576,7 +576,7 @@ export class ProjectAutomationLoader {
             try { await fs.mkdir(anchored); } catch (error) { if (!isNodeError(error) || error.code !== 'EEXIST') throw error; }
           }
           assertProjectWrite();
-          const next = pinDirectory(workingDir, directory);
+          const next = pinDirectory(workingDir, directory, { allowChildChanges: true });
           pins.push(next);
           const named = lstatSync(anchored, { bigint: true });
           if (!named.isDirectory() || !named.ino || named.dev !== next.stat.dev || named.ino !== next.stat.ino) {

@@ -21,7 +21,7 @@ function refused(): never {
 export function pinImportProjectDirectory(root: ProjectRootIdentity, authorize: () => void): ProjectOperationResource {
   authorize();
   assertProjectRootSync(root);
-  const pin = pinDirectory(root.canonical, root.canonical);
+  const pin = pinDirectory(root.canonical, root.canonical, { allowChildChanges: true });
   let closed = false;
   const assertCurrent = () => {
     if (closed) refused();
@@ -128,7 +128,7 @@ export function createHostImportProjectSources(ports: {
     if (!current.isDirectory() || !profileIdentity.ino || current.dev !== profileIdentity.dev || current.ino !== profileIdentity.ino) refused();
   }
   function ensureDirectory(parent: string, directory: string) {
-    const pin = pinDirectory(profile, parent);
+    const pin = pinDirectory(profile, parent, { allowChildChanges: true });
     try {
       capture().lease.assertCurrent();
       const name = path.join(pin.path, path.basename(directory));
@@ -169,7 +169,7 @@ export function createHostImportProjectSources(ports: {
           !/^[0-9a-f-]{36}\.jsonl$/.test(pi) && !/^[^./][^/]*\/[0-9a-f-]{36}(?:\.jsonl|\/.+)$/.test(claude)) refused();
       let parent = path.dirname(file);
       while (!fs.lstatSync(parent, { bigint: true, throwIfNoEntry: false })) parent = path.dirname(parent);
-      const pin = directories.get(parent) ?? pinDirectory(path.parse(parent).root, parent);
+      const pin = directories.get(parent) ?? pinDirectory(path.parse(parent).root, parent, { allowChildChanges: true });
       directories.set(parent, pin);
       const anchored = path.join(pin.path, path.relative(parent, file));
       if (fs.lstatSync(anchored, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) refused();

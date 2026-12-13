@@ -126,7 +126,7 @@ describe('writeMigratedTranscript', () => {
 
   it('writes transcripts into existing and nested directories anchored by pinDirectory while rejecting symlink children', async () => {
     const physical = fs.realpathSync.native(dir);
-    const pin = pinDirectory(physical, physical);
+    const pin = pinDirectory(physical, physical, { allowChildChanges: true });
     try {
       const direct = path.join(pin.path, 'existing.jsonl');
       await writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), direct, null, () => {});

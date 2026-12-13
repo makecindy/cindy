@@ -543,7 +543,8 @@ for (const operation of ['checkout', 'sync'] as const) {
     const repo = path.join(root, 'project');
     const origin = path.join(root, 'origin');
     const db = new Database(path.join(root, 'owner.db'));
-    t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    let ops: ReturnType<typeof createImportProjectOperations> | undefined;
+    t.after(async () => { await ops?.drain(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
     fs.mkdirSync(repo);
     git(repo, 'init', '-q', '-b', 'main');
@@ -564,10 +565,9 @@ for (const operation of ['checkout', 'sync'] as const) {
     };
     const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
     let readWhileHeld = false;
-    const ops = createImportProjectOperations({ profileDir: root, lockRoot: root, pin, pinGit: pin,
+    ops = createImportProjectOperations({ profileDir: root, lockRoot: root, pin, pinGit: pin,
       capture: () => ({ client, lease: { profile: root, assertCurrent() { if (committed()) throw Error('profile held'); },
         assertReply() { if (committed()) readWhileHeld = true; } } }) });
-    t.after(() => ops.drain());
     const { checkout, sync } = ops.worktree({ getCallerScope: () => 'owner', listActivity: async () => [], isDeviceLinkInvoke: () => false,
       assertTrustedAppRendererEvent() {} });
     if (operation === 'checkout') {
@@ -825,7 +825,8 @@ test('checkout and branch sync succeed on a repository with a populated submodul
   const repo = path.join(root, 'project');
   const origin = path.join(root, 'origin');
   const db = new Database(path.join(root, 'owner.db'));
-  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  let ops: ReturnType<typeof createImportProjectOperations> | undefined;
+  t.after(async () => { await ops?.drain(); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
   const commit = (cwd: string, message: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', message);
   fs.mkdirSync(submoduleSource);
@@ -849,14 +850,13 @@ test('checkout and branch sync succeed on a repository with a populated submodul
     return pinImportProjectDirectory(grant, () => assert.equal(db.open, true));
   };
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
-  const ops = createImportProjectOperations({
+  ops = createImportProjectOperations({
     profileDir: root,
     lockRoot: root,
     pin,
     pinGit: pin,
     capture: () => ({ client, lease: { profile: root, assertCurrent() {}, assertReply() {} } }),
   });
-  t.after(() => ops.drain());
   const { checkout, sync } = ops.worktree({
     getCallerScope: () => 'owner',
     listActivity: async () => [],
