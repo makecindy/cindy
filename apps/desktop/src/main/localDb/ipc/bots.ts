@@ -18,6 +18,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
+import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
 import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
@@ -75,6 +76,7 @@ import { reconcileBotProfileFolderCore } from './botProfileFromFolderCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { createLogger } from '../../logger.js';
 import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../maker-ipc/botProjectMode.js';
+import { bindProjectAliasOwner } from './projectAliasesCore.js';
 import { nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.desktop.js';
 import { normalizeRecentWorkdirPath } from './recentWorkdirs.js';
 import { setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
@@ -96,6 +98,9 @@ import { decodeBotAvatarImage, validateBotAvatarBuffer, storeTeammateAvatarImage
 import {
   isBotTemplatePresetId,
 } from '../../../shared/botTemplatePreset.js';
+import { createBotPermissionSync } from '../../maker-ipc/botPermissionSyncCore.js';
+import { tx as writeTransaction } from '../worker/opHandlers/tx.js';
+import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFence.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions, syncBotPermissionsByBotId } from '../../maker-ipc/botPermissionSync.js';
 import { withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
 import { withBotPermissionChangeForBot } from '../../maker-ipc/botPermissionDispatch.js';
@@ -131,13 +136,14 @@ function queueBotInvitation(botId: string, retry = false): void {
   );
 }
 
-function captureBotOperationOwner(intent?: 'create') {
+function captureBotOperationOwner(intent?: 'create', guard?: () => void) {
   if (intent === 'create' && isAppSessionBoundaryPending()) {
     throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
   }
   const scopeKey = activeOwnerScopeKey();
   const userDataDir = ownerScopedUserDataPath();
   const assertCurrent = () => {
+    guard?.();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scopeKey) {
       throwIpcError('PRECONDITION_FAILED', intent === 'create'
         ? '账号已切换，请在当前账号重新创建伙伴' : '账号已切换，请在当前账号重试');
@@ -220,12 +226,31 @@ export type EnsureBotDmThreadResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE'; message: string };
 
+function scopedBotPermissionSync(guard: () => void) {
+  return createBotPermissionSync({ getMakerIfReady, broadcastSessionPatched }, {
+    guard,
+    reconcile(client, sessionId, check) {
+      if (!client.withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic permission writer unavailable');
+      return client.withMemberDatabase(db => db.transaction(() => {
+        check();
+        const fence = memberWriter.getStore();
+        if (fence) assertMemberFence(db, fence);
+        const saved = writeTransaction(db, { name: 'bots.reconcileLanePermission', args: { sessionId } }) as
+          { mode: string | null; changed: boolean; canonicalSessionId?: string };
+        check();
+        return saved;
+      }).immediate());
+    },
+  });
+}
+
 export async function ensureBotDmThreadSession(input: {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
-}, onCreated?: (id: string, subject: string, initialTitle: string) => void): Promise<EnsureBotDmThreadResult> {
-  const owner = captureBotOperationOwner();
+}, onCreated?: (id: string, subject: string, initialTitle: string) => void, guard?: () => void): Promise<EnsureBotDmThreadResult> {
+  const owner = captureBotOperationOwner(undefined, guard);
+  const permission = guard ? scopedBotPermissionSync(guard) : { syncBotLanePermission, syncBotLinkedLanePermissions };
   const client = getDbClient();
   const db = client.drizzle;
   const routeKey = botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
@@ -243,7 +268,7 @@ export async function ensureBotDmThreadSession(input: {
     ))
     .limit(1);
   if (existing) {
-    await syncBotLanePermission(existing.sessionId);
+    await permission.syncBotLanePermission(existing.sessionId);
     owner.assertCurrent();
     return { ok: true, sessionId: existing.sessionId, created: false };
   }
@@ -268,7 +293,7 @@ export async function ensureBotDmThreadSession(input: {
     .from(sessions)
     .where(eq(sessions.id, input.rootSessionId))
     .limit(1);
-  const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+  const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
   const [root] = await db.select({ role: messages.role, content: messages.content })
     .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
@@ -288,7 +313,7 @@ export async function ensureBotDmThreadSession(input: {
       rootSessionId: input.rootSessionId,
       rootClientId: input.rootClientId,
       session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
-    })));
+    }, undefined, guard)));
   } catch (cause) {
     const code = (cause as { code?: unknown } | null)?.code;
     const message = cause instanceof Error ? cause.message : '';
@@ -302,7 +327,7 @@ export async function ensureBotDmThreadSession(input: {
   }
   owner.assertCurrent();
   if (result.permissionRepairCanonicalSessionId) {
-    await syncBotLinkedLanePermissions(result.permissionRepairCanonicalSessionId);
+    await permission.syncBotLinkedLanePermissions(result.permissionRepairCanonicalSessionId);
     owner.assertCurrent();
   }
   if (result.created && subject) onCreated?.(result.sessionId, subject, title);
@@ -311,8 +336,8 @@ export async function ensureBotDmThreadSession(input: {
 
 const DM_THREAD_STATS_SCAN = 500;
 
-export async function listBotDmThreads(botId: string, rootSessionId: string): Promise<BotDmThreadSummary[]> {
-  const owner = captureBotOperationOwner();
+export async function listBotDmThreads(botId: string, rootSessionId: string, guard?: () => void): Promise<BotDmThreadSummary[]> {
+  const owner = captureBotOperationOwner(undefined, guard);
   const db = getDbClient().drizzle;
   const links = await db
     .select({
@@ -335,7 +360,7 @@ export async function listBotDmThreads(botId: string, rootSessionId: string): Pr
     const root = parseBotDmThreadRouteKey(link.routeKey);
     if (!root || root.rootSessionId !== rootSessionId) continue;
     owner.assertCurrent();
-    await flushAssistantSamplingMetadata(link.sessionId);
+    await flushAssistantSamplingMetadata(link.sessionId, guard && owner.assertCurrent);
     owner.assertCurrent();
     const running = getMakerIfReady()?.getSession(link.sessionId)?.isTurnRunning?.() === true;
     const rows = await db
@@ -831,7 +856,10 @@ export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer
 }
 
 const profileWriter = createBotProfileWriter({
-  captureOwner: intent => ({ ...captureBotOperationOwner(intent), client: getDbClient() }),
+  captureOwner: intent => {
+    const owner = captureBotOperationOwner(intent);
+    return { ...owner, ...bindProjectAliasOwner({ ...owner, client: getDbClient() }) };
+  },
   legacyUserDataDir: () => app.getPath('userData'),
   readProfile,
   readBotCreationDraft,
@@ -845,8 +873,10 @@ const profileWriter = createBotProfileWriter({
   readEffectiveBotModelChain: config => readEffectiveBotModelChain(config),
   async onNewTeammate(id, owner) { await newTeammateSetup?.(id, owner.userDataDir, owner.assertCurrent); },
   async onProjectModeChanged(id, displayName, config, owner) {
-    const prepared = await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir,
-      legacyUserDataDir: app.getPath('userData') }).catch(error => {
+    const aliasScope = { ...owner, preSend: owner.assertCurrent };
+    const prepared = await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir, aliasScope,
+      legacyUserDataDir: app.getPath('userData'), assertWritable: owner.assertCurrent }).catch(error => {
+      aliasScope.assertCurrent();
       log.warn('buddy project preparation failed', { botId: id, error: String(error) });
       return null;
     });
@@ -857,10 +887,11 @@ const profileWriter = createBotProfileWriter({
       .catch(error => log.warn('buddy project automations failed', { botId: id, error: String(error) }));
   },
   async onProjectRenamed(id, name, previous, owner) {
-    const projectDir = normalizeRecentWorkdirPath(await ensureBotWorkspaceDir(owner.userDataDir, id, app.getPath('userData')));
-    if (projectDir) await nameBotProject(id, projectDir, name, previous);
+    const projectDir = normalizeRecentWorkdirPath(await ensureBotWorkspaceDir(owner.userDataDir, id, app.getPath('userData'), owner.assertCurrent));
+    owner.assertCurrent();
+    if (projectDir) await nameBotProject(id, projectDir, name, previous, { ...owner, preSend: owner.assertCurrent });
   },
-  async onPermissionChanged(id, canonical, assertCurrent) {
+  async onPermissionChanged(id, canonical, assertCurrent, guard) {
     try {
       if (canonical) {
         const maker = getMakerIfReady();
@@ -876,7 +907,8 @@ const profileWriter = createBotProfileWriter({
       }
     } finally {
       assertCurrent();
-      await syncBotPermissionsByBotId(id, canonical?.sessionId);
+      const sync = guard ? scopedBotPermissionSync(assertCurrent).syncBotPermissionsByBotId : syncBotPermissionsByBotId;
+      await sync(id, canonical?.sessionId);
     }
   },
   withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, async () => {
@@ -932,6 +964,31 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
   return searchCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId, query, limit);
 }
 
+export async function generateAccountBotDraft(raw: unknown, guard?: () => void) {
+  const owner = captureBotOperationOwner(undefined, guard);
+  const profiles = await getDbClient().drizzle.select({ name: botProfiles.displayName }).from(botProfiles).where(ne(botProfiles.status, 'archived'));
+  owner.assertCurrent();
+  return generateBotCreationDraft(raw, profiles.map(p => p.name), guard);
+}
+
+export function createAccountBotExecutors(onCreatedTopic?: (id: string, subject: string, title: string) => void):
+  Pick<AccountRecordPorts, 'assertTopicWriter' | 'ensureTopic' | 'listTopics' | 'projectAccess' |
+    'updateProfile' | 'approveAdditions' | 'generateDraft' | 'generateAvatar'> {
+  return {
+    async assertTopicWriter(botId, remote) {
+      if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
+      if (!remote && isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Buddy permission writer unavailable');
+    },
+    ensureTopic: (root, guard) => ensureBotDmThreadSession(root, onCreatedTopic, guard),
+    listTopics: (root, guard) => listBotDmThreads(root.botId, root.rootSessionId, guard),
+    projectAccess: botLinkedProjectAccess,
+    updateProfile: (input, validate, guard) => updateBotProfile(input, undefined, validate, { assertCurrent: guard }),
+    approveAdditions: changes => validateBotCapabilityAdditions(changes as Parameters<typeof validateBotCapabilityAdditions>[0]),
+    generateDraft: generateAccountBotDraft,
+    generateAvatar: generateBotCreationAvatar,
+  };
+}
+
 export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, initialTitle: string) => void): void {
   registerBotReadStateIpc();
   ipcMain.handle('local-db:bots:generate-avatar', async (event, token: unknown) => {
@@ -942,10 +999,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
   ipcMain.handle('local-db:bots:generate-draft', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const owner = captureBotOperationOwner();
-    const profiles = await getDbClient().drizzle.select({ name: botProfiles.displayName }).from(botProfiles).where(ne(botProfiles.status, 'archived'));
-    owner.assertCurrent();
-    return generateBotCreationDraft(raw, profiles.map(p => p.name));
+    return generateAccountBotDraft(raw);
   });
   setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
   ipcMain.handle('local-db:bots:model-chain-settings-get', async (event) => {

@@ -341,4 +341,61 @@ describe('browserWebviewPool', () => {
     expect(entry.wrapper.hasAttribute('inert')).toBe(true);
     expect(entry.webview.getAttribute('tabindex')).toBe('-1');
   });
+
+  it('detaches all five guest lifecycle listeners and clears activeOwner on release', () => {
+    const onGuestClose = vi.fn();
+    const unsub = browserWebviewPool.onGuestClose(onGuestClose);
+    const entry = browserWebviewPool.acquire('tab-release-cleanup');
+    const removeSpy = vi.spyOn(entry.webview, 'removeEventListener');
+    const slot = document.createElement('div');
+
+    browserWebviewPool.projectToSlot('tab-release-cleanup', slot, {
+      left: 10,
+      top: 20,
+      width: 400,
+      height: 500,
+    });
+    expect(entry.activeOwner).toBe(slot);
+
+    entry.webview.dispatchEvent(new Event('unresponsive'));
+    expect(entry.guestFailure).toEqual({ kind: 'unresponsive', reason: 'unresponsive' });
+    entry.webview.dispatchEvent(new Event('responsive'));
+    expect(entry.guestFailure).toBeNull();
+    const preGone = new Event('render-process-gone');
+    Object.defineProperty(preGone, 'details', { value: { reason: 'crashed' } });
+    entry.webview.dispatchEvent(preGone);
+    expect(entry.guestFailure).toEqual({ kind: 'render-process-gone', reason: 'crashed' });
+    entry.webview.dispatchEvent(new Event('did-start-loading'));
+    expect(entry.guestFailure).toBeNull();
+
+    browserWebviewPool.release('tab-release-cleanup');
+    expect(entry.activeOwner).toBeNull();
+
+    const removedEvents = removeSpy.mock.calls.map(([eventName]) => eventName);
+    expect(removedEvents).toEqual(
+      expect.arrayContaining([
+        'render-process-gone',
+        'unresponsive',
+        'responsive',
+        'did-start-loading',
+        'close',
+      ]),
+    );
+
+    entry.webview.dispatchEvent(new Event('close'));
+    const postGone = new Event('render-process-gone');
+    Object.defineProperty(postGone, 'details', { value: { reason: 'crashed' } });
+    entry.webview.dispatchEvent(postGone);
+    entry.webview.dispatchEvent(new Event('unresponsive'));
+    expect(onGuestClose).not.toHaveBeenCalled();
+    expect(entry.guestFailure).toBeNull();
+
+    const sentinelFailure = { kind: 'unresponsive' as const, reason: 'unresponsive' as const };
+    entry.guestFailure = sentinelFailure;
+    entry.webview.dispatchEvent(new Event('responsive'));
+    expect(entry.guestFailure).toBe(sentinelFailure);
+    entry.webview.dispatchEvent(new Event('did-start-loading'));
+    expect(entry.guestFailure).toBe(sentinelFailure);
+    unsub();
+  });
 });
