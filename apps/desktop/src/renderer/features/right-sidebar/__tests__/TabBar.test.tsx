@@ -175,6 +175,72 @@ describe('TabStrip context menu · popped-out windows', () => {
 
 afterEach(() => cleanup());
 
+describe('TabStrip scrolling and pinning', () => {
+  it('uses the wheel and arrows only when the tab row overflows', () => {
+    renderStrip();
+    const row = pillFor(LABEL_FILE).closest<HTMLElement>('.overflow-x-auto')!;
+    const left = 'rightSidebar.tabs.scrollLeft';
+    const right = 'rightSidebar.tabs.scrollRight';
+    expect(screen.queryByLabelText(left)).toBeNull();
+    expect(fireEvent.wheel(row, { deltaY: 40 })).toBe(true);
+    Object.defineProperties(row, {
+      clientWidth: { configurable: true, value: 200 },
+      scrollWidth: { value: 500 },
+    });
+    row.scrollBy = vi.fn();
+    fireEvent.scroll(row);
+    expect(screen.getByLabelText(left).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByLabelText(right));
+    expect(row.scrollBy).toHaveBeenCalledWith(expect.objectContaining({ left: 160 }));
+    expect(fireEvent.wheel(row, { deltaY: 40 })).toBe(false);
+    expect(row.scrollLeft).toBe(40);
+    fireEvent.click(screen.getByLabelText(left));
+    expect(row.scrollBy).toHaveBeenCalledWith(expect.objectContaining({ left: -160 }));
+    expect(fireEvent.wheel(row, { deltaX: 30, deltaY: 1 })).toBe(true);
+    expect(fireEvent.wheel(row, { deltaY: 15, ctrlKey: true })).toBe(true);
+    expect(row.scrollLeft).toBe(40);
+    row.scrollLeft = 300;
+    fireEvent.scroll(row);
+    expect(screen.getByLabelText(right).hasAttribute('disabled')).toBe(true);
+    row.scrollLeft = 0;
+    Object.defineProperty(row, 'clientWidth', { value: 500 });
+    fireEvent.scroll(row);
+    expect(screen.queryByLabelText(right)).toBeNull();
+  });
+
+  it('keeps a pinned tab outside the sortable row and restores it only for its task', () => {
+    const onClose = vi.fn();
+    const strip = (sessionId: string) => (
+      <TabStrip
+        sessionId={sessionId}
+        tabs={TABS}
+        activeTabId={null}
+        onActivate={vi.fn()}
+        onClose={onClose}
+        onReorder={vi.fn()}
+        creationMenu={{ items: [], select: vi.fn() }}
+      />
+    );
+    const view = render(strip('task-a'));
+    fireEvent.contextMenu(pillFor(LABEL_WEB));
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    expect(screen.getByTestId('right-sidebar-fixed-tabs').contains(pillFor(LABEL_WEB))).toBe(true);
+    expect(pillFor(LABEL_WEB).closest('[data-sortable-id]')).toBeNull();
+    fireAux(pillFor(LABEL_WEB), 1);
+    expect(onClose).not.toHaveBeenCalled();
+    view.rerender(strip('task-b'));
+    expect(screen.queryByTestId('right-sidebar-fixed-tabs')).toBeNull();
+    view.rerender(strip('task-a'));
+    fireEvent.contextMenu(pillFor(LABEL_WEB));
+    const close = screen.getByText('rightSidebar.tabs.contextMenu.close').closest('[role="menuitem"]')!;
+    expect(close.hasAttribute('data-disabled')).toBe(true);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.unpin'));
+    expect(screen.queryByTestId('right-sidebar-fixed-tabs')).toBeNull();
+    fireAux(pillFor(LABEL_WEB), 1);
+    expect(onClose).toHaveBeenCalledWith('tab-web');
+  });
+});
+
 describe('TabStrip 中键关闭 tab', () => {
   it('renders the collaboration tab fallback label when the plugin is not registered', () => {
     renderStrip();

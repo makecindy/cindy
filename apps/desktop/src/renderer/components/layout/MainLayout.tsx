@@ -1,3 +1,4 @@
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -2031,6 +2032,7 @@ export function MainLayout() {
     if (sessionId && !rsbDetached && !isRightSidebarCollapsed && userInRsb) {
       const bucket = getBucket(sessionId);
       if (bucket.activeTabId) {
+        if (isTabPinned(sessionId, bucket.activeTabId)) return true;
         void closeTab(sessionId, bucket.activeTabId).catch((err) => {
           applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
         });

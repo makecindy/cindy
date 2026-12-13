@@ -428,6 +428,33 @@ describe('RightSidebarShell empty state', () => {
     expect(active).toHaveBeenLastCalledWith(getBucket('s1').tabs[0].id);
   });
 
+  it('preserves pinned task tabs when closing all from another tab', async () => {
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId: 'pin-test',
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      isMac: true,
+      unifiedTopbar: true,
+      subagentsAvailable: false,
+    }));
+    const files = await screen.findByText('rightSidebar.tabs.kinds.fileBrowser');
+    fireEvent.contextMenu(files.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    fireEvent.contextMenu(screen.getByText('rightSidebar.tabs.kinds.browser').closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.contextMenu.closeAll'));
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'tab-web' }));
+    expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    expect(getBucket('pin-test').tabs.map((tab) => tab.id)).toEqual(['tab-files']);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
+  });
+
   it('pins global plugin-view tabs across tasks without touching the task bucket active marker', async () => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: true },

@@ -1,3 +1,4 @@
+import { isTabPinned } from './tabPins';
 import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
   memo,
@@ -654,7 +655,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   const handleCloseOthers = useCallback(
     async (keepTabId: string) => {
       if (!sessionId) return;
-      const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
+      const targets = sessionTabs.filter((t) => t.id !== keepTabId && !isTabPinned(sessionId, t.id)).map((t) => t.id);
       for (const tabId of targets) {
         try {
           await closeTab(sessionId, tabId);
@@ -669,7 +670,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleCloseAll = useCallback(async () => {
     if (!sessionId) return;
-    const targets = sessionTabs.map((t) => t.id);
+    const targets = sessionTabs.filter((t) => !isTabPinned(sessionId, t.id)).map((t) => t.id);
     for (const tabId of targets) {
       try {
         await closeTab(sessionId, tabId);
