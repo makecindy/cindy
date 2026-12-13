@@ -1962,10 +1962,7 @@ export class AcpSession {
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
         if (this.turn && !replay && isToolCall && updatedToolCallId) {
-          this.cancelledToolCallIds.delete(updatedToolCallId);
-          if (!this.turn.carriedToolCallIds?.has(updatedToolCallId)) {
-            (this.turn.startedToolCallIds ??= new Set()).add(updatedToolCallId);
-          }
+          this.registerTurnToolCall(this.turn, updatedToolCallId);
         }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
@@ -2010,6 +2007,13 @@ export class AcpSession {
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
       }
+    }
+  }
+
+  private registerTurnToolCall(turn: ActiveTurn, toolCallId: string): void {
+    this.cancelledToolCallIds.delete(toolCallId);
+    if (!turn.carriedToolCallIds?.has(toolCallId)) {
+      (turn.startedToolCallIds ??= new Set()).add(toolCallId);
     }
   }
 
@@ -3119,6 +3123,7 @@ export class AcpSession {
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
     if (!child && this.turn) {
+      if (fields) this.registerTurnToolCall(this.turn, fields.toolCallId);
       const awaitingChanged = !wasTrackedBeforePermission
         ? this.clearAwaitingOpenTools(this.turn)
         : false;

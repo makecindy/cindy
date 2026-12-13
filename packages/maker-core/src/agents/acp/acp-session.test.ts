@@ -2198,6 +2198,92 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it.each(['notification', 'permission request'] as const)('reuses a cancelled tool ID first registered by %s without mixing in child results', async (registration) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const toolA = { toolCallId: 'reused', title: 'Tool A', kind: 'read' };
+      if (registration === 'permission request') {
+        await expect(agent.requestPermission({ toolCall: toolA, options: PERMISSION_OPTIONS }))
+          .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      } else {
+        agent.update({ ...toolA, sessionUpdate: 'tool_call', status: 'in_progress' });
+      }
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+      await expect(agent.requestPermission({
+        sessionId: 'child', toolCall: { toolCallId: 'reused', title: 'Child tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'child result' }, 'child');
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+
+      await expect(agent.requestPermission({
+        toolCall: { toolCallId: 'reused', title: 'Tool B', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'B result' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      const bEvents = events.slice(beforeB);
+      const childEntries = bEvents.filter(event => event.type === 'agent_task_update')
+        .flatMap(event => asRecord(event.data).subagentTranscript ?? []);
+      expect(childEntries).toContainEqual(expect.objectContaining({
+        childId: 'child', toolCallId: 'reused', toolPhase: 'end', content: 'child result',
+      }));
+      expect(bEvents.filter(event => event.type === 'tool_use' && asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { data: { toolName: 'Tool B' } },
+      ]);
+      expect(bEvents.filter(event => event.type === 'tool_result_full' && asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { data: { fullText: 'B result', isError: false } },
+      ]);
+      expect(bEvents).toContainEqual({ type: 'tool_result', data: { summary: 'done', toolUseIds: ['reused'] } });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('keeps a cancelled tool ID suppressed when a permission request fails turn validation', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: () => ({
+      protocolVersion: 1, authMethods: [], _meta: { permissionGate: { supported: true } },
+    }) } });
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' }, { toolsDisabled: true });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      await expect(agent.requestPermission({
+        toolCall: { toolCallId: 'reused', title: 'Disabled tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+        _meta: agent.prompts[1]!.params._meta,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter(event =>
+        event.type === 'tool_use' || event.type === 'tool_result' || event.type === 'tool_result_full',
+      )).toEqual([]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('retires the endpoint when the agent ignores a cancel past the grace period', async () => {
     vi.useFakeTimers();
     const agent = createFakeAgent();
