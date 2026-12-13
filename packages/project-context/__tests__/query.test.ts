@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +11,11 @@ import { writeManifest } from '../src/manifest.js';
 test('matches repo-relative query paths with leading dot segments and retains explicit matches', (t) => {
   const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), 'pctx-query-')));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const globalConfig = path.join(cwd, 'empty.gitconfig');
+  writeFileSync(globalConfig, '');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: globalConfig,
     GIT_CONFIG_NOSYSTEM: '1',
   };
   execFileSync('git', ['init', '--quiet'], { cwd, env });
