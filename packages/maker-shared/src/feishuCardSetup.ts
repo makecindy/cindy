@@ -36,3 +36,9 @@ export class ScheduledFeishuGroupPermissionError extends Error {
     super('FEISHU_99991672');
   }
 }
+
+export class RepeatedScheduledFeishuPermissionError extends Error {
+  constructor(error: PersonalFeishuCardPermissionError | ScheduledFeishuGroupPermissionError) {
+    super(error.message);
+  }
+}

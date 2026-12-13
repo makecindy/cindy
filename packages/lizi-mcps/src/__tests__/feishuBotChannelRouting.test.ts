@@ -1,4 +1,4 @@
-import { feishuCardSetupLinks, PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
+import { feishuCardSetupLinks, PersonalFeishuCardPermissionError, RepeatedScheduledFeishuPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -257,3 +257,20 @@ it('encodes multiple setup permissions in the same search query', () => {
   const link = feishuCardSetupLinks('feishu', 'cli_0123456789abcdef', permissions)?.app?.permission;
   expect(new URL(link!).searchParams.get('q')).toBe(permissions.join(','));
 });
+
+
+it.each([PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError])(
+  'preserves %s error code and omits the repeated scheduled setup instruction',
+  async PermissionError => {
+    const error = new PermissionError('feishu', 'cli_0123456789abcdef');
+    const interactiveCard = vi.fn().mockRejectedValue(new RepeatedScheduledFeishuPermissionError(error));
+    const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+    try {
+      const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({
+        ok: false, errorCode: error.message, message: '卡片没有发出。请用文字完成这次回复。',
+      });
+    } finally { await cleanup(); }
+  },
+);

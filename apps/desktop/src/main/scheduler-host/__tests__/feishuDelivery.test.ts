@@ -9,12 +9,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import { FeishuApiError, type FeishuIM } from '@cindy/im';
+import { RepeatedScheduledFeishuPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
-import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
+import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, createFeishuPermissionReminders, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 let dir: string;
+let ownerScope: string | undefined;
 let runId = 'first';
 let personal = false;
 let personalBinding: string | null;
@@ -25,7 +27,7 @@ let detach: (() => void) | undefined;
 const session = { id: 'task', instanceId: 'instance', getCurrentTurnOrigin: () => ({ kind: 'scheduler', runId }) };
 vi.mock('../../im/shared/runtimePorts.js', () => ({ readImRuntimePorts: () => ({ maker: () => ({ getSession: () => session }) }) }));
 vi.mock('../../appSessionState.js', () => ({
-  isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => dir,
+  isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => ownerScope ?? dir,
   ownerScopedUserDataPath: (part: string) => path.join(dir, part),
 }));
 const db = { client: { drizzle: { select: (columns: Record<string, unknown>) => {
@@ -47,6 +49,7 @@ const apply = vi.fn();
 beforeEach(async () => {
   configureImText(createMainI18n(() => ['zh-CN']));
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-scheduled-feishu-'));
+  ownerScope = undefined;
   generation = 1; runId = 'first'; personal = false; personalBinding = null; groupName = '测试群'; online = true; planIds = ['plan'];
   send.mockReset().mockResolvedValue(undefined); apply.mockReset().mockResolvedValue(undefined);
   registerOfficialBoundTasks(id => !personal && id === 'task');
@@ -341,6 +344,83 @@ it.each([false, true])('distinguishes a refused personal group preflight from an
     }
     expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
   } finally { current.release(); }
+});
+
+it('limits scheduled personal permission instructions per account, binding and error while recording every run', async () => {
+  const appId = 'cli_0123456789abcdef';
+  const groupError = 'FEISHU_99991672';
+  const cardError = 'CARD_PERMISSION_MISSING_PERSONAL_APP';
+  let denied: 'group' | 'card' | null = 'card';
+  const native = vi.fn<FeishuToolTransport['callApi']>(async ({ path }) => {
+    if (path.endsWith('/is_in_chat')) {
+      if (denied === 'group') throw new FeishuApiError({ code: 99991672, msg: 'denied' });
+      return { data: { is_in_chat: true } };
+    }
+    if (path === '/open-apis/cardkit/v1/cards') {
+      if (denied === 'card') throw new FeishuApiError({ code: 99991672, msg: 'denied', missingCardWritePermission: true });
+      return { data: { card_id: 'entity' } };
+    }
+    return { data: { message_id: 'sent', chat_id: 'oc_group' } };
+  });
+  personal = true;
+  detach = attachPersonalCards({
+    getBotAppId: () => appId, getCardSetupApp: () => ({ service: 'feishu', appId }),
+    getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
+    cardBindingGeneration: () => String(generation), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+    callApi: native,
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/oc_group' : undefined);
+
+  let nextRun = 0;
+  async function fire(expected: string, withSetup = true) {
+    runId = `permission-${++nextRun}`;
+    const delivery = await begin();
+    try {
+      const result = runFeishuCard(card, host);
+      if (expected === 'sent') {
+        await expect(result).resolves.toMatchObject({ revision: 1 });
+      } else {
+        await expect(result).rejects.toHaveProperty('message', expected);
+        if (withSetup) await expect(result).rejects.toMatchObject({ service: 'feishu', appId });
+        else await expect(result).rejects.toBeInstanceOf(RepeatedScheduledFeishuPermissionError);
+      }
+      expect(readRunDeliveries()(runId)).toEqual({ card: expected });
+    } finally { delivery.release(); }
+  }
+
+  await fire(cardError);
+  await fire(cardError, false);
+  denied = 'group';
+  await fire(groupError);
+  await fire(groupError, false);
+  generation++;
+  await fire(groupError);
+  ownerScope = dir + '/other-account';
+  await fire(groupError);
+  denied = 'card';
+  await fire(cardError);
+  denied = null;
+  await fire('sent');
+  denied = 'group';
+  await fire(groupError);
+  denied = 'card';
+  await fire(cardError);
+});
+
+it('reopens each scheduled permission reminder after its own 24-hour window', () => {
+  const hour = 60 * 60 * 1000;
+  let time = 0;
+  const reminders = createFeishuPermissionReminders(() => time);
+  const binding = 'app-binding';
+  const cardError = 'CARD_PERMISSION_MISSING_PERSONAL_APP';
+  const groupError = 'FEISHU_99991672';
+
+  expect(reminders.isRepeat(binding, cardError)).toBe(false);
+  time = 23 * hour;
+  expect(reminders.isRepeat(binding, cardError)).toBe(true);
+  expect(reminders.isRepeat(binding, groupError)).toBe(false);
+  time = 24 * hour;
+  expect(reminders.isRepeat(binding, cardError)).toBe(false);
+  expect(reminders.isRepeat(binding, groupError)).toBe(true);
 });
 
 it('sends a desktop-bound plan to the personal topic and refuses to widen the target when the anchor disappears', async () => {
