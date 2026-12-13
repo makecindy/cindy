@@ -235,6 +235,34 @@ describe('automatic recovery and preflight routing', () => {
 });
 
 describe('computeModelGroupSwitchOffer', () => {
+  it('skips all models on an incompatible plugin engine for the group turn, without marking the account down', async () => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:p:h', model: 'one', agentDeviceId: 'mini' };
+    const other = { ...current, model: 'two' };
+    const remote = { ...current, agentDeviceId: 'other' };
+    const recordUnavailable = vi.fn();
+    const lookup = (
+      candidates: ModelGroupCandidate[],
+      strategy: ModelGroupRoute['strategy'] = 'order',
+      coolingRoutes?: string[],
+    ) => computeModelGroupSwitchOffer(deps({
+      config: { routes: [{ ...route(strategy), candidates }] },
+      row: { ...current, source: 'telegram' }, pickedKey: modelGroupCandidateKey(current),
+      facts: candidates.map(() => fact('available', null)),
+    }), 's1', {
+      current, visited: new Set(), recordUnavailable, accountUnavailable: false, turnPolicyUnsupported: true, coolingRoutes,
+    });
+    const builtIn = CANDIDATES[0];
+    const peers = [current, other, remote, builtIn];
+    expect(await lookup(peers)).toMatchObject({ agentKind: 'codex' });
+    expect(await lookup(peers, 'expiring')).toMatchObject({ agentKind: 'codex' });
+    expect(await lookup(peers, 'expiring', [modelGroupCandidateKey(builtIn)])).toMatchObject({ agentDeviceId: 'other' });
+    const lowerTier = [current, other, remote, { ...builtIn, tier: 'fallback' as const }];
+    expect(await lookup(lowerTier, 'expiring')).toMatchObject({ agentDeviceId: 'other' });
+    expect(await lookup([current, other, remote])).toMatchObject({ agentDeviceId: 'other' });
+    expect(await lookup([current, other])).toBeNull();
+    expect(recordUnavailable).not.toHaveBeenCalled();
+  });
+
   it('honors a disabled group during recovery and keeps the manual switch offer', async () => {
     const d = deps({ config: { routes: [{ ...route('order'), autoSwitch: false }] } });
     expect(await computeModelGroupSwitchOffer(d, 's1', {
