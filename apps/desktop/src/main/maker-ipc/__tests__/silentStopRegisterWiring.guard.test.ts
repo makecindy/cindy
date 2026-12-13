@@ -40,6 +40,19 @@ const compiled = ts.transpileModule([...bodies, ...reconciliation].map(node => n
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
+const sealerNames = new Set(['sealLostTerminalPersistState']);
+const sealer = makerRegistration?.body?.statements.filter(node =>
+  ts.isVariableStatement(node) && node.declarationList.declarations.some(
+    declaration => ts.isIdentifier(declaration.name) && sealerNames.has(declaration.name.text),
+  ),
+) ?? [];
+if (sealer.length !== sealerNames.size) {
+  throw new Error('Desktop abort seal entry not found');
+}
+const compiledSealer = ts.transpileModule(sealer.map(node => node.getText(source)).join('\n'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
 function compileRegister(ports: Record<string, unknown>) {
   return new Function(...Object.keys(ports), compiled + '\nreturn { wireSessionToIpc, markTurnEndedAfterPersistDrain, reconcileSessionTurnIdle };')(
     ...Object.values(ports),
@@ -49,6 +62,63 @@ function compileRegister(ports: Record<string, unknown>) {
     reconcileSessionTurnIdle(sessionId: string, source: string): boolean;
   };
 }
+
+function compileSealer(ports: Record<string, unknown>) {
+  return new Function(...Object.keys(ports), compiledSealer + '\nreturn { sealLostTerminalPersistState };')(
+    ...Object.values(ports),
+  ) as {
+    sealLostTerminalPersistState(sessionId: string): void;
+  };
+}
+
+function abortSealerPorts(overrides: Record<string, unknown> = {}) {
+  const rounds: Array<{ sessionId: string; inputClientIds: string[] | undefined }> = [];
+  const failed: Array<{ sessionId: string; clientId: string; inputClientIds: string[] | undefined }> = [];
+  const sealer = compileSealer({
+    sealAssistantBlockForLateFinal: () => {},
+    consumeLastAssistantPersistId: () => undefined,
+    consumeLastTopLevelAssistantPersistId: () => undefined,
+    flushOrphanToolResults: () => {},
+    pendingFailedTurnAssistantPersistId: new Map<string, string>(),
+    markAssistantTurnFailed: (sessionId: string, clientId: string, inputClientIds?: string[]) => {
+      failed.push({ sessionId, clientId, inputClientIds });
+      return Promise.resolve(true);
+    },
+    markCompletionWakeRoundEnded: (sessionId: string, inputClientIds?: string[]) => {
+      rounds.push({ sessionId, inputClientIds });
+      return Promise.resolve();
+    },
+    agentInputCoordinatorHolder: { getActiveInputClientIds: () => ['bot-delegation-completion:job'] },
+    clearCodexPlanRowsForSession: () => {},
+    resetTurnPersistState: () => {},
+    ...overrides,
+  });
+  return { sealer, rounds, failed };
+}
+
+it('abort reconciliation closes the completion wake the aborted turn consumed', () => {
+  const { sealer, rounds, failed } = abortSealerPorts();
+  sealer.sealLostTerminalPersistState('bot-session');
+  expect(rounds).toEqual([{ sessionId: 'bot-session', inputClientIds: ['bot-delegation-completion:job'] }]);
+  expect(failed).toEqual([]);
+});
+
+it('abort reconciliation hands the consumed snapshot to the failed seal when the turn left an assistant row', () => {
+  const { sealer, rounds, failed } = abortSealerPorts({
+    consumeLastTopLevelAssistantPersistId: () => 'assistant-row',
+  });
+  sealer.sealLostTerminalPersistState('bot-session');
+  expect(failed).toEqual([
+    { sessionId: 'bot-session', clientId: 'assistant-row', inputClientIds: ['bot-delegation-completion:job'] },
+  ]);
+  expect(rounds).toEqual([]);
+});
+
+it('abort reconciliation claims no completion wake without an input snapshot', () => {
+  const { sealer, rounds } = abortSealerPorts({ agentInputCoordinatorHolder: null });
+  sealer.sealLostTerminalPersistState('bot-session');
+  expect(rounds).toEqual([{ sessionId: 'bot-session', inputClientIds: undefined }]);
+});
 
 it.each([
   'quit', 'logout', 'crash', 'done', 'done with no current connection',

@@ -1177,6 +1177,7 @@ import {
   getSessionDbAgentKind,
   getSessionTextSnapshot,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   noteSessionAgentKind,
   noteSessionClearBoundary,
   onInteractionMessage,
@@ -24540,8 +24541,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (abortedAssistantPersistId) {
       pendingFailedTurnAssistantPersistId.set(sessionId, abortedAssistantPersistId);
     }
+    const abortedInputClientIds = agentInputCoordinatorHolder?.getActiveInputClientIds?.(sessionId);
     if (abortedBoundaryAssistantPersistId) {
-      void markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId);
+      void markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId, abortedInputClientIds);
+    } else {
+      void markCompletionWakeRoundEnded(sessionId, abortedInputClientIds);
     }
     clearCodexPlanRowsForSession(sessionId);
     resetTurnPersistState(sessionId);
