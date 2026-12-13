@@ -219,7 +219,7 @@ export async function openLocalAgentRuntime(
   trackLoad?: LocalAgentLoadTracker,
 ): Promise<LocalAgentRuntime> {
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
-  try { resumeBinding = readLocalAgentResumeId(input.resume); }
+  try { resumeBinding = input.ephemeral ? {} : readLocalAgentResumeId(input.resume); }
   catch { throw new LocalAgentError('RESUME_UNAVAILABLE', 'Cindy 原会话无法恢复，请在调用应用中开始新的任务。'); }
   let instructions = input.instructions;
   let effort = input.effort;
@@ -264,6 +264,7 @@ export async function openLocalAgentRuntime(
   const applicationDirectory = path.join(directory, 'clients', input.isolationKey);
   await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
   const temporary = await fs.mkdtemp(path.join(applicationDirectory, 'input-'));
+  const removeTemporary = () => fs.rm(temporary, { recursive: true, force: true, maxRetries: 3 });
   const projection = createEventProjection(bridge.emit, input.mcpName, localize);
   let selectedRoute: Promise<LocalAgentExecutionRoute> | undefined;
   let executionRoute: LocalAgentExecutionRoute;
@@ -273,7 +274,7 @@ export async function openLocalAgentRuntime(
     throw error;
   };
   const locked = <T>(task: () => Promise<T>) =>
-    visibleHost ? withSendToSessionLock(sessionId, task) : task();
+    visibleHost || input.ephemeral ? withSendToSessionLock(sessionId, task) : task();
   let unregisterVisibleRuntime: (() => void) | undefined;
   const close = (sendLockHeld = false): Promise<void> => {
     closed = true;
@@ -284,10 +285,11 @@ export async function openLocalAgentRuntime(
       closing = (async () => {
         if (handle) {
           if (visibleHost) await visibleHost.close(sessionId, handle);
-          else await handle.close({ reason: 'account-boundary' });
+          else if (handle.getStatus() !== 'closed') await handle.close({ reason: 'account-boundary' });
         }
-        await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});
         unregisterVisibleRuntime?.();
+        if (input.ephemeral) await removeTemporary();
+        else await removeTemporary().catch(() => {});
       })().catch((error) => {
         closing = undefined;
         throw error;
@@ -309,6 +311,7 @@ export async function openLocalAgentRuntime(
         : Promise.resolve(initialRoute)).catch(remoteFailure);
     assertCurrent(expected);
     executionRoute = route;
+    const temporaryStorage = input.ephemeral && !visibleHost && !route.agentDeviceId;
     const opts: StartSessionOptions = {
       sessionId,
       workingDir: input.cwd,
@@ -326,9 +329,9 @@ export async function openLocalAgentRuntime(
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
         mcpName: input.mcpName,
-        ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE]
+        ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE] && !temporaryStorage
           ? {}
-          : { storageDirectory: path.join(applicationDirectory, input.model.engine) }),
+          : { storageDirectory: path.join(temporaryStorage ? temporary : applicationDirectory, input.model.engine) }),
       },
       onInvalidResumeSession: async () => {
         resumed = false;
@@ -437,9 +440,11 @@ export async function openLocalAgentRuntime(
   try {
     handle = await start(resumeBinding.native);
   } catch (error) {
-    if (visibleHost && handle) await close();
-    else unregisterVisibleRuntime?.();
-    await fs.rm(temporary, { recursive: true, force: true });
+    if (handle) await close();
+    else {
+      unregisterVisibleRuntime?.();
+      await removeTemporary();
+    }
     throw error;
   }
   const discard = async (content: UserMessage) => {
