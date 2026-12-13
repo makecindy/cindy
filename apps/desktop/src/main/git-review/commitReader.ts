@@ -1,6 +1,6 @@
 import { runGit, GitRunError } from './gitRunner.js';
 import { parseGitDiff, parseGitDiffs } from './diffParser.js';
-import { isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
+import { indexTreeDiffs, isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -342,17 +342,15 @@ export async function readCommitDiff(
   const summaryEntries = await readCommitSummaryEntries(scope.repoRoot, identity, changes, options);
   const capped = buildCappedDiffData(summaryEntries);
   if (capped) return { commitOid: identity.oid, diffs: [], capped };
-  const parsedByPath = new Map<string, FileDiff>();
+  let parsedByPath: Map<string, FileDiff>;
   try {
-    for (const diff of parseGitDiffs(await readRawCommitDiffs(scope.repoRoot, identity, options), {
+    const parsed = parseGitDiffs(await readRawCommitDiffs(scope.repoRoot, identity, options), {
       source: 'commit',
       kind: 'text',
-    })) {
-      if (diff.mode.old === '160000' || diff.mode.new === '160000') continue;
-      parsedByPath.set(diff.path, diff);
-    }
+    });
+    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
   } catch {
-    parsedByPath.clear();
+    parsedByPath = new Map();
   }
   const diffs: FileDiff[] = [];
   for (const change of changes) {
