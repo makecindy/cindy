@@ -15,10 +15,18 @@ const allow = () => {};
 
 async function fixture(t: TestContext, resources: Partial<Sources> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'host-live-ports-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const cleanups: Array<() => unknown> = [];
+  t.after(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try { await cleanups[i](); } catch (error) { firstError ??= error; }
+    }
+    try { await rm(root, { recursive: true, force: true }); } catch (error) { firstError ??= error; }
+    if (firstError !== undefined) throw firstError;
+  });
   const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  cleanups.push(() => occupancy.release());
   const lease = occupancy.admission!;
-  t.after(() => occupancy.release());
   const state = { owner: 1, hold: 0, encrypted: allow };
   const activeLease = { assertCurrent: lease.assertCurrent, assertDeliveryCurrent: lease.assertCurrent };
   const credentials = await createCredentialStore({ userDataDir: root,
@@ -28,7 +36,7 @@ async function fixture(t: TestContext, resources: Partial<Sources> = {}) {
     device: () => null, memory: () => null, gateway: () => null, pluginRevision: () => null, protection: () => null, ...resources,
   });
   const ready = { current: () => state.owner === 1, credentials };
-  return { live, state, ready, root, credentials };
+  return { live, state, ready, root, credentials, onCleanup: (fn: () => unknown) => { cleanups.push(fn); } };
 }
 
 test('only completed startups publish credentials and retiring a pending startup invalidates its completion', async t => {
@@ -101,10 +109,10 @@ test('a device write requires the incoming controller and a reconnect cannot rev
 test('memory reads and optimistic edits reach the captured store and reset rechecks its separate authority', async t => {
   const logger = { trace: allow, debug: allow, info: allow, warn: allow, error: allow, fatal: allow, child: () => logger };
   let manager: MakerMemoryManager | null = null;
-  const { live, ready, root } = await fixture(t, { memory: () => manager });
+  const { live, ready, root, onCleanup } = await fixture(t, { memory: () => manager });
   manager = new MakerMemoryManager({ basePath: root, initialEnabled: true, agents: {}, logger, sqliteFactory: name => new Database(name) });
   const original = manager;
-  t.after(() => original.dispose());
+  onCleanup(() => original.dispose());
   live.beginStartup()(ready);
   const project = join(root, 'project');
   const store = await manager.getStore(project);
