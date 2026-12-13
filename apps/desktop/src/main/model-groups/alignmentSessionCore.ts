@@ -49,7 +49,11 @@ function routeScope(config: ModelGroupsConfig, routeId: string) {
         key: modelGroupCandidateRowKey(source), weight: modelGroupWeight(source.via?.weight ?? source.weight),
         ...(source.off ? { retiring: true as const } : {}),
       }));
-  return { strategy, sourceKey, sources: [...new Map(rawSources.map(source => [source.key, source])).values()] };
+  const sources = new Map<string, typeof rawSources[number]>();
+  for (const source of rawSources) {
+    if (!sources.has(source.key) || !source.retiring) sources.set(source.key, source);
+  }
+  return { strategy, sourceKey, sources: [...sources.values()] };
 }
 
 async function readRows(ids: string[]) {

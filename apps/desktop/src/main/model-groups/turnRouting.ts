@@ -408,7 +408,7 @@ export async function evaluateModelGroupBeforeSend(
       && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
   const localAlignmentRoute = !currentLocation && !sshHostId && !current.readOnlyLocal && modelGroupUsesAlignment(route.strategy);
   const retiring = localAlignmentRoute && currentCandidate?.off === true;
-  if (retiring && !turn.forceCurrentUnavailable && !(turn.hasImages && currentFact?.acceptsImage === false)
+  if (retiring && !currentBelowReserve && !turn.forceCurrentUnavailable && !(turn.hasImages && currentFact?.acceptsImage === false)
     && currentFact && (modelGroupCandidateHasQuota({ ...currentCandidate, off: false }, currentFact, now)
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
