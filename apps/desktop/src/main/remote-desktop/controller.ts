@@ -274,6 +274,7 @@ export class RemoteDesktopController {
   private starting = false;
   private viewerDisplay: ViewerDisplayHandle | null = null;
   private displayRestoring: Promise<void> | null = null;
+  private displayRestorations = 0;
   private originalResolution: {
     displayId: string;
     modeId: string;
@@ -485,22 +486,29 @@ export class RemoteDesktopController {
     lockScreen = this.exitLockEnabled(),
     reason: DesktopStopReason = 'host-stop',
   ): Promise<void> {
+    const globalStop =
+      reason === 'user-stop' ||
+      reason === 'privacy-exit' ||
+      reason === 'shutdown' ||
+      reason === 'signaling-lost' ||
+      reason === 'disabled';
     if (peer && this.active?.peer !== peer) {
-      if (this.startingPeer === peer) this.startingPeer = null;
+      if (globalStop) {
+        this.startGeneration++;
+        this.startingPeer = null;
+      } else if (this.startingPeer === peer) {
+        this.startingPeer = null;
+      }
       return Promise.resolve();
     }
     const cancelsStarting =
-      reason !== 'takeover' &&
-      reason !== 'resume-replaced' &&
-      (peer
-        ? this.startingPeer === peer
-        : reason === 'host-stop' ||
-          reason === 'user-stop' ||
-          reason === 'shutdown' ||
-          reason === 'signaling-lost');
+      globalStop ||
+      (reason !== 'takeover' &&
+        reason !== 'resume-replaced' &&
+        (peer ? this.startingPeer === peer : reason === 'host-stop'));
     if (cancelsStarting) {
       this.startGeneration++;
-      if (peer && this.startingPeer === peer) this.startingPeer = null;
+      if (globalStop || !peer || this.startingPeer === peer) this.startingPeer = null;
     }
     if (this.stopping) return this.stopping;
     const active = this.active;
@@ -723,6 +731,7 @@ export class RemoteDesktopController {
   private restoreStoppedDisplay(): Promise<void> {
     if (this.displayRestoring) return this.displayRestoring;
     if (this.active || (!this.viewerDisplay && !this.originalResolution)) return Promise.resolve();
+    this.displayRestorations++;
     const handle = this.viewerDisplay;
     const pending = (async () => {
       if (this.resolutionWrite) await this.resolutionWrite.catch(() => {});
@@ -1126,6 +1135,10 @@ export class RemoteDesktopController {
         await this.deps.prepare(current);
         if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      const restorationEpoch = this.displayRestorations;
+      const hadDisplayRestoration = Boolean(
+        this.viewerDisplay || this.originalResolution || this.displayRestoring,
+      );
       const caps = await this.deps.capabilities();
       if (!this.authenticationCurrent(peer, authenticationSession))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
@@ -1169,7 +1182,13 @@ export class RemoteDesktopController {
       if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
       if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
         throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
-      if (this.viewerDisplay || this.originalResolution) {
+      if (
+        this.viewerDisplay ||
+        this.originalResolution ||
+        this.displayRestoring ||
+        hadDisplayRestoration ||
+        this.displayRestorations !== restorationEpoch
+      ) {
         const restorationGeneration = this.startGeneration;
         await this.restoreStoppedDisplay();
         const restored = await this.deps.capabilities();
@@ -1268,6 +1287,11 @@ export class RemoteDesktopController {
       if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
       if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
         throw new Error('DESKTOP_STOPPED');
+      if (this.viewerDisplay || this.originalResolution || this.displayRestoring) {
+        await this.restoreStoppedDisplay();
+        if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
+      }
       const leaseId = randomUUID();
       const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
         if (this.active?.lease === leaseId) void this.stop(undefined, false, 'screen-ended');

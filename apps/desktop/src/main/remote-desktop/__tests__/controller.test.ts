@@ -2868,4 +2868,86 @@ describe('multi-device takeover and input recovery races', () => {
       if (kind === 'screen') expect(h.deps.liveScreens!.open).not.toHaveBeenCalled();
     },
   );
+  it('cancels a pending takeover when local privacy exit is confirmed with lock-on-exit enabled', async () => {
+    const h = harness();
+    h.deps.lockScreen = vi.fn(async () => {});
+    const first = (await h.controller.request('phone', {
+      op: 'start',
+      displayId: '1',
+      lockOnExit: true,
+    })) as { lease: string };
+    await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+    let resolveCaps!: (value: Awaited<ReturnType<typeof h.deps.capabilities>>) => void;
+    const originalCaps = h.deps.capabilities;
+    const baseCaps = await originalCaps();
+    h.deps.capabilities = vi.fn(
+      () =>
+        new Promise<typeof baseCaps>((resolve) => {
+          resolveCaps = resolve;
+        }),
+    );
+    const takeover = h.controller.request('other', {
+      op: 'start',
+      displayId: '1',
+      takeover: true,
+      control: true,
+    });
+    await Promise.resolve();
+    await h.controller.stopPrivacyByUser();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    expect(h.controller.state).toBeNull();
+    h.deps.capabilities = originalCaps;
+    resolveCaps(baseCaps);
+    await expect(takeover).rejects.toThrow('DESKTOP_DISABLED');
+    expect(h.controller.state).toBeNull();
+    expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+  });
+  it('refreshes restored display geometry when display restoration finishes during takeover cleanup', async () => {
+    const h = harness();
+    let modeId = '1';
+    const sizes: Record<string, { width: number; height: number }> = {
+      '1': { width: 1920, height: 1080 },
+      '2': { width: 900, height: 1600 },
+    };
+    const baseCaps = await h.deps.capabilities();
+    h.deps.capabilities = vi.fn(async () => ({
+      ...baseCaps,
+      displays: [{ id: '1', name: 'Main', ...sizes[modeId] }],
+    }));
+    h.deps.displayModes = async () => [
+      { id: '1', width: 1920, height: 1080, current: modeId === '1' },
+      { id: '2', width: 900, height: 1600, current: modeId === '2' },
+    ];
+    h.deps.resolution = vi.fn(async (_display, mode, beforeChange) => {
+      beforeChange();
+      modeId = mode;
+    });
+    const first = await h.start();
+    await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+    await h.controller.request('phone', {
+      op: 'resolution',
+      lease: first.lease,
+      modeId: '2',
+      temporary: true,
+    });
+    expect(modeId).toBe('2');
+    let finishMuteRestore!: () => void;
+    h.deps.stopHostMute = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishMuteRestore = resolve;
+        }),
+    );
+    const takeover = h.controller.request('other', {
+      op: 'start',
+      displayId: '1',
+      takeover: true,
+    }) as Promise<{ lease: string; display: { width: number; height: number } }>;
+    await vi.waitFor(() => expect(modeId).toBe('1'));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    finishMuteRestore();
+    const next = await takeover;
+    expect(next.display).toMatchObject({ width: 1920, height: 1080 });
+    expect(h.controller.hasLease(next.lease)).toBe(true);
+  });
 });
