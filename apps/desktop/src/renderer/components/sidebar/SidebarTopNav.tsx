@@ -400,20 +400,39 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
 
   const originalScrollPadding = scroller.style.scrollPaddingTop;
   const originalClips = new Map<HTMLElement, string>();
+  const appliedClips = new Map<HTMLElement, string>();
+  let appliedScrollPadding = originalScrollPadding;
+  let appliedFadeStart: string | null = null;
   const restoreClips = () => {
     for (const [element, clip] of originalClips) element.style.clipPath = clip;
     originalClips.clear();
+    appliedClips.clear();
   };
   const updateClip = () => {
     const rowRect = row.getBoundingClientRect();
-    scroller.style.scrollPaddingTop = `${rowRect.height}px`;
     const scrollTopEdge = scroller.getBoundingClientRect().top;
+    const nextScrollPadding = `${rowRect.height}px`;
     const fadeStart = rowRect.top < scrollTopEdge + 24 ? rowRect.bottom - scrollTopEdge : 0;
+    const nextFadeStart = `${fadeStart}px`;
+    const nextClips: Array<[HTMLElement, string]> = [];
     for (const [sibling, clip] of originalClips) {
       const overlap = Math.max(0, rowRect.bottom - sibling.getBoundingClientRect().top);
-      sibling.style.clipPath = overlap > 0 ? `inset(${overlap}px 0 0)` : clip;
+      nextClips.push([sibling, overlap > 0 ? `inset(${overlap}px 0 0)` : clip]);
     }
-    scroller.style.setProperty('--sidebar-scroll-fade-start', `${fadeStart}px`);
+    if (appliedScrollPadding !== nextScrollPadding) {
+      scroller.style.scrollPaddingTop = nextScrollPadding;
+      appliedScrollPadding = nextScrollPadding;
+    }
+    for (const [sibling, nextClip] of nextClips) {
+      if (appliedClips.get(sibling) !== nextClip) {
+        sibling.style.clipPath = nextClip;
+        appliedClips.set(sibling, nextClip);
+      }
+    }
+    if (appliedFadeStart !== nextFadeStart) {
+      scroller.style.setProperty('--sidebar-scroll-fade-start', nextFadeStart);
+      appliedFadeStart = nextFadeStart;
+    }
   };
   const resizeObserver = new ResizeObserver(updateClip);
   const observeRows = () => {
@@ -424,6 +443,7 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
       resizeObserver.observe(sibling);
       if (sibling instanceof HTMLElement && (row.compareDocumentPosition(sibling) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         originalClips.set(sibling, sibling.style.clipPath);
+        appliedClips.set(sibling, sibling.style.clipPath);
       }
     }
     updateClip();
