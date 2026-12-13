@@ -126,6 +126,7 @@ interface SessionCreationObserver {
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
+  creationSource?: 'scheduler';
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
   agentKind: EngineKind;
@@ -644,7 +645,7 @@ export class Maker {
     });
 
     const startedAt = Date.now();
-    const { preserveStartupStoppedError, ...startOpts }: CreateSessionOptions = { ...opts };
+    const { preserveStartupStoppedError, creationSource, ...startOpts }: CreateSessionOptions = { ...opts };
     const notifyStartFailed = async (
       stage: SessionStartFailureContext['stage'],
       error: unknown,
@@ -939,6 +940,7 @@ export class Maker {
           permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
+          ...(creationSource === 'scheduler' ? { creationSource } : {}),
           reviewMode: opts.reviewMode,
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
