@@ -82,9 +82,10 @@ function setup(
   options: {
     facts?: (candidate: ModelGroupCandidate) => Partial<ModelGroupCandidateFacts>;
     routes?: ModelGroupRoute[];
+    sourceRoutes?: ModelGroupsConfig['sourceRoutes'];
   } = {},
 ) {
-  const config: ModelGroupsConfig = { routes: [route, ...(options.routes ?? [])] };
+  const config: ModelGroupsConfig = { routes: [route, ...(options.routes ?? [])], sourceRoutes: options.sourceRoutes };
   const recordDecision = vi.fn();
   const onCommitPick = vi.fn();
   const resolver = createModelGroupResolver({
@@ -123,6 +124,28 @@ describe('a disabled source remains available to its existing local tasks until 
     const { deps } = setup(autoRoute(strategy, [{ ...LOCAL_A, off: true }, LOCAL_B]));
     const result = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT);
     expect(result).toEqual({ action: 'keep', reason: 'current-optimal' });
+  });
+
+  it.each([
+    { rowOff: false, peerAvailable: true, expected: LOCAL_B.providerId },
+    { rowOff: false, peerAvailable: false, expected: 'openai-c' },
+    { rowOff: true, peerAvailable: true, expected: null },
+  ])('uses the merged row only if it still has a usable member: %j', async ({ rowOff, peerAvailable, expected }) => {
+    const parent = { id: 'combined', name: 'Combined', model: LOCAL_A.model };
+    const merged = { ...LOCAL_A, merged: { id: parent.id, model: parent.model }, off: rowOff };
+    const external = { ...LOCAL_B, providerId: 'openai-c' };
+    const route: ModelGroupRoute = { id: ROUTE_ID, name: 'Weighted', strategy: 'weighted', candidates: [external, merged] };
+    const { deps } = setup(route, {
+      routes: [{ id: 'combined-gpt', name: 'Combined GPT', parent, strategy: 'order', candidates: [{ ...LOCAL_A, off: true }, LOCAL_B] }],
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: LOCAL_A.providerId, off: true }, { providerId: LOCAL_B.providerId }] }],
+      facts: candidate => ({ available: candidate.providerId !== LOCAL_B.providerId || peerAvailable }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT);
+    if (expected) {
+      expect(decision).toMatchObject({ action: 'switch', cause: 'source-disabled', target: { providerId: expected } });
+    } else {
+      expect(decision).toEqual({ action: 'keep', reason: 'current-optimal' });
+    }
   });
 
   it.each(['disconnected', 'quota'] as const)('still switches an existing task when the source is %s', async reason => {
