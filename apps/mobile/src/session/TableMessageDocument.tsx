@@ -22,20 +22,20 @@ import { SelectionQuoteContext, commitSelectionMenuAction, selectionQuoteMenuLab
 import { interceptHtmlNavigation } from './htmlNavigationPolicy';
 import type { MessageContentLayout } from './messageContentLayout';
 import { useMessageHistoryActive } from './messageHistoryActivity';
-import { MessageListVisibility, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListVisibility, useRowVisibilitySnapshot } from './messageListVisibility';
 import type { MobileMarkdownBlock } from './messageMarkdown';
 import { TABLE_MESSAGE_SHELL, buildTableMessageContent, parseTableMessageObservation, tableMessageCss, tableMessageUpdateScript,
   type TableMessageLink, type TableMessageLinkState, type TableMessageDocument as Document } from './tableMessageHtml';
 
 export interface TableDocumentListScope {
-  visibility: MessageListVisibility;
+  visibility: MessageListVisibility | null;
   pin: (key: string, active: boolean, owner: string) => void;
 }
 export const TableDocumentListContext = createContext<TableDocumentListScope | null>(null);
 export const TableDocumentRowContext = createContext<{ key: string; visible: boolean; pin: TableDocumentListScope['pin'] } | null>(null);
 
-export function useTableDocumentList(scope: unknown) {
-  const visibility = useMemo(() => new MessageListVisibility(), [scope]);
+export function useTableDocumentList(scope: unknown, trackViewport = true) {
+  const visibility = useMemo(() => trackViewport ? new MessageListVisibility() : null, [scope, trackViewport]);
   const [selected, setSelected] = useState<{ scope: unknown; key: string; owner: string } | null>(null);
   const pin = useCallback((key: string, active: boolean, owner: string) => setSelected(previous => {
     if (active) return previous && previous.scope === scope && previous.key === key && previous.owner === owner
@@ -43,10 +43,10 @@ export function useTableDocumentList(scope: unknown) {
     return previous && previous.scope === scope && previous.key === key && previous.owner === owner ? null : previous;
   }), [scope]);
   const context = useMemo(() => ({ visibility, pin }), [visibility, pin]);
-  const viewability = useMemo(() => [{
+  const viewability = useMemo(() => visibility ? [{
     viewabilityConfig: { id: 'table-body-viewport', viewAreaCoveragePercentThreshold: 0.1 },
     onViewableItemsChanged: ({ viewableItems }: { viewableItems: { key: string; isViewable: boolean }[] }) => visibility.update(viewableItems),
-  }], [visibility]);
+  }] : undefined, [visibility]);
   const alwaysRender = useMemo(() => selected && selected.scope === scope ? { keys: [selected.key] } : undefined, [scope, selected]);
   return { context, viewability, alwaysRender };
 }
@@ -67,9 +67,12 @@ function tableDocumentTextDigest(value: string): string {
 export function TableDocumentRow({ rowKey, children }: { rowKey: string; children: ReactNode }) {
   const list = useContext(TableDocumentListContext);
   const historyActive = useMessageHistoryActive();
-  const visible = useMessageListItemVisible(rowKey, list?.visibility) && historyActive;
+  const inViewport = useRowVisibilitySnapshot(list?.visibility ?? null, rowKey);
+  const visible = inViewport === true && historyActive;
   const value = useMemo(() => list ? { key: rowKey, visible, pin: list.pin } : null, [list, rowKey, visible]);
-  return <TableDocumentRowContext.Provider value={value}>{children}</TableDocumentRowContext.Provider>;
+  return <MessageListItemInViewportContext.Provider value={list?.visibility ? historyActive && inViewport !== false : null}>
+    <TableDocumentRowContext.Provider value={value}>{children}</TableDocumentRowContext.Provider>
+  </MessageListItemInViewportContext.Provider>;
 }
 let nextDocument = 0;
 type Slot = { id: string; top: number; height: number };
