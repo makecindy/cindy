@@ -543,10 +543,9 @@ if (!effectStatement || !ts.isCallExpression(effectStatement.expression)) throw 
 const callback = effectStatement.expression.arguments[0].getText(screen.source);
 
 const wirePage = new Function(
-  'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
-  'resolveSessionLinkDeviceId', 'useMobileMakerTransport', 'isScopedPeer',
+  'resolvedDeviceId', 'sessionId', 'remoteSessionStore', 'useMobileMakerTransport', 'isScopedPeer',
   productionBindings(pagePath, 'SessionScreenContent', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
+    'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
   ]) + '\nreturn { deviceId, maker, credentialNoticeAlias };',
 );
 const wireLayout = new Function(
@@ -593,9 +592,9 @@ it.each(scenarios)('$name', async info => {
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
 
   const readRouteParam = (value: string) => value;
-  const routed = wirePage(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId, doSelect, isScopedPeer);
   const layout = wireLayout(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId,
     () => row, (device: string, id: string) => [device, id]);
+  const routed = wirePage(layout.deviceId, taskId, fixtureStore, doSelect, isScopedPeer);
   expect(layout).toEqual({ deviceId: info.expected, session: [info.expected, taskId] });
   expect(routed.deviceId).toBe(info.expected);
   const client = transport.clients[0];
@@ -638,6 +637,70 @@ it.each(scenarios)('$name', async info => {
     unsubscribeRecord();
     stopWatchingA?.();
   }
+});
+
+it.each([
+  { name: 'ordinary message', params: { focusClientId: 'msg' }, listed: 'current', expected: 'current' },
+  { name: 'companion message', params: { resourceKind: 'bot', focusClientId: 'msg' }, listed: 'other', expected: 'current' },
+  { name: 'thread root session', params: { resourceThreadRootSessionId: 'root' }, listed: 'current', expected: 'current' },
+  { name: 'thread root client', params: { resourceThreadRootClientId: 'root' }, listed: 'other', expected: 'current' },
+  { name: 'unknown alias', params: { focusClientId: 'msg' }, listed: 'other', expected: 'retired', alias: null },
+  { name: 'shared message', params: { focusClientId: 'msg' }, linked: shared, listed: 'other', expected: shared },
+  { name: 'MCP execution', params: { deviceIdSource: 'mcp-app', focusClientId: 'msg' }, listed: 'current', expected: 'retired' },
+])('resolves a pinned $name consistently before the gate and in the session', ({ params, listed, expected, alias = 'current', linked = 'retired' }) => {
+  const route = { ...params, deviceId: linked };
+  const row = { id: 'pinned', deviceLinkDeviceId: listed, canonicalDeviceId: listed };
+  const store = {
+    getSessions: () => [row],
+    getSessionDeviceId: () => listed,
+    resolveCanonicalDeviceId: (id: string) => id === linked ? alias : id,
+    getCompanionHomeDeviceId: vi.fn(() => 'other'),
+  };
+  const read = (value: string | undefined) => value ?? null;
+  const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
+    () => row, (device: string, id: string) => [device, id]);
+  const page = wirePage(layout.deviceId, row.id, store,
+    (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke }), isScopedPeer);
+  expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
+  expect(page.deviceId).toBe(expected);
+  expect(store.getCompanionHomeDeviceId).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
+  { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
+  { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
+  { name: 'focusClientId message link', extra: { focusClientId: 'msg-anchor-1' } },
+])('pins companion threads and message-focused routes to their source computer in both layout and page when $name is set', ({ extra }) => {
+  const topicId = 'topic-on-old-mac';
+  const params = {
+    deviceId: 'old-mac',
+    resourceCollectionId: 'teammates',
+    resourceKind: 'bot',
+    resourceId: 'bot-1',
+    ...extra,
+  };
+  const getCompanionHomeDeviceId = vi.fn(() => 'new-mini');
+  const fixtureStore = {
+    getSessions: () => [{ id: topicId, canonicalDeviceId: 'old-mac', deviceLinkDeviceId: 'old-mac', source: 'bot' }],
+    getSessionDeviceId: () => 'old-mac',
+    getCompanionHomeDeviceId,
+  };
+  const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
+  const readRouteParam = (value: string | undefined) => value ?? null;
+  const layout = wireLayout(
+    params,
+    topicId,
+    fixtureStore,
+    readRouteParam,
+    resolveSessionLinkDeviceId,
+    () => fixtureStore.getSessions()[0],
+    (device: string, id: string) => [device, id],
+  );
+  const routed = wirePage(layout.deviceId, topicId, fixtureStore, doSelect, isScopedPeer);
+  expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
+  expect(routed.deviceId).toBe('old-mac');
+  expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();
 });
 
 it.each(['after the first selection', 'during a newer selection'])(
@@ -2433,6 +2496,73 @@ describe('Provider network recovery priority', () => {
     if (status === 'online') expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
     else expect(client.notifyNetworkChanged).not.toHaveBeenCalled();
     expect(client.stop).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates redundant foreground network recovery when getNetworkStateAsync returns the unchanged network, while still restarting on real route changes', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+    expect(client.restartConnection).not.toHaveBeenCalled();
+
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+    networkEvents.read.mockResolvedValueOnce({ ...wifi, type: 'CELLULAR' });
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.restartConnection).toHaveBeenCalledWith('network-path-changed');
+  });
+
+  it('does not swallow foreground network recovery after leaving online for connecting and returning via inactive to active', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+
+    client.notifyNetworkChanged.mockClear();
+    await act(async () => {
+      client.status = 'connecting';
+      client.statusChanged('connecting');
+    });
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'inactive'; networkEvents.app('inactive');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: false });
   });
 
   it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {

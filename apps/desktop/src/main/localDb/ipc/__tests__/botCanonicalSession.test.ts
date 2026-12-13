@@ -5103,6 +5103,43 @@ describe('Bots list conversation projection', () => {
     expect(single.lastMessagePreview).toBe('Two checks are still red.');
   });
 
+  it.each([
+    { skipped: 0, pages: [4] },
+    { skipped: 4, pages: [4, 96] },
+    { skipped: 100, pages: [4, 96, 100] },
+  ])('bounds preview pages with $skipped newer unpreviewable rows', async ({ skipped, pages }) => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 1; i <= 200; i++) {
+      insertMessage(sessionId, { id: `reply-${i}`, role: 'assistant', createdAt: i,
+        content: i > 200 - skipped ? '' : `Reply ${i}` });
+    }
+    const reads: number[] = [];
+    observeBotReadConcurrency((sql, rows) => {
+      if (sql.includes('from "messages"')) reads.push(rows.length);
+    });
+    const [projection] = await invoke('local-db:bots:list', undefined);
+    expect(projection).toMatchObject({ lastMessagePreview: `Reply ${200 - skipped}`, lastMessageAt: 200 - skipped });
+    expect(reads).toEqual(pages);
+  });
+
+  it('finds a tied reply when a newer input arrives between preview pages', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
+    for (let i = 0; i < 4; i++) {
+      insertMessage(sessionId, { id: `child-${i}`, role: 'assistant', content: 'Internal', createdAt: 1000,
+        agentMeta: { parentUuid: 'call_abc123' } });
+    }
+    let reads = 0;
+    observeBotReadConcurrency((sql) => {
+      if (sql.includes('from "messages"') && ++reads === 1) {
+        insertMessage(sessionId, { id: 'next', role: 'user', content: 'Next', createdAt: 2000 });
+      }
+    });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
+    expect(reads).toBe(2);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
+  });
+
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'user', role: 'user', content: 'Question', createdAt: 1000 });

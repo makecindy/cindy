@@ -63,6 +63,7 @@ import type {
   AgentMcpServerToolsReport,
   AgentMcpSyncResult,
   AgentSessionHandle,
+  ExtraDirsUpdateOptions,
   PiModelSwitchPreview,
   AgentSessionTeardownOptions,
   BackgroundTaskSnapshot,
@@ -77,6 +78,7 @@ import {
   SUPERSEDE_ASYNC_QUESTIONS,
   AUTO_REVIEW_USER_INTENT,
   TurnDispatchRejectedError,
+  TurnPermissionPolicyUnsupportedError,
   TurnDispatchUnconfirmedError,
 } from './agents/base-agent.js';
 import type { Logger } from './interfaces/logger.js';
@@ -93,6 +95,7 @@ export type SessionStatusListener = (status: SessionStatus) => void;
 export type InteractionRequestListener = (req: InteractionRequest, signal?: AbortSignal) => Promise<InteractionDecision>;
 
 const DEFAULT_TURN_STALL_MS = 45 * 60_000;
+const PERSISTENT_TURN_STALL_MS = 24 * 60 * 60_000;
 
 export const STALL_ABORT_RECOVERY_GRACE_MS = 10_000;
 
@@ -144,6 +147,7 @@ export interface SessionOptions {
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   sessionInstanceId?: string;
+  imProjectQuery?: StartSessionOptions['imProjectQuery'];
   agentKind: EngineKind;
   workDir: string;
   projectDir?: string | null;
@@ -401,6 +405,7 @@ export class Session {
     return this.agentKind === 'acp' ? undefined : this.agentKind;
   }
   readonly workDir: string;
+  readonly imProjectQuery?: StartSessionOptions['imProjectQuery'];
   readonly projectDir?: string | null;
   readonly workspaceKind?: 'project' | 'dialogue';
   private readonly initialCapabilities: Capabilities;
@@ -491,6 +496,7 @@ export class Session {
   private currentTurnOrigin: SendOrigin | null = null;
   private currentTurnAttemptToken: number | null = null;
   private readonly turnStallMs: number;
+  private readonly hasExplicitTurnStallMs: boolean;
   private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
   private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -527,6 +533,7 @@ export class Session {
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
+    this.imProjectQuery = opts.imProjectQuery;
     this.projectDir = opts.projectDir;
     this.workspaceKind = opts.workspaceKind;
     this.handle = opts.handle;
@@ -539,6 +546,9 @@ export class Session {
       mode: opts.permissionMode ?? null,
       generation: 0,
     };
+    this.hasExplicitTurnStallMs =
+      opts.turnStallMs !== undefined
+      || (process.env.XDT_SESSION_TURN_STALL_MS !== undefined && process.env.XDT_SESSION_TURN_STALL_MS !== '');
     this.turnStallMs =
       opts.turnStallMs ?? parseTurnStallMs(process.env.XDT_SESSION_TURN_STALL_MS);
     this.eventStreamHoldMs = opts.eventStreamHoldMs ?? EVENT_STREAM_HOLD_MS;
@@ -976,6 +986,11 @@ export class Session {
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
       this.assertUserInputSupported?.(this, msg);
+      const remotePolicyMode = handleOpts.turnPermissionPolicy && this.agentDeviceId && this.agentKind === 'acp'
+        ? this.permissionModeStateValue.mode ?? 'ask' : null;
+      if (remotePolicyMode && this.handle.negotiatedCapabilities?.turnPermissionPolicy?.supported?.supported === false) {
+        throw new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+      }
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
         try {
@@ -1052,6 +1067,10 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          if (remotePolicyMode && !reservation.cancelled) {
+            const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+            if (e.message === unsupported.message) throw unsupported;
+          }
           return {
             accepted: false,
             reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
@@ -2215,7 +2234,7 @@ export class Session {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    ...options: [options?: { rollback: true }]
+    ...options: [options?: ExtraDirsUpdateOptions]
   ): Promise<void> {
     this.ensureActive();
     if (!this.capabilities.extraDirs.supported) {
@@ -3169,7 +3188,13 @@ export class Session {
       return;
     }
     const now = Date.now();
-    this.armedTurnStallMs = this.turnStallMs;
+    const effectiveEffort = this.handle.getEffectiveEffort
+      ? this.handle.getEffectiveEffort()
+      : this.handle.getEffort?.();
+    this.armedTurnStallMs =
+      !this.hasExplicitTurnStallMs && effectiveEffort === 'persistent'
+        ? Math.max(this.turnStallMs, PERSISTENT_TURN_STALL_MS)
+        : this.turnStallMs;
     for (const wait of this.projectImportWaits) {
       if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
       else this.armedTurnStallMs = Math.max(this.armedTurnStallMs, wait.deadline - now);

@@ -222,6 +222,19 @@
         "handheld": "掌中器"
       },
       "defaultDetectedHint": "常制 · 辨为 {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "于此电脑启 Agent-Net",
+      "enableDescription": "「{{name}}」犹用旧制 Device Link，启 Agent-Net 则连线更速而密。",
+      "enableManualDescription": "「{{name}}」犹用旧制 Device Link，请于电脑入「设置 → 远程控制」启 Agent-Net。",
+      "updateTitle": "新此电脑以启 Agent-Net",
+      "updateDescription": "「{{name}}」版本尚旧且犹用旧制 Device Link，请先新该电脑之 Cindy，乃可启 Agent-Net。",
+      "openSettings": "于电脑启 Agent-Net 规制",
+      "openSettingsShort": "往启",
+      "opening": "方启…",
+      "openedOnComputer": "已于「{{name}}」启远程控制之规制。",
+      "openFailed": "未能遥启规制，请于电脑自入「设置 → 远程控制」。",
+      "dismiss": "闭此示"
     }
   },
   "common": {

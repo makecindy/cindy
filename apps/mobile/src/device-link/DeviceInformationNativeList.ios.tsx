@@ -53,6 +53,7 @@ export function DeviceInformationNativeList({
   onOpenProviderShares,
   onOpenMcpServers,
   update,
+  agentNetUpgrade,
   liveStatus,
   appVersion,
   fields,
@@ -195,6 +196,14 @@ export function DeviceInformationNativeList({
                 <Spacer />
               </HStack>
             ) : null}
+          </Section>
+        ) : null}
+
+        {agentNetUpgrade ? (
+          <Section>
+            <VStack modifiers={clearRow}>
+              <RNHostView matchContents={{ vertical: true }}>{agentNetUpgrade}</RNHostView>
+            </VStack>
           </Section>
         ) : null}
 

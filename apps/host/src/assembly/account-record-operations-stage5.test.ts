@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
+import { createDesktopRemoteOutboxStore } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -108,6 +112,44 @@ const pending = { kind: 'message', deviceId: 'device', sessionId: 's', clientId:
   queued: { clientId: 'c', content: 'synthetic', createdAt: new Date(1).toISOString() } };
 const queueFile = 'desktop-remote-outbox.json';
 
+test('independent desktop and host writers publish consecutive records under one profile media lock', needsNoFollow, async t => {
+  const f = await fixture(t), root = path.dirname(f.a.directory);
+  const lock = createMediaPublicationLock(() => root);
+  const source = `
+    import { createScopedOutbox } from ${JSON.stringify(new URL('../../../desktop/src/main/maker-host/outboxOperationScopeCore.ts', import.meta.url).href)};
+    import { createMediaPublicationLock } from ${JSON.stringify(new URL('../../../desktop/src/main/cindy-media/mediaPublicationLock.ts', import.meta.url).href)};
+    const [root, accountDirectory, row] = process.argv.slice(1);
+    const lock = createMediaPublicationLock(() => root);
+    const store = createScopedOutbox({ accountDirectory, assertMediaAvailable() {}, withMediaLock(run) {
+      process.send('waiting'); return lock.withMediaLock(run);
+    } });
+    const saved = await store.upsert({ origin: 'document', document: {}, read() {}, write() {} }, JSON.parse(row));
+    process.send(saved.localSeq);
+  `;
+  const desktop = createDesktopRemoteOutboxStore({
+    resolveOwnerScope: () => 'A', resolveProfileRoot: () => root, resolveFilePath: () => path.join(f.a.directory, queueFile),
+    withMediaLock: work => lock.withMediaLock(async publish => {
+      const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source, root, f.a.directory,
+        JSON.stringify({ ...pending, clientId: 'other', queued: { ...pending.queued, clientId: 'other' } })],
+        { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+      const exit = once(child, 'exit');
+      const messages: unknown[] = [];
+      child.on('message', message => messages.push(message));
+      t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exit; });
+      completed = exit.then(([code]) => { assert.equal(code, 0); assert.deepEqual(messages, ['waiting', 2]); });
+      void completed.catch(() => {});
+      await Promise.race([once(child, 'message'), exit.then(() => { throw Error('child exited before acquiring lock'); })]);
+      return work(publish);
+    }),
+  });
+  let completed: Promise<void> | undefined;
+  assert.equal((await desktop.upsert(pending)).localSeq, 1);
+  await completed;
+  const saved = JSON.parse(await readFile(path.join(f.a.directory, queueFile), 'utf8'));
+  assert.deepEqual(saved.records.map((record: { clientId: string }) => record.clientId), ['c', 'other']);
+  assert.equal(saved.nextSeq, 3);
+});
+
 test('an existing account queue opens only with native no-follow protection', async t => {
   const f = await fixture(t), file = path.join(f.a.directory, queueFile);
   const bytes = JSON.stringify({ version: 1, nextSeq: 1, records: [] });
@@ -116,7 +158,7 @@ test('an existing account queue opens only with native no-follow protection', as
   if (fs.constants.O_NOFOLLOW) {
     await f.actions['desktop:remote-outbox:list']();
     await f.actions['desktop:remote-outbox:upsert'](pending);
-    const flags = open.mock.calls.filter(c => String(c.arguments[0]).startsWith(file)).map(c => Number(c.arguments[1]));
+    const flags = open.mock.calls.filter(c => path.basename(String(c.arguments[0])).startsWith(queueFile)).map(c => Number(c.arguments[1]));
     assert.ok(flags.length >= 3);
     assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
   } else {
@@ -211,13 +253,16 @@ test('a changed file after its descriptor read or a redirected directory at publ
   hook.mock.restore();
   await fs.promises.rename(file + '.old', file);
   const backup = f.a.directory + '-original';
-  f.setPublishHook(() => {
-    if (fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
+  const write = fs.writeFileSync;
+  const swap = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (typeof args[0] === 'number' && fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
       fs.renameSync(f.a.directory, backup);
       fs.symlinkSync(f.b.directory, f.a.directory, 'junction');
     }
   });
   await assert.rejects(f.actions['desktop:remote-outbox:remove-session']('s'), /outbox identity/i);
+  swap.mock.restore();
   assert.equal(await readFile(other, 'utf8'), 'other account');
   assert.deepEqual(await fs.promises.readdir(f.b.directory), [queueFile]);
   assert.equal(await readFile(path.join(backup, queueFile), 'utf8'), original);
@@ -275,4 +320,15 @@ test('history requires the authenticated device grant and outbox stays bound to 
   await assert.rejects(f.records.attach(device)['desktop:remote-outbox:list'](), /Trusted outbox document/);
   assert.throws(() => f.records.attach({ ...device, sharedTask: true })['local-db:history:query']({}), /Caller changed/);
   assert.equal(Object.keys(f.actions).length, 19);
+});
+
+test('an attachment edit is rejected before SQLite clears review metadata or updates content', async t => {
+  const f = await fixture(t);
+  const snapshot = () => f.a.sqlite.prepare('SELECT total_changes() AS writes, content, agent_meta FROM messages').get();
+  const before = snapshot();
+  const edit = f.actions['local-db:messages:updateContent'];
+  await assert.rejects(edit('s', 'm', [{ image: { url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' } }]),
+    { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(snapshot(), before);
+  assert.equal(f.notifications(), 0);
 });

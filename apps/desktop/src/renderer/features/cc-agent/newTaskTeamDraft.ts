@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ORCA_WORKER_PERMISSION_MODES } from '../../../shared/orca-worker-permission-mode';
 import { PLUGIN_ENGINE_EFFORTS, PLUGIN_ENGINE_PERMISSION_MODE_IDS } from '../../../shared/pluginEngines';
 import type { OrcaQueuedMember } from './orcaMemberCreationQueue';
-import type { WorkerTeamDraft } from './workerTeamDraft';
+import type { WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 
 const builtinAgent = z.enum(['claude-code', 'codex', 'pi']);
 const permission = z.enum(ORCA_WORKER_PERMISSION_MODES);
@@ -71,6 +71,35 @@ const queuedMember = z.object({
     agentDeviceId: locationId.optional(),
   }),
 }) satisfies z.ZodType<OrcaQueuedMember>;
+const canvasSchema = z.object({
+  lead: z.object({
+    name: z.string(),
+    agent: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
+    modelLabel: z.string().optional(),
+    engineName: z.string().optional(),
+    computer: z.object({ name: z.string(), platform: z.string().nullable(), isCurrent: z.boolean() }).optional(),
+  }),
+  devices: z.array(z.object({
+    deviceId: z.string().min(1),
+    name: z.string(),
+    platform: z.string().nullable(),
+    protocol: z.enum(['agent-net', 'device-link']).optional(),
+    online: z.boolean(),
+    supported: z.boolean(),
+  })),
+  members: z.record(z.string(), z.object({
+    name: z.string(),
+    model: z.string().optional(),
+    engineName: z.string().optional(),
+    followsCompanionModel: z.boolean(),
+    avatar: z.object({
+      name: z.string(),
+      avatar: z.string().nullish(),
+      avatarColor: z.string().nullish(),
+      deviceId: z.string().optional(),
+    }).optional(),
+  })),
+}) satisfies z.ZodType<WorkerTeamCanvas>;
 const teamDraftSchema = z.object({
   version: z.literal(1),
   hostDeviceId: locationId.optional(),
@@ -80,6 +109,7 @@ const teamDraftSchema = z.object({
     customRoles: z.array(z.string()),
   }) satisfies z.ZodType<WorkerTeamDraft>,
   members: z.array(queuedMember).min(1),
+  canvas: canvasSchema.optional(),
 });
 
 export interface NewTaskTeamDraft {
@@ -87,6 +117,7 @@ export interface NewTaskTeamDraft {
   hostDeviceId?: string | null;
   draft: WorkerTeamDraft;
   members: readonly OrcaQueuedMember[];
+  canvas?: WorkerTeamCanvas;
 }
 
 export function readNewTaskTeamDraft(value: unknown): NewTaskTeamDraft | undefined {
@@ -117,6 +148,12 @@ export function followNewTaskTeamHost(team: NewTaskTeamDraft, deviceId: string |
   return {
     ...team,
     hostDeviceId: deviceId,
+    canvas: team.canvas && {
+      ...team.canvas,
+      lead: { name: team.canvas.lead.name },
+      members: Object.fromEntries(Object.entries(team.canvas.members)
+        .map(([id, member]) => [id, { ...member, model: undefined, engineName: undefined }])),
+    },
     members: team.members.map(({ id, form }) => ({
       id,
       form: {
