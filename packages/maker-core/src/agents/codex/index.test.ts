@@ -27595,6 +27595,38 @@ describe('CodexAgent.forkSdkSession', () => {
 });
 
 describe('CodexAgent rewind', () => {
+  it.each([Method.ThreadRollback, Method.ThreadStart, Method.ThreadFork])(
+    'checks the final rewind dispatch after app-server startup for %s', async method => {
+      const { AppServerHost } = await import('./app-server/host.js');
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, undefined, {
+        userAgent: method === Method.ThreadRollback ? 'mock-codex/0.153.4' : 'mock-codex/0.156.0',
+      });
+      const handle = await agent.startSession({ sessionId: 'guarded', model: 'gpt-5.4', workingDir: '/repo' });
+      const server = new AppServerHost({ logger: createNoopLogger(), clientInfo: { name: 'test', version: '1' },
+        createTransport() { throw Error('unexpected process launch'); } });
+      let ready = false;
+      const send = vi.fn(async (_method: string) => ({ thread: { id: 'next' } }));
+      Object.assign(server, { client: { request: send }, async ensureStarted() { await Promise.resolve(); ready = true; } });
+      const original = host.request.getMockImplementation()!;
+      host.request.mockImplementation((name, params, options) => name === method
+        ? server.request(name, params, options) : original(name, params, options));
+      const options = { tailTurnsToDrop: 1, ...(method === Method.ThreadStart ? { rewindsToNativeThreadStart: true }
+        : { lastTurnId: 'boundary' }) };
+      try {
+        await expect(handle.commitRewindFiles!('', '', options, () => {
+          expect(ready).toBe(true);
+          throw Error('writer changed');
+        })).rejects.toThrow('writer changed');
+        expect(send).not.toHaveBeenCalled();
+        const guard = vi.fn();
+        await handle.commitRewindFiles!('', '', options, guard);
+        expect(guard).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[0]).toBe(method);
+      } finally { await handle.close(); }
+    });
+
   it('previews as conversation-only and commits via thread/rollback', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -39308,6 +39340,304 @@ describe('live review app-server transport', () => {
     } finally {
       await newHandle.close();
       await newAgent.dispose();
+    }
+  });
+});
+
+describe('CodexAgent idle local app-server reclamation', () => {
+  it('retires idle local control-plane and shared session hosts after TTL and cancels retirement on reuse', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 5_000 });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const controlTransport = createdTransports[0]!;
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(controlTransport.closed).toBe(false);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(controlTransport.closed).toBe(true);
+
+      const handleA = await agent.startSession({
+        sessionId: 'idle-shared-a',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      const sharedTransport = createdTransports[1]!;
+      expect(sharedTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleA.close();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      const handleB = await agent.startSession({
+        sessionId: 'idle-shared-b',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      expect(createdTransports).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleB.close();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(sharedTransport.closed).toBe(true);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears pending idle timers and delivered teammate instruction cache on dispose', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 30_000 });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      const agentAny = agent as unknown as {
+        idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+        deliveredTeammateInstructions: Map<string, string>;
+      };
+      agentAny.deliveredTeammateInstructions.set('thread-1', 'marker-1');
+      expect(agentAny.idleHostTimers.size).toBe(1);
+
+      await agent.dispose();
+      expect(agentAny.idleHostTimers.size).toBe(0);
+      expect(agentAny.deliveredTeammateInstructions.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents a stale binding lease release from decrementing or retiring a replacement host', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 1_000 });
+    const key = 'local-control:oauth-bearer';
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      acquireHostSessionBindingLease(hostKey: string): () => void;
+      hostSessionBindingLeaseCount(hostKey: string): number;
+      retireHostKey(
+        hostKey: string,
+        reason: string,
+        opts: { failIfActive: boolean; logPrefix: string },
+      ): Promise<void>;
+    };
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const transport1 = createdTransports[0]!;
+      const releaseLease1 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+
+      await agentAny.retireHostKey(key, 'test forced host replacement', {
+        failIfActive: false,
+        logPrefix: 'test replacement',
+      });
+      expect(transport1.closed).toBe(true);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(2);
+      const transport2 = createdTransports[1]!;
+      const host2 = agentAny.hosts.get(key);
+      expect(host2).toBeDefined();
+
+      const releaseLease2 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      releaseLease1();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(transport2.closed).toBe(false);
+      expect(agentAny.hosts.get(key)).toBe(host2);
+
+      releaseLease2();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(0);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(transport2.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('protects syncThreadArchiveState discovery RPCs and in-flight host requests from idle host retirement', async () => {
+    vi.useFakeTimers();
+    const resolveCodexThreadStorage = vi.fn(async () => ({ historyHome: '/history', sqliteHome: '/state' }));
+    const recordCodexThreadLocation = vi.fn(async () => {});
+    const agent = new CodexAgent(
+      createDeps({}, { resolveCodexThreadStorage, recordCodexThreadLocation }),
+      { idleHostTtlMs: 5_000 },
+    );
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'archive-idle-guard',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const agentAny = agent as unknown as { hosts: Map<string, AppServerHost> };
+      const host = [...agentAny.hosts.values()][0]!;
+
+      let releaseDiscoveryList!: () => void;
+      const discoveryGate = new Promise<void>((resolve) => { releaseDiscoveryList = resolve; });
+      let discoveryStarted!: () => void;
+      const discoveryStartedPromise = new Promise<void>((resolve) => { discoveryStarted = resolve; });
+      let releaseDirectRpc!: () => void;
+      const directRpcGate = new Promise<void>((resolve) => { releaseDirectRpc = resolve; });
+      let directRpcStarted!: () => void;
+      const directRpcStartedPromise = new Promise<void>((resolve) => { directRpcStarted = resolve; });
+      let listCallCount = 0;
+      let archived = false;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+        const parsed = JSON.parse(line) as { id?: number; method?: string };
+        if (parsed.method === 'thread/loaded/list') {
+          listCallCount += 1;
+          const callIndex = listCallCount;
+          if (callIndex === 1) {
+            discoveryStarted();
+            await discoveryGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [handle.id] } });
+          } else {
+            directRpcStarted();
+            await directRpcGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [] } });
+          }
+        }
+        if (parsed.method === 'thread/archive') {
+          archived = true;
+          transport.setMockResponse('thread/archive', { result: {} });
+        }
+        if (parsed.method === 'thread/read') {
+          transport.setMockResponse('thread/read', {
+            result: {
+              thread: {
+                id: handle.id,
+                status: { type: 'idle' },
+                path: `/history/${archived ? 'archived_sessions' : 'sessions'}/rollout.jsonl`,
+              },
+            },
+          });
+        }
+        await write(line);
+      });
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const syncPromise = agent.syncThreadArchiveState({
+        threadId: handle.id,
+        archived: true,
+        assertCurrent: () => {},
+      });
+      await discoveryStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDiscoveryList();
+      await syncPromise;
+      expect(createdTransports).toHaveLength(1);
+      expect(transport.closed).toBe(false);
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const directReq = host.request<{ data: string[] }>('thread/loaded/list', { cursor: null });
+      await directRpcStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDirectRpc();
+      await directReq;
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.size).toBe(0);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle retirement timer armed across lease-less getHost/getUtilityHost reuses and transient hostPromises', async () => {
+    vi.useFakeTimers();
+    const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 2_000 });
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      hostPromises: Map<string, unknown>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      getHost(
+        remoteHostId?: string,
+        credentialMode?: 'oauth-bearer' | 'gateway-key' | 'provider-oauth',
+        opts?: { keyOverride?: string; hostPurpose?: 'control-plane' },
+      ): Promise<AppServerHost>;
+      getUtilityHost(): Promise<{ key: string; host: AppServerHost }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'leaseless-reuse',
+        workingDir: '/repo',
+        model: 'gpt-5.4',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const key = [...agentAny.hosts.keys()][0]!;
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await agentAny.getHost(undefined, undefined);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+      expect(transport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(transport.closed).toBe(false);
+
+      await agentAny.getUtilityHost();
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.set(key, { promise: Promise.resolve(agentAny.hosts.get(key)) });
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(false);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.delete(key);
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
     }
   });
 });

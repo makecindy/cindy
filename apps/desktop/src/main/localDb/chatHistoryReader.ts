@@ -5,6 +5,7 @@ import { historyCompanionJson, parseHistoryCompanion, teammateHistoryFilter } fr
 import { getDbClient } from './client/current';
 import { historyPageWithinBudget } from './historyPageBudget';
 import { sessions, messages } from './schema';
+import { fetchMessageCounts } from './messageCounts.js';
 import { messageToCamel } from './mapper';
 import { parseOrcaRemoteLead, type OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
@@ -249,19 +250,7 @@ export async function listSessionsForHistory(
 
   const sliced = sessionRows.slice(0, params.limit);
 
-  const countMap = new Map<string, number>();
-  if (sliced.length > 0) {
-    const ids = sliced.map((s) => s.id);
-    const countRows = await db
-      .select({
-        sessionId: messages.sessionId,
-        cnt: sql<number>`COUNT(*)`,
-      })
-      .from(messages)
-      .where(and(inArray(messages.sessionId, ids), isNull(messages.rewindAt)))
-      .groupBy(messages.sessionId);
-    for (const r of countRows) countMap.set(r.sessionId, Number(r.cnt));
-  }
+  const countMap = await fetchMessageCounts(db, sliced.map(session => session.id));
 
   const items: SessionSummary[] = historyPageWithinBudget(sliced.map((r) => ({
     lastActivityAt: r.lastActivityAt,
