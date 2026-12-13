@@ -393,6 +393,7 @@ import {
   readSubscriptionAccountBlocked,
   disconnectSubscriptionPool,
   readSubscriptionPoolUsage,
+  readSubscriptionPoolResetAt,
   readSubscriptionPoolModelAvailability,
   readSubscriptionPoolScheduling,
   readSubscriptionAccountCreditsAvailable,
@@ -7149,6 +7150,69 @@ describe('native account assignment on the executing computer', () => {
     }));
     const quota = await readSubscriptionPoolUsage('anthropic');
     expect(quota?.claudeUsage?.scoped?.[0]?.utilization).toBe(20);
+  });
+  it('publishes and resolves the earliest reset across an exhausted Claude pool', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const soonSec = Math.round(now / 1000) + 2220;
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: dir.endsWith('default')
+        ? {
+            updatedAt: now,
+            fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 30, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 100, resetsAt: laterSec },
+            ],
+          }
+        : {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: soonSec },
+            sevenDay: { utilization: 25, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 40, resetsAt: laterSec },
+            ],
+          },
+    }));
+    const quota = await readSubscriptionPoolUsage('anthropic');
+    expect(quota?.claudeUsage?.scoped?.[0]).toMatchObject({
+      modelId: 'claude-fable',
+      utilization: 100,
+      resetsAt: soonSec,
+    });
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBe(soonSec * 1000);
+  });
+  it('returns null from readSubscriptionPoolResetAt when another account in the pool is still available', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+        scoped: [
+          {
+            modelId: 'claude-fable',
+            modelDisplayName: 'Fable',
+            utilization: dir.endsWith('default') ? 100 : 15,
+            resetsAt: laterSec,
+          },
+        ],
+      },
+    }));
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBeNull();
   });
   it('uses native Codex quota for ChatGPT bridge models and aggregates each model bucket separately', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
