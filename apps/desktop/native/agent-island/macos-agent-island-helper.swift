@@ -363,11 +363,9 @@ struct PululuMascotView: View {
   }
 
   private var sleepScene: some View {
-    ZStack {
-      timeline(every: 0.06) { t in
+    timeline(every: 0.1) { t in
+      ZStack {
         sleepCanvas(t: t)
-      }
-      timeline(every: 0.05) { t in
         floatingZs(t: t)
       }
     }
@@ -981,11 +979,9 @@ struct SpriteMascotView: View {
   }
 
   private var sleepScene: some View {
-    ZStack {
-      timeline(every: 0.06) { t in
+    timeline(every: 0.1) { t in
+      ZStack {
         sleepCanvas(t: t)
-      }
-      timeline(every: 0.05) { t in
         floatingZs(t: t)
       }
     }

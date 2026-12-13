@@ -3,8 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { queueMessageToComposerEditDraft } from '@/lib/queueComposerEdit';
+import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, updateQueuedMessageContent } from '../../shared/agentInputQueue';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { list as listMessages } from '@/lib/messageService';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   __resetStickySessionOriginForTest,
@@ -30,6 +33,7 @@ vi.mock('@/lib/messageService', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
+  get: vi.fn(async () => { throw new Error('[NOT_FOUND] Session not found'); }),
   touchUserSend: vi.fn(async () => {}),
   update: vi.fn(async () => ({})),
 }));
@@ -102,6 +106,11 @@ import { toast } from '@/lib/toast';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
 import { buildRenderItems } from '../components/chat/MessageStream';
 import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
+import {
+  dispatchDeferredUiAssignment,
+  getRecoverableDeferredUiAssignment,
+  rememberDeferredUiAssignment,
+} from '../features/cc-agent/deferredUiAssignment';
 
 const MODEL = 'claude-opus-4-7';
 const EFFORT = 'medium';
@@ -299,6 +308,7 @@ describe('renderer input queue facade', () => {
     const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send,
       steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
       abortSession: async () => {},
@@ -406,6 +416,75 @@ describe('renderer input queue facade', () => {
     expect(snap.pendingQueue.map((q) => q.text)).toEqual(['hello']);
     expect(snap.messages).toHaveLength(0);
     expect(snap.isFirstMessage).toBe(false);
+  });
+
+  it('recovers a Worker assignment after reloading the persisted first message with a local annotated image', async () => {
+    const leadSessionId = 'lead-with-annotated-image';
+    const identity = { clientId: 'first-message-with-image', createdAt: '2026-12-08T00:00:00.000Z' };
+    const file: AttachedFile = {
+      id: 'first-image',
+      name: 'screenshot.png',
+      path: 'C:\\workspace\\screenshot.png',
+      ext: '.png',
+      category: 'image',
+      mimeType: 'image/png',
+      size: 10,
+      annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }] }],
+    };
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      ...window,
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const dispatchOrcaUiAssignment = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.electronAPI.maker, { dispatchOrcaUiAssignment });
+    const assignment = {
+      workerSessionId: 'worker-with-image-context',
+      initialTask: 'Inspect the screenshot',
+      snapshotBeforeMs: Date.parse(identity.createdAt),
+      leadMessageClientId: identity.clientId,
+    };
+    rememberDeferredUiAssignment(leadSessionId, assignment);
+
+    expect(await makerChatStore.sendMessage(
+      leadSessionId, 'Look at this', MODEL, EFFORT, PERM, WD, [file], undefined,
+      { firstMessageIdentity: identity },
+    )).toBe(true);
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledOnce();
+    expect(input.enqueue).toHaveBeenCalledOnce();
+    const [, item] = input.enqueue.mock.calls[0];
+    vi.mocked(listMessages).mockResolvedValueOnce([{
+      id: 'persisted-image-message',
+      clientId: item.clientId,
+      sessionId: leadSessionId,
+      role: 'user',
+      content: item.persistedContent,
+      createdAt: item.chatMessage.createdAt!,
+      toolUseId: null,
+      agentMeta: null,
+    }]);
+
+    makerChatStore.reloadMessages(leadSessionId);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(leadSessionId).historyLoaded).toBe(true));
+    const recover = () => getRecoverableDeferredUiAssignment({
+      leadSessionId,
+      messages: makerChatStore.getSnapshot(leadSessionId).messages,
+      remoteRouteUnavailable: false,
+    });
+    expect(recover()).toEqual(assignment);
+    await dispatchDeferredUiAssignment(leadSessionId, recover());
+
+    expect(item.chatMessage).toMatchObject(identity);
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadSessionId, assignment.workerSessionId, assignment.initialTask, assignment.snapshotBeforeMs, true,
+    );
+    expect(recover()).toBeUndefined();
+    expect(input.enqueue).toHaveBeenCalledOnce();
   });
 
   it('marks only dictated composer sends; typed queue items keep their exact shape', async () => {
@@ -620,6 +699,71 @@ describe('renderer input queue facade', () => {
 
     await expect(makerChatStore.steerQueuedMessage(sid, item.clientId)).resolves.toBe(false);
     expect(input.steer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { text: 'edited A\n\ninserted paragraph\n\nedited B', groups: ['edited A → A.png', 'edited B → B.txt'] },
+    { text: 'edited A\ninserted paragraph\nedited B', groups: ['edited A → A.png', 'edited B → B.txt'] },
+    { text: 'one entirely rewritten paragraph', groups: [] },
+  ])('keeps a merged attachment edit until confirmed and reopens the saved message: $text', async ({ text, groups }) => {
+    const sid = 'edit-association-' + text.length;
+    const item = queued('a', 'A\n\nB');
+    item.manualMergeSections = [{ end: 1, fileCount: 1 }, { end: 4, fileCount: 1 }];
+    item.files = [
+      { id: 'image', name: 'A.png', path: '/A.png', category: 'image', ext: 'png', mimeType: 'image/png', size: 1 },
+      { id: 'document', name: 'B.txt', path: '/B.txt', category: 'file', ext: 'txt', mimeType: 'text/plain', size: 1 },
+    ];
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+    const confirmAttachmentEdit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const edit = {
+      content: { text, mentions: [], hasQuotes: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [] },
+      files: item.files, confirmAttachmentEdit,
+    };
+    expect(await makerChatStore.updateQueueItemContent(sid, 'a', edit)).toBe(false);
+    expect(confirmAttachmentEdit).toHaveBeenCalledWith(groups);
+    expect(input.updateContent).not.toHaveBeenCalled();
+    expect(makerChatStore.getSnapshot(sid).pendingQueue[0]?.text).toBe(item.text);
+    input.updateContent.mockImplementationOnce(async (_session, _client, payload) => {
+      const { attachmentEditApproval } = payload as AgentInputQueuedMessage & { attachmentEditApproval: string };
+      expect(() => updateQueuedMessageContent(item, payload)).toThrow('QUEUE_ATTACHMENT_ASSOCIATION_CONFIRMATION_REQUIRED');
+      expect(() => updateQueuedMessageContent(item, { ...payload, text: text + '!' }, attachmentEditApproval)).toThrow();
+      const updated = updateQueuedMessageContent(item, payload, attachmentEditApproval);
+      const restored = JSON.parse(JSON.stringify(sanitizeQueuedMessageForPersistence(updated))) as AgentInputQueuedMessage;
+      return projection(sid, { pendingQueue: [restored] });
+    });
+    expect(await makerChatStore.updateQueueItemContent(sid, 'a', edit)).toBe(true);
+    const reopened = makerChatStore.getSnapshot(sid).pendingQueue[0]!;
+    expect(reopened.text).toBe(text);
+    const draft = queueMessageToComposerEditDraft(sid, reopened);
+    expect(draft.originalAttachmentIds).toEqual(['image', 'document']);
+    expect(draft.draft.text?.content?.map(paragraph =>
+      (paragraph.content ?? []).map(node => node.text ?? '').join('')).join('\n')).toBe(text);
+    const message = buildMakerUserMessage(reopened);
+    const separator = text.includes('\n\n') ? '\n\n' : '\n';
+    expect(message).toMatchObject({ content: groups.length ? [
+      { type: 'text', text: 'edited A' }, { type: 'image', path: '/A.png' },
+      { type: 'text', text: separator + 'inserted paragraph' }, { type: 'text', text: separator + 'edited B' },
+      { type: 'file', path: '/B.txt', manualMergeAttachment: true },
+    ] : [{ type: 'text', text }, { type: 'image', path: '/A.png' }, { type: 'file', path: '/B.txt' }] });
+  });
+
+  it('retains a merged draft when an edit adds a directory mention', async () => {
+    const sid = 'merged-draft-directory';
+    const item = queued('a', 'A\n\nB');
+    item.manualMergeSections = [{ end: 1, fileCount: 0 }, { end: 4, fileCount: 0 }];
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+    const confirmAttachmentEdit = vi.fn().mockResolvedValue(true);
+    const saved = await makerChatStore.updateQueueItemContent(sid, 'a', {
+      content: { text: 'edited A\n\nB', mentions: [{ type: 'dir', name: 'docs', path: '/docs' }],
+        hasQuotes: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [] },
+      files: [], confirmAttachmentEdit,
+    });
+    expect(saved).toBe(false);
+    expect(confirmAttachmentEdit).not.toHaveBeenCalled();
+    expect(input.updateContent).not.toHaveBeenCalled();
+    expect(makerChatStore.getSnapshot(sid).pendingQueue[0]).toMatchObject(item);
   });
 
   it('replaces queued text and attachments through update-content', async () => {

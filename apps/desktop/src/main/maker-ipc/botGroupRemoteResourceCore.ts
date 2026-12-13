@@ -674,7 +674,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'chatMode', 'topicPostPermission'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
@@ -702,9 +702,10 @@ export function createBotGroupRemoteResourceProvider(
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'LIFECYCLE_UNAVAILABLE');
           const self = visibleGroup.members.find(member => member.isSelf);
           if (actionId === 'leave' && !self?.actorId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'NOT_FOUND');
+          const transferToActorId = typeof input.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
           const receipt = await current.chatServer.manage({ groupId, action: actionId === 'dissolve'
             ? { type: 'dissolve', expectedRevision: input.expectedRevision as number }
-            : { type: 'member', action: 'leave', actorId: self!.actorId! } });
+            : { type: 'member', action: 'leave', actorId: self!.actorId!, ...(transferToActorId ? { transferToActorId } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
         }

@@ -30,18 +30,18 @@ import { desktopTransferCodec } from './transferCodec';
 import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
 import { nudgeNetworkWatch, watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
-import { app, session } from 'electron';
+import { app, dialog, session } from 'electron';
+import { t } from '../i18n.desktop.js';
 import type WebSocket from 'ws';
 import {
   DeviceLinkClient,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
-  DL_REMOTE_TERMINAL_CHANNEL,
-  DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
-  FILE_PEER_CHANNEL,
+  isBestEffortTeardownInvoke,
   isProviderSharePeer,
   isScopedPeer,
+  isSshTunnelOpenInvoke,
   parseSharedTaskPeer,
   parseProviderSharePeer,
   probeSharedTaskHost,
@@ -120,6 +120,7 @@ setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
+import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
 import { getCurrentDbClientUserId } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
@@ -241,7 +242,7 @@ import { onVoiceInputDictionaryChanged } from '../voice-input/VoiceInputDataStor
 import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subscriptionRefcount';
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
-import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest } from './sharedTaskRuntime.js';
+import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
 import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
@@ -249,7 +250,7 @@ import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
-import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
+import { type ProviderMetadataReadOptions, handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
@@ -305,7 +306,7 @@ import { createLinkedShareUpgradeController, type LinkedShareUpgradeController }
 import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
-  agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
+  agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from './linkRecovery';
 import { noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
@@ -958,7 +959,7 @@ const remoteControlConsent = new RemoteControlConsent({
     const { getDeepLinkMainWindow } = await import('../deepLink.js');
     return promptRemoteControlConsent(getDeepLinkMainWindow(), consentDeviceName(presenceNameByDevice.get(peer), peer), purpose, signal);
   },
-  enable: assertCurrent => setRemoteControlEnabled(true, assertCurrent),
+  enable: enableFromRemoteConsent,
 });
 
 export function requestRemoteControlConsent(peer: string, purpose: string) {
@@ -1590,6 +1591,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     path: (deviceId) => agentNetPeerRoute(deviceId).path,
     rttMs: (deviceId) => agentNetPeerRoute(deviceId).rttMs,
     onRelayStall: agentNetRelayStalled,
+    onDirectStall: agentNetDirectStalled,
     connectedAt: agentNetPeerConnectedAt,
     onSessionClosed: (deviceId) => {
       stopFilePeerStreams(deviceId);
@@ -2246,6 +2248,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       name: getControllerName(deviceId),
     }),
     backgroundInvoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
+    streamInvoke: (deviceId, channel, args) => remoteInvoke(deviceId, channel, args, { noResultCache: true }),
+    onLinkClosed: (deviceId, listener) => onRemoteLinkClosed(deviceId, listener),
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
@@ -2278,6 +2282,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         if (client !== primaryFacade || !arbiter?.isOwner()) return;
         const refreshShares = takePendingAgentNetProviderShareDiscovery();
         bindAgentNetSharing(routedClient, connectionOptions);
+        requestSharedTaskAuthoritySync();
         if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
       });
       try { bindAgentNetSharing(routedClient, connectionOptions); }
@@ -2818,25 +2823,49 @@ export function replaceDeviceIdentityAndRestart(): { restarting: true } {
   return { restarting: true };
 }
 
-export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void): Promise<void> {
+export function enableFromRemoteConsent(assertCurrent: () => void) {
+  return presentMemberConfirmation(setRemoteControlEnabled(true, assertCurrent));
+}
+export async function revokeFromRemoteDesktop(peer: string) {
+  await presentMemberConfirmation(revokeController(peer));
+}
+
+async function presentMemberConfirmation(operation: Promise<void | string>) {
+  if (await operation) {
+    const message = t('settings.remoteControl.toast.databasePending');
+    dialog.showErrorBox('Cindy', message);
+    throw new Error(message);
+  }
+}
+
+export async function confirmMemberSettings(id: unknown) {
+  if (typeof id !== 'string' || !id) throw new Error('[MEMBER_CONFIRMATION_EXPIRED] Missing confirmation');
+  return captureMemberPolicy('remoteControlEnabled', readDeviceLinkSettings)!(id)?.catch(pendingMemberConfirmation);
+}
+
+export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void) {
   pollExternalSettingsChange();
-  await updateDeviceLinkSetting('remoteControlEnabled', () => {
-    assertCurrent?.();
-    return enabled;
-  });
-  syncRemoteControlAccessGeneration();
-  if (!enabled) {
-    desktopWolService.cancelPendingPowerActions();
-  }
-  syncSettingsToRemoteDaemon();
-  client?.sendPresence({ remoteControlEnabled: enabled });
-  if (!enabled && client) {
-    dropAllControllers(client, 'toggle-off');
-  }
-  pollExternalSettingsChange(undefined, true);
-  taskActivityShareChanged?.();
-  log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
-  if (enabled) noteLocalNetworkControlEnabled();
+  return settlePublishedMemberPolicy(
+    updateDeviceLinkSetting('remoteControlEnabled', () => {
+      assertCurrent?.();
+      return enabled;
+    }),
+    () => {
+      syncRemoteControlAccessGeneration();
+      if (!enabled) {
+        desktopWolService.cancelPendingPowerActions();
+      }
+      syncSettingsToRemoteDaemon();
+      client?.sendPresence({ remoteControlEnabled: enabled });
+      if (!enabled && client) {
+        dropAllControllers(client, 'toggle-off');
+      }
+      pollExternalSettingsChange(undefined, true);
+      taskActivityShareChanged?.();
+      log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
+      if (enabled) noteLocalNetworkControlEnabled();
+    },
+  );
 }
 
 export function notifyRemoteDesktopSessionChanged(
@@ -2907,46 +2936,55 @@ export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
 }
 
-export async function revokeController(deviceId: string): Promise<void> {
+export async function revokeController(deviceId: string): Promise<void | string> {
   desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
-    await updateDeviceLinkSetting('revokedControllers', (latest) =>
-      latest.includes(deviceId) ? latest : [...latest, deviceId],
+    return await settlePublishedMemberPolicy(
+      updateDeviceLinkSetting('revokedControllers', latest =>
+        latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
+      ),
+      () => {
+        syncSettingsToRemoteDaemon();
+        pluginSyncAccess.invalidate(deviceId);
+        bumpDeviceAccessGeneration(deviceId);
+        try {
+          client?.closeLink(deviceId, 'revoked', 'inbound');
+        } catch (err) {
+          log.warn(`closeLink failed while revoking ${shortDeviceRef(deviceId)}: ${String(err)}`);
+        }
+        forgetControllerInvokeState(deviceId);
+        handleControllerOffline(deviceId);
+        remoteControlConsent.peerGone(deviceId);
+        purgeRevokedController(deviceId);
+        pollExternalSettingsChange(undefined, true);
+        log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
+      },
     );
-    syncSettingsToRemoteDaemon();
-    pluginSyncAccess.invalidate(deviceId);
-    bumpDeviceAccessGeneration(deviceId);
-    try {
-      client?.closeLink(deviceId, 'revoked', 'inbound');
-    } catch (err) {
-      log.warn(`closeLink failed while revoking ${shortDeviceRef(deviceId)}: ${String(err)}`);
-    }
-    forgetControllerInvokeState(deviceId);
-    handleControllerOffline(deviceId);
-    remoteControlConsent.peerGone(deviceId);
-    purgeRevokedController(deviceId);
-    pollExternalSettingsChange(undefined, true);
-    log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
   } finally {
     releaseRevocation();
   }
 }
 
-export async function restoreController(deviceId: string): Promise<void> {
+export async function restoreController(deviceId: string) {
   pollExternalSettingsChange();
-  await updateDeviceLinkSetting('revokedControllers', (latest) =>
-    latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest,
+  return settlePublishedMemberPolicy(
+    updateDeviceLinkSetting('revokedControllers', (latest) =>
+      latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest, deviceId,
+    ),
+    () => {
+      syncSettingsToRemoteDaemon();
+      const { remoteControlEnabled } = readDeviceLinkSettings();
+      noteControllerAccessAllowed(deviceId);
+      bumpDeviceAccessGeneration(deviceId);
+      sshAccessTarget?.peerOnline(deviceId);
+      client?.sendPresence({ remoteControlEnabled });
+      pollExternalSettingsChange(undefined, true);
+      log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
+    },
   );
-  syncSettingsToRemoteDaemon();
-  const { remoteControlEnabled } = readDeviceLinkSettings();
-  noteControllerAccessAllowed(deviceId);
-  sshAccessTarget?.peerOnline(deviceId);
-  client?.sendPresence({ remoteControlEnabled });
-  pollExternalSettingsChange(undefined, true);
-  log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
 }
 
 let busyTimer: ReturnType<typeof setInterval> | null = null;
@@ -3428,15 +3466,11 @@ async function remoteInvokeLive(
     return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
-  if (
-    (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
-    || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
-    || (channel === DL_VOICE_CALL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'end')
-  ) {
+  if (isBestEffortTeardownInvoke(channel, args)) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {
-        throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
       }
       return invokeOutboundViaRemoteDaemon(
         deviceId,
@@ -3446,7 +3480,7 @@ async function remoteInvokeLive(
           ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
       );
     }
-    if (!client?.isLinkReady(deviceId))
+    if (!client?.isLinkReady(deviceId) || client.needsLinkRecovery(deviceId))
       throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
@@ -3485,8 +3519,12 @@ async function remoteInvokeLive(
       if (accelerated) return accelerated;
     }
     const invokeClient = client;
+    const needsSessionActivityPush = channel === 'notification:mark-session-unread'
+      && !isScopedPeer(deviceId)
+      && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
-      () => invokeClient.needsLinkRecovery(deviceId),
+      () => invokeClient.needsLinkRecovery(deviceId)
+        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
@@ -3541,8 +3579,8 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
   }
 }
 
-type BackgroundInvokeOptions = {
-  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
+type BackgroundInvokeOptions = ProviderMetadataReadOptions & {
+  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
 };
 
 export async function remoteBackgroundInvoke(
@@ -3666,7 +3704,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
       if (getRemoteLinkCloseEpoch(deviceId) !== epoch) return false;
       try { options?.preSend?.(); assertNotStandby(); assertRemoteControlTargetEnabled(deviceId); return true; }
       catch { return false; }
-    }, options?.ownFreshness ? { ownFreshness: true } : undefined);
+    }, options);
 }
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: BackgroundInvokeOptions): Promise<InvokeResultPayload> {

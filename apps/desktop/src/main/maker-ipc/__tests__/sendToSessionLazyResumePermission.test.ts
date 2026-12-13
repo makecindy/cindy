@@ -1061,7 +1061,7 @@ describe('external handoff to hidden group lanes', () => {
       const h = openGroupTask({ selectedAppDefaultRoute: { ...shared, agentDeviceId } });
       expect(await h.ensureGroupAssistantSession({ ...request, projectDir: null })).toEqual({ ok: true, sessionId: 'created', created: true });
       expect(h.readUsableAgentDeviceCatalog).toHaveBeenCalledExactlyOnceWith(agentDeviceId, 'claude-code', shared.model, shared.providerId,
-        undefined, { ownFreshness: true });
+        undefined, { waitForRefresh: true });
       expect(h.openSession.mock.calls[0]?.[0].body).toMatchObject({ workspaceKind: 'dialogue', projectDir: null, agentKind: 'cc',
         providerId: shared.providerId, model: shared.model, agentDeviceId, effort: 'high', fastMode: 'ultrafast', permissionMode: 'acceptEdits' });
       expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();
@@ -1417,6 +1417,7 @@ describe('idle forwarded request authorization', () => {
     }
     const group = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: dispatch, steerToAgent: async () => {}, abortSession: async () => {},
       createUserMessage: persist, touchUserSend: async () => {}, emitProjection: () => {},
       onDispatchedUserTurn: () => sent.resolve(),
@@ -2871,21 +2872,24 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
   });
 });
 
-it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
-  const known = new Set<string>();
-  const persisted = new Set<string>();
-  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
-  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
-    getPersistedInputClientIds: async () => persisted,
-    awaitAgentInputQueueSnapshotPersistence: async () => {},
-    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
-    enqueueSendToSessionMessage: enqueue,
-  });
-  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
-    forceQueue: true, message: 'Synthetic stopped task', silent: true };
-  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
-  known.clear();
-  persisted.add(receipt.clientId);
-  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
-  expect(enqueue).toHaveBeenCalledTimes(1);
-});
+it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
+  'queues host failure receipt %s once and absorbs a replay after it is persisted',
+  async (clientId) => {
+    const known = new Set<string>();
+    const persisted = new Set<string>();
+    const enqueue = vi.fn(async ({ clientId: queuedId }: { clientId: string }) => { known.add(queuedId); });
+    const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+      getPersistedInputClientIds: async () => persisted,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+      inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    const receipt = { targetSessionId: 'creator', clientId,
+      forceQueue: true, message: 'Synthetic stopped task', silent: true };
+    for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    known.clear();
+    persisted.add(receipt.clientId);
+    expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  },
+);

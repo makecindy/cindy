@@ -100,6 +100,11 @@ describe('capabilities data source', () => {
       expect(feishu.detail).toContain('以 ghost_list 里已安装并启用的为准');
       expect(feishu.detail).not.toContain('ghost_info({ghost_id:"xd-feishu"})');
       expect((await read('plugins')).detail).toContain('feishu(飞书数据;未安装时为企业档 xd-feishu)');
+      const slack = await read('slack-integration');
+      expect(slack.oneLiner).toContain('slack 插件');
+      expect(slack.detail).toContain('connect_account({kind:"plugin", id:"slack"})');
+      expect(slack.detail).toContain('cindy_slack');
+      expect((await read('plugins')).detail).toContain('slack(Slack 工作区读写)');
     } finally { await server.close(); }
   });
 

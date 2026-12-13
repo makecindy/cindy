@@ -116,11 +116,16 @@ async function shutdownCodexEnvironment(): Promise<void> {
 function registerCodexMcpThreadContext(
   threadId: string,
   ctx: LiziMcpSessionContext,
+  opts?: { refreshDisabledPolicy?: boolean },
 ): void {
   const requestedPolicy = ctx.vendorOptions?.[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY];
   const requestedAllowedPolicy = ctx.vendorOptions?.[CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY];
   const frozen = disabledPluginPolicyByThread.get(threadId);
-  if (!frozen || frozen.sessionInstanceId !== ctx.sessionInstanceId) {
+  if (
+    !frozen
+    || frozen.sessionInstanceId !== ctx.sessionInstanceId
+    || (opts?.refreshDisabledPolicy === true && frozen.allowedPolicy === undefined && requestedAllowedPolicy === undefined)
+  ) {
     disabledPluginPolicyByThread.set(threadId, {
       ...(ctx.sessionInstanceId ? { sessionInstanceId: ctx.sessionInstanceId } : {}),
       disabledPolicy: requestedPolicy,

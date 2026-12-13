@@ -1911,11 +1911,13 @@ it('keeps an answer shown on its question card out of the conversation', () => {
   const rows = [
     message({ id: 'answered', clientId: 'question-reply:answered:q1:digest', role: 'user', content: '> Install?\n\nYes' }),
     message({ id: 'earlier', clientId: 'question-reply:q1:digest', role: 'user', content: modelCopy }),
+    message({ id: 'imported', clientId: 'import:imp-codex-session:2', role: 'user', content: modelCopy }),
   ];
   const normalized = normalizeRemoteMessages(JSON.parse(JSON.stringify(rows)));
   expect(normalized[0]).toMatchObject({ isSyntheticTrigger: true, body: '' });
   expect(normalized[1].body).toBe('> Install?\n\nYes');
   expect(normalized[1].isSyntheticTrigger).toBeUndefined();
+  expect(normalized[2]).toMatchObject({ kind: 'user', body: '> Install?\n\nYes', source: rows[2] });
 });
 
 it('keeps durable coordination hidden on phone history without hiding user-facing inputs or results', () => {

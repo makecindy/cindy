@@ -326,4 +326,166 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     );
     expect(await sameRealPath(paths.legacyCodexSkillsLink, legacySkills)).toBe(true);
   });
+
+  it.each([
+    ['CindyGlobal', 'CindyGlobal-dev2-personal'],
+    ['Cindy', 'CindyGlobal'],
+    ['CindyDev', 'Cindy-dev2'],
+  ] as const)(
+    'replaces active and retires obsolete managed links created by sibling profile %s when switching to %s',
+    async (siblingProfile, currentProfile) => {
+      const root = await makeTmpDir();
+      const homeDir = path.join(root, 'home');
+      const appDataDir = path.join(root, 'app-data');
+      const codexHome = path.join(homeDir, '.codex');
+      const sharedBuiltInRoot = path.join(appDataDir, 'Cindy', 'shared-system-skills');
+      const siblingDir = path.join(appDataDir, siblingProfile);
+      const currentDir = path.join(appDataDir, currentProfile);
+      const siblingPrSnapshot = path.join(
+        siblingDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'cindy-github',
+        'rev-a',
+      );
+      const siblingOnlySnapshot = path.join(
+        siblingDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'sibling-only',
+        'rev-a',
+      );
+      const currentPrSnapshot = path.join(
+        currentDir,
+        'owners',
+        'abae59844621cadf5062',
+        'ghost-install-state',
+        'skill-snapshots',
+        '_ns',
+        '_root',
+        'cindy-github',
+        'rev-b',
+      );
+      await writeSkill(path.join(siblingPrSnapshot, 'skills'), 'pr');
+      await writeSkill(path.join(siblingOnlySnapshot, 'skills'), 'extra');
+      await writeSkill(path.join(currentPrSnapshot, 'skills'), 'pr');
+
+      const prCommand = 'cindy-plugin-_root__cindy-github:pr';
+      const extraCommand = 'cindy-plugin-_root__sibling-only:extra';
+      const prLink = path.join(codexHome, 'skills', codexManagedSkillLinkName(prCommand));
+      const extraLink = path.join(codexHome, 'skills', codexManagedSkillLinkName(extraCommand));
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [siblingDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(siblingPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+          { path: path.join(siblingOnlySnapshot, 'skills', 'extra', 'SKILL.md'), claudeCommandName: extraCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(siblingPrSnapshot, 'skills', 'pr'))).toBe(true);
+      expect(await sameRealPath(extraLink, path.join(siblingOnlySnapshot, 'skills', 'extra'))).toBe(true);
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [currentDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(currentPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(currentPrSnapshot, 'skills', 'pr'))).toBe(true);
+      await expect(fs.lstat(extraLink)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(path.join(siblingPrSnapshot, 'skills', 'pr', 'SKILL.md'), 'utf8')).toContain('name: pr');
+      expect(await fs.readFile(path.join(siblingOnlySnapshot, 'skills', 'extra', 'SKILL.md'), 'utf8')).toContain('name: extra');
+
+      await removeManagedLink(prLink);
+      await fs.symlink(
+        path.join(siblingPrSnapshot, 'skills', 'pr'),
+        prLink,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      await fs.rm(siblingDir, { recursive: true, force: true });
+
+      await prepareCodexGlobalSkillsLinks(codexHome, {
+        homeDir,
+        appDataDir,
+        managedRoots: [currentDir, sharedBuiltInRoot],
+        managedSkills: [
+          { path: path.join(currentPrSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: prCommand },
+        ],
+      });
+      expect(await sameRealPath(prLink, path.join(currentPrSnapshot, 'skills', 'pr'))).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      label: 'non-Cindy app directory under appDataDir',
+      targetParts: ['OtherApp', 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'dialogue workspace inside sibling Cindy profile',
+      targetParts: ['CindyGlobal', 'dialogues', 'chat-1', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'non-skill directory under sibling Cindy profile owner',
+      targetParts: ['CindyGlobal', 'owners', 'owner-a', 'dialogues', 'pr'],
+      relativeAppDataDir: false,
+    },
+    {
+      label: 'non-absolute appDataDir option',
+      targetParts: ['CindyGlobal', 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'p', 'rev', 'skills', 'pr'],
+      relativeAppDataDir: true,
+    },
+  ])(
+    'preserves foreign symlink and rejects replacement for $label',
+    async ({ targetParts, relativeAppDataDir }) => {
+      const root = await makeTmpDir();
+      const homeDir = path.join(root, 'home');
+      const appDataDir = path.join(root, 'app-data');
+      const codexHome = path.join(homeDir, '.codex');
+      const currentDir = path.join(appDataDir, 'CindyGlobal-dev2-personal');
+      const currentSnapshot = path.join(
+        currentDir,
+        'owners',
+        'owner-a',
+        'ghost-install-state',
+        'skill-snapshots',
+        'p',
+        'rev',
+      );
+      const foreignTarget = path.join(appDataDir, ...targetParts);
+      await writeSkill(path.join(currentSnapshot, 'skills'), 'pr');
+      await fs.mkdir(foreignTarget, { recursive: true });
+      await fs.mkdir(path.join(codexHome, 'skills'), { recursive: true });
+
+      const command = 'cindy-plugin-_root__cindy-github:pr';
+      const link = path.join(codexHome, 'skills', codexManagedSkillLinkName(command));
+      await fs.symlink(foreignTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+      await expect(
+        prepareCodexGlobalSkillsLinks(codexHome, {
+          homeDir,
+          appDataDir: relativeAppDataDir ? 'relative-app-data' : appDataDir,
+          managedRoots: [currentDir],
+          managedSkills: [
+            { path: path.join(currentSnapshot, 'skills', 'pr', 'SKILL.md'), claudeCommandName: command },
+          ],
+        }),
+      ).rejects.toThrow('foreign skill link is preserved');
+      expect(await sameRealPath(link, foreignTarget)).toBe(true);
+    },
+  );
 });

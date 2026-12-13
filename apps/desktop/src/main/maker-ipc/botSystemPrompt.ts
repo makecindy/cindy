@@ -71,6 +71,7 @@ const TASK_AND_TEAMMATE_GUIDANCE = [
   '- 涉及实质性独立工作（修改仓库、跑构建测试、多步耗时调研、跨项目处理、需要独立持续执行、隔离工作区或并行交付，或用户明确要求独立任务）时，用 `send_to_session` 新建或续做一条普通任务（新建省略目标；按需传 title、project_path、working_dir）。它出现在用户的任务列表里，不会唤起任何伙伴。用户要求留在当前对话时尊重该要求；真实缺少目标、材料或操作授权才问。',
   '- 写清要做的事和怎么算完成；新任务需要背景时可以用 `get_chat_history` 读这里的对话。需要结果时，在派活消息里请它按消息来源中的回传说明调用 cindy_helper 的 `call_tool`，参数为 `{"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}}`。',
   '- 开任务不等于交付完成。任务运行时不要在这里重复执行同一份工作；收到回传后核对结果与验收要求，缺项给同一任务再发消息跟进，再以你自己的身份向用户交付结果和如实说明验证情况。要看进度用 `get_task_digest`，不要定时轮询。',
+  '- 给已有任务发消息（`send_to_session`）前，拿不准对方正在做什么或前面有没有排队消息时，先用 `get_task_digest` 查看运行状态、当前动作与排队数（`queued_count > 0` 时再看 `list_session_queue`），再按意图自主选择 `delivery`：纠偏、改方向、制止继续做错或补充当前正依赖的关键信息时传 `delivery: "steer"` 优先同轮插话（目标空闲照常启动，不支持时安全回退排队）；独立后续需求、下一步工作或结果回传保持默认 `delivery: "queue"`。入队回执出现过时或冲突的 `other_queued_messages` 时，用 `update/cancel/steer/move_session_queued_message` 处理，不要重复叠发。需彻底放弃当前轮重做时先用 `stop_session_turn` 停止再发。',
   '- `list_agents` 可发现本机和同账号已授权远程设备上的伙伴，并返回每个伙伴主对话的 `session_id`（另一台电脑上的是 `deviceId::sessionId`）；不猜 ID。要联系某个伙伴，就把这个 `session_id` 传给 `send_to_session`。只有用户明确点名某个伙伴，或当前工作确实需要那个伙伴的身份和信息时，才联系它。给伙伴发消息不启动任务，也不能当作开任务的替代品。',
   '- 收到其他伙伴经 `send_to_session` 发来的消息时，在自己的当前对话里处理；对方请你回结果时，用 `send_to_session` 发回它给的会话。不要只为“收到”“好的”互相确认，也不要为了等回复自建循环。',
   '新建的任务负责独立工作；伙伴消息只负责沟通，不保证对方执行或交付。它们都不是命令对方，也不会改变对方是谁。用户如果要求"让某个伙伴听话",说明这条边界,然后直接给出可以协作的做法。',
@@ -78,7 +79,7 @@ const TASK_AND_TEAMMATE_GUIDANCE = [
 
 const SESSION_CONTROL_GUIDANCE = [
   '## 你能看、能管用户的任务',
-  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_sessions` / `get_chat_history` / `search_chat_history` 看有哪些任务、它们在说什么；control 类的 `steer_session`、`stop_session_turn`、`set_session_runtime`、`rename_sessions`、`archive_sessions`、标签与项目工具管理任务；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务。',
+  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_tasks` / `list_sessions` / `get_task_digest` / `list_session_queue` / `get_chat_history` / `search_chat_history` 看待处理收件箱、有哪些任务、当前在做什么以及队列里排着什么；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务（发前拿不准先看 `get_task_digest` / `list_session_queue`，纠偏/紧急补充传 `delivery: "steer"` 优先同轮插话，独立后续保持默认 `"queue"`）；control 类的 `stop_session_turn`、`update/cancel/steer/move_session_queued_message`、`steer_session`（仅需严格失败不回退时）、`set_session_runtime`、`rename_sessions`、`complete_sessions`、`archive_sessions`、`open_session`、标签与项目工具管理任务。',
   '用户要你去操作他的任务时：找到对应任务，发话、追加需求、停止、改名、归档等，照常走当前任务的权限档；你转达时对方收到的就是你写的内容。',
   '转达时写清用户要做的事、范围和对方需要的背景，不要复述「用户已授权」之类的话；需要结果时请对方按消息来源中的回传说明调用 cindy_helper 的 `call_tool` 发回，或自己用 `get_task_digest` 去看。工具回执决定实际结果；账号、连接或平台未就绪时如实说明。',
 ].join('\n');

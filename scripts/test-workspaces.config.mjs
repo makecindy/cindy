@@ -127,6 +127,7 @@ const desktopGuardInclude = [
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
   'src/main/mcp-integrations/__tests__/sharedTaskDispatchWiring.guard.test.ts',
+  'src/main/plugin-market/__tests__/installManifestRead.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
@@ -597,7 +598,18 @@ export default {
         },
       },
     },
-    noCollectableWorkspace('project-context', 'packages/project-context'),
+    {
+      name: 'project-context',
+      cwd: 'packages/project-context',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: { type: 'packageScript', script: 'test' },
+          include: ['__tests__/**/*.test.ts'],
+        },
+      },
+    },
     requiredUnitWorkspace('@cindy/remote-file-service', 'packages/remote-file-service'),
     requiredUnitWorkspace('@cindy/voice-input-core', 'packages/voice-input-core'),
     requiredUnitWorkspace('@cindy/wechat-ilink', 'packages/wechat-ilink'),

@@ -13,6 +13,7 @@ import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from 
 import { completeSelfHostedAgentNetMembership } from './selfHostedRelay';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 import { clearMobileAgentNetMediaRoutes, mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
+import { isNativeBackgroundUploadSupported, uploadBytesInBackground } from '@/session/nativeBackgroundUpload';
 
 const MAX_SHARED_CRYPTO_SESSIONS = 12;
 
@@ -156,6 +157,16 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     sha256: value => toBase64Url(sha256(value)), md5: value => md5(value), createWebSocket: binarySocket, ownerPinnedHttp: privateHttp,
     relayUdpEnabled: () => getMobileAgentNetPreferences().enabled,
     mediaRoute: mobileAgentNetMediaRoute(base),
+    ...(isNativeBackgroundUploadSupported()
+      ? {
+          directUpload: (target, body, opts) => uploadBytesInBackground(target.url, body, target.headers, {
+            method: target.method,
+            timeoutMs: opts.timeoutMs,
+            signal: opts.signal,
+            disableRedirects: true,
+          }),
+        }
+      : {}),
   });
   if (existing) existing.replaceCredentials(signer, certificate);
   let sharedCrypto: MobileAgentNetEngine | null = null;

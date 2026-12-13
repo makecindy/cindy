@@ -10,7 +10,8 @@ import {
   type RemoteResourceLink,
 } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   loadRemoteResourceManifest,
   getRemoteResource,
@@ -50,12 +51,11 @@ export function useSessionResourceCards(
   const router = useRouter();
   const {
     invoke,
-    status,
-    connectionEpoch,
     subscribe,
     unsubscribe,
     onRemoteResourceChanged,
-  } = useDeviceLink();
+  } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection();
   const { accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
   const binding = JSON.stringify([
@@ -65,7 +65,7 @@ export function useSessionResourceCards(
     source,
     i18n.language,
   ]);
-  const scope = JSON.stringify([binding, connectionEpoch, status, running]);
+  const scope = JSON.stringify([binding, connectionEpoch, status]);
   const current = useRef(scope);
   current.current = scope;
   const refresh = useRef<() => void>(() => undefined);

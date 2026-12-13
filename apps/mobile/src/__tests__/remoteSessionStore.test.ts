@@ -3,11 +3,14 @@ import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-l
 import { clampLiveRowCreatedAt } from '@/session/messagePaging';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { remoteSessionStore, resolveSessionWriteDevices, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -1932,22 +1935,144 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s1')[0].agentMeta).toEqual({ model: 'claude' });
   });
 
-  it('appends a fallback-tail final event to the accumulated streaming text', () => {
-    vi.useFakeTimers();
-    try {
-      pushMakerText('s1', 'persist-1', 'already visible ', false);
-      vi.runOnlyPendingTimers();
+  describe('per-block final confirmations without isFullText', () => {
+    function streamedContent(): unknown {
+      return remoteSessionStore.getMessages('s1').map((row) => row.content);
+    }
 
-      pushMakerText('s1', 'persist-1', 'recovered tail', true);
+    it('confirms a single streamed block without changing its text', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Hello ', false);
+        pushMakerText('s1', 'persist-1', 'world', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Hello world', true);
+
+        expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
+          clientId: 'persist-1',
+          content: 'Hello world',
+          agentMeta: { isStreaming: true },
+        }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not repeat the second streamed block when its own final arrives', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'First block. ', false);
+        vi.runOnlyPendingTimers();
+        pushMakerText('s1', 'persist-1', 'First block. ', true);
+        pushMakerText('s1', 'persist-1', 'Second ', false);
+        pushMakerText('s1', 'persist-1', 'block.', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Second block.', true);
+
+        expect(streamedContent()).toEqual(['First block. Second block.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps streamed text when a final carries text unrelated to the accumulated prefix', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'already visible ', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'recovered tail', true);
+
+        expect(streamedContent()).toEqual(['already visible ']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('extends streamed text with a missing tail when the final starts with it', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'The answer is fort', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'The answer is forty-two.', true);
+
+        expect(streamedContent()).toEqual(['The answer is forty-two.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the longer streamed text when the final only repeats its prefix', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Complete sentence.', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Complete', true);
+
+        expect(streamedContent()).toEqual(['Complete sentence.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses the final text when no delta streamed before it', () => {
+      pushMakerText('s1', 'persist-1', 'Direct final reply', true);
 
       expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
         clientId: 'persist-1',
-        content: 'already visible recovered tail',
-        agentMeta: { isStreaming: true },
+        content: 'Direct final reply',
       }]);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+
+    it('replaces streamed text with a full-text final', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Draft wording that ', false);
+        vi.runOnlyPendingTimers();
+
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          persistId: 'persist-1',
+          event: {
+            type: 'text',
+            data: { text: 'Corrected full reply', isFinal: true, isFullText: true },
+          },
+        });
+
+        expect(streamedContent()).toEqual(['Corrected full reply']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps multi-block streamed text when the final for a later block is truncated', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'First block. ', false);
+        vi.runOnlyPendingTimers();
+        pushMakerText('s1', 'persist-1', 'First block. ', true);
+        pushMakerText('s1', 'persist-1', 'Second block.', false);
+        vi.runOnlyPendingTimers();
+
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          persistId: 'persist-1',
+          event: {
+            type: 'text',
+            __deviceLinkTruncated: true,
+            data: { text: 'Second\n[device-link truncated]', isFinal: true, __deviceLinkTruncated: true },
+          },
+        });
+
+        expect(streamedContent()).toEqual(['First block. Second block.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('emits once when done flushes text and closes the running turn', () => {
@@ -4933,7 +5058,7 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.captureInputProjectionAuthorityEpoch('s1')).not.toBe(authorityEpoch);
     expect(remoteSessionStore.captureInputProjectionRemoteEpoch('s1')).toBe(remoteEpoch);
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-local', remoteEpoch)).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, remoteEpoch)).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, { expectedRemoteEpoch: remoteEpoch })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-local');
 
     remoteSessionStore.setInputProjection('s1', local);
@@ -4949,8 +5074,7 @@ describe('remoteSessionStore', () => {
       's1',
       projection('s1', 'q-old'),
       expectedEpoch,
-      expectedRemoteEpoch,
-      'q-accepted',
+      { expectedRemoteEpoch, acceptedClientId: 'q-accepted' },
     )).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-new');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince(
@@ -4989,7 +5113,7 @@ describe('remoteSessionStore', () => {
 
     expect(remoteSessionStore.getInputProjection('s1').continuationTurnClientId).toBeNull();
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, operationRemoteEpoch, 'q-1')).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, { expectedRemoteEpoch: operationRemoteEpoch, acceptedClientId: 'q-1' })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-1');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-1', operationRemoteEpoch)).toBe(true);
   });
@@ -6001,6 +6125,73 @@ describe('remoteSessionStore', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.deviceLinkDeviceId).toBe('current-mac');
     expect(remoteSessionStore.getSessionDeviceId('dup')).toBe('current-mac');
+  });
+
+  it('prefers the fresher, live, and online shard when two known devices contain the same migrated session id', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.setDeviceSessions('new-mini', 'New Mini', [
+      session('migrated', { source: 'bot', updatedAt: '2026-12-11T02:51:00.000Z' }),
+    ]);
+
+    expect(remoteSessionStore.getSessionDeviceId('migrated')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'migrated')).toMatchObject({
+      deviceLinkDeviceId: 'new-mini',
+      canonicalDeviceId: 'new-mini',
+      updatedAt: '2026-12-11T02:51:00.000Z',
+    });
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('old-mac', 'Old Mac', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('new-mini', 'New Mini', [
+      session('tie', { updatedAt: '2026-12-08T10:00:00.000Z' }),
+    ]);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('old-mac');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'old-mac', name: 'Old Mac', online: false },
+      { deviceId: 'new-mini', name: 'New Mini', online: true },
+    ], true);
+    expect(remoteSessionStore.getSessionDeviceId('tie')).toBe('new-mini');
+  });
+
+  it('rebinds a migrated bot session from an old shard while refusing to hijack a non-bot task', () => {
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'old-mac', name: 'Old Mac' },
+      { deviceId: 'new-mini', name: 'New Mini' },
+    ]);
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('bot-chat', {
+      source: 'bot',
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    }));
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('old-mac');
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('bot-chat', {
+      source: 'bot',
+      cacheSeeded: true,
+      updatedAt: '',
+    }))).toBe(true);
+    expect(remoteSessionStore.getSessionDeviceId('bot-chat')).toBe('new-mini');
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 'bot-chat')?.deviceLinkDeviceId).toBe('new-mini');
+
+    remoteSessionStore.upsertDeviceSession('old-mac', 'Old Mac', session('ordinary-task', { source: 'user' }));
+    expect(remoteSessionStore.rebindCompanionSessionDevice('new-mini', 'New Mini', session('ordinary-task', {
+      source: 'bot',
+    }))).toBe(false);
+    expect(remoteSessionStore.getSessionDeviceId('ordinary-task')).toBe('old-mac');
   });
 
   it('does not merge two unknown same-name shards (canonicalDeviceId stays the original id)', () => {
@@ -7522,7 +7713,7 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
       pushMakerText('s1', undefined, 'O', false);
       vi.runOnlyPendingTimers();
       const provisionalCreatedAt = remoteSessionStore.getMessages('s1')[0]?.createdAt;
-      pushMakerText('s1', undefined, 'K', true);
+      pushMakerText('s1', undefined, 'OK', true);
 
       expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({
         content: 'OK',
@@ -7968,6 +8159,300 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       remoteSessionStore.applySessionActivity('dev-1', { ...activity, phase: 'completed', attention: false });
       remoteSessionStore.applySessionActivity('dev-1', activity);
       expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents an in-flight pre-switch getSession snapshot from reverting a newly committed model after pending writes release', () => {
+    const oldBinding: NonNullable<RemoteSession['modelGroupBinding']> = {
+      selection: { type: 'route', id: 'grp-old' },
+      routeName: 'Smart',
+      autoSwitch: true,
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-switch-race', {
+        title: 'Before',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+    ]);
+
+    const readFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochBeforeSwitch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+    const releasePending = sessionPendingWrites.track('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
+    const writeGuard = sessionMetaWriteGuard.begin('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation('dev-1');
+    remoteSessionStore.applySessionPatch('dev-1', 's-switch-race', {
+      model: 'new-model',
+      providerId: 'new-provider',
+      effort: 'high',
+      fastMode: true,
+      modelGroupBinding: null,
+    });
+
+    const overlappingReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochDuringWrite = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+    writeGuard.markSettled();
+    remoteSessionStore.noteLocalSessionMutation('dev-1');
+    releasePending();
+
+    expect(writeGuard.isLatest()).toBe(true);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochBeforeSwitch)).toBe(false);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochDuringWrite)).toBe(false);
+
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Fresh Title From Stale Read',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+      { preserveFields: readFence.staleFields() },
+    );
+
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Title From Mid-Write Read',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+      { preserveFields: overlappingReadFence.staleFields() },
+    );
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-switch-race')).toMatchObject({
+      title: 'Title From Mid-Write Read',
+      model: 'new-model',
+      providerId: 'new-provider',
+      effort: 'high',
+      fastMode: true,
+      modelGroupBinding: null,
+    });
+
+    const freshReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochAfterSettle = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+    expect(freshReadFence.staleFields()).toEqual([]);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochAfterSettle)).toBe(true);
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Latest Title',
+        model: 'newer-host-model',
+        providerId: 'anthropic',
+        effort: 'max',
+        fastMode: false,
+        modelGroupBinding: null,
+      }),
+      { preserveFields: freshReadFence.staleFields() },
+    );
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-switch-race')).toMatchObject({
+      title: 'Latest Title',
+      model: 'newer-host-model',
+      providerId: 'anthropic',
+      effort: 'max',
+      fastMode: false,
+    });
+  });
+
+  it('filters pluginEngineSwitchIntent derived from agentSwitchIntent push while pluginEngineSwitchIntent write is pending', () => {
+    const optimisticPluginIntent = {
+      providerId: 'acp-plugin:demo',
+      model: 'demo-2',
+      agentDeviceId: null,
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-acp-patch', {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      }),
+    ]);
+
+    const release = sessionPendingWrites.track('s-acp-patch', ['pluginEngineSwitchIntent']);
+    remoteSessionStore.applySessionPatch('dev-1', 's-acp-patch', {
+      pluginEngineSwitchIntent: optimisticPluginIntent,
+    });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-acp-patch',
+      patch: { agentSwitchIntent: null },
+    });
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-acp-patch')?.pluginEngineSwitchIntent)
+      .toEqual(optimisticPluginIntent);
+    release();
+  });
+
+  it('canonicalizes a retired transport deviceId in cached companion home targets and honors legacy history pins', () => {
+    setMobileAuthOwner('alice-relink', 'global');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'canonical-mac', name: 'Studio Mac' },
+    ]);
+    remoteSessionStore.setDeviceSessions('retired-mac-id', 'Studio Mac', [
+      session('bot-main-1', { source: 'bot', updatedAt: '2026-12-10T00:00:00.000Z' }),
+    ]);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 1_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)).toEqual({
+      deviceId: 'canonical-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-1',
+    });
+    expect(remoteSessionStore.getCompanionHomeDeviceId('bot-main-1', undefined, collectionOwner)).toBe('canonical-mac');
+    readRemoteCollectionCache(`${owner.accountId}:0`, 'teammates');
+    writeRemoteCollectionCache(`${owner.accountId}:0`, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-2',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
+
+    remoteSessionStore.pinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')).toBeNull();
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', 'bot-1')?.deviceId).toBe('canonical-mac');
+    remoteSessionStore.unpinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
+  });
+
+  it.each(['before', 'after'])('uses the current transport ID when a partial roster arrives %s the session', order => {
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'retired', name: 'Studio' }]);
+    const update = () => remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'current', name: 'Studio', online: true },
+    ], false);
+    if (order === 'before') update();
+    remoteSessionStore.setDeviceSessions('current', 'Studio', [session('live', { source: 'bot' })]);
+    if (order === 'after') update();
+    const current = () => remoteSessionStore.getSessions().find(item => item.id === 'live');
+    expect(current()?.canonicalDeviceId).toBe('current');
+    expect(current()?.canonicalDeviceId).toBe(remoteSessionStore.resolveCanonicalDeviceId('current'));
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'replacement', name: 'Studio' }], true);
+    expect(current()?.canonicalDeviceId).toBe('current');
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'replacement', name: 'Studio' }]);
+    expect(current()?.canonicalDeviceId).toBe('replacement');
+  });
+
+  it('preserves a relinked directory device ID during partial roster refresh instead of rewriting back to a stale deviceList entry', () => {
+    setMobileAuthOwner('account-partial-roster');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'retired-mac-id', name: 'Studio Mac' },
+      { deviceId: 'other-pc-id', name: 'Other PC' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], false);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'new-online-mac:bot-1',
+        host: { deviceId: 'new-online-mac', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-new' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-new', 'bot-1', collectionOwner)).toEqual({
+      deviceId: 'new-online-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-new',
+    });
+
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('unknown-id')).toBe('unknown-id');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+      { deviceId: 'other-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('retired-mac-id');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+  });
+
+  it('ignores unknown historical completed activity replays and coalesces burst terminal activity emits', () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const homeNotify = vi.fn();
+      const off = remoteSessionStore.subscribe(notify);
+      const offHome = remoteSessionStore.subscribeHomeStatus(homeNotify);
+      try {
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'unknown-historical-session',
+          phase: 'completed',
+          attention: false,
+        });
+        expect(notify).toHaveBeenCalledTimes(0);
+        expect(homeNotify).toHaveBeenCalledTimes(0);
+
+        for (let i = 0; i < 40; i += 1) {
+          remoteSessionStore.applySessionActivity('mac-1', {
+            sessionId: `burst-${i}`,
+            phase: 'completed',
+            attention: true,
+          });
+        }
+        expect(notify.mock.calls.length).toBeLessThanOrEqual(3);
+        expect(homeNotify.mock.calls.length).toBeLessThanOrEqual(3);
+
+        vi.advanceTimersByTime(120);
+        expect(remoteSessionStore.getSessionLiveActivity('burst-39')?.phase).toBe('completed');
+        const beforeNeedsInteraction = notify.mock.calls.length;
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'urgent-session',
+          phase: 'needs-interaction',
+          attention: true,
+        });
+        expect(notify.mock.calls.length).toBe(beforeNeedsInteraction + 1);
+      } finally {
+        off();
+        offHome();
+      }
     } finally {
       vi.useRealTimers();
     }

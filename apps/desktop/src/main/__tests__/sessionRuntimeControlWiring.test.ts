@@ -749,7 +749,7 @@ describe('session runtime control wiring', () => {
     const body = handlerBody(
       bootstrapSource,
       'setAppSessionCommitBoundaryHook(() => {',
-      'protocol.registerSchemesAsPrivileged([',
+      "import started from 'electron-squirrel-startup'",
     );
     expect(body).toContain('sidebarTabWindowsController.destroyAllWindows();');
     expect(body.indexOf('clearAllSessionAttention();')).toBeGreaterThan(-1);
@@ -2011,9 +2011,12 @@ describe('scheduled session bootstrap wiring', () => {
     expect(wiringBlock()).toContain(WIRING_ANCHOR);
   });
 
-  it('forwards the owner assertion into the startup funnel', () => {
+  it('forwards the owner assertion and ordinary desktop personalization opt-in into the startup funnel', () => {
     expect(wiringBlock()).toContain(
-      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
+      'createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>',
+    );
+    expect(wiringBlock()).toContain(
+      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt)',
     );
   });
 
@@ -2085,6 +2088,7 @@ function recoveryFixture() {
     findLatestUserMessageForRebuild: vi.fn(), findLatestContextRebuildMeta: vi.fn(),
     rehydrateColdPiRuntimeForWindowVerification: vi.fn(), drainPersistQueue: vi.fn(),
     commitContextRebuild: vi.fn(async () => { order.push('commit'); return { updatedAt: 123 }; }),
+    clearUnusedNativeSessionInDb: vi.fn(async () => ({ updatedAt: 123 })),
     broadcastSessionPatched: vi.fn(() => { order.push('project'); }),
     createDbMessage: vi.fn(async () => { order.push('card'); throw new Error('card unavailable'); }),
     createId: () => 'id', agentHandoffPending: { set: vi.fn(), readGeneration: () => 1 },
@@ -2161,6 +2165,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
         return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
       });
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => running, getTurnGeneration: () => generation,
         getTurnSessionIdentity: () => binding, hasPendingInteraction: () => false,

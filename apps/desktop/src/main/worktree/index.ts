@@ -1,3 +1,4 @@
+import { checkoutAdvice } from './checkoutAdviceCore.js';
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
@@ -18,10 +19,7 @@ import {
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
 import { openMultiboxUi } from './multibox';
-import {
-  WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
-  WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
-} from '../../shared/worktreeWorkspaceClutter';
+import { parseWorktreeCleanup, parseWorktreePolicy, retryWorktreeProvisioning } from './worktreeMaintenanceInputCore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
@@ -37,7 +35,7 @@ configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
-import { generateModelWorktreeName } from './modelName';
+import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
@@ -175,27 +173,8 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-idle is local only');
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(input);
-    const baseRepo = requireString(body.baseRepo, 'baseRepo');
-    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
-      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
-    }
-    const rawPaths = body.paths;
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > WORKTREE_DIRECT_CLEANUP_MAX_PATHS) {
-      throwIpcError('INVALID_PARAMS', 'paths must be a non-empty array');
-    }
-    const paths: string[] = [];
-    for (const p of rawPaths) {
-      if (typeof p !== 'string' || !path.isAbsolute(p) || p.length > 32768 || p.includes('\0')) {
-        throwIpcError('INVALID_PARAMS', 'Invalid worktree path');
-      }
-      paths.push(p);
-    }
-    const allowUnpushed = body.allowUnpushed === true;
-    const force = body.force === true;
-    const deleteMergedBranches = body.deleteMergedBranches !== false;
     return cleanupIdleWorktrees(
-      { baseRepo, paths, allowUnpushed, force, deleteMergedBranches },
+      parseWorktreeCleanup(input),
       { readRunningSessionPaths },
     );
   });
@@ -209,28 +188,7 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:set-auto-cleanup-policy', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:set-auto-cleanup-policy is local only');
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(input);
-    const patch: import('../../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch = {};
-    if (body.enabled !== undefined) {
-      if (typeof body.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-      patch.enabled = body.enabled;
-    }
-    if (body.idleDays !== undefined) {
-      if (
-        typeof body.idleDays !== 'number' ||
-        !(WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS as readonly number[]).includes(body.idleDays)
-      ) {
-        throwIpcError('INVALID_PARAMS', 'idleDays must be 7, 14, or 30');
-      }
-      patch.idleDays = body.idleDays as import('../../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupDays;
-    }
-    if (body.deleteMergedBranches !== undefined) {
-      if (typeof body.deleteMergedBranches !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'deleteMergedBranches must be boolean');
-      }
-      patch.deleteMergedBranches = body.deleteMergedBranches;
-    }
-    const updated = setWorktreeAutoCleanupPolicy(patch);
+    const updated = setWorktreeAutoCleanupPolicy(parseWorktreePolicy(input));
     scheduleIdleWorktreeAutoCleanupAfterPolicyChange();
     return updated;
   });
@@ -271,7 +229,7 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return await WorktreeManager.detectCwd(req.cwd);
+      return checkoutAdvice(await WorktreeManager.detectCwd(req.cwd));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
@@ -324,17 +282,11 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:generate-name', async (event, req: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:generate-name is local only');
-    assertTrustedAppRendererEvent(event);
-    const taskText = (req as { taskText?: unknown } | null)?.taskText;
-    if (typeof taskText !== 'string') return { name: null };
-    const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
-    const name = await generateModelWorktreeName(taskText, (args) => requestAuxiliaryText({
-      ...args,
-      agentKind: 'claude-code',
-      sessionAgentFallback: false,
-    }));
-    if (!name) log.info('model worktree name unavailable; keeping the generated name');
-    return { name };
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    return generateDocumentWorktreeName(document, req, async () => {
+      const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
+      return args => requestAuxiliaryText({ ...args, agentKind: 'claude-code', sessionAgentFallback: false });
+    });
   });
 
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {
@@ -394,14 +346,9 @@ export function registerWorktreeIpc(
       throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:retry is local only');
     }
     assertTrustedAppRendererEvent(event);
-    if (typeof sessionId !== 'string' || !sessionId.trim()) {
-      throwIpcError('INVALID_PARAMS', 'sessionId required');
-    }
-    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
-    const service = getHandoffProvisioningService();
-    if (!service) {
-      throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
-    }
-    return service.retryProvisioning(sessionId.trim());
+    return retryWorktreeProvisioning(sessionId, async () => {
+      const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+      return getHandoffProvisioningService();
+    });
   });
 }

@@ -5,27 +5,19 @@ import { routePersonalImCall } from './clientImControl.js';
 import path from 'node:path';
 import { botProfiles } from '../localDb/schema';
 import { eq } from 'drizzle-orm';
-import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore';
+import { personalFeishuReply } from './shared/botImConnectionStore';
 import { app, ipcMain, BrowserWindow, net, shell } from 'electron';
 import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 
 import {
   createIM,
-  BlueBubblesIM,
-  LocalWebhookReceiver,
   createDiscordIM,
   createDingTalkIM,
   createFeishuIM,
-  createTelegramIM,
   createWecomIM,
-  type DingTalkIM,
-  type DiscordChannelAccessStore,
-  type DiscordIM,
   type DiscordIMOptions,
   type FeishuIM,
   type IMHost,
-  type TelegramBehaviorConfig,
-  type TelegramIM,
   type WecomIM,
 } from '@cindy/im';
 import { TencentIlinkTransport } from '@cindy/wechat-ilink';
@@ -60,7 +52,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { imHostAccountScope } from './accountScopeBridge';
 import { blueBubblesStateStorage } from './imessage/storage';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { ownerScopedImSecrets } from './ownerScopedStorage';
+import { ownerScopedImSecrets, assertOwnerScopeSettledForWrite } from './ownerScopedStorage';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from './accountBoundary';
 import { getDbClient } from '../localDb/client/current';
 import { WechatIM, WECHAT_AUTH_BASE_URL } from './wechat/WechatIM';
@@ -69,7 +61,7 @@ import {
   WechatCompatibilityPolicyService,
 } from './wechat/compatibilityPolicy';
 import { fetchPublicImageBytes } from './publicImageFetch';
-import { buildPersonalBotCommandMenu } from './shared/botCommands';
+import { createBotImTransports, createWebhookReceivers } from './hostCore.js';
 import { createPersonalTelegramTransport } from './telegram/personalTransport.js';
 import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
 import './transportText';
@@ -154,7 +146,17 @@ const host: IMHost = {
       const wrapped = disconnectChannel
         ? async (payload: unknown) => {
             const ownerKey = activeOwnerScopeKey();
+            const domestic = disconnectChannel === 'wecom' || disconnectChannel === 'dingtalk';
+            const generation = domestic ? captureImAccountGeneration() : null;
+            const assertCurrent = () => {
+              if (!domestic) return;
+              assertOwnerScopeSettledForWrite(ownerKey);
+              if (generation === null || !isImAccountGenerationCurrent(generation))
+                throwIpcError('PRECONDITION_FAILED', 'Domestic IM owner changed');
+            };
+            assertCurrent();
             const result = await handler(payload);
+            assertCurrent();
             await clearPersonalChannelState(disconnectChannel, ownerKey);
             return result;
           }
@@ -178,18 +180,11 @@ const host: IMHost = {
 };
 
 export const feishuIm: FeishuIM = createFeishuIM(host, {
+  resultOnlyReplies: () => personalFeishuReply()?.progressCard === false,
+  reactionsEnabled: () => personalFeishuReply()?.reactions !== false,
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
-export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
-  return createFeishuIM(host, {
-    secretKeyPrefix,
-    ipc: false,
-    guests: true,
-    shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
-  });
-}
-
 type DiscordGatewayOptions = NonNullable<DiscordIMOptions['gatewayOptions']>;
 const discordGatewayOptions: DiscordGatewayOptions = {
   createWebSocket: (url, options, isCurrent) => openDiscordWebSocket(url, options, createOutboundHttpAgent, () => {
@@ -227,20 +222,6 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   behavior: readTelegramBehavior,
   translate: key => t(key),
 });
-export function createBotTelegramIM(
-  secretKeyPrefix: string,
-  options: { behavior: () => TelegramBehaviorConfig },
-): TelegramIM {
-  return createTelegramIM(host, {
-    resolveImageUrl: resolveManagedImageAbsPath,
-    expiredCardNotice: () => telegramUiText.expiredCardNotice,
-    ownerNoticeText: (phase) => t(`settings.telegramBot.ownerNotice.${phase}`),
-    behavior: options.behavior,
-    commandMenu: buildPersonalBotCommandMenu((key) => t(key), { surface: 'companion' }),
-    secretKeyPrefix,
-    ipc: false,
-  });
-}
 export const dingtalkIm = createDingTalkIM(host, {
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
@@ -248,33 +229,6 @@ export const wecomIm: WecomIM = createWecomIM(host, {
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });
-export function createBotWecomIM(secretKeyPrefix: string): WecomIM {
-  return createWecomIM(host, { secretKeyPrefix, ipc: false });
-}
-export function createBotDingTalkIM(secretKeyPrefix: string): DingTalkIM {
-  return createDingTalkIM(host, {
-    fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
-    secretKeyPrefix,
-    ipc: false,
-  });
-}
-export function createBotDiscordIM(
-  secretKeyPrefix: string,
-  options: { channelAccess?: DiscordChannelAccessStore } = {},
-): DiscordIM {
-  return createDiscordIM(host, {
-    gatewayOptions: discordGatewayOptions,
-    requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
-    finalTextStorage: () => discordFinalTextStorage(secretKeyPrefix, false),
-    ...(options.channelAccess ? { channelAccess: options.channelAccess } : {}),
-    ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
-    resolveImageUrl: resolveManagedImageAbsPath,
-    expiredCardNotice: () => discordUiText.expiredCardNotice,
-    ownerNoticeText: (phase) => t(`settings.discordBot.ownerNotice.${phase}`),
-    secretKeyPrefix,
-    ipc: false,
-  });
-}
 export function registerTelegramBotConfigIpc(): void {
   registerCloudImCall('feishuBot:reconnect', routePersonalImCall('feishuBot:reconnect', () => feishuIm.reconnect()));
   const handlers: Record<string, (payload: unknown) => unknown> = {
@@ -376,24 +330,24 @@ export const im = createIM([
   wecomIm,
 ]);
 
-const localImReceivers = new Map<string, LocalWebhookReceiver>();
-export function createBotIMessageIM(secretKeyPrefix: string, connectionId: string): BlueBubblesIM {
-  return new BlueBubblesIM(host, {
-    secretPrefix: secretKeyPrefix,
-    storage: blueBubblesStateStorage(connectionId),
-    contextId: () => readBotImConnection(connectionId)?.botContextId ?? null,
-    delegatedGroupAlias: async (chat, authorization) => {
-      const route = authorizedIMessageRoute(readBotImConnection(connectionId), chat, authorization);
-      if (!route) return undefined;
-      const [bot] = await getDbClient().drizzle.select({ name: botProfiles.displayName })
-        .from(botProfiles).where(eq(botProfiles.id, route.botId)).limit(1);
-      return bot?.name;
-    },
-    receiver: (listenHost, port) => {
-      const key = `${listenHost}:${port}`;
-      let receiver = localImReceivers.get(key);
-      if (!receiver) { receiver = new LocalWebhookReceiver(listenHost, port); localImReceivers.set(key, receiver); }
-      return receiver;
-    },
-  });
-}
+export const {
+  createBotFeishuIM, createBotTelegramIM, createBotWecomIM,
+  createBotDingTalkIM, createBotDiscordIM, createBotIMessageIM,
+} = createBotImTransports(host, {
+  translate: key => t(key),
+  resolveImageUrl: resolveManagedImageAbsPath,
+  telegramExpired: () => telegramUiText.expiredCardNotice,
+  discordExpired: () => discordUiText.expiredCardNotice,
+  shouldAnnounceFeishuLifecycle,
+  discordGatewayOptions,
+  requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
+  finalTextStorage: prefix => discordFinalTextStorage(prefix, false),
+  dingTalkFetch: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+  storage: blueBubblesStateStorage,
+  receiver: createWebhookReceivers(),
+  async botName(id) {
+    const [bot] = await getDbClient().drizzle.select({ name: botProfiles.displayName })
+      .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
+    return bot?.name;
+  },
+});

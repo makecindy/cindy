@@ -1,9 +1,10 @@
 import './personalBuildMonitor.js';
+import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
-import { app, utilityProcess } from 'electron';
+import { app, dialog, protocol, utilityProcess } from 'electron';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -18,6 +19,11 @@ import { createLogger, initLogger } from './logger.js';
 import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
+import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
+import { linuxCutoverPaths, linuxDesktopTarget } from './linuxCutoverBinding.js';
+import { launchDesktop } from './desktopStartupLifecycle.js';
+import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
@@ -26,7 +32,7 @@ import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
-import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
+import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
 import { stripInheritedCliProxyBridgeEnv } from '@cindy/anthropic-compat-proxy';
@@ -48,6 +54,13 @@ import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedN
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
+  void launchDesktop(protocol, startDesktop).catch((err) => {
+    stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
+    exit(1);
+  });
+}
+
+async function startDesktop(): Promise<void> {
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -84,7 +97,79 @@ if (isPackagedNativeAbiSmoke()) {
     ...Object.values(BRAND_IDENTITY.userDataDirNameByRegion),
     ...BRAND_IDENTITY.legacyUserDataDirNames,
   ]) ? app.getPath('userData') : null;
-  prepareCindyVersionStartup();
+  const configureGpu = (repairBackup: boolean, userDataDir = app.getPath('userData')) => configureGpuRenderingPolicy({
+    repairBackup,
+    platform: process.platform,
+    env: process.env,
+    commandLine: app.commandLine,
+    disableHardwareAcceleration: () => app.disableHardwareAcceleration(),
+    userDataDir,
+    appVersion: app.getVersion(),
+  });
+  app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+  const source = app.getPath('userData');
+  const linuxPaths = app.isPackaged && !instanceConfig && process.platform === 'linux'
+    ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
+  let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
+  try {
+    const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
+    const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
+    if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
+      earlyGpuPolicy = configureGpu(false, linuxTarget ?? source);
+      bufferCindyVersionOpenEvents();
+      await attachAdoptedDesktop(linuxTarget ?? source, process.env);
+      if (linuxPaths && linuxTarget) {
+        if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        app.setPath('userData', linuxTarget);
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof AdmissionError)) throw error;
+    const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+    dialog.showErrorBox('Cindy', t('profileHandover.' + error.code));
+    exit(1);
+  }
+  const occupied = new Set<string>();
+  function acquireStartupProfile(directory: string): void {
+    try {
+      authenticatedClientSingleton(directory, process.env);
+      if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
+      const occupancy = enterLegacyWriter(directory);
+      occupied.add(directory);
+      process.once('exit', occupancy.release);
+    } catch (error) {
+      if (!(error instanceof AdmissionError)) throw error;
+      const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+      error.message = `${error.code}: ${t('profileHandover.' + error.code)}`;
+      stderr.write(`[cindy] ${error.message}\n`);
+      dialog.showErrorBox('Cindy', error.message);
+      exit(1);
+    }
+  }
+  prepareCindyVersionStartup(acquireStartupProfile);
+
+  const devFlags = resolveDevCliFlags({
+    argv: process.argv,
+    isPackaged: app.isPackaged,
+    envUserDataDir: process.env.XDT_USER_DATA_DIR,
+    defaultUserDataDir: app.getPath('userData'),
+    appDataDir: app.getPath('appData'),
+    envIsolated: process.env.XDT_ISOLATED,
+    envIsolationName: process.env.XDT_ISOLATED_NAME,
+    envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
+    envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
+    envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
+    envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
+  });
+  if (devFlags.isolatedOnProductionProfile) {
+    const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
+    stderr.write(
+      `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
+        'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
+    );
+    exit(1);
+  }
+  acquireStartupProfile(devFlags.userDataDirOverride ?? app.getPath('userData'));
 
   setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
@@ -120,27 +205,6 @@ if (isPackagedNativeAbiSmoke()) {
 
   installInvokeCapture();
 
-  const devFlags = resolveDevCliFlags({
-    argv: process.argv,
-    isPackaged: app.isPackaged,
-    envUserDataDir: process.env.XDT_USER_DATA_DIR,
-    defaultUserDataDir: app.getPath('userData'),
-    appDataDir: app.getPath('appData'),
-    envIsolated: process.env.XDT_ISOLATED,
-    envIsolationName: process.env.XDT_ISOLATED_NAME,
-    envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
-    envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
-    envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
-    envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
-  });
-  if (devFlags.isolatedOnProductionProfile) {
-    const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
-    stderr.write(
-      `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
-        'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
-    );
-    exit(1);
-  }
   if (!app.isPackaged && devFlags.profileKind === 'production-shared') {
     process.env.XDT_OFFICIAL_SHARED_PROFILE = '1';
   } else {
@@ -274,14 +338,7 @@ if (isPackagedNativeAbiSmoke()) {
     }
   }
 
-  const gpuPolicy = configureGpuRenderingPolicy({
-    platform: process.platform,
-    env: process.env,
-    commandLine: app.commandLine,
-    disableHardwareAcceleration: () => app.disableHardwareAcceleration(),
-    userDataDir: app.getPath('userData'),
-    appVersion: app.getVersion(),
-  });
+  const gpuPolicy = earlyGpuPolicy ?? configureGpu(true);
   if (gpuPolicy.hardwareAccelerationDisabled) {
     log.warn(
       `hardware acceleration disabled (reason=${gpuPolicy.fallbackReason ?? 'unknown'}); ` +
@@ -291,6 +348,7 @@ if (isPackagedNativeAbiSmoke()) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  configureWindowsDirectoryPin(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'tools/windows-directory-pin/directory_pin.node'));
   configureWindowsAtomicRename({
     packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : undefined,
     sourceFile: app.isPackaged ? undefined : path.join(app.getAppPath(), 'native', 'windows-atomic-rename', 'main.rs'),
@@ -313,7 +371,10 @@ if (isPackagedNativeAbiSmoke()) {
 
   async function dispatch(): Promise<void> {
     if (await dispatchCindyVersionStartup()) return;
-    const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
+    const registrationDir = authenticatedClientSingleton(desktopDevInstanceOptions.userDataDir, process.env);
+    const cleanupDevInstance = await beginDesktopDevInstance({
+      ...desktopDevInstanceOptions, userDataDir: registrationDir ?? desktopDevInstanceOptions.userDataDir,
+    });
     process.once('exit', cleanupDevInstance);
     app.once('will-quit', cleanupDevInstance);
     if (uiMockData) {
@@ -327,8 +388,5 @@ if (isPackagedNativeAbiSmoke()) {
     await mod.bootstrapElectron();
   }
 
-  dispatch().catch((err) => {
-    stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
-    exit(1);
-  });
+  await dispatch();
 }

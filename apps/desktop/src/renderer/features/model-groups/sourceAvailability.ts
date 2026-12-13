@@ -5,7 +5,9 @@ import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-bucket
 import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
-import { creditsBackupOf } from './creditsBackup';
+import { creditsBackupOf, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
+import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
 type Availability = string | null | undefined;
@@ -37,6 +39,48 @@ function poolAccountOf(options: readonly SourceOption[], source: ModelGroupSourc
 
 function runsOnLocalCredits(options: readonly SourceOption[], source: ModelGroupSource): boolean {
   return !source.agentDeviceId && !!creditsBackupOf(poolAccountOf(options, source).account);
+}
+
+export function sourceUsesPoolCredits(options: readonly SourceOption[], source: ModelGroupSource): boolean {
+  if (source.agentDeviceId || source.accountId) return false;
+  const accounts = poolAccountOf(options, source).pool?.accounts;
+  return !!accounts && accounts.length > 1 && accounts.some(account => creditsBackupOf(account) !== null);
+}
+
+function creditsStatusOf(
+  account: SubscriptionAccountView | undefined, model?: string,
+): { credits: CreditsBackup; left: number | null; exhausted: boolean } | null {
+  const credits = creditsBackupOf(account);
+  if (!credits) return null;
+  const now = Date.now();
+  const bucket = matchCodexBucketForModel(account?.usage?.codex?.buckets, model, now);
+  const windows = [bucket?.primary, bucket?.secondary].flatMap(window =>
+    window && typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent)
+      ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
+  const left = windows.length === 0 ? null : Math.round(Math.min(...windows.map(window =>
+    window.resetsAtSec != null && window.resetsAtSec * 1000 <= now
+      ? 100 : Math.max(0, Math.min(100, 100 - window.usedPercent)))));
+  const exhausted = accountUsageLimitFromWindows(windows, now).limited
+    || (windows.length === 0 && account?.status === 'limited');
+  return { credits, left, exhausted };
+}
+
+export function sourceCreditsStatus(
+  options: readonly SourceOption[], source: ModelGroupSource, model?: string,
+): { credits: CreditsBackup; left: number | null; blocked: boolean } | null {
+  if (source.agentDeviceId) return null;
+  const status = creditsStatusOf(poolAccountOf(options, source).account, model);
+  if (!status) return null;
+  return { credits: status.credits, left: status.left, blocked: source.allowCredits !== true && status.exhausted };
+}
+
+export function remoteSourceCreditsStatus(
+  options: readonly SourceOption[], source: ModelGroupSource, model?: string,
+): { credits: CreditsBackup; left: number | null } | null {
+  if (!source.agentDeviceId || source.accountId) return null;
+  const option = options.find(item => item.key === modelGroupSourceKey(source));
+  if (!option || !isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider)) return null;
+  return creditsStatusOf(singleRemoteCreditsAccount(option.provider, option.remotePool), model);
 }
 
 export function wholeSourceStatus(options: readonly SourceOption[], source: ModelGroupSource, t: TFunction, localProvidersLoaded: boolean, agent?: ModelGroupCandidate['agentKind']): Availability {

@@ -5,7 +5,7 @@ import type { ModelRegistry } from "./modelAccessBean.js";
 export type AgentKind = "claude-code" | "codex" | "pi";
 
 export type Effort =
-  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export const PI_REASONING_EFFORTS = [
   "minimal",
@@ -159,8 +159,10 @@ export interface ModelInterfaceSnapshot {
   nativeApis?: import('./modelAccessBean.js').ModelNativeApi[] | null;
 }
 export interface CatalogModel {
+  byokPluginEngine?: import("./byok.js").ByokPluginEngineModel;
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
+  membershipSource?: 'account-catalog' | 'public-catalog' | 'user-configured';
   interfaceUnavailable?: boolean;
   selectedInterface?: ModelInterfaceSnapshot;
   availableInterfaces?: ModelInterfaceSnapshot[];
@@ -230,6 +232,7 @@ export interface CatalogModel {
   defaultEnabled?: boolean;
   newSessionDefault?: AgentKind[];
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   disabled?: boolean;
 }
 
@@ -254,6 +257,10 @@ export interface ProviderMediaModel extends Pick<
 }
 
 export interface Provider {
+  byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
+  byokPluginModels?: CatalogModel[];
+  byokPluginBindingInvalid?: true;
+  byokPluginInstallState?: "installing" | "failed" | "unsupported" | "installed" | "confirmation-required" | "permissions-blocked";
   id: string;
   name: string;
   source: ProviderSource;
@@ -297,6 +304,7 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   contextWindow?: number;
   defaultEnabled?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   reasoning?: boolean;
   reasoningEfforts?: PiReasoningEffort[];
   reasoningDefaultEffort?: PiReasoningEffort;

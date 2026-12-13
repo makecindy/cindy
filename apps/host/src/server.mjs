@@ -10,6 +10,8 @@ import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
+import { DOCUMENT_LIFETIME_CONTROL, requiresDocumentConnection } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
@@ -92,7 +94,9 @@ export function createHostServer(input) {
   let finishRequestDrain;
   let stopFlight;
   const ownerRequests = new Set();
+  const documentStreams = new Map();
   let logoutFlight;
+  let logoutGeneration = 0;
   let authDrain;
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
@@ -109,6 +113,7 @@ export function createHostServer(input) {
   const logout = () => {
     if (logoutFlight) return logoutFlight;
     ownerDrainGeneration++;
+    logoutGeneration++;
     const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
@@ -127,6 +132,10 @@ export function createHostServer(input) {
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const nativeDocument = () => isTrustedNativeClient() && request.headers.origin === undefined
+        && request.headers.cookie === undefined && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
+      const streamId = request.headers[MODEL_CONNECTION_HEADER];
+      const documentStream = documentStreams.get(streamId);
       const migrationPath = url.pathname === migration.path || url.pathname === migration.bind;
       if (migrationPath || request.headers[migration.header] !== undefined) {
         if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
@@ -150,6 +159,36 @@ export function createHostServer(input) {
         if (!deps.instanceId || expectedInstance !== deps.instanceId) {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
+      }
+      if (url.pathname === '/api/auth/enter-local' || url.pathname === '/api/auth/exit-local') {
+        const remote = request.socket.remoteAddress;
+        if (request.method !== 'POST' || !isTrustedNativeClient() || request.headers.origin !== undefined ||
+            request.headers.cookie !== undefined || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
+        const ingressLogout = logoutGeneration;
+        const assertLive = () => {
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+            throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
+        };
+        const body = await readJson(request, 512);
+        assertLive();
+        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
+            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+          send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
+          send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
+        }
+        const document = deps.localMode.captureDocument(body.document);
+        const check = () => { assertLive(); document.assertCurrent(); };
+        check();
+        const state = url.pathname === '/api/auth/enter-local'
+          ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
+        check();
+        send(response, 200, { instance: deps.instanceId, document: body.document, state });
+        return;
       }
       if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
         if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
@@ -420,6 +459,14 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || requiresDocumentConnection(channel)) && nativeDocument() && {
+                documentStream,
+                assertCallerAuthorized() {
+                  if (!nativeDocument() || controller.signal.aborted || !documentStream.current(body.owner))
+                    throw createIpcError('PERMISSION_DENIED', 'Window connection changed');
+                },
+              }),
+              ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
@@ -453,6 +500,12 @@ export function createHostServer(input) {
         }
         request.socket?.setNoDelay(true);
         const versioned = url.searchParams.get('protocol') === '2';
+        const subscription = deps.readSessionOwnerStamp?.();
+        const connected = versioned && nativeDocument() && url.searchParams.get('confirmations') === '1'
+          && !!subscription?.dataOwnerId && subscription.dataOwnerId === request.headers['x-cindy-host-owner']
+          && String(subscription.ownerGeneration) === request.headers['x-cindy-host-owner-generation']
+          && typeof streamId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(streamId);
+        if (documentStream) { send(response, 409, { error: 'duplicate_connection' }); return; }
         response.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store, no-transform',
@@ -461,7 +514,7 @@ export function createHostServer(input) {
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
-        const webOwnerAtSubscribe = native ? undefined : deps.readSessionOwnerStamp?.();
+        const webOwnerAtSubscribe = native ? undefined : subscription;
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const gitWatchStream = request.headers[HOST_GIT_WATCH_STREAM_HEADER];
@@ -493,7 +546,8 @@ export function createHostServer(input) {
           const owner = event.ownerStamp;
           const scopedEvent = isOwnerScopedHostEvent(event);
           const scopedWebEvent = scopedEvent && !native;
-          const privateEvent = scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
+          const preference = event.type === 'plugin_push' && isHostPreferencePush(event.channel);
+          const privateEvent = preference || scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
           const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
@@ -513,7 +567,7 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+          const visible = (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
@@ -567,12 +621,37 @@ export function createHostServer(input) {
         });
         const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
-        const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1' ? deps.connectController?.(confirmationCaller, event => {
+        const sendPrompt = event => {
           if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0;
-        }) : undefined;
+        };
+        const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
+          ? deps.connectController?.(confirmationCaller, sendPrompt) : undefined;
+        if (connected && disconnectController?.registerDocument && requestedOwner && Number.isSafeInteger(requestedGeneration)) {
+          const controller = new AbortController();
+          const owner = { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration };
+          const stream = {
+            id: streamId, signal: controller.signal,
+            current(stamp) {
+              const active = deps.readSessionOwnerStamp?.();
+              return documentStreams.get(streamId) === stream && nativeDocument() && !response.destroyed && !response.writableEnded
+                && !ownerRequestUnavailable() && ingressOwnerDrain === ownerDrainGeneration
+                && active?.dataOwnerId === requestedOwner && active.ownerGeneration === requestedGeneration
+                && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
+            },
+            registerDocument(document) {
+              return stream.current(owner) && disconnectController.registerDocument(document, event =>
+                stream.current(owner) && sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } }));
+            },
+          };
+          documentStreams.set(streamId, stream);
+          response.once('close', () => {
+            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            controller.abort();
+          });
+        }
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }

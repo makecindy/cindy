@@ -60,8 +60,10 @@ function stubBasicGit(
   mocks.gitExec.mockImplementation(async (args: readonly string[], _cwd?: string, opts?: { timeoutMs?: number }) => {
     const custom = overrides.onCall?.(args, opts);
     if (custom !== undefined) return custom;
-    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
-    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
     if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
     if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'deadbeef\n', stderr: '' };
     if (args[0] === 'check-ref-format') return { stdout: '', stderr: '' };
@@ -256,9 +258,44 @@ it('coalesces concurrent external status scans for the same repo and target with
   expect(r1).toEqual(r2);
   expect(r3.current).toBe('main');
   expect(statusCalls).toBe(2);
+  expect(mocks.gitExec.mock.calls.filter(([args]) => args.includes('--show-toplevel'))).toHaveLength(2);
 
   await service.status(repo);
   expect(statusCalls).toBe(3);
+});
+
+it('does not restore linked counts from a status read superseded by checkout', async () => {
+  const repo = makeRepoDir();
+  const linked = path.join(repo, 'linked');
+  fs.mkdirSync(linked);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let scans = 0;
+  stubBasicGit(repo, {
+    onCall(args) {
+      if (args[0] === 'worktree') {
+        return { stdout: 'worktree ' + linked + '\0HEAD abcd\0branch refs/heads/topic\0\0' };
+      }
+      if (args[0] !== 'status' || !args.includes('--untracked-files=normal')) return;
+      if (++scans === 1) {
+        entered.resolve();
+        return release.promise.then(() => ({ stdout: '' }));
+      }
+      return { stdout: ' M file.ts\0' };
+    },
+  });
+  const service = createCheckoutService(async () => []);
+  const previous = service.status(repo);
+  await entered.promise;
+  try {
+    const result = await service.switch(repo, 'feature', 'older', '', 'carry');
+    expect(result.blocked).toBe('changed');
+  } finally {
+    release.resolve();
+  }
+  await previous;
+  expect((await service.status(repo)).linkedWorktrees?.[0].dirtyFiles).toBe(1);
+  expect(scans).toBe(2);
 });
 
 it('populates linkedWorktrees with managed flag, dirtyFiles count, and external worktree sessions on menu status refresh', async () => {
@@ -277,8 +314,10 @@ it('populates linkedWorktrees with managed flag, dirtyFiles count, and external 
 
   mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string) => {
     const gitDir = path.join(repo, '.git');
-    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
-    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
     if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
     if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
     if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
@@ -313,6 +352,11 @@ it('populates linkedWorktrees with managed flag, dirtyFiles count, and external 
     },
   ]);
 
+  const repeated = await service.status(repo);
+  expect(repeated.linkedWorktrees).toEqual(status.linkedWorktrees);
+  const calls = (dir: string) => mocks.gitExec.mock.calls.filter(([args, cwd]) => args[0] === 'status' && cwd === dir);
+  expect(calls(managedWt)).toHaveLength(1);
+  expect(calls(repo)).toHaveLength(2);
   const targeted = await service.status(repo, 'feat/pay');
   expect(targeted.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
 });
@@ -336,8 +380,10 @@ it('disables fsmonitor and trips consecutive timeout circuit on linked worktree 
 
   mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string, opts?: { disableFsMonitor?: boolean }) => {
     const gitDir = path.join(repo, '.git');
-    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
-    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
     if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
     if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
     if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
@@ -360,5 +406,12 @@ it('disables fsmonitor and trips consecutive timeout circuit on linked worktree 
   expect(linkedStatusCalls.length).toBeLessThanOrEqual(4);
   expect(linkedStatusCalls.every((call) => call.opts?.disableFsMonitor === true)).toBe(true);
   expect(status.linkedWorktrees).toHaveLength(12);
+  const calls = linkedStatusCalls.length;
+  expect(calls).toBeGreaterThan(0);
+  await service.status(repo);
+  expect(linkedStatusCalls).toHaveLength(calls);
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 6_000);
+  await service.status(repo);
+  expect(linkedStatusCalls.length).toBeGreaterThan(calls);
   expect(status.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
 });

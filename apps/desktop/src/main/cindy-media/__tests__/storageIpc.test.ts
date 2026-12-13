@@ -326,6 +326,37 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     expect(await store.list()).toHaveLength(1);
   });
 
+  it('keeps media referenced by a malformed live draft while protection is incomplete', async () => {
+    const { createComposerDraftStore } = await import('../../maker-host/composerDraftsCore.js');
+    const referenced = await seedBlob('malformed-draft', { aged: true });
+    const draftsFile = path.join(tmpUserData, 'owners', 'draft-owner', 'composer-drafts.json');
+    fs.mkdirSync(path.dirname(draftsFile), { recursive: true });
+    const store = createComposerDraftStore({
+      resolveOwnerScope: () => 'draft-owner',
+      resolveProfileRoot: () => tmpUserData,
+      resolveFilePath: () => draftsFile,
+    });
+    await store.mutate({
+      op: 'addAttachment', sessionKey: 'draft-session',
+      attachment: { id: 'att', name: 'photo.png', mimeType: 'image/png', size: referenced.bytes, ext: referenced.ext, category: 'image', mediaUrl: referenced.url },
+    }, { caller: 'local' });
+    const persisted = JSON.parse(fs.readFileSync(draftsFile, 'utf8'));
+    persisted.drafts['draft-session'].revision = 'invalid';
+    fs.writeFileSync(draftsFile, JSON.stringify(persisted));
+
+    try {
+      const result = await makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() }).cleanup({
+        draftUrls: [], zeroRefHashes: [referenced.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+
+      expect(result.protectionComplete).toBe(false);
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(referenced.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.dirname(draftsFile), { recursive: true, force: true });
+    }
+  });
+
   it('零引用/缓存逐出/死目录/tmp 一次执行,汇总释放量', async () => {
     const doomed = await seedBlob('clean-doomed', { aged: true });
     const cacheBlob = await seedBlob('clean-cache', { isCache: true });
@@ -443,5 +474,48 @@ describe('fixed cache directories', () => {
     await expect(handlers.clearLegacyImagesDir()).rejects.toThrow(
       /\[INTERNAL\] failed to clear legacy image directory/,
     );
+  });
+});
+
+describe('cleanup keeps media a committed document reports while protection is loading', () => {
+  it('withholds an aged blob reported by the replacement frame during the snapshot read', async () => {
+    const { EventEmitter } = await import('node:events');
+    const registry = await import('../draftUrlRegistry');
+    const blob = await seedBlob('navigated-draft', { aged: true });
+    const original = { frameToken: 'first' };
+    const sender = Object.assign(new EventEmitter(), { id: 91, mainFrame: original });
+    const report = (frame: object, urls: string[]) =>
+      registry.reportDraftUrls(sender as never, urls, frame as never);
+    try {
+      report(original, []);
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.emit('did-fail-load', {}, -3, 'aborted', 'https://frame.example', false);
+      expect(registry.getAllRegisteredDraftUrls).toThrow();
+      sender.emit('did-stop-loading');
+      const handlers = createStorageIpcHandlers({
+        getQueueScanTexts: () => [],
+        loadSnapshotPayloads: async () => {
+          sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+          sender.mainFrame = { frameToken: 'second' };
+          sender.emit('did-navigate');
+          report(sender.mainFrame, [blob.url]);
+          return [];
+        },
+        getRegisteredDraftUrls: registry.getAllRegisteredDraftUrls,
+        draftRevision: registry.draftProtectionRevision,
+        db,
+        legacyRootDir: legacyRoot,
+      });
+      const result = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(result.protectionComplete).toBe(true);
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
+      expect(fs.readFileSync(blobStore.resolveHashRef(blob.hash, blob.ext).absPath, 'utf8')).toBe('navigated-draft');
+    } finally {
+      sender.emit('destroyed');
+      registry.resetDraftUrlRegistry();
+    }
   });
 });

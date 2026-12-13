@@ -2,8 +2,10 @@ import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/off
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { request as requestHttp } from 'undici';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
@@ -63,9 +65,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
+      const url = `${config.baseUrl}${path}`;
+      const init = {
+        method: 'POST' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -73,7 +75,28 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
         },
         body: JSON.stringify(body ?? null),
-      });
+      };
+      const projectSetInput =
+        path === '/api/project-info/desktop-set'
+          ? (body as { input?: unknown } | null | undefined)?.input
+          : path === '/api/project-info/set'
+            ? body
+            : undefined;
+      const isAsyncImport =
+        projectSetInput !== null &&
+        typeof projectSetInput === 'object' &&
+        (projectSetInput as { asyncImport?: unknown }).asyncImport === true;
+      const headersTimeout =
+        projectSetInput !== undefined && !isAsyncImport
+          ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [projectSetInput])
+          : undefined;
+      const response = headersTimeout
+        ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
+            status: statusCode,
+            ok: statusCode >= 200 && statusCode < 300,
+            text: () => body.text(),
+          }))
+        : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
@@ -129,6 +152,23 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       return text ? JSON.parse(text) : null;
     },
   };
+}
+
+export async function requestHostLocalMode(
+  client: HostClient, action: 'enter-local' | 'exit-local', event: IpcMainInvokeEvent,
+  captureTrustedDocument: (event: IpcMainInvokeEvent) => { id: string; signal: AbortSignal; assertCurrent(): void },
+) {
+  const document = captureTrustedDocument(event);
+  document.assertCurrent();
+  const instance = client.instanceId;
+  if (!instance) throw createIpcError('PRECONDITION_FAILED', 'Host instance is required');
+  const reply = await client.request('/api/auth/' + action, { document: document.id }, document.signal) as
+    { instance?: string; document?: string; state?: unknown } | null;
+  document.signal.throwIfAborted();
+  document.assertCurrent();
+  if (reply?.instance !== instance || reply.document !== document.id || !reply.state)
+    throw createIpcError('PRECONDITION_FAILED', 'Local mode receipt changed');
+  return reply.state;
 }
 
 export const HOST_CLIENT_CAPABILITIES = {

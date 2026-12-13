@@ -3,6 +3,7 @@ import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, Sc
 export class ScheduleQueueInterruptedError extends Error {}
 
 export interface PreRunHookCompletionOutcome {
+  precheckFailures?: number;
   quietFailure?: boolean;
   persistentBackoffMs?: number;
   consecutivePersistentFailures?: number;
@@ -31,6 +32,7 @@ export interface FireContext {
   signal: AbortSignal;
   onSessionBound?: (sessionId: string) => Promise<void> | void;
   onTurnActive?: (sessionId: string) => void;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
   createChildRun?: (input: ChildRunInput) => Promise<string>;
   onPreRunHookCompleted?: (
     result: PreRunHookRunResult,
@@ -53,6 +55,7 @@ export interface FireResult {
   skipped?: boolean;
   nextCheckAt?: number;
   preRunCheckSucceeded?: boolean;
+  permissionBlocked?: { count: number; tools: string[] };
 }
 
 export interface ScheduleRunner {

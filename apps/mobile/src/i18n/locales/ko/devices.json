@@ -222,6 +222,19 @@
         "handheld": "핸드헬드"
       },
       "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "이 컴퓨터에서 Agent-Net 활성화",
+      "enableDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 더 빠르고 안전한 암호화 연결을 위해 Agent-Net을 켜세요.",
+      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 연결에서 Agent-Net을 켜세요.",
+      "updateTitle": "Agent-Net 사용을 위해 Cindy 업데이트",
+      "updateDescription": "\"{{name}}\"의 버전이 낮아 기존 Device Link를 사용 중입니다. 해당 컴퓨터에서 Cindy를 업데이트한 뒤 Agent-Net을 켜세요.",
+      "openSettings": "컴퓨터에서 Agent-Net 설정 열기",
+      "openSettingsShort": "열기",
+      "opening": "여는 중…",
+      "openedOnComputer": "\"{{name}}\"에서 원격 연결 설정을 열었습니다.",
+      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 연결을 직접 열어 주세요.",
+      "dismiss": "닫기"
     }
   },
   "common": {
@@ -281,9 +294,12 @@
         "never": "온라인 기록 없음",
         "unknown": "마지막 온라인 시간 알 수 없음",
         "justNow": "방금 온라인",
-        "minutesAgo": "{{count}}분 전 온라인",
-        "hoursAgo": "{{count}}시간 전 온라인",
-        "daysAgo": "{{count}}일 전 온라인",
+        "minutesAgo_one": "{{count}}분 전 온라인",
+        "minutesAgo_other": "{{count}}분 전 온라인",
+        "hoursAgo_one": "{{count}}시간 전 온라인",
+        "hoursAgo_other": "{{count}}시간 전 온라인",
+        "daysAgo_one": "{{count}}일 전 온라인",
+        "daysAgo_other": "{{count}}일 전 온라인",
         "onDate": "마지막 온라인 {{date}}"
       }
     },
@@ -1132,7 +1148,10 @@
       "discord": "Discord"
     },
     "voice": "음성 통화",
-    "wallpaper": "배경화면"
+    "wallpaper": "배경화면",
+    "keepLocalProject": "로컬 프로젝트 폴더 및 자동화 유지",
+    "deleteDescriptionPurge": "{{name}}을(를) 삭제하면 그룹 채팅과 외부 IM 연결이 해제되고 로컬 폴더, 자동화, 대화 기록 및 worktree가 모두 정리됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 삭제하고 그룹 채팅과 외부 IM 연결을 해제하지만 로컬 프로젝트 폴더, 파일 및 자동화는 일반 프로젝트로 유지합니다."
   },
   "companionImport": {
     "title": "동반자 가져오기",
@@ -1245,7 +1264,7 @@
     "switchFailed": "지금은 주 컴퓨터를 바꿀 수 없습니다. 잠시 후 다시 시도하세요.",
     "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
     "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
-    "unknownDevice": "다른 컴퓨터",
+    "unknownDevice": "이름 없는 컴퓨터",
     "runsOn": "“{{device}}”에서 실행 중",
     "homeTitle": "주 컴퓨터",
     "moveTo": "“{{device}}”(으)로 옮기기",
@@ -1269,7 +1288,12 @@
     "switchConflict": "{{name}}의 주 컴퓨터가 이미 바뀌어 이번에는 옮기지 않았습니다",
     "homeOutdated": "주 컴퓨터 “{{device}}”의 Cindy가 이전 버전입니다. 업데이트하거나 그 컴퓨터에서 변경하세요",
     "homeUnreachable": "“{{device}}”에 연결할 수 없습니다. 온라인 상태이고 “동일 계정 기기의 이 컴퓨터 제어 허용”이 켜져 있어야 합니다",
-    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다."
+    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다.",
+    "deleteAction": "동반자 삭제",
+    "deleteTitle": "“{{name}}”을(를) 삭제할까요?",
+    "deleteConfirm": "동반자 삭제",
+    "deleteDescriptionPurge": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 자동화, 대화 기록 및 worktree를 자동으로 정리합니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 파일 및 자동화를 일반 프로젝트로 전환해 유지합니다."
   },
   "sessionImport": {
     "entry": "다른 도구에서 가져오기",
@@ -1285,6 +1309,7 @@
     "emptyDescription": "Cindy는 아래 도구의 작업을 가져올 수 있습니다. 도구를 사용한 뒤 다시 스캔하세요.",
     "noMatch": "조건에 맞는 작업이 없습니다",
     "dialogue": "대화",
+    "folderUnconfirmed": "폴더 상태 미확인",
     "folderMissing": "원래 폴더 없음",
     "groupTasks_one": "작업 {{count}}개",
     "groupTasks_other": "작업 {{count}}개",

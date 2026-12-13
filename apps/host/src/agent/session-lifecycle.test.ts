@@ -53,7 +53,7 @@ async function fixture(t: TestContext) {
       if (existing) return existing;
       const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
       live.set(session.id, session);
-      observer?.onCreated(session);
+      observer?.onCreated?.(session);
       state.spawns++;
       state.afterStart();
       return session;

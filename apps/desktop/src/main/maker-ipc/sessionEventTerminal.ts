@@ -40,7 +40,11 @@ import {
   isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
-import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
+import {
+  isTerminalTurnErrorEvent,
+  resolveWorkerTerminalOutcome,
+  type SessionListActivityTracker,
+} from './sessionTurnActivityTracker.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
@@ -64,6 +68,7 @@ import {
   captureProductTurnFailureOwner,
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
+import { classifyChildTaskTerminalEventFailure } from './childTaskFailureReceiptCore.js';
 export interface FinishSessionTerminalEventDeps {
   readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
@@ -151,6 +156,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     policy: QuietTurnArchivePolicy,
     turnToken: string,
+    excludeRunId?: string,
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
@@ -175,9 +181,21 @@ export function finishSessionTerminalEvent(
     groupLaneInputClientId,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
+  const childTaskFailureKind =
+    (event.type === 'done' || isTerminalTurnErrorEvent(event)) &&
+    event.turnScope !== 'background' &&
+    !eventAgentMeta?.parentUuid
+      ? classifyChildTaskTerminalEventFailure(event)
+      : null;
   const terminalOwner =
     event.type === 'done' || isTerminalTurnErrorEvent(event)
-      ? captureProductTurnFailureOwner(session, event, eventAgentMeta, prepared.pluginTargetInputIds)
+      ? captureProductTurnFailureOwner(
+          session,
+          event,
+          eventAgentMeta,
+          prepared.pluginTargetInputIds,
+          childTaskFailureKind ? { kind: childTaskFailureKind } : undefined,
+        )
       : undefined;
   let turnAssistantPersistId: string | undefined;
   let turnBoundaryAssistantPersistId: string | undefined;
@@ -242,18 +260,10 @@ export function finishSessionTerminalEvent(
       reason?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalFinalText =
-      typeof workerTerminalDoneData?.result === 'string' && workerTerminalDoneData.result.length > 0
-        ? workerTerminalDoneData.result
-        : '';
-    const workerTerminalDiagnostic = isTerminalTurnErrorEvent(event)
-      ? [
-          workerTerminalDoneData?.message,
-          workerTerminalDoneData?.sdkError,
-          workerTerminalDoneData?.reason,
-          workerTerminalDoneData?.error?.message,
-        ].find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-      : undefined;
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const workerTerminalStatus = workerTerminalOutcome.status;
+    const workerTerminalFinalText = workerTerminalOutcome.finalText;
+    const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
@@ -473,7 +483,8 @@ export function finishSessionTerminalEvent(
             event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken);
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
+            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken, excludeRunId);
           } else {
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(session.id);
@@ -540,7 +551,7 @@ export function finishSessionTerminalEvent(
         ? observed : {};
       if (deps.stashProviderGroupHeldError?.(session.id, providerGroupDoneHoldId, detail, eventAgentMeta) !== false) {
         deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupDoneHoldId, {
-          status: 'done', finalText: workerTerminalFinalText,
+          status: workerTerminalStatus, finalText: workerTerminalFinalText,
           diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
         }, groupTerminal);
         providerGroupHeldWorkerTerminal = true;
@@ -556,6 +567,7 @@ export function finishSessionTerminalEvent(
       !deferredOrcaWorkerTerminal &&
       !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
+      workerTerminalStatus !== 'error' &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
@@ -576,7 +588,9 @@ export function finishSessionTerminalEvent(
     }
     if (!skipWorkerTerminal) {
       const unsuccessfulBoundary =
-        isTerminalTurnErrorEvent(event) || !isSuccessfulAssistantReplyDoneData(event.data);
+        isTerminalTurnErrorEvent(event) ||
+        !isSuccessfulAssistantReplyDoneData(event.data) ||
+        workerTerminalStatus === 'error';
       if (typeof event.sessionTurnGeneration === 'number' && !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist) {
         const nativeStatus = (event.data as { status?: unknown } | null)?.status;
         const outcome = !isTerminalTurnErrorEvent(event)
@@ -618,7 +632,7 @@ export function finishSessionTerminalEvent(
             await deps.workerTurnStartSequencer.waitForStart(session.id);
             await deps.orcaTeamServiceForEvents?.handleWorkerTerminalTurn({
               sessionId: session.id,
-              status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+              status: workerTerminalStatus,
               finalText: workerTerminalFinalText,
               diagnostic: workerTerminalDiagnostic,
               capture: workerTerminalCapture,

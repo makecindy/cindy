@@ -1,4 +1,6 @@
 import { and, eq, gte, lte, ne, or } from 'drizzle-orm';
+import type { ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { localDayKey } from '../localDb/dailySpend.js';
 import { dailySessionUsage, sessions } from '../localDb/schema.js';
@@ -11,6 +13,7 @@ const MAX_PRIORITY_MODELS = 128;
 
 export interface AutoUsageSample {
   sessionId?: string;
+  origin?: 'manual' | 'auto' | 'background' | 'unknown';
   providerId: string;
   agentDeviceId?: string | null;
   model: string;
@@ -25,6 +28,12 @@ export interface AutoUsageSourceStats {
   lastActiveAt: number;
 }
 
+interface AutoUsageTrend {
+  recentTokens: number;
+  previousTokens: number;
+  meteredDays: Set<string>;
+}
+
 export interface AutoUsageProfileSnapshot {
   computedAtMs: number;
   activeDays: number;
@@ -33,6 +42,7 @@ export interface AutoUsageProfileSnapshot {
   bySource: ReadonlyMap<string, AutoUsageSourceStats>;
   byCandidate: ReadonlyMap<string, AutoUsageSourceStats>;
   byModel: ReadonlyMap<string, AutoUsageSourceStats>;
+  demandBySource: ReadonlyMap<string, AutoUsageTrend>;
   modelPriorities: Record<string, number>;
   sessionRoutes: ReadonlyMap<string, { providerId: string; agentDeviceId: string | null }>;
 }
@@ -114,6 +124,11 @@ export function buildAutoUsageProfile(
   const byCandidate = new Map<string, AutoUsageSourceStats>();
   const byModel = new Map<string, AutoUsageSourceStats>();
   const sessionRoutes = new Map<string, { providerId: string; agentDeviceId: string | null }>();
+  const demandBySource = new Map<string, AutoUsageTrend>();
+  const today = localDayKey(nowMs);
+  const recentStart = new Date(nowMs);
+  recentStart.setDate(recentStart.getDate() - 3);
+  const recentDay = localDayKey(recentStart.getTime());
   const activeDayKeys = new Set<string>();
   const weekdayKeys = new Set<string>();
   const weekendKeys = new Set<string>();
@@ -131,19 +146,26 @@ export function buildAutoUsageProfile(
     if (weight <= 0) continue;
 
     const dayKey = localDayKey(sample.atMs);
+    const srcKey = autoUsageSourceKey(agentDeviceId, providerId);
+    if (tokens > 0 && dayKey < today) {
+      const trend = demandBySource.get(srcKey) ?? { recentTokens: 0, previousTokens: 0, meteredDays: new Set<string>() };
+      if (dayKey >= recentDay) trend.recentTokens += tokens;
+      else trend.previousTokens += tokens;
+      trend.meteredDays.add(dayKey);
+      demandBySource.set(srcKey, trend);
+    }
+    if (sample.origin === 'background') continue;
     activeDayKeys.add(dayKey);
     const dow = new Date(sample.atMs).getDay();
     if (dow === 0 || dow === 6) weekendKeys.add(dayKey);
     else weekdayKeys.add(dayKey);
 
-    const srcKey = autoUsageSourceKey(agentDeviceId, providerId);
-    addStats(bySource, srcKey, weight, tokens, sample.atMs);
-
     const canonicalModel = canonicalUsageModelId(sample.model);
-    if (canonicalModel) {
-      addStats(byCandidate, `${srcKey}\u0000${canonicalModel}`, weight, tokens, sample.atMs);
-      addStats(byModel, canonicalModel, weight, tokens, sample.atMs);
-    }
+    if (!canonicalModel) continue;
+    addStats(byModel, canonicalModel, weight, tokens, sample.atMs);
+    if (sample.origin !== 'manual') continue;
+    addStats(bySource, srcKey, weight, tokens, sample.atMs);
+    addStats(byCandidate, `${srcKey}\u0000${canonicalModel}`, weight, tokens, sample.atMs);
   }
 
   return {
@@ -154,6 +176,7 @@ export function buildAutoUsageProfile(
     bySource,
     byCandidate,
     byModel,
+    demandBySource,
     modelPriorities: computeModelPriorities(byModel),
     sessionRoutes,
   };
@@ -196,6 +219,28 @@ export function effectiveRemainingTimeFactor(
   return Math.max(0.75, Math.min(1.25, ratio));
 }
 
+export function projectedQuotaWastePercent(
+  profile: AutoUsageProfileSnapshot | null | undefined,
+  candidate: { providerId: string; agentDeviceId?: string | null },
+  quota: ModelGroupTraceQuota | null,
+  nowMs: number,
+): number | null {
+  if (!profile || !quota || quota.resetAtMs === null || !Number.isFinite(quota.resetAtMs)
+    || !Number.isFinite(quota.windowMs) || quota.windowMs <= 86_400_000
+    || !Number.isFinite(quota.usedPercent) || quota.usedPercent < 0 || quota.usedPercent > 100) return null;
+  const remainingMs = quota.resetAtMs - nowMs;
+  const elapsedMs = quota.windowMs - remainingMs;
+  if (!(remainingMs > 0 && elapsedMs >= 86_400_000)) return null;
+  const trend = profile.demandBySource.get(autoUsageSourceKey(candidate.agentDeviceId, candidate.providerId));
+  if (!trend || trend.meteredDays.size < 4 || trend.previousTokens <= 0) return null;
+  const recentRate = trend.recentTokens / 3;
+  const baselineRate = (trend.previousTokens + trend.recentTokens) / AUTO_USAGE_WINDOW_DAYS;
+  const paceChange = Math.max(0.75, Math.min(1.25, recentRate / baselineRate));
+  const timeFactor = effectiveRemainingTimeFactor(profile, nowMs, quota.resetAtMs);
+  const expectedUse = quota.usedPercent * (remainingMs / elapsedMs) * paceChange * timeFactor;
+  return Math.max(0, 100 - quota.usedPercent - expectedUse);
+}
+
 export async function readLocalAutoUsageSamples(
   sinceMs: number,
   nowMs: number,
@@ -209,6 +254,8 @@ export async function readLocalAutoUsageSamples(
     providerId: sessions.providerId,
     agentDeviceId: sessions.agentDeviceId,
     model: sessions.model,
+    source: sessions.source,
+    orcaRole: sessions.orcaRole,
   };
   const [sessionRows, usageRows] = await Promise.all([
     db
@@ -226,21 +273,34 @@ export async function readLocalAutoUsageSamples(
 
   const samples: AutoUsageSample[] = [];
   const latestUsageDay = new Map<string, string>();
-  for (const { sessionId, providerId, agentDeviceId, model, day, tokens, atMs } of usageRows) {
+  const background = (row: { source: string; orcaRole: string | null }) =>
+    row.orcaRole === 'worker' || row.source === 'scheduler' || row.source === 'review'
+    || row.source === 'learn' || row.source === 'bot' || row.source === 'plugin';
+  for (const row of usageRows) {
+    const { sessionId, providerId, agentDeviceId, model, day, tokens, atMs } = row;
     if (!providerId) continue;
     const activityAt = localDayKey(atMs) === day ? atMs : new Date(`${day}T12:00:00`).getTime();
     if (!Number.isFinite(activityAt) || activityAt < sinceMs) continue;
     const previousDay = latestUsageDay.get(sessionId);
     if (!previousDay || day > previousDay) latestUsageDay.set(sessionId, day);
-    samples.push({ sessionId, providerId, agentDeviceId, model: model ?? '', atMs: Math.min(activityAt, nowMs), tokens });
+    samples.push({
+      sessionId, providerId, agentDeviceId, model, atMs: Math.min(activityAt, nowMs), tokens,
+      origin: background(row) ? 'background' : 'unknown',
+    });
   }
 
-  for (const { sessionId, providerId, agentDeviceId, model, userSendAt, updatedAt } of sessionRows) {
+  for (const row of sessionRows) {
+    const { sessionId, providerId, agentDeviceId, model, userSendAt, updatedAt } = row;
     if (!providerId) continue;
+    const change = !background(row) && getSessionRuntimeControlSnapshot(sessionId).lastRouteChange;
+    if (change && change.by === 'user' && change.to.providerId === providerId && change.to.model === model
+      && change.to.agentDeviceId === agentDeviceId) {
+      samples.push({ sessionId, providerId, agentDeviceId, model, atMs: Date.parse(change.at), origin: 'manual' });
+    }
     const meteredThrough = latestUsageDay.get(sessionId);
     const atMs = meteredThrough ? userSendAt : Math.max(userSendAt ?? 0, updatedAt);
     if (atMs == null || atMs < sinceMs || (meteredThrough && localDayKey(atMs) <= meteredThrough)) continue;
-    samples.push({ sessionId, providerId, agentDeviceId, model: model ?? '', atMs });
+    samples.push({ sessionId, providerId, agentDeviceId, model, atMs, origin: background(row) ? 'background' : 'unknown' });
   }
   return samples;
 }
@@ -326,42 +386,8 @@ export function createAutoUsageProfileStore(ports: AutoUsageProfileStorePorts) {
     }
   }
 
-  function recordPick(candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void {
-    const scope = ports.scope();
-    if (cached?.scope === scope) {
-      if (cached.dirtyAt === null) cached.dirtyAt = now();
-      const currentMs = now();
-      const srcKey = autoUsageSourceKey(candidate.agentDeviceId, candidate.providerId);
-      const bySource = new Map(cached.snapshot.bySource);
-      const byCandidate = new Map(cached.snapshot.byCandidate);
-      const byModel = new Map(cached.snapshot.byModel);
-      const prevSrc = bySource.get(srcKey);
-      bySource.set(srcKey, prevSrc
-        ? { ...prevSrc, weight: prevSrc.weight + 1, sessions: prevSrc.sessions + 1, lastActiveAt: currentMs }
-        : { weight: 1, sessions: 1, tokens: 0, lastActiveAt: currentMs });
-      const canonicalModel = canonicalUsageModelId(candidate.model);
-      if (canonicalModel) {
-        const candKey = `${srcKey}\u0000${canonicalModel}`;
-        const prevCand = byCandidate.get(candKey);
-        byCandidate.set(candKey, prevCand
-          ? { ...prevCand, weight: prevCand.weight + 1, sessions: prevCand.sessions + 1, lastActiveAt: currentMs }
-          : { weight: 1, sessions: 1, tokens: 0, lastActiveAt: currentMs });
-        const prevModel = byModel.get(canonicalModel);
-        byModel.set(canonicalModel, prevModel
-          ? { ...prevModel, weight: prevModel.weight + 1, sessions: prevModel.sessions + 1, lastActiveAt: currentMs }
-          : { weight: 1, sessions: 1, tokens: 0, lastActiveAt: currentMs });
-      }
-      cached = {
-        ...cached,
-        snapshot: {
-          ...cached.snapshot,
-          bySource,
-          byCandidate,
-          byModel,
-          modelPriorities: computeModelPriorities(byModel),
-        },
-      };
-    }
+  function recordPick(_candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void {
+    markDirty();
   }
 
   function dispose(): void {

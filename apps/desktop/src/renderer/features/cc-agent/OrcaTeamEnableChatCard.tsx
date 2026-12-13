@@ -7,22 +7,26 @@ import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
-import { orcaAgentLabel } from './lib/orcaAgentDisplay';
+import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamProgressViewContext = createContext<string | null>(null);
 
-function MemberStatus({ member, progress }: { member: TeamEnableMember; progress: OrcaQueuedMemberProgress['progress'] }) {
+function MemberStatus({ member, progress, assignmentReceipt }: {
+  member: TeamEnableMember;
+  progress: OrcaQueuedMemberProgress['progress'];
+  assignmentReceipt?: 'queued' | 'accepted';
+}) {
   const { t } = useTranslation();
   const { form } = member;
   switch (progress.status) {
     case 'created': {
       const outcome = progress.dispatchOutcome;
       const confirmed = outcome?.kind === 'session-dispatch' && outcome.dispatched;
-      const queued = confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued';
-      const dispatched = progress.dispatched === true || confirmed;
+      const queued = assignmentReceipt === 'queued' || (confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued');
+      const dispatched = progress.dispatched === true || confirmed || assignmentReceipt !== undefined;
       const showDispatchWarning = Boolean(form.initialTask?.trim()) && !dispatched;
       const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
         || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
@@ -68,14 +72,20 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const viewId = useContext(OrcaTeamProgressViewContext);
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const firstAssignmentReceipt = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getFirstAssignmentReceipt(run));
+  const assignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const running = snapshot.status !== 'finished';
   const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const total = snapshot.members.length;
   const allReady = ready === total;
-  const title = t(running ? 'orca.teamChatCard.creating' : allReady ? 'orca.teamChatCard.finished'
-    : ready > 0 ? 'orca.teamChatCard.partial' : 'orca.teamChatCard.incomplete');
+  const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
+  const title = t(run.appendTeam ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
   const canRetry = viewId !== null && retryableFailures(run).length > 0;
+  const leadComputer = run.canvas?.lead.computer;
+  const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
+  const defaultDevice = leadComputerName || t(run.leadDeviceId || leadComputer?.isCurrent === false
+    ? 'orca.teamChatCard.taskComputer' : 'orca.createWorker.thisComputer');
 
   return (
     <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
@@ -94,12 +104,12 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, displayName, modelLabel, pluginEngineName } = member;
-          const device = form.executionDeviceName ?? t('orca.createWorker.thisComputer');
+          const assignmentReceipt = index === 0 ? firstAssignmentReceipt
+            : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
+          const device = form.executionDeviceName ?? defaultDevice;
           const model = modelLabel || form.model;
-          const engine = form.agent === 'claude-code' ? 'Claude Code' : orcaAgentLabel(form.agent, pluginEngineName);
-          const detail = form.botId && !form.model
-            ? [device, t('orca.teamChatCard.companionModel')]
-            : [device, engine, model].filter(Boolean);
+          const followsCompanion = !!form.botId && !form.model;
+          const customConnection = !!form.modelGroup && !form.providerId;
           const Icon = form.botId ? Bot : SquareTerminal;
           return (
             <li key={id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
@@ -109,11 +119,20 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                 </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-13 font-medium [overflow-wrap:anywhere]">{displayName}</span>
-                  <span className="text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{detail.join(' · ')}</span>
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    <span>{device}</span>
+                    <span aria-hidden>·</span>
+                    {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
+                      <>
+                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? modelLabel : pluginEngineName} />
+                        {model && <span>{model}</span>}
+                      </>
+                    )}
+                  </span>
                 </div>
               </div>
               <div className="ml-auto max-w-full text-right text-12 [overflow-wrap:anywhere]">
-                <MemberStatus member={member} progress={progress} />
+                <MemberStatus member={member} progress={progress} assignmentReceipt={assignmentReceipt} />
               </div>
             </li>
           );

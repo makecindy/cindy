@@ -474,6 +474,27 @@ async function disconnectFixture(t: TestContext, expiresAt?: number) {
   return { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record: () => raw };
 }
 
+test('task archive PR lookup keeps an expired grant untouched and sends no refresh', deadline, async t => {
+  let reads = 0, writes = 0, requests = 0;
+  const raw = JSON.stringify(fixtureGrant(1));
+  const { github } = await fixture(t, {
+    upstream(_req, res) { requests++; res.writeHead(503).end(); },
+    github: { credentials: async () => ({
+      read(key) {
+        if (!key.includes('github-app')) return null;
+        reads++;
+        return raw;
+      },
+      write: () => { writes++; }, remove: () => { writes++; },
+    }), outbound: emptyInstallations },
+  });
+  const ctx = { owner: ownerA, caller: 'local' as const, signal: new AbortController().signal };
+  const result = await github.pulls.statuses(ctx, [{ provider:'github',owner:'org',repo:'repo',prNumber:1 }], undefined, false);
+  assert.equal(result[0]?.ok, false);
+  assert.ok(reads > 0);
+  assert.deepEqual([writes, requests], [0, 0]);
+});
+
 test('disconnect sends no DELETE when refresh holds the credential lock and succeeds on retry', deadline, async t => {
   const { host, refreshAccepted, releaseRefresh, events, record } = await disconnectFixture(t, 1);
   const refresh = host.invoke(appAccess);
@@ -1540,4 +1561,69 @@ test('GitLab 401 rejection is scoped per owner and does not poison another owner
   assert.equal(ownerAStillBackedOff.status, 200);
   assert.equal(ownerAStillBackedOff.result[0].ok, false);
   assert.equal(ownerAStillBackedOff.result[0].authExpired, true);
+});
+
+test('PR status changes emit deduplicated statusChanged pushes and stay silent while held', deadline, async t => {
+  let prState: 'OPEN' | 'MERGED' = 'OPEN';
+  let enterHoldMidFetch = false;
+  const pushed: Array<{ owner: { dataOwnerId: string | null; ownerGeneration: number }; status: unknown }> = [];
+  let hostRef!: Awaited<ReturnType<typeof fixture>>;
+  const host = await fixture(t, {
+    initialOwner: ownerA,
+    github: {
+      readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+      statusChanged(owner, status) {
+        pushed.push({ owner, status });
+      },
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(_url, _init, gate) {
+          gate?.();
+          if (enterHoldMidFetch) {
+            enterHoldMidFetch = false;
+            hostRef.enterHold();
+          }
+          return Response.json({
+            data: {
+              repository: {
+                pullRequest: {
+                  state: prState,
+                  title: 'Sync fix',
+                  headRefName: 'fix/sync',
+                  headRefOid: 'sha-1',
+                },
+              },
+            },
+          });
+        },
+      },
+    },
+  });
+  hostRef = host;
+  const query = [{ owner: 'fixture', repo: 'demo', prNumber: 136 }];
+
+  const first = await host.invoke('git-context:pr-status', [query], ownerA);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].status, 'open');
+  assert.equal(pushed.length, 1);
+  assert.deepEqual(pushed[0].owner, ownerA);
+  assert.equal((pushed[0].status as { status: string }).status, 'open');
+
+  const second = await host.invoke('git-context:pr-status', [query, { refresh: true }], ownerA);
+  assert.equal(second.status, 200);
+  assert.equal(pushed.length, 1);
+
+  prState = 'MERGED';
+  enterHoldMidFetch = true;
+  const whileHeld = await host.invoke('git-context:pr-status', [query, { refresh: true }], ownerA);
+  assert.equal(whileHeld.status, 200);
+  assert.equal(whileHeld.result[0].status, 'merged');
+  assert.equal(pushed.length, 1);
+
+  host.releaseHold();
+  const afterHold = await host.invoke('git-context:pr-status', [query], ownerA);
+  assert.equal(afterHold.status, 200);
+  assert.equal(afterHold.result[0].status, 'merged');
+  assert.equal(pushed.length, 2);
+  assert.equal((pushed[1].status as { status: string }).status, 'merged');
 });

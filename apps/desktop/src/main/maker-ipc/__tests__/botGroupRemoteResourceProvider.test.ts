@@ -346,7 +346,7 @@ describe('bot group remote resources', () => {
     });
     const ownItem = botGroupRemoteItem(ownActive);
     expect(ownItem.display.generation).toBeUndefined();
-    expect(ownItem.display.teammateActivity).toEqual({ phase: 'completed' });
+    expect(ownItem.display.teammateActivity).toEqual({ phase: 'idle' });
     expect(ownItem.display.preview).toEqual(peerItem.display.preview);
   });
 

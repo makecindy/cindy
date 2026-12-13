@@ -1,3 +1,5 @@
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
+import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -6,6 +8,7 @@ import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
 import { resolveAttachmentPreviewSource } from './messagePayload';
+import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
   PreviewFooter,
@@ -24,9 +27,9 @@ import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
-import { RichContentContext } from './richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -34,6 +37,7 @@ import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { MemoryReadsFooter } from './MemoryReadsFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
+  AutomationRequestPill,
   CompanionStartedTasks,
   CompanionTaskLetterOpen,
   CompanionTaskLetterPill,
@@ -133,7 +137,6 @@ import {
   Animated,
   Easing,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -159,6 +162,7 @@ import {
 } from '@legendapp/list/react-native';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
+import * as expandedBlockMemory from '@/session/expandedBlockMemory';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
@@ -439,6 +443,8 @@ import {
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
+  collectDeferredRunningMobileToolLines,
+  projectRunningMobileToolActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -452,6 +458,7 @@ import {
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  findMobileTurnQuestionLead,
   isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
@@ -464,6 +471,7 @@ import {
   mobileMessageListBottomPadding,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
+  shouldAnchorTurnToQuestion,
   shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
   shouldResetTurnTopOverride,
@@ -494,6 +502,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -530,6 +539,7 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
 function useLatestHandler<A extends unknown[], R>(
@@ -565,7 +575,9 @@ const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupin
   maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
-const MOBILE_MESSAGE_DRAW_DISTANCE = 800;
+const MOBILE_MESSAGE_DRAW_DISTANCE = Platform.OS === 'android' ? 400 : 800;
+const ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH = 16_000;
+const ANDROID_TABLE_DOCUMENT_MAX_HEIGHT = 2_800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
@@ -722,6 +734,8 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  modelProviders,
+  modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
   companion = false,
@@ -806,6 +820,8 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -858,6 +874,7 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -868,12 +885,12 @@ export function MessageRenderer({
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
-  useEffect(() => () => richContent?.clear(), [richContent]);
+  useMessageRichContentLifecycle(richContent, historyActive, companion);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
-  const tableDocuments = useTableDocumentList(richContent);
+  const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -927,8 +944,10 @@ export function MessageRenderer({
     : 0;
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
+  const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
   if (focusedItemKey) {
     anchoredTurnTopKeyRef.current = null;
+    anchoredTurnTopTargetIndexRef.current = null;
   }
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
@@ -974,6 +993,7 @@ export function MessageRenderer({
   const tailFollowerRef = useRef<MobileTailFollower | null>(null);
   const inlineEditorCountRef = useRef(0);
   const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
+  const followingDisclosureKeyRef = useRef<string | null>(null);
   const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
     const listState = listRef.current?.getState();
     const trailingGapSpace = !conversationHeader && listState
@@ -989,7 +1009,22 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     setIsAwayFromBottom(true);
-  }, () => setProcessLeadingSpace(null));
+  }, () => {
+    followingDisclosureKeyRef.current = null;
+    setProcessLeadingSpace(null);
+  });
+  const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
+    const state = userMessageKey ? listRef.current?.getState() : null;
+    if (followingDisclosureKeyRef.current !== userMessageKey) followingDisclosureKeyRef.current = null;
+    if (userMessageKey && !conversationHeader && state && state.scrollLength > 0 && state.contentLength > 0
+      && nearBottomRef.current && !anchoredTurnTopKeyRef.current && !processViewport.inspecting.current
+      && !readingOlderRef.current && !focusedItemKeyRef.current && !inlineEditorCountRef.current
+      && !isDraggingRef.current && !isMomentumScrollingRef.current) {
+      followingDisclosureKeyRef.current = userMessageKey;
+      if (state.contentLength <= state.scrollLength + 1) return;
+    }
+    processViewport.inspect(shrinkingBy);
+  }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
   } | null>(null);
@@ -2211,6 +2246,32 @@ export function MessageRenderer({
       : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+    const unobscuredViewportHeight = Math.max(
+      0,
+      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+    );
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const readBlockExpanded =
+      typeof expandedBlockMemory !== 'undefined'
+      && 'isFoldableBlockExpanded' in expandedBlockMemory
+      && typeof expandedBlockMemory.isFoldableBlockExpanded === 'function'
+        ? expandedBlockMemory.isFoldableBlockExpanded
+        : undefined;
+    const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
+      isBlockExpanded: readBlockExpanded,
+      getMeasuredPositionAtIndex:
+        listState && typeof listState.positionAtIndex === 'function'
+          ? (idx) => listState.positionAtIndex(idx)
+          : undefined,
+    });
+    const useQuestionAnchor =
+      questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx,
+        readableViewportHeightPx: unobscuredViewportHeight,
+      });
+    const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
+    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
@@ -2220,10 +2281,17 @@ export function MessageRenderer({
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      leadHeightPx: anchorLeadHeightPx,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
+      anchorIndex: targetAnchorIndex,
+      anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
@@ -2233,6 +2301,9 @@ export function MessageRenderer({
 
     if (decision.action === 'anchor-reply-top') {
       anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = decision.targetIndex;
+      }
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
@@ -2247,6 +2318,21 @@ export function MessageRenderer({
     }
     if (decision.action === 'hold-reply-top') {
       return 'hold-reply-top';
+    }
+    if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
+      anchoredTurnTopKeyRef.current = null;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = null;
+      }
+      if (
+        (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
+        && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+        && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
+      ) {
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+      }
     }
     return 'follow-bottom';
   }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
@@ -2972,6 +3058,24 @@ export function MessageRenderer({
     setIsAwayFromBottom,
   ]);
 
+  const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    reconcileReopeningAnchor();
+    if (followingDisclosureKeyRef.current !== itemKey) return;
+    const state = listRef.current?.getState();
+    if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
+    if (state.contentLength > state.scrollLength + 1) {
+      if (nearBottomRef.current && !isDraggingRef.current) processViewport.inspect(0);
+      return;
+    }
+    followingDisclosureKeyRef.current = null;
+    if (processViewport.inspecting.current) {
+      processViewport.resume();
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+    }
+  }, [processViewport.inspect, processViewport.inspecting, processViewport.resume, reconcileReopeningAnchor, setIsAwayFromBottom]);
+
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
@@ -3386,13 +3490,14 @@ export function MessageRenderer({
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
-    <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
+    <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
@@ -3411,12 +3516,12 @@ export function MessageRenderer({
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={reconcileReopeningAnchor}
+        onItemSizeChanged={handleItemSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
         alwaysRender={tableDocuments.alwaysRender}
-        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
+        viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
@@ -3534,6 +3639,7 @@ export function MessageRenderer({
               </View>
     </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
+    </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
@@ -3773,8 +3879,10 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
-  const heavyContentVisible = focused || isViewable;
+  const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3785,11 +3893,13 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -4218,6 +4328,7 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
   const collapseResolved = collapseMeasureEnabled
@@ -4228,12 +4339,18 @@ function MessageBubble({
   const shouldCollapseLongMessage = (collapseMeasureEnabled && collapseLatched) || collapseResolved;
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   const readAloud = useContext(ReplyReadAloudContext);
+  const readAloudStopRef = useRef(readAloud?.stop);
+  readAloudStopRef.current = readAloud?.stop;
   const readAvailable = Boolean(readAloud);
-  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
-    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
-  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+  const readableText = useMemo(() => showCompletedActionBar && readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [showCompletedActionBar, readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = showCompletedActionBar && readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
     && !item.message.systemCardType && !actions.intermediateProcess && readableText
     ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
+  const isReadingThisMessage = Boolean(readAloud && clientId && readAloud.messageId === clientId);
+  useEffect(() => {
+    if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
+  }, [isReadingThisMessage, readAction]);
   const messageMenu = useMemo(() => buildMobileMessageMenu({
     readAction, canSideChat,
     canAddToChat,
@@ -4242,8 +4359,21 @@ function MessageBubble({
     canEditInMenu: editInMenu && !editing,
     canRewind,
   }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
+  const isCollapsedAutomation = Boolean(
+    item.message.kind === 'user'
+    && automationOrigin
+    && !editing
+    && !isBotLetter
+    && !item.message.hookSource
+    && !item.message.orcaCard
+    && !item.message.systemCardType,
+  );
+  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const [automationExpanded, setAutomationExpanded] = useRecyclingState(false);
+  const [automationIdVisible, setAutomationIdVisible] = useRecyclingState(false);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
-    align: isUser ? 'user' : 'agent',
+    align: isUser && !isBotLetter ? 'user' : 'agent',
     canCopy,
     canEdit,
     canFork,
@@ -4251,11 +4381,11 @@ function MessageBubble({
     hasTime: hasRelativeTime,
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
-  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
-  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
+  const hasCompanionThread = actions.companionThreads?.threads.has(clientId);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
-    && !isBotLetter && !!companionReplyQuoteFor(item.message);
+    && !isBotLetter && (!isCollapsedAutomation || (automationExpanded && hasCompanionThread))
+    && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
   const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
     && !actions.companion
@@ -4607,7 +4737,10 @@ function MessageBubble({
         <Text
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
-          onPress={() => setLongMessageExpanded((expanded) => !expanded)}
+          onPress={() => {
+            inspectViewport?.(0, item.key);
+            setLongMessageExpanded((expanded) => !expanded);
+          }}
           style={styles.collapseToggleText}
           suppressHighlighting
           testID="message.collapseToggle"
@@ -4624,11 +4757,27 @@ function MessageBubble({
   );
 
   const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
+  const dispatchRouteNotice = dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+    <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
+      actual: messageDispatchRouteLabel(
+        dispatchRoute,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+      target: messageDispatchRouteLabel(
+        dispatchRoute.selected,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+    })}>
+      {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
+    </ErrorNotice>
+  ) : null;
   const companionActionsNode = hasActions && actions.companion ? (
-    <CompanionMessageActions user={isUser && !isBotLetter} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
+    <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
       actions={[
-        ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
+        ...(threadEligible ? [{ id: 'thread', title: t(hasCompanionThread ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
         ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
         ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
         ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
@@ -4642,6 +4791,81 @@ function MessageBubble({
         else if (id === 'share') actions.onEnterShareSelection?.(clientId);
         else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
       }} />
+  ) : null;
+
+  const companionThreadSummary = threadEligible && actions.companionThreads ? (
+    <View style={styles.companionThreadSummary}>
+      <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
+    </View>
+  ) : null;
+
+  const messageActionsNode = hasActions || reserveActionSlot ? (
+    <View
+      style={[
+        styles.messageActionBar,
+        reserveActionSlot && styles.messageActionSlot,
+        !isCollapsedAutomation && actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
+      ]}
+      testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
+    >
+      {hasActions ? actionBar.items.map((id) => {
+        if (id === 'time') return timeText;
+        if (id === 'cost') return costText;
+        if (id === 'more') {
+          return (
+            <NativePullDownMenu
+              disabled={disabled && !forkBusy}
+              actions={messageMenu.map((item) => ({
+                image: item.image,
+                destructive: item.destructive,
+                disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
+                id: item.id,
+                title: item.label,
+              }))}
+              key="more"
+              onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
+            >
+              <MessageMoreButton
+                buttonSize={actionBar.buttonSize}
+                disabled={disabled && !forkBusy}
+                iconSize={actionBar.iconSize}
+                onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
+              />
+            </NativePullDownMenu>
+          );
+        }
+        if (isMessageControlActionId(id)) {
+          return (
+            <Fragment key={id}>
+              <MessageControlButton
+                buttonSize={actionBar.buttonSize}
+                busy={id === 'fork' && forkBusy}
+                copyState={copyState}
+                disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
+                id={id}
+                iconSize={actionBar.iconSize}
+                onPress={() => selectControlAction(id)}
+              />
+              {id === 'copy' && canShare ? (
+                <MessageShareButton
+                  buttonSize={actionBar.buttonSize}
+                  iconSize={actionBar.iconSize}
+                  onPress={() => actions.onEnterShareSelection?.(clientId)}
+                />
+              ) : null}
+            </Fragment>
+          );
+        }
+        return null;
+      }) : null}
+      {hasActions && canShare && !actionBar.items.includes('copy') ? (
+        <MessageShareButton
+          buttonSize={actionBar.buttonSize}
+          iconSize={actionBar.iconSize}
+          onPress={() => actions.onEnterShareSelection?.(clientId)}
+        />
+      ) : null}
+    </View>
   ) : null;
 
   const messageNode = isBotLetter ? (
@@ -4676,6 +4900,52 @@ function MessageBubble({
       ) : null}
       {attachmentStripNode}
       {letterExpanded ? companionActionsNode : null}
+      <MessageActionSheet
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
+        items={messageMenu}
+        onAction={selectMenuAction}
+        onClose={() => setActionSheetOpen(false)}
+        visible={historyActive && actionSheetOpen}
+      />
+    </View>
+  ) : isCollapsedAutomation && automationOrigin ? (
+    <View
+      ref={shareableMessage ? handleShareableMessageViewChange : undefined}
+      style={[
+        styles.messageItem,
+        styles.agentMessageItem,
+        actions.companionAvatar ? styles.companionAvatarInset : null,
+      ]}
+      testID="message.automationRequestRow"
+    >
+      <AutomationRequestPill
+        label={automationOriginLabel(automationOrigin)}
+        expanded={automationExpanded}
+        idText={automationOrigin.scheduleId ? t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId }) : undefined}
+        onToggleId={automationOrigin.scheduleId ? () => setAutomationIdVisible((visible) => !visible) : undefined}
+        onToggle={() => setAutomationExpanded((value) => !value)}
+      />
+      {!automationExpanded && automationIdVisible && automationOrigin.scheduleId ? (
+        <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+          {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+        </Text>
+      ) : null}
+      {automationExpanded ? (
+        <View style={styles.companionLetterExpanded} testID="message.automationRequestBody">
+          {displayBubbleBody ? (
+            <CompanionTaskLetterText text={displayBubbleBody} selectable={bubbleTextSelectable} style={styles.companionLetterBody} />
+          ) : null}
+          {automationOrigin.scheduleId ? (
+            <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+              {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {attachmentStripNode}
+      {dispatchRouteNotice}
+      {companionThreadSummary}
+      {automationExpanded ? companionActionsNode ?? messageActionsNode : null}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
@@ -4745,22 +5015,7 @@ function MessageBubble({
         />
       ) : null}
       {attachmentStripNode}
-      {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
-        <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
-          actual: messageDispatchRouteLabel(
-            dispatchRoute,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-          target: messageDispatchRouteLabel(
-            dispatchRoute.selected,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-        })}>
-          {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
-        </ErrorNotice>
-      ) : null}
+      {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
         <ErrorNotice message={showErrorRetry && item.message.rawError
@@ -4814,11 +5069,7 @@ function MessageBubble({
           onOpenSessionLink={actions.onOpenSessionLink}
         />
       ) : null}
-      {threadEligible && actions.companionThreads ? (
-        <View style={styles.companionThreadSummary}>
-        <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
-      </View>
-      ) : null}
+      {companionThreadSummary}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
           onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined}
@@ -4850,76 +5101,7 @@ function MessageBubble({
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
-      ) : companionActionsNode ? (
-        companionActionsNode
-      ) : hasActions || reserveActionSlot ? (
-        <View
-          style={[
-            styles.messageActionBar,
-            reserveActionSlot && styles.messageActionSlot,
-            actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
-          ]}
-          testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
-        >
-          {hasActions ? actionBar.items.map((id) => {
-            if (id === 'time') return timeText;
-            if (id === 'cost') return costText;
-            if (id === 'more') {
-              return (
-                <NativePullDownMenu
-                  disabled={disabled && !forkBusy}
-                  actions={messageMenu.map((item) => ({
-                    image: item.image,
-                    destructive: item.destructive,
-                    disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
-                    id: item.id,
-                    title: item.label,
-                  }))}
-                  key="more"
-                  onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
-                >
-                  <MessageMoreButton
-                    buttonSize={actionBar.buttonSize}
-                    disabled={disabled && !forkBusy}
-                    iconSize={actionBar.iconSize}
-                    onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
-                  />
-                </NativePullDownMenu>
-              );
-            }
-            if (isMessageControlActionId(id)) {
-              return (
-                <Fragment key={id}>
-                  <MessageControlButton
-                    buttonSize={actionBar.buttonSize}
-                    busy={id === 'fork' && forkBusy}
-                    copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
-                    id={id}
-                    iconSize={actionBar.iconSize}
-                    onPress={() => selectControlAction(id)}
-                  />
-                  {id === 'copy' && canShare ? (
-                    <MessageShareButton
-                      buttonSize={actionBar.buttonSize}
-                      iconSize={actionBar.iconSize}
-                      onPress={() => actions.onEnterShareSelection?.(clientId)}
-                    />
-                  ) : null}
-                </Fragment>
-              );
-            }
-            return null;
-          }) : null}
-          {hasActions && canShare && !actionBar.items.includes('copy') ? (
-            <MessageShareButton
-              buttonSize={actionBar.buttonSize}
-              iconSize={actionBar.iconSize}
-              onPress={() => actions.onEnterShareSelection?.(clientId)}
-            />
-          ) : null}
-        </View>
-      ) : null}
+      ) : companionActionsNode ?? messageActionsNode}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
@@ -5696,12 +5878,14 @@ function WorkGroupCard({
     ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
     ? { ...actions, companionAvatar: undefined } : actions, [actions]);
+  const hasRunningTools = item.hasRunningTools === true;
+  const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
     () =>
       expanded
-      ? projectMobileWorkActivities(item.children, isStreaming)
+      ? projectMobileWorkActivities(item.children, showRunningInDetails)
       : null,
-    [expanded, isStreaming, item.children],
+    [expanded, showRunningInDetails, item.children],
   );
   const toolActions = useMemo((): ListedToolDetailActions & Pick<MessageActions, 'isSessionStreaming'> => ({
     onLoadToolInput: actions.onLoadToolInput,
@@ -5732,19 +5916,31 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const onActivatePreview = useCallback(() => {
+    inspectViewport?.(0);
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
+  }, [detailExpanded, inspectViewport, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
-  const previewSteps = lines ?? liveActivities;
+  const foldedChildren = useMemo(
+    () => (tailCount > 0 ? item.children.slice(0, item.children.length - tailCount) : item.children),
+    [item.children, tailCount],
+  );
+  const runningToolSteps = useMemo(() => {
+    if (expanded || liveHeadless || !hasRunningTools || lines?.length || liveActivities.length) return [];
+    const projected = projectRunningMobileToolActivities(foldedChildren);
+    if (projected.length > 0) return projected;
+    return collectDeferredRunningMobileToolLines(foldedChildren, summary ? undefined : item.deferred);
+  }, [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren, summary, item.deferred]);
+  const previewSteps = lines?.length ? lines : (liveActivities.length ? liveActivities : runningToolSteps);
   const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
   const lineRows = (!expanded || holdLines) && previewSteps.length ? (
     <View style={styles.workActivityStack}>
       {previewSteps.map(step => {
@@ -5773,6 +5969,12 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
+  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+    <>
+      {lineRows}
+      {tailRows}
+    </>
+  ) : (tailRows ?? lineRows);
   return (
     <>
       {pluginHeader}
@@ -5780,7 +5982,7 @@ function WorkGroupCard({
         chevronPosition={header.chevronPosition}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
-        collapsedBody={tailRows ?? lineRows}
+        collapsedBody={collapsedBody}
         onControlledToggle={onToggle}
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
@@ -5945,6 +6147,11 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const handleToggle = useCallback(() => {
+    inspectViewport?.(0);
+    toggleExpanded();
+  }, [inspectViewport, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -5954,7 +6161,7 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
       accessibilityRole="button"
       accessibilityState={{ expanded: canExpand ? expanded : undefined, selected: node?.live || undefined }}
       disabled={!canExpand}
-      onPress={canExpand ? toggleExpanded : undefined}
+      onPress={canExpand ? handleToggle : undefined}
       style={({ pressed }) => [
         styles.workThinkingRow,
         node && workStepLayout.header,
@@ -6145,13 +6352,15 @@ function FoldablePanel({
     () => setRecycledLocalExpanded((value) => !value),
     [setRecycledLocalExpanded],
   );
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
+    inspectViewport?.(0);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [rawToggleExpanded]);
+  }, [inspectViewport, rawToggleExpanded]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {
@@ -6326,6 +6535,7 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 }
 
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
+  const directory = useContext(TurnModelProvidersContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -6340,14 +6550,20 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
   const coverageKey = handoffCoverageKey(data);
   const resumed = data?.resumed === true;
+  const [details, setDetails] = useRecyclingState(false);
+  const total = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
     : '';
-  const accessibilityLabel = [label, modelLabel, historyLabel].filter(Boolean).join(' · ');
+  const detailTitle = coverageKey ? t('message.renderer.handoffContentTitle') : isEnglishSourceHandoff(handoff)
+    ? t('message.renderer.handoffContentDescEnglishSource')
+    : t('message.renderer.handoffContentDesc');
+  const accessibilityLabel = [label, modelLabel, historyLabel, coverageKey ? t(coverageKey) : ''].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.agentSwitchWrap} testID="message.systemCard.agent-switch">
@@ -6391,14 +6607,25 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
       {coverageKey ? <Text style={styles.agentSwitchCoverage}>{t(coverageKey)}</Text> : null}
       {expanded && handoff ? (
         <View style={styles.agentSwitchHandoffPanel}>
-          <Text style={styles.agentSwitchHandoffTitle}>
-            {t(
-              coverageKey ? 'message.renderer.handoffContentTitle' : isEnglishSourceHandoff(handoff)
-                ? 'message.renderer.handoffContentDescEnglishSource'
-                : 'message.renderer.handoffContentDesc',
-            )}
-          </Text>
-          <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text>
+          {showWorkLog ? (
+            <Text style={styles.agentSwitchCoverage}>{t('message.renderer.workLogSize', { total })}</Text>
+          ) : null}
+          {showWorkLog ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={detailTitle}
+              accessibilityState={{ expanded: details }}
+              onPress={() => setDetails(value => !value)}
+              hitSlop={spacing.xs}
+              style={styles.agentSwitchDetailsButton}
+            >
+              {details
+                ? <ChevronDown color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                : <ChevronRight color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
+              <Text style={styles.agentSwitchDetailsLabel}>{detailTitle}</Text>
+            </Pressable>
+          ) : <Text style={styles.agentSwitchHandoffTitle}>{detailTitle}</Text>}
+          {!showWorkLog || details ? <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text> : null}
         </View>
       ) : null}
     </View>
@@ -6635,6 +6862,23 @@ const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   return <McpAppCard {...props} active={heavyContentVisible} />;
 });
 
+function MarkdownWebViewBlock({ children, shown, kind }: {
+  children: ReactNode;
+  shown: boolean;
+  kind: 'math' | 'mermaid';
+}) {
+  const rowActive = useContext(MessageHeavyContentVisibilityContext);
+  const { ref, onLayout, visible } = useMarkdownBlockViewport(rowActive, shown);
+  if (!ref && kind === 'math') return children;
+  return (
+    <View ref={ref} onLayout={onLayout} testID={kind === 'mermaid' ? 'message.mermaidPreviewButton' : undefined}>
+      <MessageHeavyContentVisibilityContext.Provider value={rowActive || visible}>
+        {children}
+      </MessageHeavyContentVisibilityContext.Provider>
+    </View>
+  );
+}
+
 const ViewabilityGatedMermaidDiagram = memo(function ViewabilityGatedMermaidDiagram({
   source,
   testID,
@@ -6716,6 +6960,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
   richStateKey,
@@ -6734,6 +6979,7 @@ function MarkdownBodyBase({
   svgPreview = true,
   text,
 }: {
+  richNodeVisible?: boolean;
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
@@ -6771,9 +7017,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6821,17 +7064,25 @@ function MarkdownBodyBase({
   );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
+    && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
-  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0 && nativeBodySize.height > 0;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
+  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
+    && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
       width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
     };
-  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  const selectable = selectionAllowed;
   useLayoutEffect(() => {
     if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
   }, [mountTableDocument, tableReadyRevision]);
@@ -6999,6 +7250,41 @@ function MarkdownBodyBase({
       </MarkdownSelectableText>
     );
   };
+  const renderCodeBlock = useCallback((block: { key?: string; language?: string; text: string }): ReactNode => {
+    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
+    const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
+    return (
+      <View key={block.key} style={styles.markdownCodeFrame}>
+        <View
+          style={[
+            styles.markdownCodeContent,
+            {
+              paddingHorizontal: layout.codePaddingHorizontal,
+              paddingBottom: layout.codePaddingVertical,
+              paddingTop: layout.codePaddingVertical,
+            },
+            showCodeCopyButton && styles.markdownCodeContentWithCopy,
+          ]}
+        >
+          <HighlightedCodeText
+            SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
+            language={block.language}
+            selectable={selectable === true}
+            styles={styles}
+            text={block.text}
+          />
+        </View>
+        {showCodeCopyButton ? (
+            <MarkdownBlockCopyButton text={block.text} />
+          ) : null}
+      </View>
+    );
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  const renderSvgSource = useCallback(
+    (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
+    [renderCodeBlock],
+  );
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
     const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
     const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
@@ -7006,7 +7292,7 @@ function MarkdownBodyBase({
       : undefined;
     if (block.type === 'mermaid') {
       return (
-        <View key={block.key} testID="message.mermaidPreviewButton">
+        <MarkdownWebViewBlock key={block.key} kind="mermaid" shown={richNodeVisible}>
           <ViewabilityGatedMermaidDiagram source={block.text} testID="message.mermaidDiagram" />
           {onOpenPayload ? (
             <Pressable
@@ -7017,7 +7303,7 @@ function MarkdownBodyBase({
               testID="message.mermaidPreviewTap"
             />
           ) : null}
-        </View>
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'svg') {
@@ -7025,48 +7311,19 @@ function MarkdownBodyBase({
         <SvgFenceBlock
           key={block.key}
           text={block.text}
-          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+          renderSource={renderSvgSource}
         />
       );
     }
     if (block.type === 'math') {
       return (
-        <ViewabilityGatedMathFormula
-          key={block.key}
-          source={block.text}
-          testID="message.mathFormula"
-        />
+        <MarkdownWebViewBlock key={block.key} kind="math" shown={richNodeVisible}>
+          <ViewabilityGatedMathFormula source={block.text} testID="message.mathFormula" />
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'code') {
-      const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
-      return (
-        <View key={block.key} style={styles.markdownCodeFrame}>
-          <View
-            style={[
-              styles.markdownCodeContent,
-              {
-                paddingHorizontal: layout.codePaddingHorizontal,
-                paddingBottom: layout.codePaddingVertical,
-                paddingTop: layout.codePaddingVertical,
-              },
-              showCodeCopyButton && styles.markdownCodeContentWithCopy,
-            ]}
-          >
-            <HighlightedCodeText
-              SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
-              allowIosUITextView={singleBlockAllowsIosUITextView}
-              language={block.language}
-              selectable={selectable === true}
-              styles={styles}
-              text={block.text}
-            />
-          </View>
-          {showCodeCopyButton ? (
-              <MarkdownBlockCopyButton text={block.text} />
-            ) : null}
-        </View>
-      );
+      return renderCodeBlock(block);
     }
     if (block.type === 'carousel') {
       return (
@@ -7210,7 +7467,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, richNodeVisible, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -7936,6 +8193,9 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
+  const inViewport = useContext(MessageListItemInViewportContext);
+  const positioning = useMessageHistoryPositioning();
+  const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
@@ -7954,43 +8214,56 @@ function MediaPreview({
       ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
       ?? null,
   );
-  const imageRetryUsedRef = useRef(false);
+  const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
-  const resolveThumbnail = useCallback((forceRefresh: boolean, signal?: AbortSignal) => {
+  const resolveThumbnail = useCallback((forceRefresh: boolean) => {
     if (!onResolveRemoteMedia) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    thumbnailRequest.current = { controller, forceRefresh };
+    const acceptResult = () => {
+      if (thumbnailRequest.current?.controller !== controller) return false;
+      if (!signal.aborted) return true;
+      thumbnailRequest.current = null;
+      setResolveState({ status: 'idle' });
+      return false;
+    };
     setResolveState({ status: 'loading' });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: media.kind === 'image' },
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) {
+        if (acceptResult()) {
           resolvedSourceRef.current = media.url;
           setResolveState({ status: 'ready', media: resolved });
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
+        if (acceptResult()) setResolveState({ status: 'error', error });
       });
-    return () => {
-      cancelled = true;
-    };
   }, [media.kind, media.previewable, media.url, onResolveRemoteMedia]);
+
+  useEffect(() => () => {
+    thumbnailRequest.current?.controller.abort();
+    thumbnailRequest.current = null;
+  }, [autoResolve, resolveThumbnail]);
 
   useEffect(() => {
     if (!autoResolve) return;
+    const request = thumbnailRequest.current;
+    if (!allowThumbnail) {
+      if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
+      return;
+    }
+    if (request) return;
     if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    imageRetryUsedRef.current = false;
-    const controller = new AbortController();
-    const cancel = resolveThumbnail(false, controller.signal);
-    return () => {
-      cancel?.();
-      controller.abort();
-    };
-  }, [autoResolve, resolveThumbnail]);
+    resolveThumbnail(false);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url]);
 
-  const phase = mediaThumbnailPhase(media, resolveState, !!onResolveRemoteMedia);
+  const phase = mediaThumbnailPhase(media,
+    resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
+    !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
     ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
@@ -8002,11 +8275,10 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (imageRetryUsedRef.current) {
+    if (thumbnailRequest.current?.forceRefresh) {
       setResolveState({ status: 'error' });
       return;
     }
-    imageRetryUsedRef.current = true;
     resolveThumbnail(true);
   }, [media.previewable, onImageError, resolveThumbnail]);
 
@@ -8501,6 +8773,16 @@ export function MessagePayloadModal({
     ((payload.kind === "file" && payload.sourcePath) ||
       (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
   ) {
+    const platform = Platform?.OS ?? '';
+    const source = payload.kind === "file" ? payload.sourcePath : payload.media.url;
+    const isWebmMime =
+      payload.kind === "media" &&
+      typeof payload.media.mimeType === "string" &&
+      /^video\/webm(?:\s*;|$)/i.test(payload.media.mimeType.trim());
+    const videoCompat =
+      (platform === 'ios' && isWebmMime ? 'mp4' : undefined) ??
+      videoCompatForPlatform(source, platform) ??
+      videoCompatForPlatform(payload.title, platform);
     return (
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
@@ -8508,15 +8790,36 @@ export function MessagePayloadModal({
         mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
-        resolve={(signal, forceRefresh) => payload.preparedAudioSource && !forceRefresh
-          ? Promise.resolve(payload.preparedAudioSource)
-          : resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal, forceRefresh)}
+        resolve={(signal, forceRefresh) => {
+          if (payload.preparedAudioSource && !forceRefresh) {
+            return Promise.resolve(payload.preparedAudioSource);
+          }
+          return resolveAttachmentPreviewSource(
+            payload,
+            onResolveRemoteMedia,
+            signal,
+            forceRefresh,
+            videoCompat,
+          );
+        }}
+        resolveForShare={
+          videoCompat
+            ? (signal) =>
+                resolveAttachmentPreviewSource(
+                  payload,
+                  onResolveRemoteMedia,
+                  signal,
+                  false,
+                  undefined,
+                )
+            : undefined
+        }
       />
     );
   }
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="slide"
       onRequestClose={onClose}
       presentationStyle="fullScreen"
@@ -8632,7 +8935,7 @@ export function MessagePayloadModal({
           <PreviewFooter />
         </View>
       )}
-    </Modal>
+    </NativePreviewModal>
   );
 }
 
@@ -10149,6 +10452,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
+  agentSwitchDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsLabel: {
+    flexShrink: 1,
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
   agentSwitchHandoffTitle: {
     color: colors.textTertiary,
     fontSize: typeScale.micro,
@@ -10901,7 +11216,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>
