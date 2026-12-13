@@ -4798,6 +4798,7 @@
           "menu": "編輯 API 估價",
           "title": "{{model}} API 估價",
           "description": "僅用於估算你自己的 API 或訂閱通道用量，不會改變供應商的實際帳單。",
+          "subscriptionEstimateHint": "訂閱 · 按官方 API 價估算",
           "currency": "幣種",
           "input": "輸入",
           "output": "輸出",
@@ -15736,6 +15737,7 @@
     }
   },
   "common": {
+    "save": "儲存",
     "dismiss": "關閉"
   },
   "commonUi": {
@@ -17541,6 +17543,13 @@
       "editCancelAria": "取消編輯（Esc）",
       "syntheticContinueLabel": "繼續未完成的任務（系統指令）",
       "syntheticTriggerLabel": "系統指令",
+      "mergePrevious": "合併到上一則",
+      "mergedMentionEdit": "請另外傳送檔案或資料夾引用。目前的編輯內容已保留。",
+      "confirmAttachmentEdit": "確認附件歸屬",
+      "checkAttachmentGroups": "依下列段落與附件的對應關係儲存？",
+      "attachToWholeEdit": "無法辨別剩餘附件原先對應的段落。要將它們存為整則編輯後訊息的附件嗎？取消可繼續編輯。",
+      "mergePreviousGroup": "合併連續 {{count}} 則訊息",
+      "mergeUnavailable": "這些訊息目前無法合併。",
       "holdAction": "暫停傳送",
       "releaseHoldAction": "繼續傳送",
       "heldRowLabel": "從這條開始暫停",
@@ -20037,7 +20046,10 @@
       "waitingWorkflowProgress": "正在等待 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "正在處理，{{name}}",
       "issueTip": "{{name}}，試試用 /issue 給我們回饋或建議",
-      "runningTool": "{{tool}} 執行中…"
+      "runningTool": "{{tool}} 執行中…",
+      "waitingBackgroundTool": "等待背景工具：{{tool}}",
+      "waitingBackgroundTools": "等待 {{count}} 個背景工具：{{tool}}",
+      "waitingBackgroundToolGeneric": "等待背景工具完成…"
     },
     "remoteSession": {
       "reconnecting": "與遠端裝置的連線中斷，正在重連…",
@@ -21541,7 +21553,8 @@
     "high": "高",
     "xhigh": "超高",
     "max": "最高",
-    "ultra": "極致"
+    "ultra": "極致",
+    "persistent": "持久"
   },
   "scheduler": {
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
@@ -24103,37 +24116,37 @@
       "closeAddMember": "關閉新增成員",
       "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
       "favorites": {
-        "title": "收藏",
-        "navigation": "收藏和通用範本",
-        "new": "新的收藏",
-        "saveNew": "另存為新收藏",
-        "empty": "還沒有收藏。",
-        "unavailable": "這台任務電腦暫不能儲存收藏。",
+        "title": "常用團隊",
+        "navigation": "常用團隊和通用範本",
+        "new": "新的常用團隊",
+        "saveNew": "另存為新的常用團隊",
+        "empty": "還沒有常用團隊。",
+        "unavailable": "這台任務電腦暫時無法儲存常用團隊。",
         "customized": "已自訂",
-        "save": "存為收藏",
-        "saved": "已收藏",
-        "remove": "取消收藏",
-        "removeNamed": "取消收藏「{{name}}」",
+        "save": "存為常用團隊",
+        "saved": "已存為常用團隊",
+        "remove": "從常用團隊移除",
+        "removeNamed": "從常用團隊移除「{{name}}」",
         "rename": "重新命名",
         "renameNamed": "重新命名「{{name}}」",
-        "name": "收藏名稱",
-        "limit": "最多儲存 50 個收藏。先取消一個，再儲存新的。",
+        "name": "常用團隊名稱",
+        "limit": "最多可儲存 50 個常用團隊。先移除一個，再儲存新的。",
         "invalid": "有設定需要修正。",
         "conflict": "這組常用團隊已在別處更新。",
-        "writeFailed": "無法儲存收藏的變更。",
+        "writeFailed": "無法儲存團隊變更。",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
           "companion": "請檢查選中的夥伴。",
           "model": "請檢查模型與權限。",
           "project": "請選擇可用的專案目錄。",
-          "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用收藏。",
+          "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用這個常用團隊。",
           "worktree": "請選擇可用的 worktree 分支。"
         },
         "blank": "空白編排",
-        "modified": "已修改",
-        "saveChanges": "儲存修改",
-        "restore": "還原為收藏原樣",
-        "removeModifiedWarning": "這條收藏還有未儲存的修改，取消收藏後修改也會一起丟掉。",
+        "modified": "變更未儲存",
+        "saveChanges": "儲存團隊變更",
+        "restore": "還原為已儲存的團隊",
+        "removeModifiedWarning": "這個團隊還有未儲存的變更。從常用團隊移除後，這些變更也會一併遺失。",
         "keepFavorite": "先不"
       },
       "templates": "通用範本",
@@ -27322,6 +27335,8 @@
       "unavailable": "沒有連線，或這個模型現在不可選",
       "limited": "配額用完了",
       "limitedUntil": "配額用完了，{{reset}} 恢復",
+      "belowReserve": "已觸及最低保留配額",
+      "belowReservePercent": "已觸及最低保留配額 {{percent}}%",
       "tight": "5 小時配額快滿了，先不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱還有配額，不另外花錢",
@@ -27352,6 +27367,14 @@
       "autoSwitch": {
         "title": "出問題時自動換來源",
         "hint": "這條路由正在用的來源出問題時，自動換到下一個能用的來源，並在那一輪下面寫明。關掉後只在出錯時提議換來源。"
+      },
+      "reservePercent": {
+        "title": "最低保留配額",
+        "hint": "按量付費不受影響",
+        "off": "不保留 (0%)",
+        "option": "保留 {{percent}}%",
+        "optionRecommended": "保留 {{percent}}%（推薦）",
+        "summary": "保留 ≥{{percent}}%"
       },
       "newRoute": "新增路由",
       "newRouteName": "新路由",

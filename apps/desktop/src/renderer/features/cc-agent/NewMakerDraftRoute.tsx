@@ -35,7 +35,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -6683,6 +6683,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const routedTo: GhostModelRoute | ModelGroupResolvedRoute | null = pluginRoute?.outcome === 'routed'
             ? pluginRoute.route
             : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : keptPluginRoute;
+          if (modelGroupAtSend && pluginRoute?.outcome !== 'routed' && isBelowReserveUnavailable(modelGroupRoute)) {
+            toast.error(t('modelGroups.why.belowReserve'));
+            return;
+          }
           if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute))
@@ -6852,9 +6856,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            const remoteSeedMatchesDraftCatalog =
+              (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
+            const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
+              ? modelCatalogKey(routeAgentDeviceId ?? deviceId, controlledModelRoute.catalogHostDeviceId)
+              : undefined;
+            const remoteSeedProvider =
+              !isRoutedPluginEngine && remoteSeedMatchesDraftCatalog && createArgs.providerId
+                ? agentCatalogProviders.find((provider) => provider.id === createArgs.providerId)
+                : undefined;
+            const remoteSeedModelName = !isRoutedPluginEngine && createArgs.model
+              ? (modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.modelName : undefined) ??
+                (remoteSeedProvider ? getModel(remoteSeedProvider, createArgs.model, capabilityAgentKind)?.name : undefined) ??
+                (remoteSeedMatchesDraftCatalog && !createArgs.providerId
+                  ? agentCatalogProviders
+                      .map((provider) => getModel(provider, createArgs.model, capabilityAgentKind)?.name)
+                      .find((name): name is string => typeof name === 'string' && name.length > 0)
+                  : undefined)
+              : undefined;
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
+              ...(remoteSeedCatalogDeviceId ? { catalogDeviceId: remoteSeedCatalogDeviceId } : {}),
+              ...(modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed'
+                ? {
+                    modelGroupPreview: {
+                      selection: modelGroupAtSend,
+                      config: modelGroupsConfig,
+                      routeResult: modelGroupRoute,
+                      taskEffortLevel: routeTaskEffortAtSend,
+                    },
+                  }
+                : {}),
               ...(mentions?.length ? { mentions } : {}),
               ...(remoteCollabOptions ? { collabOptions: remoteCollabOptions } : {}),
               ...(usesWorktree
@@ -8315,6 +8349,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ? pluginRoute.route
           : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : null;
         if (goalModelGroup && !routedTo) assertDraftCatalogReady();
+        if (goalModelGroup && !routedTo && isBelowReserveUnavailable(modelGroupRoute)) {
+          throw new Error(t('modelGroups.why.belowReserve'));
+        }
         if (goalModelGroup && !routedTo && !effectiveRemoteHostId && (
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute))

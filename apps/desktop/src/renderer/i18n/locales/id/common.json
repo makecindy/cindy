@@ -4845,6 +4845,7 @@
           "menu": "Ubah estimasi harga API",
           "title": "Estimasi harga API {{model}}",
           "description": "Hanya untuk memperkirakan pemakaian pada API atau jalur langgananmu sendiri; tidak mengubah tagihan sebenarnya dari penyedia.",
+          "subscriptionEstimateHint": "Langganan · diperkirakan dari harga API resmi",
           "currency": "Mata uang",
           "input": "Input",
           "output": "Output",
@@ -15797,6 +15798,7 @@
     }
   },
   "common": {
+    "save": "Simpan",
     "dismiss": "Tutup"
   },
   "commonUi": {
@@ -17609,6 +17611,13 @@
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
       "syntheticTriggerLabel": "Instruksi sistem",
+      "mergePrevious": "Gabungkan dengan pesan sebelumnya",
+      "mergedMentionEdit": "Kirim referensi file atau folder dalam pesan terpisah. Draf yang Anda edit tetap terbuka.",
+      "confirmAttachmentEdit": "Periksa penempatan lampiran",
+      "checkAttachmentGroups": "Simpan lampiran bersama teks yang ditunjukkan?",
+      "attachToWholeEdit": "Kelompok lampiran asli tidak dapat dikenali. Simpan lampiran yang tersisa untuk seluruh pesan yang diedit? Batalkan untuk melanjutkan penyuntingan.",
+      "mergePreviousGroup": "Gabungkan {{count}} pesan berurutan",
+      "mergeUnavailable": "Pesan ini tidak dapat digabungkan lagi.",
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
@@ -20130,7 +20139,10 @@
       "waitingWorkflowProgress": "Menunggu Workflow · {{done}}/{{total}} Agent",
       "turnStart": "Sedang diproses, {{name}}",
       "issueTip": "{{name}}, coba /issue untuk mengirim masukan atau saran ke kami",
-      "runningTool": "{{tool}} berjalan…"
+      "runningTool": "{{tool}} berjalan…",
+      "waitingBackgroundTool": "Menunggu alat latar belakang: {{tool}}",
+      "waitingBackgroundTools": "Menunggu {{count}} alat latar belakang: {{tool}}",
+      "waitingBackgroundToolGeneric": "Menunggu alat latar belakang…"
     },
     "remoteSession": {
       "reconnecting": "Koneksi ke perangkat jarak jauh terputus, menyambung ulang…",
@@ -21640,7 +21652,8 @@
     "high": "Tinggi",
     "xhigh": "Sangat tinggi",
     "max": "Maksimum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persisten"
   },
   "scheduler": {
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
@@ -24203,37 +24216,37 @@
       "closeAddMember": "Tutup penambahan anggota",
       "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",
       "favorites": {
-        "title": "Favorit",
-        "navigation": "Favorit dan templat",
-        "new": "Favorit baru",
-        "saveNew": "Simpan sebagai favorit baru",
-        "empty": "Belum ada favorit.",
-        "unavailable": "Komputer ini belum dapat menyimpan favorit tim.",
+        "title": "Tim tersimpan",
+        "navigation": "Tim tersimpan dan templat",
+        "new": "Tim tersimpan baru",
+        "saveNew": "Simpan sebagai tim baru",
+        "empty": "Belum ada tim tersimpan.",
+        "unavailable": "Komputer ini belum dapat menyimpan tim.",
         "customized": "Disesuaikan",
-        "save": "Simpan tim sebagai favorit",
-        "saved": "Tersimpan di favorit",
-        "remove": "Hapus tim dari favorit",
-        "removeNamed": "Hapus {{name}} dari favorit",
+        "save": "Simpan tim",
+        "saved": "Tim sudah disimpan",
+        "remove": "Hapus dari tim tersimpan",
+        "removeNamed": "Hapus {{name}} dari tim tersimpan",
         "rename": "Ubah nama",
         "renameNamed": "Ubah nama {{name}}",
-        "name": "Nama favorit",
-        "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
+        "name": "Nama tim tersimpan",
+        "limit": "Anda dapat menyimpan hingga 50 tim. Hapus satu untuk menyimpan yang baru.",
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
-        "writeFailed": "Perubahan favorit tidak dapat disimpan.",
+        "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",
           "model": "Periksa model dan izin.",
           "project": "Pilih direktori proyek yang tersedia.",
-          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi favorit saat komputer online.",
+          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi tim tersimpan saat komputer online.",
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Susunan kosong",
-        "modified": "Diubah",
-        "saveChanges": "Simpan perubahan",
-        "restore": "Pulihkan versi tersimpan",
-        "removeModifiedWarning": "Favorit ini memiliki perubahan yang belum disimpan. Menghapus favorit ini juga akan membuang perubahannya.",
+        "modified": "Belum disimpan",
+        "saveChanges": "Simpan perubahan tim",
+        "restore": "Pulihkan tim tersimpan",
+        "removeModifiedWarning": "Tim ini memiliki perubahan yang belum disimpan. Menghapusnya dari tim tersimpan juga akan membuang perubahan tersebut.",
         "keepFavorite": "Pertahankan"
       },
       "templates": "Templat tim",
@@ -27441,6 +27454,8 @@
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",
+      "belowReserve": "Mencapai cadangan kuota minimum",
+      "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi dilewati dulu",
       "cheapest": "Harga terdaftar terendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
@@ -27471,6 +27486,14 @@
       "autoSwitch": {
         "title": "Ganti sumber otomatis saat salah satu gagal",
         "hint": "Saat sumber yang sedang dipakai mode ini gagal, beralih ke sumber berikutnya yang bisa dipakai dan mencatatnya di giliran itu. Jika mati, peralihan hanya ditawarkan saat galat."
+      },
+      "reservePercent": {
+        "title": "Cadangan kuota minimum",
+        "hint": "Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "off": "Tanpa cadangan (0%)",
+        "option": "Cadangkan {{percent}}%",
+        "optionRecommended": "Cadangkan {{percent}}% (Disarankan)",
+        "summary": "Cadangan ≥{{percent}}%"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",

@@ -4798,6 +4798,7 @@
           "menu": "修 API 估价",
           "title": "{{model}} API 估价",
           "description": "仅用以估君自有 API 或订阅通道之耗用，不易供方之实际帐单。",
+          "subscriptionEstimateHint": "订阅 · 依官方 API 价估量",
           "currency": "币种",
           "input": "入",
           "output": "出",
@@ -15736,6 +15737,7 @@
     }
   },
   "common": {
+    "save": "存之",
     "dismiss": "阖"
   },
   "commonUi": {
@@ -17541,6 +17543,13 @@
       "editCancelAria": "罢修（Esc）",
       "syntheticContinueLabel": "续未竟之差事（系统指令）",
       "syntheticTriggerLabel": "系统之令",
+      "mergePrevious": "并入前讯",
+      "mergedMentionEdit": "所引文件、目录请另发。所改仍存。",
+      "confirmAttachmentEdit": "核附件所属",
+      "checkAttachmentGroups": "依下列文段配附件而存乎？",
+      "attachToWholeEdit": "余件所属之段已不可辨。欲使余件属新文全篇而存乎？取消可续改。",
+      "mergePreviousGroup": "合并相连 {{count}} 讯",
+      "mergeUnavailable": "此数讯今不可并。",
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
@@ -20037,7 +20046,10 @@
       "waitingWorkflowProgress": "方候 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "方理之，{{name}}",
       "issueTip": "{{name}}，若有高见，可以 /issue 进言，吾洗耳恭听",
-      "runningTool": "{{tool}} 方行…"
+      "runningTool": "{{tool}} 方行…",
+      "waitingBackgroundTool": "方候后台之器：{{tool}}",
+      "waitingBackgroundTools": "方候后台 {{count}} 器：{{tool}}",
+      "waitingBackgroundToolGeneric": "方候后台之器毕…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备之连接中断，方重连…",
@@ -21541,7 +21553,8 @@
     "high": "深",
     "xhigh": "甚深",
     "max": "至深",
-    "ultra": "穷极"
+    "ultra": "穷极",
+    "persistent": "恒久"
   },
   "scheduler": {
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
@@ -24103,37 +24116,37 @@
       "closeAddMember": "闭增员窗",
       "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
-        "title": "收藏",
-        "navigation": "收藏与通用范式",
-        "new": "新藏",
-        "saveNew": "另存新藏",
-        "empty": "尚无所藏。",
-        "unavailable": "此任事之机暂不可收藏。",
+        "title": "常用团队",
+        "navigation": "常用团队与通用范式",
+        "new": "新常用团队",
+        "saveNew": "另存为新常用团队",
+        "empty": "尚无常用团队。",
+        "unavailable": "此任事之机暂不可存常用团队。",
         "customized": "已自定",
-        "save": "存为收藏",
-        "saved": "已藏",
-        "remove": "撤藏",
-        "removeNamed": "撤藏「{{name}}」",
+        "save": "存为常用团队",
+        "saved": "已存为常用团队",
+        "remove": "自常用团队移除",
+        "removeNamed": "自常用团队移除「{{name}}」",
         "rename": "易名",
         "renameNamed": "易「{{name}}」之名",
-        "name": "所藏之名",
-        "limit": "至多藏 50 项。先撤一项，乃可新藏。",
+        "name": "常用团队之名",
+        "limit": "常用团队至多存 50 队。先移除一队，乃可另存。",
         "invalid": "有规制须正。",
         "conflict": "此常用团队已于他处更新。",
-        "writeFailed": "未能存所改。",
+        "writeFailed": "未能存团队之改。",
         "fix": {
           "executionDevice": "请察此成员所用之机。",
           "companion": "请察所选同伴。",
           "model": "请察模型与权限。",
           "project": "请选择可用之项目目录。",
-          "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此收藏。",
+          "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此常用团队。",
           "worktree": "请选择可用之 worktree 分支。"
         },
         "blank": "空白编排",
-        "modified": "已改",
-        "saveChanges": "存所改",
-        "restore": "复收藏之旧",
-        "removeModifiedWarning": "此收藏尚有未存之改，除收藏则改亦失。",
+        "modified": "有改未存",
+        "saveChanges": "存团队之改",
+        "restore": "复所存团队之旧",
+        "removeModifiedWarning": "此团队尚有未存之改，自常用团队移除，则改亦失。",
         "keepFavorite": "暂缓"
       },
       "templates": "通用范式",
@@ -27323,6 +27336,8 @@
       "unavailable": "未连线，或此模型今不可择",
       "limited": "限额已尽",
       "limitedUntil": "限额已尽，{{reset}} 复",
+      "belowReserve": "已及最低留额",
+      "belowReservePercent": "已及最低留额 {{percent}}%",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
@@ -27353,6 +27368,14 @@
       "autoSwitch": {
         "title": "遇阻自换源",
         "hint": "此路所用之源有阻，则自换次一可用者，并于该轮下书明。关之，则仅于出错时提议换源。"
+      },
+      "reservePercent": {
+        "title": "最低留额",
+        "hint": "按量计费者不在此限",
+        "off": "不留 (0%)",
+        "option": "留 {{percent}}%",
+        "optionRecommended": "留 {{percent}}%（荐）",
+        "summary": "留 ≥{{percent}}%"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",
