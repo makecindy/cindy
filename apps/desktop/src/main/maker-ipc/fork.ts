@@ -6,7 +6,7 @@ import type { Session } from '../../renderer/lib/ccAgent.types';
 import { forkRequestCapabilities, runForkRequest } from '../maker-orchestration/fork-request';
 
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending } from '../ownerContext.js';
-import { createSideChatWithWriter } from '../maker-orchestration/sessionBranchCreationCore.js';
+import { createSideChatWithWriter, isForkError } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.desktop.js';
@@ -113,7 +113,7 @@ export function registerMakerForkIpc(): void {
         try {
           return await forkTaskAtMessage(request.sourceSessionId, request.messageClientId, request);
         } catch (error) {
-          if (isIpcError(error)) throw error;
+          if (isIpcError(error) && !isForkError(error)) throw error;
           const code = (error as { code?: string }).code;
           const message = error instanceof Error ? error.message : '';
           const remote = remoteAgentErrorCode(message);

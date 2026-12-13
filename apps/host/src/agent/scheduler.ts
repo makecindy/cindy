@@ -1,4 +1,5 @@
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { runRegisteredProject } from './import-project-dispatch.js';
 import { readAtResourceRootGrants } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
 import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
@@ -238,7 +239,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         const local = schedule.notify.desktop
           ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
           : schedule;
-        return isTeammateProjectPath(schedule.workingDir) ? guarded.fire(local, ctx) : runner.fire(local, ctx);
+        if (isTeammateProjectPath(schedule.workingDir)) return guarded.fire(local, ctx);
+        return runRegisteredProject(host.getSchedulerIfInitialized(), runner, local, ctx) ?? runner.fire(local, ctx);
       },
     };
   }
