@@ -36,6 +36,7 @@ describe('navigation projection', () => {
     ['ordinary', [user('u2')]],
     ['steer', [user('u2'), user('steer', { delivery: 'steer' })]],
     ['synthetic', [user('synthetic', { isSyntheticTrigger: true })]],
+    ['automation', [user('auto', { automationOrigin: { kind: 'scheduler', scheduleId: 'nightly' } })]],
     ['system user', [user('system', { systemCardType: 'compact' })]],
     ['empty user', [user('empty', { content: '' })]],
     [
