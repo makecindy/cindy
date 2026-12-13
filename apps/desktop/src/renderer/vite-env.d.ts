@@ -3058,6 +3058,7 @@ interface ElectronAPI {
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }) => void;
 
   /** Read or restore the active owner's default Worker permission. */
@@ -3112,7 +3113,7 @@ interface ElectronAPI {
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的「新建会话默认启用 worktree」(patchDraft 写真实草稿)。 */
-  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean }) => void) => () => void;
+  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean; worktreeMode?: 'on-demand' }) => void) => () => void;
 
   /** 工作端 canonical baseRepo scoped 的新建 worktree 源分支；未选过返回 null。 */
   getNewMakerWorktreeBranchPreference: (
@@ -6123,7 +6124,16 @@ interface ElectronAPI {
       cachedAutoIcon?: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }) => Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null>;
       cachedIconImage?: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }) => Promise<string | null>;
       snapshot: (input?: { previewName: string }) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
-      updateInfo: (input: {projectKey: string; create?: boolean; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      updateInfo: (input: {projectKey: string; create?: boolean; asyncImport?: boolean; shallow?: boolean; replaceImportId?: string; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
+      listImports?: () => Promise<import('@cindy/maker-shared/project-alias-sync').ProjectImportJob[]>;
+      cancelImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      dismissImport?: (input: { importId: string; dataOwnerId: string | null; ownerGeneration: number }) => Promise<{ ok: boolean }>;
+      onImportsChanged?: (
+        cb: (
+          payload: import('@cindy/maker-shared/project-alias-sync').ProjectImportsChangedPayload,
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => () => void;
       list: () => Promise<import('../shared/projectAliases').ProjectAlias[]>;
       set: (input: {
         projectKey: string;

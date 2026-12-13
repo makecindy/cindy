@@ -127,7 +127,7 @@ import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
-import { startIdleImWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
@@ -140,7 +140,7 @@ import { DEFAULT_APPEARANCE_SETTINGS } from '../../desktop/src/shared/appearance
 import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { hostRuntimeLayout } from './runtime-layout.mjs';
+import { hostRuntimeLayout, hostSavedTeamsToolsEnabled } from './runtime-layout.mjs';
 import { createHostServerApi, requestAccountDeviceDirectory, type DeviceDirectoryReadGuard } from './server-api.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
@@ -171,7 +171,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -250,7 +250,9 @@ import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
 import { hostCatalogContext } from './agent/catalog.js';
-import { createHostOrcaMcp } from './agent/orca-mcp.js';
+import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
+import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
+import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { onProviderDisableChange, readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { readProviderRunLocation } from '../../desktop/src/main/maker-host/provider-run-location-store.js';
@@ -1461,6 +1463,24 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
     approval: orcaWorkerApproval,
+    ...(hostSavedTeamsToolsEnabled(layout, process.env.VITE_CINDY_ORCA_TEAM_MODE) ? { savedTeams: {
+      service: () => getHostOrcaSavedTeamsService(hostAssemblyContext),
+      captureAccountInput: (id, instance) => captureHostSavedTeamsAccountInput({
+        current: toolOwnerCurrent,
+        input: {
+          acceptedInputProvenance: sessionId => inputQueue.acceptedInputProvenance(sessionId),
+          activeGroupInput: sessionId => inputQueue.activeGroupInput(sessionId),
+          canSettleTurnControls: () => inputQueue.canSettleTurnControls(),
+          isActiveInputAccountScoped: sessionId => inputQueue.isActiveInputAccountScoped(sessionId),
+        },
+        readSessionInstance: sessionId => agentGraph?.maker.getSession(sessionId)?.instanceId,
+        groupTools: hostGroupTools,
+      }, id, instance),
+      confirmDelete: (id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal) =>
+        createTaskActionConfirmation({ getSession: sessionId => agentGraph?.maker.getSession(sessionId), t: i18n.t })(
+          id, 'delete_saved_team', { saved_team_id: target.id, name: target.name, expected_revision: target.revision },
+          { server: 'cindy_orca' }, signal),
+    } } : {}),
     readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async snapshotOnly => snapshotOnly
@@ -2200,7 +2220,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
     const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
-    stopIdleImMaintenance = startIdleImWorktreeMaintenance(() => {
+    stopIdleImMaintenance = startIdleWorktreeMaintenance(() => {
       const snapshot = getCurrentDbClientSnapshot();
       if (!snapshot || !toolOwnerCurrent()) return null;
       return {
@@ -2211,6 +2231,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           assertHostIpcWritable();
         },
         hasBinding: (id, location) => hasActiveHookBinding(id, location),
+        projectProtected: id => inputQueue.hasPendingQueuedWork(id) || interactionBroker.hasPending(id)
+          || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+        hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
       };
     });
@@ -5232,7 +5255,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -5268,6 +5291,8 @@ function startDeviceLink(): void {
           workingDir,
           {
             ...(sourceRef ? { sourceRef } : {}),
+            ...(onDemand ? { onDemand: true, agentKind } : {}),
+            ...(sparseProfile ? { sparseProfile } : {}),
             signal,
             onStageChange,
             onProgress,

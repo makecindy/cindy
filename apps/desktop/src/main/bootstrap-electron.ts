@@ -106,8 +106,9 @@ import {
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
+import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
-import { startIdleImWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -817,6 +818,7 @@ import {
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
+import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 import {
   initDeviceLinkService,
@@ -4815,8 +4817,36 @@ const linuxClosePromptFallback = createCloseBehaviorPromptFallbackController(
   CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS,
 );
 
-app.on('before-quit', () => {
+let projectImportQuitCleanupDone = false;
+let projectImportQuitCleanupInFlight = false;
+let quitResourcesDisposed = false;
+const PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS = 5_000;
+
+app.on('before-quit', (event) => {
   isQuitting = true;
+  if (
+    !projectImportQuitCleanupDone &&
+    (projectImportQuitCleanupInFlight || hasActiveProjectImports())
+  ) {
+    event.preventDefault();
+    if (!projectImportQuitCleanupInFlight) {
+      projectImportQuitCleanupInFlight = true;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS);
+        timer.unref();
+      });
+      void Promise.race([abortAllProjectImports(), timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
+        projectImportQuitCleanupDone = true;
+        projectImportQuitCleanupInFlight = false;
+        app.quit();
+      });
+    }
+    return;
+  }
+  if (quitResourcesDisposed) return;
+  quitResourcesDisposed = true;
   disposePiRuntimeRecovery?.();
   retryPiRuntimeAfterNetworkRecovery = null;
   disposePiRuntimeRecovery = null;
@@ -7761,6 +7791,8 @@ const registerIpcHandlers = () => {
       registerOrcaSavedTeamsIpc(ipcMain, {
         profileDir: app.getPath('userData'),
         canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
+        enableTools: (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
+          && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1',
         getMainWindow: () => mainWindowRef,
         notify: (channel, revision, owner) => {
           for (const window of BrowserWindow.getAllWindows()) {
@@ -11552,7 +11584,7 @@ function startReadyWorktreeMaintenance(): void {
     && worktreeMaintenanceReadyWindows.has(mainWindowRef)
     && worktreeRuntimeCloseReady && getMakerIfReady() !== null && tryGetDbClient() !== null;
   if (!isReady()) return;
-  stopIdleImMaintenance ??= startIdleImWorktreeMaintenance(() => {
+  stopIdleImMaintenance ??= startIdleWorktreeMaintenance(() => {
     const client = tryGetDbClient();
     if (!client || !isReady()) return null;
     return {
@@ -11561,6 +11593,7 @@ function startReadyWorktreeMaintenance(): void {
         if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
       },
       hasBinding: (id, location) => hasActiveHookBinding(id, location),
+      projectProtected: isProjectProtectedFromHibernation,
       hibernation: desktopHibernationPorts(),
       policy: () => getWorktreeAutoCleanupPolicy(),
     };

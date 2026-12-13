@@ -212,25 +212,23 @@ export function createHostDiscord(ports: HostDiscordPorts) {
         ? { ...state(), ...listChannels(connectionId) } : { ...state(), guilds: [] };
       if (input.action === 'channel-access') return im.getChannelAccess();
       return mutate(async () => {
-        scope?.assertWritable();
+        const check = () => { assertRunning(); scope?.assertWritable(); };
+        check();
         switch (input.action) {
           case 'set-channel-access':
             return im.setChannelAccess(input.access);
           case 'connect': {
             if (!validToken(input.token) || !validId(input.ownerUserId))
               throwIpcError('INVALID_PARAMS', 'Invalid Discord credentials');
-            const result = await im.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, () => {
-              assertRunning();
-              scope?.assertWritable();
-            });
+            const result = await im.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, check, assertRunning);
             if (result.status.kind === 'connected' && !result.saveErrorStatus) connectionId = randomUUID();
             return project(result, scope?.nativeClient);
           }
           case 'reconnect':
-            return project(await im.reconnect(), scope?.nativeClient);
+            return project(await im.reconnect(check), scope?.nativeClient);
           case 'remove':
-            await im.disconnect();
-            assertCurrent();
+            await im.disconnect(check);
+            check();
             if (secrets.readResult?.(TOKEN_KEY).kind !== 'missing' || secrets.readResult?.(USER_KEY).kind !== 'missing')
               throwIpcError('PRECONDITION_FAILED', 'Discord credentials could not be removed');
             connectionId = randomUUID();

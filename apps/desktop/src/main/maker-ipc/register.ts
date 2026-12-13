@@ -5195,9 +5195,9 @@ const orcaWorkerPermissionConfirmBridge = new OrcaWorkerPermissionConfirmBridge(
 setSessionActivityWorkerPermissionLookup(id => orcaWorkerPermissionConfirmBridge.hasPendingForSession(id));
 
 export async function confirmTaskAction(
-  sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation,
+  sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation, signal?: AbortSignal,
 ): Promise<boolean> {
-  return createTaskActionConfirmation({ getSession: id => getMakerIfReady()?.getSession(id), t })(sessionId, tool, args, context);
+  return createTaskActionConfirmation({ getSession: id => getMakerIfReady()?.getSession(id), t })(sessionId, tool, args, context, signal);
 }
 
 const ghostGrantConfirmBridge = initGhostGrantConfirmBridge({
@@ -8809,7 +8809,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         locked ? { preserveOnStop: true } : undefined,
       );
     },
-    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected }) =>
       prepareHandoffWorktree(
         {
           getForSession: worktreeManager.getForSession,
@@ -8826,6 +8826,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workingDir,
         {
           ...(sourceRef ? { sourceRef } : {}),
+          ...(onDemand ? { onDemand: true, agentKind } : {}),
+          ...(sparseProfile ? { sparseProfile } : {}),
           signal,
           onStageChange,
           onProgress,
