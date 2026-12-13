@@ -620,9 +620,50 @@ test('shared readings require visibility and keep member policy separate from pr
   assert.deepEqual(pools.map(p => [p.unit, p.status]),
     [['percent_of_member_tokens', 'age_unknown'], ['USD', 'stale'], ['CNY', 'cached'], ['percent', 'cached']]);
   assert.equal(pools[3].account_ref, pools[2].account_ref);
-  assert.equal(pools[3].remaining, 0);
+  assert.equal(pools[3].remaining, null);
+  assert.equal(pools[3].account_remaining, 0);
+  assert.equal(pools[3].reason, 'model_applicability_unknown');
   assert.equal(pools[3].reset_at, now + 18_000_000);
   assert.doesNotMatch(JSON.stringify([...result.pools]), /private/);
+});
+
+test('received share keeps a generic Codex allowance separate from model-scoped readings', () => {
+  const provider = { id: 'openai', name: 'OpenAI', auth: { method: 'oauth' } };
+  const spark = 'gpt-5.3-codex-spark';
+  const astra = 'gpt-6.3-astra';
+  const resetsAt = now + 18_000_000;
+  const payload = { appServerBuckets: {
+    codex: { primary: { usedPercent: 10, windowMinutes: 300, resetsAt: resetsAt / 1000 }, updatedAt: now },
+    spark: { limitName: spark, primary: { usedPercent: 100, windowMinutes: 300, resetsAt: resetsAt / 1000 }, updatedAt: now },
+  } };
+  const [generic] = codexSource(provider, payload, now).windows;
+  assert.equal(codexSource(provider, payload, now, spark).windows[0].usedPercent, 100);
+  const summary = { kind: generic.kind, label: generic.label ?? null, remainingPercent: 100 - generic.usedPercent,
+    windowMinutes: generic.windowMinutes, resetsAt: generic.resetsAtMs };
+  const request = { provider: provider.id, device: 'share:peer', agent: 'codex', model: spark, label: 'Spark' };
+  const read = (windows, { source = request, allowed = true, at = now, group = false } = {}) => {
+    const insights = parseProviderShareInsights({ version: 1, usage: null,
+      capabilities: { quota: allowed, usage: false }, status: { quota: allowed ? 'ready' : 'disabled', usage: 'disabled' },
+      quota: { group, partial: false, accounts: [{ state: 'ready', updatedAt: now, windows, balance: null }] },
+    });
+    assert.ok(insights);
+    return catalogQuota([], { now: at, accounts: () => null,
+      received: () => ({ insights, sourceName: 'Shared' }),
+    })(source);
+  };
+  const genericOnly = read([summary]);
+  assert.equal(genericOnly.reason, 'model_applicability_unknown');
+  const [accountRef, account] = [...genericOnly.pools][0];
+  assert.deepEqual([account.remaining, account.account_remaining, account.reset_at], [null, 90, resetsAt]);
+  const scoped = { ...summary, remainingPercent: 0, models: [spark] };
+  const exact = read([summary, scoped]);
+  assert.deepEqual([...exact.pools.values()].map(row => [row.remaining, row.account_remaining]), [[null, 90], [0, undefined]]);
+  const mixed = read([summary, scoped], { group: true, source: { ...request, provider: 'group', agent: 'pi', model: astra } });
+  assert.deepEqual([...mixed.pools.values()].map(row => [row.remaining, row.account_remaining]), [[null, 90]]);
+  assert.equal([...read([summary], { source: { ...request, model: astra } }).pools.keys()][0], accountRef);
+  const [expired] = read([summary], { at: resetsAt }).pools.values();
+  assert.deepEqual([expired.remaining, expired.account_remaining, expired.reason], [null, null, 'expired']);
+  assert.equal(read([summary, scoped], { allowed: false }).pools.size, 0);
 });
 
 test('compact catalog continues across pages and excludes invisible direct sources', () => {

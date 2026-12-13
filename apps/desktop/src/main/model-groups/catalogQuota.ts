@@ -1,4 +1,6 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
@@ -124,6 +126,7 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       const stale = typeof reset === 'number' && reset <= now || typeof facts.expires_at === 'number' && facts.expires_at <= now;
       const status = stale ? 'expired' : !updated ? 'age_unknown' : now - updated > 300_000 ? 'stale' : 'cached';
       pools.set(catalogRef(account_ref, key), { account_ref, updated_at: updated, status, ...facts,
+        ...(stale && facts.account_remaining !== undefined ? { account_remaining: null } : {}),
         ...(stale ? { remaining: null, reason: 'expired' } : {}) });
     };
     const addCooldowns = (account: string, scopes?: Record<string, number>) => {
@@ -188,8 +191,11 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
           { state: 'limited', blocked: true, reset_at: reset, reason: 'account_usage_limited' });
       }
       const modelBucket = bucket?.[0] ?? account.modelBucket;
+      const legacyAntigravity = shared && s.agent === 'acp' && isAntigravityProviderId(s.provider, sourceName);
       for (const w of rows) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
+        const labeledScope = s.agent === 'acp' ? legacyAntigravity && labelHasModelScope(w.label)
+          : w.kind === 'scoped' && Boolean(w.label);
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
             windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
@@ -199,8 +205,11 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         const key = w.bucketRef === undefined
           ? [modelBucket, w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
           : [plan?.family, w.bucketRef];
+        const remaining = w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent);
+        const accountSummary = shared && !w.models && !labeledScope;
         add(ref, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
-          remaining: w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent), limit: w.allowance?.total ?? 100,
+          ...(accountSummary ? { remaining: null, account_remaining: remaining, reason: 'model_applicability_unknown' } : { remaining }),
+          limit: w.allowance?.total ?? 100,
           reset_at: w.resetsAtMs, expires_at: w.expiresAtMs });
       }
       for (const b of account.balances ?? []) {
@@ -258,7 +267,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
           addCooldowns(accountRef(id), row.routing?.coolingScopes);
         }
       });
-      return result('shared', info.quota.partial ? 'partial' : undefined);
+      const hasAccountSummary = [...pools.values()].some(pool => pool.account_remaining !== undefined);
+      return result('shared', info.quota.partial ? 'partial' : hasAccountSummary ? 'model_applicability_unknown' : undefined);
     }
     const accounts = local ? cache.accounts(s, view) : cache.remote?.(s);
     if (accounts) {
