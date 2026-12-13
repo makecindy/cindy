@@ -35,7 +35,10 @@ export default {
   },
   async check(page, ui) {
     const panel = page.getByTestId('bot-glance-panel');
-    const task = panel.locator('[data-session-id="panel-archive"]');
+    const taskSelector = '[data-session-id="panel-archive"]';
+    const task = panel.locator(taskSelector);
+    const active = panel.getByTestId('bot-glance-section-active').locator(taskSelector);
+    await active.waitFor();
     const archive = task.getByRole('button', { name: await ui.t('ccAgent.sidebar.sessionMenu.archived'), exact: true });
     const open = task.getByRole('button', { name: await ui.t('bots.workspace.openInMain'), exact: true });
     await task.hover();
@@ -44,13 +47,16 @@ export default {
     assert.ok(openBox.x + openBox.width <= rowBox.x + rowBox.width);
     await ui.capture('archive-on-hover', { locator: panel });
     await archive.click();
-    const processed = panel.getByTestId('bot-glance-section-archived');
-    await processed.locator('[data-session-id="panel-archive"]').waitFor();
+    const processed = panel.getByTestId('bot-glance-section-archived').locator(taskSelector);
+    await processed.waitFor();
+    assert.equal(await task.count(), 1, 'Archiving moves the task instead of duplicating it');
     const undo = page.getByRole('button', { name: await ui.t('shortcuts.toast.undo'), exact: true });
     await undo.waitFor();
     await ui.capture('archived-with-undo');
     await undo.click();
-    await panel.getByTestId('bot-glance-section-active').locator('[data-session-id="panel-archive"]').waitFor();
-    assert.equal(await processed.locator('[data-session-id="panel-archive"]').count(), 0);
+    await active.waitFor();
+    assert.equal(await processed.count(), 0);
+    assert.equal(await task.count(), 1, 'Undo restores a single active task');
+    await ui.capture('restored', { locator: panel });
   },
 };
