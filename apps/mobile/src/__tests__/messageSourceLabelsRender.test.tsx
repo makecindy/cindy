@@ -40,7 +40,10 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+vi.mock('@/session/NativeVideoPlayer', () => ({
+  NativeVideoPlayer: ({ visible, autoPlay }: { visible: boolean; autoPlay: boolean }) =>
+    createElement('video', { 'data-visible': visible, 'data-started': autoPlay }),
+}));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
@@ -50,13 +53,15 @@ const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
+type LayoutHandler = (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 const viewportHarness = vi.hoisted(() => ({
+  mediaLayouts: null as Set<LayoutHandler> | null,
   list: null as any,
   contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
-  markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
+  markdownBodyLayout: undefined as LayoutHandler | undefined,
   renders: 0,
   captureNativeOpacity: false,
   memoizedCells: false,
@@ -67,13 +72,14 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText, ref }: any) => {
+    if (style?.minWidth === 0 && onLayout) viewportHarness.mediaLayouts?.add(onLayout);
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
       {
-        ref: nativeRef,
+        ref: nativeRef ?? ref,
         "data-testid": testID,
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
@@ -239,6 +245,7 @@ vi.mock("lucide-react-native", () => ({
   PencilLine: () => null,
   RefreshCw: () => createElement("span", { "data-testid": "retry-icon" }),
   Play: () => createElement("span", { "data-testid": "play-icon" }),
+  Download: () => null,
   Send: () => null,
   Share: () => null,
   Sparkles: () => null,
@@ -273,6 +280,7 @@ vi.mock("react-native-uitextview", async () => {
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => ({ push: vi.fn() }),
   useFocusEffect: vi.fn(),
   useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
@@ -689,6 +697,62 @@ it('releases a streaming long-reply anchor on disclosure without following subse
     h.layout(3100, 1);
     expect(h.jump()).toBeNull();
   } finally { h.unmount(); }
+});
+
+it('lets only the tapped video play in an Android reply below the row threshold', async () => {
+  const platform = Platform.OS;
+  Platform.OS = 'android';
+  const layouts = new Set<LayoutHandler>();
+  viewportHarness.mediaLayouts = layouts;
+  const video = (id: string) => ['```cindy-ui', JSON.stringify({
+    version: 1, seq: 1, op: 'create', id, kind: 'video', props: { src: `cindy-media://blobs/${id.repeat(64)}.mp4` },
+  }), '```'].join('\n');
+  const text = [video('a'), 'line\n\n'.repeat(930), video('b')].join('\n\n');
+  const resolve = vi.fn(async () => ({ url: 'file:///clip.mp4', mimeType: 'video/mp4', previewable: true }));
+  const mounted = mount([{ ...msg('long', text, null), role: 'assistant' }], { onResolveRemoteMedia: resolve });
+  const list = viewportHarness.list;
+  let offset = 0;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const first = mounted.host.querySelector('video, [data-testid="message.inlineVideoPlay"]');
+    const top = (this.contains(first) ? 100 : 23700) - offset;
+    return new DOMRect(0, top, 320, 180);
+  });
+  try {
+    expect(list.data).toHaveLength(1);
+    const coverage = list.viewabilityConfigCallbackPairs.find((pair: any) => pair.viewabilityConfig.viewAreaCoveragePercentThreshold > 0);
+    act(() => {
+      for (const layout of layouts) layout({ nativeEvent: { layout: { width: 320, height: 180 } } });
+      coverage.onViewableItemsChanged({ viewableItems: [{ key: list.data[0].key, isViewable: true }] });
+      list.onViewableItemsChanged({ viewableItems: [] });
+    });
+    const buttons = mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.inlineVideoPlay"]');
+    expect(buttons).toHaveLength(2);
+    expect(resolve).not.toHaveBeenCalled();
+    await act(async () => buttons[1]!.click());
+    expect(resolve).not.toHaveBeenCalled();
+    await act(async () => buttons[0]!.click());
+    const player = mounted.host.querySelector('video')!;
+    const download = mounted.host.querySelector('[data-testid="message.videoDownload"]')!;
+    expect(player.dataset.started).toBe('true');
+    expect(player.dataset.visible).toBe('true');
+    expect(download.hasAttribute('aria-disabled')).toBe(false);
+    const scroll = (y: number) => {
+      offset = y;
+      act(() => list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 24000 }, layoutMeasurement: { height: 800 } } }));
+    };
+    scroll(23200);
+    expect(player.dataset.visible).toBe('false');
+    expect(download.getAttribute('aria-disabled')).toBe('true');
+    scroll(0);
+    expect(player.dataset.visible).toBe('true');
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(mounted.host.querySelectorAll('video')).toHaveLength(1);
+  } finally {
+    bounds.mockRestore();
+    mounted.unmount();
+    viewportHarness.mediaLayouts = null;
+    Platform.OS = platform;
+  }
 });
 
 it('publishes viewport geometry on native scroll, list layout and content resize', () => {
