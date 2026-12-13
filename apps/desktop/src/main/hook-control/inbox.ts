@@ -82,7 +82,7 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
     async requeueUnstarted() {
       if (!reservation || reservation.sealed || !input) return false;
       const { reservation: _reservation, ...pending } = input;
-      const payload = JSON.stringify(pending);
+      const payload = JSON.stringify({ ...pending, ...(target ? { target } : {}) });
       const requeued = await inbox.requeueClaim(row, payload);
       if (requeued) { row = { ...row, phase: 'pending', payload }; reservation = undefined; }
       return requeued;
