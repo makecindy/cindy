@@ -1334,32 +1334,35 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     session('Detached from routing', local.id, null),
     session('Remote route with same ID', local.id, binding('src:child', routeId, 'other-computer')),
     session('Managed subscription account', account.id, { ...binding(routeId), currentAccountId: 'sub' }),
-    session('Managed computer group member', groupMember.id, binding(routeId), 'other-computer'),
+    session('Managed computer group member', groupMember.id, binding(routeId), 'second-computer'),
   ];
   const sources = [
     { providerId: local.id, off: true },
     { providerId: remote.id, agentDeviceId: 'other-computer' },
     { providerId: share.id, agentDeviceId: 'share:alex' },
     { providerId: account.id, accountId: 'sub' },
-    { providerId: groupMember.id, agentDeviceId: 'other-computer' },
+    { providerId: groupMember.id, agentDeviceId: 'second-computer' },
   ];
   const route: ModelGroupSourceRoute = { id: routeId, name: 'OpenAI', strategy: 'rotate', auto: true, sources };
   const options: SourceOption[] = sources.map((source, index) => ({
     ...source, key: modelGroupSourceKey(source), label: source.providerId, usable: true,
     provider: [local, remote, share, account, groupMember][index],
+    ...(source.agentDeviceId === 'other-computer' && { label: 'OpenAI · Laptop', displayTitle: 'OpenAI' }),
+    ...(source.agentDeviceId === 'second-computer' && { label: 'OpenAI · Workstation', displayTitle: 'OpenAI' }),
   }));
   const taskRouteIndex: ProviderTaskRouteIndex = {
     selfDeviceId: null,
     local: [local, account],
     remote: new Map([
-      ['other-computer', { providers: [remote, groupMember] }],
+      ['other-computer', { providers: [remote] }],
+      ['second-computer', { providers: [groupMember] }],
       ['share:alex', { providers: [share] }],
     ]),
     shares: [{ shareId: 'alex', providerId: share.id }],
     engines: [],
     visible: new Set(sources.map((source) => providerTaskKey(source.agentDeviceId ?? null, source.providerId))),
     foldedInto: new Map(),
-    groupMembers: new Map([[providerTaskKey('other-computer', groupMember.id), { deviceId: null, providerId: 'group' }]]),
+    groupMembers: new Map([[providerTaskKey('second-computer', groupMember.id), { deviceId: null, providerId: 'group' }]]),
   };
   const previous = window.electronAPI;
   const config = { routes: [{
@@ -1401,6 +1404,16 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     expect(pill(1).getByRole('button', { name: useCount(1) })).toBeTruthy();
     expect(pill(2).getByRole('button', { name: useCount(1) })).toBeTruthy();
     for (const row of [3, 4]) expect(pill(row).getByRole('button', { name: useCount(1) })).toBeTruthy();
+    const total = document.querySelector<HTMLElement>('[data-route-tasks-total]')!;
+    fireEvent.click(within(total).getByRole('button'));
+    const totalDialog = await screen.findByRole('dialog');
+    const sourceGroup = (label: string) => within(
+      within(totalDialog).getByText(label).closest<HTMLElement>('[data-route-task-source-group]')!,
+    );
+    expect(sourceGroup('OpenAI · Laptop').getByText('Managed remote')).toBeTruthy();
+    expect(sourceGroup('OpenAI · Workstation').getByText('Managed computer group member')).toBeTruthy();
+    fireEvent.click(within(totalDialog).getByRole('button', { name: 'settings.providers.tasksInUse.close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.click(localPill);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'settings.providers.tasksInUse.routeTitle' })).toBeTruthy();

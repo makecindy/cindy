@@ -901,7 +901,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
   const sourceGroups = routeTasks && new Map<string, string>([
-    ...route.sources.map(source => [optionKey(source), optionOf(source)?.displayTitle ?? sourceLabel(source)] as const),
+    ...route.sources.map(source => [optionKey(source), sourceLabel(source)] as const),
     [OTHER_ROUTE_TASK_SOURCE, t('settings.providers.tasksInUse.otherRouteSources')],
   ]);
   const moveSource = (key: string, delta: number) => setSources((sources) => {
