@@ -5967,6 +5967,10 @@ function WorkGroupCard({
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const disclosureKey = `work-group:${item.key}`;
   useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
+  const expandSummaryFromPreview = useCallback(() => {
+    releaseTurnTopAnchor?.(true, disclosureKey);
+    onToggle();
+  }, [disclosureKey, onToggle, releaseTurnTopAnchor]);
   const onActivatePreview = useCallback(() => {
     releaseTurnTopAnchor?.(liveHeadless || !detailExpanded, disclosureKey);
     if (!liveHeadless) {
@@ -6015,7 +6019,7 @@ function WorkGroupCard({
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
-        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? onToggle : undefined} />
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined} />
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;

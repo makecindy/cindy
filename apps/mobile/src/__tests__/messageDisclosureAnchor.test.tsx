@@ -106,14 +106,14 @@ const {
   createReleaseTurnTopAnchor: (
     anchoredTurnTopKeyRef: { current: string | null },
     anchoredTurnTopTargetIndexRef: { current: number | null },
+    disclosureResizePendingRef?: { current: Map<string, boolean> },
   ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
     ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
-    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef) {',
-    '  const disclosureResizePendingRef = { current: new Map() };',
+    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }) {',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
@@ -156,6 +156,7 @@ const {
     playHaptic: vi.fn(),
     iconSize,
     iconStroke,
+    FOLDABLE_HEADER_HIT_SLOP: { bottom: 10, left: 4, right: 4, top: 10 },
     ChevronDown: leaf,
     ChevronRight: leaf,
     Layers: leaf,
@@ -220,6 +221,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     const nearBottomRef = { current: initialAnchor.key === null };
     const inspectSpy = vi.fn();
     const releaseSpy = vi.fn();
+    const disclosureResizePendingRef = { current: new Map<string, boolean>() };
     const state = {
       processLeadingSpace: null as number | null,
       alignItemsAtEnd: true,
@@ -246,6 +248,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
       const releaseTurnTopAnchor = createReleaseTurnTopAnchor(
         anchoredTurnTopKeyRef,
         anchoredTurnTopTargetIndexRef,
+        disclosureResizePendingRef,
       );
       const trackedRelease = React.useCallback((expanding: boolean | null, disclosureKey: string) => {
         releaseSpy(expanding, disclosureKey);
@@ -266,7 +269,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     }
 
     act(() => root.render(React.createElement(ViewportHarness)));
-    return { anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, nearBottomRef, inspectSpy, releaseSpy, state };
+    return { anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, nearBottomRef, inspectSpy, releaseSpy, disclosureResizePendingRef, state };
   }
 
   it('keeps short-session alignment and bottom state intact for WorkGroupCard, ExpandedWorkThinkingRow, and FoldablePanel', () => {
@@ -395,6 +398,31 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
       expect(h.state.processLeadingSpace).toBeNull();
       expect(h.state.alignItemsAtEnd).toBe(true);
     }
+  });
+
+  it('keeps expansion owned by the parent summary after its live preview unmounts', () => {
+    const parentKey = 'work-summary-parent';
+    const childKey = 'work-child';
+    const h = mountViewport(() => React.createElement(WorkGroupCard, {
+      item: {
+        type: 'work_group', key: parentKey, isStreaming: true, openTail: 1,
+        children: [{
+          type: 'work_group', key: childKey, isStreaming: true, children: [],
+          deferred: { lines: [{ kind: 'thinking', key: 'line-child', text: 'Live detail' }] },
+        }],
+      },
+      actions: { screenWidth: 402 },
+    }));
+    const preview = host.querySelector<HTMLButtonElement>('[data-testid="message.workLine"]')!;
+    expect(preview).not.toBeNull();
+    act(() => preview.click());
+    expect(h.releaseSpy).toHaveBeenCalledWith(null, `work-group:${childKey}`);
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(true);
+    expect(h.disclosureResizePendingRef.current.has(`work-group:${childKey}`)).toBe(false);
+    expect(host.querySelector('[data-testid="message.workLine"]')).toBeNull();
+    const header = host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
+    act(() => header.click());
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(false);
   });
 
   it('preserves ProcessDisclosureViewport invocation for TeammateProcess', () => {
