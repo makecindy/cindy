@@ -1590,6 +1590,22 @@ export function buildPiSettingsJsonContent(
   }, null, 2) + '\n';
 }
 
+const MAX_SUBAGENT_RUNNER_EXIT_ERRORS = 256;
+const MAX_INHERITED_NATIVE_CONTEXT_WINDOWS = 512;
+const EMPTY_PI_BACKGROUND_TASKS = Object.freeze([]) as unknown as ReturnType<
+  NonNullable<AgentSessionHandle['listBackgroundTasks']>
+>;
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export class PiAgent extends BaseAgent {
   readonly kind: AgentKind = 'pi';
   readonly capabilities: Capabilities;
@@ -1613,7 +1629,12 @@ export class PiAgent extends BaseAgent {
     const runner = spawnRunner(request);
     this.subagentRunners.set(request.runId, runner);
     const recordFailure = (message: string): void => {
-      this.subagentRunnerExitErrors.set(request.runId, message);
+      setBoundedMapEntry(
+        this.subagentRunnerExitErrors,
+        request.runId,
+        message,
+        MAX_SUBAGENT_RUNNER_EXIT_ERRORS,
+      );
       if (this.subagentRunners.get(request.runId) === runner) {
         this.subagentRunners.delete(request.runId);
       }
@@ -1768,6 +1789,7 @@ export class PiAgent extends BaseAgent {
         result.status === 'rejected' ? [result.reason] : [],
       ),
     ];
+    this.subagentRunnerExitErrors.clear();
     if (errors.length > 0) {
       throw new AggregateError(errors, 'Pi startup process cleanup remains unconfirmed');
     }
@@ -4715,7 +4737,36 @@ export class PiAgent extends BaseAgent {
         if (generation === piSubagentRefreshGeneration) {
           piSubagentNextRefreshAt = refreshStartedAt + (succeeded && !active
             ? PI_SUBAGENT_IDLE_POLL_MS : PI_SUBAGENT_ACTIVE_POLL_MS);
+          scheduleNextPiSubagentRefresh();
+        } else {
+          scheduleNextPiSubagentRefresh(PI_SUBAGENT_ACTIVE_POLL_MS);
         }
+      }
+    };
+    let piSubagentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let piSubagentRefreshTimerCleared = false;
+    const scheduleNextPiSubagentRefresh = (overrideDelayMs?: number): void => {
+      if (!localSubagentSupported || closed || piSubagentRefreshTimerCleared) return;
+      if (piSubagentRefreshTimer) {
+        clearTimeout(piSubagentRefreshTimer);
+        piSubagentRefreshTimer = null;
+      }
+      const delay = overrideDelayMs !== undefined
+        ? overrideDelayMs
+        : Math.max(PI_SUBAGENT_ACTIVE_POLL_MS, piSubagentNextRefreshAt - Date.now());
+      piSubagentRefreshTimer = setTimeout(() => {
+        piSubagentRefreshTimer = null;
+        if (closed || piSubagentRefreshTimerCleared) return;
+        void refreshPiSubagentRuns();
+      }, delay);
+      piSubagentRefreshTimer.unref?.();
+    };
+    const clearPiSubagentRefreshTimer = (): void => {
+      if (piSubagentRefreshTimerCleared) return;
+      piSubagentRefreshTimerCleared = true;
+      if (piSubagentRefreshTimer) {
+        clearTimeout(piSubagentRefreshTimer);
+        piSubagentRefreshTimer = null;
       }
     };
     const requestPiSubagentRefresh = async (): Promise<void> => {
@@ -4723,19 +4774,6 @@ export class PiAgent extends BaseAgent {
       piSubagentNextRefreshAt = 0;
       await refreshPiSubagentRuns();
     };
-    const piSubagentRefreshTimer = localSubagentSupported
-      ? setInterval(() => {
-          if (Date.now() < piSubagentNextRefreshAt) return;
-          void refreshPiSubagentRuns();
-        }, PI_SUBAGENT_ACTIVE_POLL_MS)
-      : null;
-    let piSubagentRefreshTimerCleared = false;
-    const clearPiSubagentRefreshTimer = (): void => {
-      if (piSubagentRefreshTimerCleared) return;
-      piSubagentRefreshTimerCleared = true;
-      if (piSubagentRefreshTimer) clearInterval(piSubagentRefreshTimer);
-    };
-    piSubagentRefreshTimer?.unref?.();
     if (localSubagentSupported) void requestPiSubagentRefresh();
     let planModeActive: boolean | null = planModeExtAvailable ? null : false;
     let armedPlanMode: boolean | null = null;
@@ -5110,7 +5148,7 @@ export class PiAgent extends BaseAgent {
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
-        CINDY_PI_IM_QUERY_TOOLS: imQuery?.invoke ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '',
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
@@ -5587,6 +5625,7 @@ export class PiAgent extends BaseAgent {
               source: 'pi',
             });
           }
+          clearPiSubagentRefreshTimer();
           disposePiTranslateContext(ctx);
           queueMicrotask(() => {
             void proc.close().catch((error) => {
@@ -6244,6 +6283,7 @@ export class PiAgent extends BaseAgent {
       if (!rpcReadyLogged) {
         logPiStartupStage(this.deps.logger, startupTraceId, 'rpc-ready', rpcReadyStartedAt, 'degraded');
       }
+      clearPiSubagentRefreshTimer();
       disposePiTranslateContext(ctx);
       try {
         disposeSessionRegistrations();
@@ -6508,9 +6548,11 @@ export class PiAgent extends BaseAgent {
             if (typeof actualWindow === 'number' && Number.isSafeInteger(actualWindow) && actualWindow > 0) {
               configuredWindow = actualWindow;
               if (!remote && provider && wireId) {
-                this.inheritedNativeContextWindows.set(
+                setBoundedMapEntry(
+                  this.inheritedNativeContextWindows,
                   this.inheritedNativeContextWindowKey(effectivePiBinaryPath, provider, wireId),
                   actualWindow,
+                  MAX_INHERITED_NATIVE_CONTEXT_WINDOWS,
                 );
               }
             }
@@ -7780,16 +7822,20 @@ export class PiAgent extends BaseAgent {
       },
 
       listBackgroundTasks() {
-        if (closed) return [];
-        return Array.from(piSubagentStatuses.values())
-          .filter((status) => !isPiSubagentTerminal(status.state))
-          .map((status) => ({
+        if (closed || piSubagentStatuses.size === 0) return EMPTY_PI_BACKGROUND_TASKS;
+        let activeTasks: ReturnType<NonNullable<AgentSessionHandle['listBackgroundTasks']>> | null = null;
+        for (const status of piSubagentStatuses.values()) {
+          if (isPiSubagentTerminal(status.state)) continue;
+          if (!activeTasks) activeTasks = [];
+          activeTasks.push({
             taskId: status.taskId,
             taskType: 'pi_subagent',
             toolUseId: status.taskId,
             title: status.title ?? status.description,
             provider: 'pi' as const,
-          }));
+          });
+        }
+        return activeTasks ?? EMPTY_PI_BACKGROUND_TASKS;
       },
 
       hasPendingHostOperation() {
@@ -7876,6 +7922,17 @@ export class PiAgent extends BaseAgent {
           await cleanupConfigHome();
           cleanupRuntimeFiles();
         }
+        piSubagentStatuses.clear();
+        piSubagentFingerprints.clear();
+        piDetachedSubagentReceiptIds.clear();
+        piDetachedSubagentIncompleteRunIds.clear();
+        piDetachedSubagentTotals.clear();
+        piDetachedSubagentFallbackSeq.clear();
+        piSubagentApprovalRequests.clear();
+        piSubagentApprovalDeliveries.clear();
+        piSubagentApprovalDecisions.clear();
+        piSubagentApprovalDeferred.clear();
+        autoReviewDecisionCache.clear();
       },
 
       events(): AsyncIterable<AgentEvent> {

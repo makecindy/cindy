@@ -9,7 +9,6 @@ import {
   getDraft,
   hasPendingDraftAttachments,
 } from '@/lib/composerDraftStore';
-import { createLogger } from '@/lib/logger';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { CreateWorkerPopover, type CreateWorkerPopoverProps } from './CreateWorkerPopover';
 import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
@@ -22,8 +21,6 @@ import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 import { clearWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import type { WorkerTeamFavoritesContext } from './workerTeamFavoriteDraft';
-
-const log = createLogger('OrcaTeamEnableDialog');
 
 export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: string) {
   const { runs, viewing } = useSyncExternalStore(orcaTeamEnableRuns.subscribe, orcaTeamEnableRuns.getSnapshot, orcaTeamEnableRuns.getSnapshot);
@@ -139,9 +136,7 @@ export function OrcaTeamEnableDialog({
           }, draft, (result, form, foreground) => {
             clearWorkerTeamDraftMemory(draftScope);
             if (!foreground) {
-              void sessionsStore.forceRefresh('active').catch(error => {
-                log.warn('Could not refresh sessions after team creation', error);
-              });
+              sessionsStore.refreshInBackground('active', 'orca-team-created-background');
               return;
             }
             if (result.dispatched === true) clearAdoptedDraft?.();

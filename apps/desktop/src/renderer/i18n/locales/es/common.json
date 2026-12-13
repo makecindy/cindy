@@ -1131,11 +1131,6 @@
       "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
-    "title": "Estas automatizaciones necesitan Node.js",
-    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar al ancho",
@@ -1307,19 +1302,6 @@
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "No se pudo abrir el terminal",
-    "ended": "Conexión SSH cerrada",
-    "disconnected": "Desconectado (código de salida {{code}})",
-    "reconnect": "Volver a conectar",
-    "retry": "Reintentar",
-    "errors": {
-      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
-      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
-      "SPAWN_FAILED": "No se pudo iniciar el terminal"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
     "windowsready": "Habilitado para este proceso de Cindy. Si reinicias Cindy, se volverá a necesitar la autorización de un administrador.",
@@ -1387,6 +1369,10 @@
     "zoomOut": "Alejar",
     "fit": "Ajustar a la ventana",
     "display": "Pantalla",
+    "followWindow": "Seguir la ventana activa",
+    "moveWindowHere": "Mover la ventana activa aquí",
+    "windowOnDisplay": "Ventana en {{display}} · Cambiar",
+    "moveWindowFailed": "No se puede mover esta ventana. Prueba a cambiar de pantalla.",
     "gestureHint": "Pellizca para hacer zoom. Desliza con dos dedos para desplazarte; Mover vista desplaza la imagen. Mantén presionado y luego mueve para arrastrar.",
     "textPlaceholder": "Escribe en la computadora",
     "sendText": "Enviar texto",
@@ -1407,6 +1393,7 @@
     "directConnection": "Directo a la computadora",
     "videoRelay": "Retransmisión de vídeo del servidor",
     "screenshotRelay": "Retransmisión de captura de pantalla del servidor",
+    "networkRoundTrip": "Ida y vuelta {{value}} ms",
     "packetLoss": "Pérdida {{value}}",
     "shortcut": {
       "open": "Abrir escritorio remoto",
@@ -12910,6 +12897,14 @@
       "styleTweaksSubmitting": "Enviando comentario…",
       "styleReset": "Restablecer",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Mis favoritos",
+        "add": "Añadir a favoritos",
+        "edit": "Editar favorito",
+        "remove": "Quitar de favoritos",
+        "empty": "Abre una página y haz clic en ☆ en la barra de direcciones para añadirla a favoritos.",
+        "failed": "No se puede acceder a los favoritos. Inténtalo de nuevo."
+      },
       "moreTools": "Más",
       "openInSystemBrowser": "Abrir en el navegador del sistema",
       "copyLink": "Copiar enlace",
@@ -15001,6 +14996,8 @@
               "resume": "Reanudar"
             }
           },
+          "botReplyInThread": "Respuestas de bots en hilos",
+          "botReplyInThreadHint": "Cindy del grupo y los amigos responden en el hilo del mensaje original. Los hilos existentes no cambian.",
           "topicModeSection": "Modo temas",
           "topicMode": "Modo temas",
           "topicModeHint": "Cada publicación principal abre un tema y las respuestas se mantienen dentro. El propietario y los administradores pueden cambiarlo en cualquier momento.",
@@ -18328,6 +18325,11 @@
       "oneOffBadge": "Solo esta vez",
       "oneOffDefaultUnchanged": "Predeterminado sin cambios",
       "setAsDefault": "Usar siempre",
+      "isolateOnDemand": "Bajo demanda",
+      "isolateNow": "De inmediato",
+      "onDemandHint": "Empieza a chatear. Se creará un espacio independiente cuando la tarea necesite el proyecto.",
+      "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
+      "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
       "perProjectScopeHint": "Guardado por proyecto",
       "compareExistingTitle": "worktree existente",
       "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
@@ -18754,6 +18756,7 @@
       "label_many": "{{count}} nuevos mensajes"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pregunta respondida",
       "onlyMine": "Mostrar solo mis preguntas",
       "showAll": "Mostrar todas las preguntas",
       "you": "Tú",
@@ -18859,6 +18862,7 @@
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
+      "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
       "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",
       "chooseAnotherModel": "Elegir otro modelo",
       "replyFailed": "No se pudo completar la respuesta",
@@ -24543,12 +24547,18 @@
       "leadAssignsWork": "Lead asigna todo el trabajo",
       "anotherComputerHint": "Elige un equipo para añadir un miembro",
       "onlyThisComputer": "Solo está disponible este equipo. Todos los miembros se ejecutan aquí.",
+      "alreadyOnTeam": "Ya está en el equipo",
+      "appendTitle": "Añadir miembros al equipo",
+      "appendMembers_one": "Añadir {{count}} miembro",
+      "appendMembers_many": "Añadir {{count}} miembros",
+      "appendMembers_other": "Añadir {{count}} miembros",
       "emptyTeam": "Todavía no hay miembros",
       "taskDirectory": "Directorio de la tarea",
       "followLeadProject": "Seguir a Lead",
       "companionModel": "Modelo del amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
+      "fillInitialTask": "Insertar una tarea inicial habitual: {{task}}",
       "waitForLead": "Los miembros sin instrucciones iniciales esperan a Lead.",
       "closeAddMember": "Cerrar la adición de miembros",
       "addMemberHint": "Elige un rol para añadir un miembro y ajusta su configuración a la derecha.",
@@ -24581,12 +24591,18 @@
         },
         "blank": "Configuración en blanco",
         "modified": "Sin guardar",
-        "saveChanges": "Guardar cambios del equipo",
         "restore": "Restaurar el equipo guardado",
-        "removeModifiedWarning": "Este equipo tiene cambios sin guardar. Si lo quitas de los equipos guardados, también perderás esos cambios.",
-        "keepFavorite": "Mantener"
+        "removeConfirmTitle": "¿Quitar el equipo guardado?",
+        "removeConfirmBody": "Se quitará «{{name}}» de los equipos guardados. Los equipos y miembros ya creados no se verán afectados.",
+        "removeConfirm": "Quitar",
+        "update": "Actualizar equipo guardado",
+        "updateNamed": "Actualizar el equipo guardado «{{name}}»",
+        "updateMenu": "Actualizar «{{name}}»",
+        "saveOptions": "Opciones de guardado",
+        "saveAsNew": "Guardar como equipo nuevo"
       },
       "templates": "Plantillas",
+      "modifiedTemplate": "Modificado",
       "developmentReview": "Desarrollo + revisión",
       "developmentTest": "Desarrollo + pruebas",
       "delivery": "Entrega completa",
@@ -24606,6 +24622,7 @@
       "planner": "Configuración del equipo",
       "engineAndModel": "Motor y modelo",
       "permission": "Permisos",
+      "memberPermissionLabel": "Permiso: {{mode}}",
       "removeSelectedMember": "Quitar a este miembro",
       "selectMember": "Selecciona un miembro para editarlo",
       "selectMemberHint": "Aquí puedes editar la tarea, el modelo, los permisos, el proyecto y el equipo. Haz clic en una zona vacía del lienzo para quitar la selección.",
@@ -24858,6 +24875,7 @@
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
       "capacityLimited": "Servicio de modelo ocupado",
+      "waiting": "En espera",
       "networkWaiting": "Esperando red"
     },
     "turns": "{{used}} turnos",
@@ -24885,7 +24903,6 @@
     "capacityRetryAt": "Se reintentará a las {{time}}",
     "usageResumeNotice": "Límite de uso restablecido: reanudando el objetivo",
     "capacityRetryNotice": "El servicio de modelo estaba ocupado: reintentando el objetivo",
-    "networkResumeNotice": "Red restablecida — reanudando el objetivo",
     "complete": {
       "record": "Objetivo alcanzado · {{turns}} turnos · {{duration}}"
     },
@@ -24912,7 +24929,9 @@
       "failed": "No se pudo establecer el objetivo",
       "set": "Objetivo establecido: trabajando para alcanzarlo",
       "cleared": "Objetivo quitado"
-    }
+    },
+    "wake": "Despertar objetivo",
+    "networkResumeNotice": "Red restablecida — reanudando el objetivo"
   },
   "review": {
     "sessionTitle": "Revisión · {{title}}",
@@ -28225,7 +28244,44 @@
     "mutedToast": "Notificaciones silenciadas para este proyecto",
     "unmutedToast": "Notificaciones permitidas para este proyecto",
     "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
-    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto."
+    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto.",
+    "startingClone": "Iniciando clonación…",
+    "shallowClone": "Clonación superficial",
+    "shallowCloneHint": "Descarga solo el último commit (--depth 1). Más rápido para repositorios grandes.",
+    "importCompletedToast": "El proyecto {{name}} está listo",
+    "importStatus": {
+      "failed": "Error"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonación",
+      "cancelFailed": "No se pudo cancelar la clonación",
+      "retry": "Reintentar",
+      "dismiss": "Descartar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimiendo",
+        "receiving": "Recibiendo",
+        "resolving": "Resolviendo",
+        "checkout": "Extrayendo archivos",
+        "filtering": "Descargando archivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "La clonación se detuvo sin progreso durante 5 minutos.",
+      "timeout": "Se agotó el tiempo de espera al clonar.",
+      "authFailed": "Error de autenticación de Git. Revisa las credenciales o claves SSH.",
+      "notFound": "Repositorio no encontrado o acceso denegado.",
+      "networkError": "Error de red al clonar el repositorio.",
+      "diskFull": "No hay suficiente espacio en disco para clonar este repositorio.",
+      "directoryNotEmpty": "La carpeta de destino ya existe y no está vacía.",
+      "tooManyImports": "Hay demasiadas clonaciones en curso. Espera a que termine una o cancélala.",
+      "unknown": "No se pudo clonar el repositorio. Revisa la URL y el acceso a Git."
+    }
   },
   "taskManagement": {
     "scope": "Solo se aplica a esta cuenta en este ordenador.",
@@ -28344,6 +28400,24 @@
       "noAttentionTasks": "No hay tareas esperando tu atención",
       "notificationsMuted": "Notificaciones silenciadas para esta tarea",
       "notificationsUnmuted": "Notificaciones activadas para esta tarea"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
+    "title": "Estas automatizaciones necesitan Node.js",
+    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "No se pudo abrir el terminal",
+    "ended": "Conexión SSH cerrada",
+    "disconnected": "Desconectado (código de salida {{code}})",
+    "reconnect": "Volver a conectar",
+    "retry": "Reintentar",
+    "errors": {
+      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
+      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
+      "SPAWN_FAILED": "No se pudo iniciar el terminal"
     }
   },
   "cloudComputer": {
