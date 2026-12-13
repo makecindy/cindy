@@ -2050,7 +2050,10 @@ export class DeviceLinkClient {
       options?.cancelBeforeWrite,
     ))
       .catch(logAdmissionError)
-      .finally(() => this.maybeFinishSupersededInboundPeerRetirement(dst));
+      .finally(() => {
+        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel);
+        this.maybeFinishSupersededInboundPeerRetirement(dst);
+      });
   }
 
   sendInvokeResult(

@@ -26,12 +26,12 @@ function result(payload: Record<string, unknown>, isError = false): ToolResult {
   };
 }
 
-function noScope(): ToolResult {
+function noScope(hint = ''): ToolResult {
   return result(
     {
       ok: false,
       errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
-      error: '该工具只在由飞书 / Lark 消息触发、且仍在进行中的轮次里可用。',
+      error: '该工具只在由飞书 / Lark 消息触发、且仍在进行中的轮次里可用。' + hint,
     },
     true,
   );
@@ -169,6 +169,7 @@ export function registerFeishuLaneTools(
   server: McpServer,
   getLaneScope: () => FeishuBotLaneScope | null,
   getReplyFileScope?: () => FeishuReplyFileScope | null,
+  hasScheduledCardDelivery?: () => boolean,
 ): void {
   const replyArg = z
     .string()
@@ -448,7 +449,7 @@ export function registerFeishuLaneTools(
     },
     async ({ method, path, params, data }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      if (!scope) return noScope(hasScheduledCardDelivery?.() ? '如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。' : '');
       const normalized = normalizePath(path);
       if (!normalized.startsWith('open-apis/')) {
         return result({ ok: false, errorCode: 'INVALID_PATH', error: 'path 必须以 /open-apis/ 开头。' }, true);
