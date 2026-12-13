@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -36,6 +36,34 @@ describe('standalone CommonJS CLI artifacts', () => {
       env: { ...process.env, CINDY_HEADLESS_CONFIG_FILE: path.join(output, 'missing-config.json') },
     });
     expect(JSON.parse(stdout)).toMatchObject({ name: 'cindy-headless', backends: ['claude-code', 'codex', 'pi'] });
+  }, 20_000);
+
+  it.each(['cli.cjs', 'eval-cli.cjs'])('%s requires a path after plan --output even before another option', async (cli) => {
+    const cwd = await mkdtemp(path.join(output, 'plan-'));
+    await writeFile(path.join(cwd, 'manifest.json'), JSON.stringify({
+      schemaVersion: 1, board: 'same-model-harness', seed: 1, repetitions: 1,
+      dataset: { name: 'sample', revision: '1', taskIds: ['task'] },
+      modelIds: ['model'],
+      variants: [{ id: 'raw', supportedModelIds: ['model'] }, { id: 'cindy', supportedModelIds: ['model'] }],
+    }));
+    const plan = (...args) => execFileAsync(process.execPath, [
+      path.join(output, cli), 'plan', '--manifest', 'manifest.json', '--output', ...args,
+    ], { cwd, timeout: 15_000 });
+
+    for (const option of ['--scheduled', '--paired', '--manifest', '--output']) {
+      const file = path.join(cwd, option);
+      await writeFile(file, 'existing');
+      await expect(plan(option)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('--output is required') });
+      expect(await readFile(file, 'utf8')).toBe('existing');
+    }
+
+    const { stdout } = await plan('./--scheduled', '--scheduled');
+    expect(JSON.parse(stdout)).toEqual({ ok: true, output: './--scheduled' });
+    expect(JSON.parse(await readFile(path.join(cwd, '--scheduled'), 'utf8')).cells).toHaveLength(2);
+
+    await plan('--notes.json', '--paired');
+    const paired = JSON.parse(await readFile(path.join(cwd, '--notes.json'), 'utf8'));
+    expect(paired.cells.map((cell) => cell.armIndex)).toEqual([0, 1]);
   }, 20_000);
 
   it('runs the bundled evaluation CLI on local results', async () => {

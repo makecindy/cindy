@@ -601,8 +601,9 @@ describe('task info and retained Home behavior', () => {
     let visible = true;
     let poll!: () => void;
     let resume!: () => void;
+    let invalidate!: () => void;
     let foreground!: (state: string) => void;
-    const remove = vi.fn(), stopResume = vi.fn(), clearInterval = vi.fn();
+    const remove = vi.fn(), stopResume = vi.fn(), stopInvalidation = vi.fn(), expireHomeSessionPr = vi.fn(), clearInterval = vi.fn();
     const loadHomeSessionPr = vi.fn();
     const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
@@ -615,11 +616,14 @@ describe('task info and retained Home behavior', () => {
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
       isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(), setTimeout: vi.fn(),
+      subscribeHomeSessionPrInvalidation: (_key: string, fn: () => void) => { invalidate = fn; return stopInvalidation; },
+      expireHomeSessionPr,
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
-    visible = false; poll(); resume();
+    visible = false; poll(); resume(); invalidate();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
+    expect(expireHomeSessionPr).toHaveBeenCalledWith('cache');
     visible = true; resume();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
@@ -631,7 +635,7 @@ describe('task info and retained Home behavior', () => {
     poll();
     expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
-    expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce(); expect(stopInvalidation).toHaveBeenCalledOnce();
   });
 
   it('preserves eventful=false on delayed refreshKey retries so 60s PR status cache is not bypassed', () => {
@@ -658,6 +662,7 @@ describe('task info and retained Home behavior', () => {
       isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(),
       setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      subscribeHomeSessionPrInvalidation: () => vi.fn(), expireHomeSessionPr: vi.fn(),
       onResume: () => vi.fn() });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
