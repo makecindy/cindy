@@ -2,7 +2,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { codexAccountDisplayKey, codexWorkspaceIdFromTokens } from '../maker-host/codex-auth-identity.js';
+import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
 import { open } from 'node:fs/promises';
 import { statSync, type Stats } from 'node:fs';
 import { cleanProcessEnv, type AccountRateLimitsResponse, type AuthState } from '@cindy/maker-core';
@@ -298,10 +298,18 @@ async function readCodexTokenFile(directory: string, webUsage: boolean) {
     }
     if (typeof raw.tokens?.access_token !== 'string' || !raw.tokens.access_token)
       throw new Error('Codex account authentication bridge is unavailable');
+    const jwtSource = typeof raw.tokens.id_token === 'string' && raw.tokens.id_token
+      ? raw.tokens.id_token
+      : raw.tokens.access_token;
+    const claims = readChatgptIdTokenClaims(jwtSource);
+    const identity = typeof claims?.email === 'string' && claims.email.trim().length > 0
+      ? claims.email.trim()
+      : undefined;
     return {
       accessToken: raw.tokens.access_token as string,
       chatgptAccountId: webUsage ? codexWorkspaceIdFromTokens(raw.tokens)
         : typeof raw.tokens.account_id === 'string' ? raw.tokens.account_id as string : null,
+      identity,
       canDispatch,
     };
   } finally {

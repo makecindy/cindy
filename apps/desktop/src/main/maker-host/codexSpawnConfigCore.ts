@@ -237,6 +237,7 @@ export function createCodexSpawnConfig(ports: {
               await ports.listProviders();
             smartSubagentConfig = prepareCodexSmartSubagentConfig({
               codexHome: effectiveCodexHome,
+              ...(ctx.runtimeCodexHome ? { outputCodexHome: ctx.runtimeCodexHome } : {}),
               providerViews,
               allowChatGptOAuth: true,
               oauthProviderId: ctx.providerId,
@@ -281,6 +282,7 @@ export function createCodexSpawnConfig(ports: {
               const customCatalog = await prepareCodexCustomContextCatalog({
                 binaryPath: ports.binaryPath,
                 codexHome: effectiveCodexHome,
+                ...(ctx.runtimeCodexHome ? { outputCodexHome: ctx.runtimeCodexHome } : {}),
                 modelId: requestedCatalogModel,
                 declareFastMode,
                 declareUltrafastMode,
@@ -308,6 +310,7 @@ export function createCodexSpawnConfig(ports: {
             contextProviderModels = contextProviderModels?.filter(model => guestModelIds.includes(model));
             const guestCatalog = await prepareCodexGuestModelCatalog({
               binaryPath: ports.binaryPath, codexHome: effectiveCodexHome,
+              ...(ctx.runtimeCodexHome ? { outputCodexHome: ctx.runtimeCodexHome } : {}),
               modelIds: guestModelIds,
               ...(customContextCatalogPath ? { baseCatalog: JSON.parse(await fs.readFile(customContextCatalogPath, 'utf8')) } : {}),
             });
