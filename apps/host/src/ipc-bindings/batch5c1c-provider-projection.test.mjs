@@ -148,6 +148,61 @@ import { createCustomProvider } from '../../../desktop/src/main/maker-host/custo
 import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 
+import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
+
+test('Host quota queries return named Claude and Codex pools from the read-only catalog', async t => {
+  const h = await fixture(t);
+  const config = createHostProviderConfig({
+    profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(), credentials: { read: () => null },
+  });
+  t.after(() => config.close());
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 3600;
+  const accountPrefix = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-00000000000`;
+  const expected = [];
+  for (const [kind, accountId, suffix, usedPercent] of [
+    ['anthropic', accountPrefix + '1', 'cafecafe', 31],
+    ['openai', accountPrefix + '2', 'deadbeef', 27],
+  ]) {
+    const providerId = await createSubscriptionProvider(kind, accountId, 'Private pool name', () => suffix);
+    await updatePool(kind, pool => ({
+      ...pool, disconnected: true, accounts: [{ id: accountId, paused: false, weight: 1, lastConfirmedIdentity: 'private@example.test' }],
+    }));
+    await writeStoredAccountUsage(kind, accountId, kind === 'anthropic'
+      ? { fiveHour: { utilization: usedPercent, resetsAt }, source: 'oauth-endpoint', updatedAt: now }
+      : { appServerBuckets: { codex: { limitId: 'codex', updatedAt: now, primary: { usedPercent, windowMinutes: 300, resetsAt } } }, updatedAt: now });
+    expected.push({ providerId, accountId, usedPercent });
+  }
+  const keyOnly = await createSubscriptionProvider('openai', accountPrefix + '3', 'API key only', () => 'aabbccdd');
+  await saveApiKeyPoolMembers(keyOnly, [{ connectionId: 'fixture-openai-key' }], () => {});
+  const read = providerId => readHostProviderAccountUsage(() => config.publicViewsReadOnly(false), null, providerId);
+  const before = h.profileFacts();
+  const all = await read();
+  assert.deepEqual(all.accounts.map(row => row.providerId).sort(), expected.map(row => row.providerId).sort());
+  for (const { providerId, accountId, usedPercent } of expected) {
+    const filtered = await read(providerId);
+    assert.equal(filtered.status, 'available', providerId);
+    assert.equal(filtered.accounts.length, 1);
+    const [row] = filtered.accounts;
+    assert.equal(row.providerId, providerId);
+    assert.equal(row.accountId, accountId);
+    assert.equal(row.status, 'available');
+    assert.equal(row.windows.length, 1);
+    assert.equal(row.windows[0].windowMinutes, 300);
+    assert.equal(row.windows[0].usedPercent, usedPercent);
+    assert.equal(row.windows[0].resetsAtMs, resetsAt * 1000);
+    assert.deepEqual(all.accounts.find(account => account.providerId === providerId), row);
+  }
+  assert.deepEqual(await read(keyOnly), { status: 'unavailable', accounts: [] });
+  assert.doesNotMatch(JSON.stringify(all), /Private pool name|private@example\.test/);
+  const after = h.profileFacts();
+  assert.equal(after.writes, before.writes);
+  assert.deepEqual(diffFiles(before, after).filter(file => !file.endsWith('.db-shm')), []);
+});
+
 test('Host quota queries share an owner-scoped Kimi request and expose only quota facts', async t => {
   const h = await fixture(t);
   const id = 'kimi-quota-fixture';
