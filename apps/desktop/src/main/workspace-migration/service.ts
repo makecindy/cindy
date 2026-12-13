@@ -65,6 +65,7 @@ interface Receipt {
   phase: Phase;
   targetIdentity?: string;
   digest?: string;
+  absoluteLinks?: Record<string, string>;
   error?: string;
   backupRemaining?: boolean;
   provisioned?: true;
@@ -269,6 +270,13 @@ async function readJournal(
     typeof value.sourceIdentity !== 'string' ||
     (value.previousTarget !== undefined &&
       (typeof value.previousTarget !== 'string' || !path.isAbsolute(value.previousTarget))) ||
+    (value.absoluteLinks !== undefined &&
+      (!value.absoluteLinks || typeof value.absoluteLinks !== 'object' ||
+        Array.isArray(value.absoluteLinks) ||
+        Object.entries(value.absoluteLinks).some(([target, relative]) =>
+          !path.isAbsolute(target) || target.includes('\0') || typeof relative !== 'string' ||
+          relative.includes('\0') || path.isAbsolute(relative) || relative === '..' ||
+          relative.startsWith(`..${path.sep}`)))) ||
     typeof value.parentIdentity !== 'string' ||
     typeof value.processToken !== 'string' ||
     (value.processIdentity !== undefined &&
@@ -651,6 +659,7 @@ async function cleanupBackup(
   ownerRoot: string,
   receipt: Receipt,
   verifiedInCurrentRun = false,
+  preservedAbsoluteLinks?: ReadonlyMap<string, string>,
 ): Promise<void> {
   const logical = locations(ownerRoot, receipt.botId, receipt);
   const { source, target, previousTarget, backup } = executionLocations(ownerRoot, receipt);
@@ -671,7 +680,13 @@ async function cleanupBackup(
       const digestsMatch =
         backupMatchesIdentity &&
         ((!receipt.previousTarget && verifiedInCurrentRun) ||
-          ((await inspectTree(oldDirectory, logical.source)).digest === receipt.digest &&
+          ((await inspectTree(
+            oldDirectory,
+            logical.source,
+            true,
+            undefined,
+            preservedAbsoluteLinks ?? new Map(Object.entries(receipt.absoluteLinks ?? {})),
+          )).digest === receipt.digest &&
             (await inspectTree(target, logical.source)).digest === receipt.digest));
       if (!digestsMatch) {
         receipt.backupRemaining = true;
@@ -747,6 +762,7 @@ async function execute(
     }
     await persist('copying');
     const before = await inspectTree(physicalSource, logicalSource);
+    receipt.absoluteLinks = Object.fromEntries(before.absoluteLinks);
     const totalBytes = Number(before.bytes);
     progressJob?.update({
       phase: 'copying',
@@ -784,6 +800,7 @@ async function execute(
     const copied = await inspectTree(staging, logicalSource);
     if (before.digest !== copied.digest) throw new Error('WORKSPACE_CHANGED');
     receipt.digest = copied.digest;
+    if (Buffer.byteLength(JSON.stringify(receipt)) > 12 * 1024) delete receipt.absoluteLinks;
     await persist('prepared');
     if (receipt.target !== logicalSource) {
       const probe = path.join(path.dirname(source), `.workspace-link-probe-${receipt.id}`);
@@ -821,7 +838,7 @@ async function execute(
     receipt.backupRemaining = true;
     await persist('completed');
     progressJob?.update({ phase: 'cleaning', progress: 96 });
-    await cleanupBackup(ownerRoot, receipt, true);
+    await cleanupBackup(ownerRoot, receipt, true, before.absoluteLinks);
     progressJob?.update({ phase: 'cleaning', progress: 100 });
   } catch (error) {
     const phase = receipt.phase;

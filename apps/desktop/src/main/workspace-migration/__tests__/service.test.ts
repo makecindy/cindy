@@ -156,6 +156,56 @@ describe('offline workspace relocation', () => {
     );
   });
 
+  it('retries backup cleanup after restart without losing absolute-link digest aliases', async () => {
+    const profile = path.dirname(path.dirname(owner));
+    const originalProfile = path.join(temporary, 'original-profile');
+    await fs.rename(profile, originalProfile);
+    await fs.symlink(originalProfile, profile, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const originalWorkspace = path.join(originalProfile, path.relative(profile, source));
+    const assets = path.join(originalWorkspace, 'assets');
+    await fs.mkdir(assets, { recursive: true });
+    await fs.writeFile(path.join(assets, 'payload.txt'), 'workspace-data');
+    await fs.symlink(
+      assets,
+      path.join(originalWorkspace, 'absolute-assets'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+
+    const originalRm = fs.rm.bind(fs);
+    vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (path.basename(String(file)).startsWith('.workspace-before-move-'))
+        throw Object.assign(new Error('workspace is temporarily busy'), { code: 'EBUSY' });
+      return originalRm(file, options);
+    });
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect(await fs.lstat((await workspaceMoveStatus(owner, bot)).backup!).then((value) => value.isDirectory()))
+      .toBe(true);
+    expect((await workspaceMoveStatus(owner, bot)).error).toBe('MOVED_BACKUP_CLEANUP_INCOMPLETE');
+
+    const retried = await workspaceMoveStatus(owner, bot);
+    const retryReceipt = await receipt();
+    const preservedDigest = await inspectTree(
+      retried.backup!,
+      source,
+      true,
+      undefined,
+      new Map(Object.entries(retryReceipt.value.absoluteLinks)),
+    );
+    expect(preservedDigest.digest).toBe(retryReceipt.value.digest);
+
+    vi.restoreAllMocks();
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+
+    expect((await workspaceMoveStatus(owner, bot)).backupRemaining).toBe(false);
+    expect((await workspaceMoveStatus(owner, bot)).error).toBeUndefined();
+    await expect(fs.lstat((await workspaceMoveStatus(owner, bot)).backup!))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('does not publish a provisioned workspace through a profile junction retargeted during validation', async () => {
     await fs.rm(source, { recursive: true });
     const customRoot = path.join(temporary, 'custom-workspaces');
