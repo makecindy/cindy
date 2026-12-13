@@ -285,14 +285,15 @@ export function WorkerTeamView({
       : favorites.failure === 'invalid-input' ? 'orca.teamView.favorites.invalid'
         : favorites.failure === 'conflict' ? 'orca.teamView.favorites.conflict' : 'orca.teamView.favorites.writeFailed')
     : undefined;
-  const noNewMembersAtLimit = full && count === 0;
-  const exceedsLimit = limits !== null && count > 0 && total > limits.hardLimit;
-  const showLimitSettings = noNewMembersAtLimit || exceedsLimit;
+  const activeMembersAtLimit = limits !== null && limits.activeCount >= limits.hardLimit;
+  const available = limits === null ? 0 : Math.max(0, limits.hardLimit - limits.activeCount);
+  const draftExceedsLimit = limits !== null && !activeMembersAtLimit && count > available;
+  const showLimitSettings = activeMembersAtLimit || draftExceedsLimit;
   const reachesLimit = full && count > 0 && total === limits.hardLimit;
-  const footerWarning = exceedsLimit ? t('orca.teamView.overHardLimit', {
-    available: Math.max(0, limits.hardLimit - limits.activeCount),
-    excess: total - limits.hardLimit,
-  }) : noNewMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', { count: limits.hardLimit })
+  const footerWarning = activeMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', {
+    active: limits.activeCount,
+    limit: limits.hardLimit,
+  }) : draftExceedsLimit ? t('orca.teamView.overHardLimit', { available, excess: count - available })
     : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
       : invalidMember ? t('orca.teamView.invalidMember')
         : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })

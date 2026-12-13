@@ -24663,7 +24663,7 @@
       "limitsUnavailable": "O limite de membros está indisponível.",
       "applyHardLimit": "Ao aplicar esta opção, excederia o limite de {{count}} membros. Adicione-os um a um se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipa atingido ({{count}}).",
-      "hardLimitWithResolution": "Limite da equipa atingido ({{count}}). Arquive um membro ou aumente o limite nas definições.",
+      "hardLimitWithResolution": "A equipa já tem {{active}} membros e atingiu ou ultrapassou o limite de {{limit}}. Arquive um membro ou aumente o limite nas definições.",
       "reachesHardLimit": "Ao adicionar estes membros, a equipa atingirá o limite de {{count}}.",
       "overHardLimit": "Ainda pode adicionar {{available}}. Retire {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas definições.",
       "submitDeviceOffline": "{{name}} está offline",

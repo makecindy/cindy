@@ -24240,7 +24240,7 @@
       "limitsUnavailable": "暫不可知人數之限。",
       "applyHardLimit": "用之將逾 {{count}} 人之限。有餘額則逐一增之，或先歸檔舊員以騰其位。",
       "hardLimit": "已至 {{count}} 員之限。",
-      "hardLimitWithResolution": "已至 {{count}} 員之限。可歸檔一員，或於設定中調高其限。",
+      "hardLimitWithResolution": "今已有 {{active}} 員，已至或逾 {{limit}} 員之限。可歸檔一員，或於設定中調高其限。",
       "reachesHardLimit": "既添，則至 {{count}} 員之限。",
       "overHardLimit": "尚可添 {{available}} 員，請減 {{excess}} 員。可歸檔一員，或於設定中調高其限。",
       "submitDeviceOffline": "{{name}} 已離線",

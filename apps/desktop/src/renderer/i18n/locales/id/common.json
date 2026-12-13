@@ -24340,7 +24340,7 @@
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
       "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
-      "hardLimitWithResolution": "Batas tim tercapai ({{count}}). Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "hardLimitWithResolution": "Tim sudah memiliki {{active}} anggota dan telah mencapai atau melampaui batas {{limit}}. Arsipkan anggota atau naikkan batas di Pengaturan.",
       "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota.",
       "overHardLimit": "Anda dapat menambahkan {{available}} lagi. Kurangi {{excess}} dari draf ini. Arsipkan anggota atau naikkan batas di Pengaturan.",
       "submitDeviceOffline": "{{name}} sedang offline",

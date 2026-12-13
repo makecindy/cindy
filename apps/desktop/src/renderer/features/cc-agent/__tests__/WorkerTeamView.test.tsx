@@ -44,7 +44,10 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal)
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, options?: { count?: number; available?: number; excess?: number; name?: string }) => {
+  useTranslation: () => ({ t: (key: string, options?: {
+    count?: number; available?: number; excess?: number; active?: number; limit?: number; name?: string;
+  }) => {
+    if (key === 'orca.teamView.hardLimitWithResolution') return `${key} ${options?.active} ${options?.limit}`;
     if (key === 'orca.teamView.overHardLimit') return `${key} ${options?.available} ${options?.excess}`;
     if (key === 'orca.teamView.submitDeviceOffline' || key === 'orca.teamView.submitDeviceNeedsUpdate') return `${key} ${options?.name}`;
     return options?.count === undefined ? key : `${key} ${options.count}`;
@@ -237,16 +240,33 @@ it.each([8, 9])('offers a resolution when %i active members already fill the tea
   render(<Planner onSubmit={vi.fn()} onOpenLimitSettings={vi.fn()} initiallyEmpty existingMembers={[]}
     limits={{ activeCount, softLimit: 5, hardLimit: 8 }} />);
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
-  expect(screen.getByRole('status').textContent).toBe('orca.teamView.hardLimitWithResolution 8');
+  expect(screen.getByRole('status').textContent).toBe(`orca.teamView.hardLimitWithResolution ${activeCount} 8`);
   expect(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeTruthy();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 0' }).disabled).toBe(true);
 });
 
-it('reports zero available places when the active members already exceed the hard limit', () => {
-  render(<Planner onSubmit={vi.fn()} existingMembers={[]}
-    limits={{ activeCount: 9, softLimit: 5, hardLimit: 8 }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
-  expect(screen.getByRole('status').textContent).toBe('orca.teamView.overHardLimit 0 3');
+it.each([8, 9])('preserves both draft members when %i active members already fill the team', async (activeCount) => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn();
+  const onOpenLimitSettings = vi.fn();
+  const planner = (hardLimit: number) => <Planner onSubmit={onSubmit} onOpenLimitSettings={onOpenLimitSettings}
+    existingMembers={[]} limits={{ activeCount, softLimit: 5, hardLimit }} />;
+  const view = render(planner(8));
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+
+  expect(screen.getByRole('status').textContent).toBe(`orca.teamView.hardLimitWithResolution ${activeCount} 8`);
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  expect(submit.disabled).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' }));
+  expect(onOpenLimitSettings).toHaveBeenCalledOnce();
+  expect(onSubmit).not.toHaveBeenCalled();
+
+  view.rerender(planner(activeCount + 2));
+  expect(screen.getByRole('status').textContent).toBe(`orca.teamView.reachesHardLimit ${activeCount + 2}`);
+  const enabledSubmit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  expect(enabledSubmit.disabled).toBe(false);
+  await user.click(enabledSubmit);
+  expect(onSubmit).toHaveBeenCalledOnce();
 });
 
 it.each([
