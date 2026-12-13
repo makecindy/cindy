@@ -9,9 +9,11 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../../de
 import { configureUserDataDir, configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { getNewMakerModelTuning } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { applyHostNewMakerDraftPref, getHostNewMakerDefaultsByVendor, applyHostNewMakerWorktreePref } from '../remote-draft-preferences.js';
+import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { createProviderDraftMemory } from './providerDraftMemory.js';
 
-test('provider memory event replaces the original draft and publishes its matching projection', async t => {
+test('provider memory event replaces the original draft and publishes its matching projection', async context => {
+  const t = lifoCleanup(context);
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'provider-memory-')));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureUserDataDir(profile);
