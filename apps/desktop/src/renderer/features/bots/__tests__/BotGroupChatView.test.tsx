@@ -2502,6 +2502,36 @@ describe('BotGroupChatView', () => {
     expect(reopened.result.current.quoteDraft).toBe(replaced ? next : null);
   });
 
+  it.each(['standard', 'topic'] as const)('replaces the automatic mention after reopening a quoted %s thread draft', async chatMode => {
+    const rootId = '40000000-0000-4000-8000-000000000211';
+    const replyId = '40000000-0000-4000-8000-000000000212';
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false,
+      root: msg({ id: rootId, authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: 'Question' }),
+      replies: [msg({ id: replyId, threadRootId: rootId, sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满', content: 'Answer' })] });
+    const open = async () => {
+      mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+      const view = renderView();
+      const panel = await screen.findByRole('complementary');
+      await within(panel).findAllByText('Answer');
+      const quote = (id: string) => fireEvent.click(within(panel.querySelector<HTMLElement>(`[data-bot-group-message-id="${id}"]`)!)
+        .getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+      return { view, quote, input: within(panel).getByRole('textbox') as HTMLTextAreaElement };
+    };
+    const first = await open();
+    first.quote(replyId);
+    fireEvent.change(first.input, { target: { value: '@小满 Continue' } });
+    first.view.unmount();
+    const reopened = await open();
+    expect(reopened.input.value).toBe('@小满 Continue');
+    reopened.quote(rootId);
+    expect(reopened.input.value).toBe('@咪咪 Continue');
+    fireEvent.keyDown(reopened.input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      rootId, quote: { messageId: rootId }, mentions: { all: false, botIds: ['mimi'] },
+    })));
+  });
+
   it.each(['standard', 'topic'] as const)('quotes a consecutive reply and retries in the same %s thread', async chatMode => {
     const rootId = '40000000-0000-4000-8000-000000000201';
     const replyId = '40000000-0000-4000-8000-000000000203';

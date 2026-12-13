@@ -49,15 +49,24 @@ export default {
     }
     const panel = page.locator('aside');
     if (ui.case.startsWith('group-quote')) {
-      const row = panel.locator('[data-bot-group-message-id="second"]');
-      await row.hover();
-      await row.getByRole('button', { name: await ui.t('bots.groupChat.server.quoteReply'), exact: true }).click();
+      const quote = async id => {
+        const row = panel.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.hover();
+        await row.getByRole('button', { name: await ui.t('bots.groupChat.server.quoteReply'), exact: true }).click();
+      };
+      await quote('second');
       const input = panel.locator('textarea');
       assert.equal(await input.inputValue(), '@Aster ');
       const preview = panel.getByTestId('bot-group-quote-preview');
       assert.match(await preview.innerText(), /手机版/);
       await input.pressSequentially('OK');
       await ui.capture('quoted-reply');
+      await panel.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      await page.getByRole('button', { name: 'Reopen thread', exact: true }).click();
+      await quote('root');
+      assert.equal(await input.inputValue(), '@林安 OK');
+      await quote('second');
+      assert.equal(await input.inputValue(), '@Aster OK');
       await input.fill('@林安 请确认时间');
       await panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
       await preview.waitFor({ state: 'detached' });

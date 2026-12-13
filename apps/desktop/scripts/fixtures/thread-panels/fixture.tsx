@@ -82,7 +82,7 @@ function Scenario({ kind }: { kind: string }) {
     <div className="min-w-0 flex-1 p-4">
       <button type="button" aria-pressed={wallpaperEnabled} data-ui-page-control
         onClick={() => setWallpaperEnabled(enabled => !enabled)}>Wallpaper</button>
-      {kind === 'group-cache-pending' && closed ?
+      {closed && (kind === 'group-cache-pending' || kind.startsWith('group-quote')) ?
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
