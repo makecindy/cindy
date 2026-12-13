@@ -10,11 +10,12 @@ import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
-import { encodeLaneUserId } from './codec.js';
+import { encodeLaneUserId, isFeishuTopicId } from './codec.js';
 import {
   coordinateDualDelivery,
   logicalSendKey,
   resetDualDeliveryForTest,
+  trackDualDeliveryTopicLookup,
 } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
@@ -768,7 +769,7 @@ async function processClaimedMessage(
 ): Promise<void> {
   const log = getLog();
   const { messageId, chatId, isGroup, senderOpenId } = base;
-  const incomingThreadId = isGroup ? data.message?.thread_id : undefined;
+  let incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
   let commitUnpairedFlat: (() => boolean) | undefined;
@@ -797,21 +798,29 @@ async function processClaimedMessage(
       return;
     }
 
-    const createTime = data.message?.create_time ?? '';
-    if (createTime) {
-      const logicalInput = {
-        appId: botAppId,
-        chatId,
-        senderOpenId,
-        createTime,
-        messageType: msgType,
-        rawContent,
-        messageId,
-        threadId: data.message?.thread_id ?? '',
-      };
-      const key = logicalSendKey(logicalInput);
-      if (key) inboxIdentity = 'feishu-logical:' + key;
-      const paired = await coordinateDualDelivery(logicalInput);
+    const { create_time: createTime = '', root_id: rootId, parent_id: parentId } = data.message ?? {};
+    const delivery = { appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent };
+    const logicalKey = createTime ? logicalSendKey(delivery) : null;
+    if (logicalKey) inboxIdentity = 'feishu-logical:' + logicalKey;
+    let pairing: ReturnType<typeof coordinateDualDelivery> | undefined;
+    const needsTopicLookup = !incomingThreadId && (rootId || parentId);
+    const finishLookup = needsTopicLookup ? trackDualDeliveryTopicLookup(delivery) : undefined;
+    try {
+      if (needsTopicLookup) {
+        incomingThreadId = await outbound.readGroupTopicThreadId(chatId, messageId, { rootId, parentId }).catch(() => undefined);
+        if (!isActiveConnection(generation, botAppId)) {
+          if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+            abandonInboundTurn(botAppId, messageId);
+          }
+          return;
+        }
+      }
+      if (createTime) pairing = coordinateDualDelivery({ ...delivery, messageId, threadId: incomingThreadId ?? '' });
+    } finally {
+      finishLookup?.();
+    }
+    if (pairing) {
+      const paired = await pairing;
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');
         return;
