@@ -12,7 +12,7 @@ import {
 import { GitExecError } from '../worktree/gitExec';
 
 import { deterministicLabel } from './gitSnapshotLabeler';
-import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { enqueueGitRepoWrite, type GitRepoWriteQueueTiming } from './gitRepoWriteQueue';
 import { SnapshotGitIsolationError } from './isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from './snapshotFileFilter';
 import type {
@@ -60,6 +60,7 @@ export interface GitSnapshotCoordinatorDeps {
   shouldSkipDispatchIntent?: (sessionId: string) => boolean;
   dispatchIntentTimeoutMs?: number;
   snapshotTimeoutMs?: number;
+  slowSnapshotThresholdMs?: number;
   readAutoSnapshotEnabled: () => boolean;
   readAutoInitProjectGit?: () => boolean;
   detectRepoRoot: (workingDir: string) => Promise<string | null>;
@@ -112,9 +113,57 @@ export interface TurnStartMetadata {
 
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
 const TURN_DISPATCH_INTENT_BUDGET_MS = 15_000;
+const SLOW_SNAPSHOT_DIAGNOSTIC_MS = 2_000;
 const TIMEOUT_BACKOFF_BASE_MS = 60_000;
 const TIMEOUT_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_TIMEOUT_BACKOFF_REPOS = 256;
+
+interface SnapshotStageTimings {
+  phase: 'turn-start' | 'turn-end';
+  stage: string;
+  startedAtMs: number;
+  resolveSessionMs?: number;
+  queueWaitMs?: number;
+  revalidateMs?: number;
+  queuedBehindActive?: boolean;
+  metadataWaitMs?: number;
+  savepointMs?: number;
+  markerMs?: number;
+}
+
+function buildSnapshotDiagnosticMeta(
+  trace: SnapshotStageTimings,
+  budget: OperationBudget | undefined,
+): Record<string, unknown> {
+  const gitSummary = budget?.getGitCommandSummary();
+  return {
+    phase: trace.phase,
+    stage: trace.stage,
+    elapsedMs: Math.max(0, Math.round(performance.now() - trace.startedAtMs)),
+    ...(trace.resolveSessionMs !== undefined ? { resolveSessionMs: trace.resolveSessionMs } : {}),
+    ...(trace.queueWaitMs !== undefined ? { queueWaitMs: trace.queueWaitMs } : {}),
+    ...(trace.queuedBehindActive !== undefined ? { queuedBehindActive: trace.queuedBehindActive } : {}),
+    ...(trace.revalidateMs !== undefined ? { revalidateMs: trace.revalidateMs } : {}),
+    ...(trace.metadataWaitMs !== undefined ? { metadataWaitMs: trace.metadataWaitMs } : {}),
+    ...(trace.savepointMs !== undefined ? { savepointMs: trace.savepointMs } : {}),
+    ...(trace.markerMs !== undefined ? { markerMs: trace.markerMs } : {}),
+    ...(gitSummary ?? {}),
+  };
+}
+
+function applyQueueTiming(
+  trace: SnapshotStageTimings,
+  timing: Pick<GitRepoWriteQueueTiming, 'queueWaitMs' | 'revalidateMs' | 'queuedBehindActive'> & {
+    failedStage?: GitRepoWriteQueueTiming['failedStage'];
+  },
+): void {
+  trace.queueWaitMs = timing.queueWaitMs;
+  trace.revalidateMs = timing.revalidateMs;
+  trace.queuedBehindActive = timing.queuedBehindActive;
+  if (timing.failedStage === 'revalidate') {
+    trace.stage = 'revalidate';
+  }
+}
 
 interface RepoTimeoutBackoff {
   consecutiveTimeouts: number;
@@ -228,16 +277,23 @@ export class GitSnapshotCoordinator {
   }
 
   private async captureTurnStart(sessionId: string, record: TurnStartRecord): Promise<void> {
+    const timings: SnapshotStageTimings = {
+      phase: 'turn-start',
+      stage: 'resolve-session',
+      startedAtMs: performance.now(),
+    };
     try {
       if (!record.autoSnapshotEnabled) {
         return;
       }
 
+      const resolveStartedAt = performance.now();
       const resolved = await this.resolveSession(
         sessionId,
         record.autoSnapshotEnabled,
         record.autoInitProjectGit,
       );
+      timings.resolveSessionMs = Math.max(0, Math.round(performance.now() - resolveStartedAt));
       if (!resolved) {
         return;
       }
@@ -247,9 +303,14 @@ export class GitSnapshotCoordinator {
       this.registerActiveTurn(resolved.repoRoot, record);
       const metadataPromise = record.metadata ? Promise.resolve(record.metadata) : this.resolveTurnStartMetadata(sessionId);
       void metadataPromise.catch(() => {});
+      timings.stage = 'queue-wait';
       await enqueueGitRepoWrite(resolved.repoRoot, async () => {
+        timings.stage = 'metadata';
+        const metadataStartedAt = performance.now();
         const metadata = await operationWait(metadataPromise);
+        timings.metadataWaitMs = Math.max(0, Math.round(performance.now() - metadataStartedAt));
         record.metadata = metadata;
+        let savepointFailedStage: string | undefined;
         try {
           const backoff = this.getActiveTimeoutBackoff(resolved.repoRoot);
           if (backoff) {
@@ -260,34 +321,60 @@ export class GitSnapshotCoordinator {
               retryAfterMs: Math.max(0, backoff.untilMs - Date.now()),
             });
           } else {
-            const turnStart = await operationWait(this.createTurnStartSavepoint(
-              sessionId,
-              resolved.repoRoot,
-              metadata,
-            ));
+            timings.stage = 'savepoint';
+            const savepointStartedAt = performance.now();
+            let turnStart: { commit: string | undefined; skippedFingerprints: SkippedFileFingerprint[] };
+            try {
+              turnStart = await operationWait(this.createTurnStartSavepoint(
+                sessionId,
+                resolved.repoRoot,
+                metadata,
+              ));
+            } finally {
+              timings.savepointMs = Math.max(0, Math.round(performance.now() - savepointStartedAt));
+            }
             this.clearTimeoutBackoff(resolved.repoRoot);
             record.turnStartCommit = turnStart.commit;
             record.turnStartSkippedFingerprints = turnStart.skippedFingerprints;
           }
         } catch (err) {
+          savepointFailedStage = timings.stage;
           if (isSnapshotTimeoutError(err)) {
-            this.recordTimeoutBackoff(resolved.repoRoot, sessionId);
+            this.recordTimeoutBackoff(
+              resolved.repoRoot,
+              sessionId,
+              buildSnapshotDiagnosticMeta(timings, currentOperationBudget()),
+            );
           }
           throw err;
         } finally {
           if (!record.turnStartCommit && resolved.savepointRewind) {
-            record.rewindGapRecorded = await this.createRewindBlockedMarker(
-              sessionId, resolved.repoRoot,
-              'File rewind gap: turn-start baseline unavailable',
-              '[git-snapshot] rewind gap marker created', metadata,
-            );
+            if (!savepointFailedStage) {
+              timings.stage = 'rewind-marker';
+            }
+            const markerStartedAt = performance.now();
+            try {
+              record.rewindGapRecorded = await this.createRewindBlockedMarker(
+                sessionId, resolved.repoRoot,
+                'File rewind gap: turn-start baseline unavailable',
+                '[git-snapshot] rewind gap marker created', metadata,
+              );
+            } finally {
+              timings.markerMs = Math.max(0, Math.round(performance.now() - markerStartedAt));
+            }
           }
         }
+      }, {
+        onEntered: (timing) => applyQueueTiming(timings, timing),
+        onTiming: (timing) => applyQueueTiming(timings, timing),
       });
       record.metadata ??= await operationWait(metadataPromise);
+      timings.stage = 'completed';
+      this.logSlowSnapshotIfNeeded(sessionId, timings);
     } catch (err) {
       this.deps.logger.warn('[git-snapshot] onTurnStart failed (swallowed)', {
         sessionId,
+        ...buildSnapshotDiagnosticMeta(timings, currentOperationBudget()),
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -300,6 +387,11 @@ export class GitSnapshotCoordinator {
   }
 
   private async captureTurnEnd(sessionId: string, turnStart: TurnStartRecord | undefined): Promise<void> {
+    const timings: SnapshotStageTimings = {
+      phase: 'turn-end',
+      stage: 'await-turn-start',
+      startedAtMs: performance.now(),
+    };
     try {
       const autoSnapshotEnabled = turnStart?.autoSnapshotEnabled ?? this.deps.readAutoSnapshotEnabled();
       const autoInitProjectGit = turnStart
@@ -310,20 +402,35 @@ export class GitSnapshotCoordinator {
         await operationWait(turnStart.promise);
       }
 
+      timings.stage = 'resolve-session';
+      const resolveStartedAt = performance.now();
       const resolved = await this.resolveSession(
         sessionId,
         autoSnapshotEnabled,
         autoInitProjectGit,
       );
+      timings.resolveSessionMs = Math.max(0, Math.round(performance.now() - resolveStartedAt));
       if (!resolved) return;
 
+      timings.stage = 'queue-wait';
       await enqueueGitRepoWrite(resolved.repoRoot, async () => {
-        if (turnStart) await operationWait(turnStart.promise);
-        await this.snapshotAfterEdit(sessionId, resolved, turnStart);
+        if (turnStart) {
+          timings.stage = 'await-turn-start';
+          await operationWait(turnStart.promise);
+        }
+        await this.snapshotAfterEdit(sessionId, resolved, turnStart, timings);
+      }, {
+        onEntered: (timing) => applyQueueTiming(timings, timing),
+        onTiming: (timing) => applyQueueTiming(timings, timing),
       });
+      timings.stage = 'completed';
+      if (timings.savepointMs !== undefined) {
+        this.logSlowSnapshotIfNeeded(sessionId, timings);
+      }
     } catch (err) {
       this.deps.logger.warn('[git-snapshot] onTurnEnd failed (swallowed)', {
         sessionId,
+        ...buildSnapshotDiagnosticMeta(timings, currentOperationBudget()),
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -394,6 +501,7 @@ export class GitSnapshotCoordinator {
     sessionId: string,
     { repoRoot, savepointRewind }: ResolvedSnapshotSession,
     turnStart: TurnStartRecord | undefined,
+    timings: SnapshotStageTimings,
   ): Promise<void> {
     const baseline =
       turnStart?.repoRoot === repoRoot ? turnStart.turnStartCommit : undefined;
@@ -403,6 +511,8 @@ export class GitSnapshotCoordinator {
         repoRoot,
       });
       if (savepointRewind && !turnStart?.rewindGapRecorded) {
+        timings.stage = 'rewind-marker';
+        const markerStartedAt = performance.now();
         await this.createRewindBlockedMarker(
           sessionId,
           repoRoot,
@@ -410,11 +520,15 @@ export class GitSnapshotCoordinator {
           '[git-snapshot] rewind gap marker created',
           turnStart?.metadata ?? {},
         );
+        timings.markerMs = Math.max(0, Math.round(performance.now() - markerStartedAt));
       }
       return;
     }
 
+    timings.stage = 'metadata';
+    const metadataStartedAt = performance.now();
     const metadata = turnStart?.metadata ?? await this.resolveTurnStartMetadata(sessionId);
+    timings.metadataWaitMs = Math.max(0, Math.round(performance.now() - metadataStartedAt));
 
     if (turnStart?.overlappedWithPeer) {
       this.deps.logger.warn('[git-snapshot] concurrent session turn on the same repo', {
@@ -422,6 +536,8 @@ export class GitSnapshotCoordinator {
         repoRoot,
       });
       if (savepointRewind) {
+        timings.stage = 'rewind-marker';
+        const markerStartedAt = performance.now();
         await this.createRewindBlockedMarker(
           sessionId,
           repoRoot,
@@ -429,44 +545,59 @@ export class GitSnapshotCoordinator {
           '[git-snapshot] rewind gap marker created',
           metadata,
         );
+        timings.markerMs = Math.max(0, Math.round(performance.now() - markerStartedAt));
       }
       return;
     }
 
     let result: ShadowSavepointResult;
     try {
-      result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
-        sessionId,
-        captureBudget: AUTO_CAPTURE_BUDGET,
-        label: (diff) => deterministicLabel(diff.diffStat),
-        meta: {
-          kind: 'after-edit',
-          baselineCommit: baseline,
-          ...(metadata.anchor ? { anchor: metadata.anchor } : {}),
-          ...(metadata.attemptId ? { attemptId: metadata.attemptId } : {}),
-        },
-        skipIfTreeEquals: baseline,
-        recordUnchanged: true,
-        baselineSkippedFingerprints: turnStart?.turnStartSkippedFingerprints ?? [],
-      }));
+      timings.stage = 'savepoint';
+      const savepointStartedAt = performance.now();
+      try {
+        result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
+          sessionId,
+          captureBudget: AUTO_CAPTURE_BUDGET,
+          label: (diff) => deterministicLabel(diff.diffStat),
+          meta: {
+            kind: 'after-edit',
+            baselineCommit: baseline,
+            ...(metadata.anchor ? { anchor: metadata.anchor } : {}),
+            ...(metadata.attemptId ? { attemptId: metadata.attemptId } : {}),
+          },
+          skipIfTreeEquals: baseline,
+          recordUnchanged: true,
+          baselineSkippedFingerprints: turnStart?.turnStartSkippedFingerprints ?? [],
+        }));
+      } finally {
+        timings.savepointMs = Math.max(0, Math.round(performance.now() - savepointStartedAt));
+      }
       this.clearTimeoutBackoff(repoRoot);
     } catch (err) {
+      const diagMeta = buildSnapshotDiagnosticMeta(timings, currentOperationBudget());
       if (isSnapshotTimeoutError(err)) {
-        this.recordTimeoutBackoff(repoRoot, sessionId);
+        this.recordTimeoutBackoff(repoRoot, sessionId, diagMeta);
       }
       this.deps.logger.warn('[git-snapshot] after-edit savepoint failed', {
         sessionId,
         repoRoot,
+        ...diagMeta,
         error: err instanceof Error ? err.message : String(err),
       });
       if (savepointRewind) {
-        await this.createRewindBlockedMarker(
-          sessionId,
-          repoRoot,
-          'File rewind gap: after-edit savepoint failed',
-          '[git-snapshot] rewind gap marker created',
-          metadata,
-        );
+        timings.stage = 'rewind-marker';
+        const markerStartedAt = performance.now();
+        try {
+          await this.createRewindBlockedMarker(
+            sessionId,
+            repoRoot,
+            'File rewind gap: after-edit savepoint failed',
+            '[git-snapshot] rewind gap marker created',
+            metadata,
+          );
+        } finally {
+          timings.markerMs = Math.max(0, Math.round(performance.now() - markerStartedAt));
+        }
       }
       return;
     }
@@ -695,7 +826,11 @@ export class GitSnapshotCoordinator {
     return Date.now() < entry.untilMs ? entry : null;
   }
 
-  private recordTimeoutBackoff(repoRoot: string, sessionId: string): void {
+  private recordTimeoutBackoff(
+    repoRoot: string,
+    sessionId: string,
+    diagnosticMeta?: Record<string, unknown>,
+  ): void {
     const key = normalizeRepoBackoffKey(repoRoot);
     const prev = this.repoTimeoutBackoff.get(key);
     const consecutiveTimeouts = (prev?.consecutiveTimeouts ?? 0) + 1;
@@ -718,6 +853,17 @@ export class GitSnapshotCoordinator {
       repoRoot,
       consecutiveTimeouts,
       backoffMs,
+      ...(diagnosticMeta ?? {}),
+    });
+  }
+
+  private logSlowSnapshotIfNeeded(sessionId: string, timings: SnapshotStageTimings): void {
+    const thresholdMs = this.deps.slowSnapshotThresholdMs ?? SLOW_SNAPSHOT_DIAGNOSTIC_MS;
+    const elapsedMs = Math.max(0, Math.round(performance.now() - timings.startedAtMs));
+    if (elapsedMs < thresholdMs) return;
+    this.deps.logger.info('[git-snapshot] slow snapshot diagnostic', {
+      sessionId,
+      ...buildSnapshotDiagnosticMeta(timings, currentOperationBudget()),
     });
   }
 

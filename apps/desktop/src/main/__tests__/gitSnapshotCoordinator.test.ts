@@ -1291,4 +1291,197 @@ describe('per-repo snapshot timeout backoff', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
     expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
   });
+
+  it('logs sanitized queue-wait and per-stage timing diagnostics on timeout and slow snapshots', async () => {
+    vi.useFakeTimers();
+    const release = deferred<void>();
+    const blocker = enqueueGitRepoWrite('/diag-repo', () => release.promise);
+    const deps = makeDeps({
+      snapshotTimeoutMs: 50,
+      detectRepoRoot: vi.fn().mockResolvedValue('/diag-repo'),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    const start = coordinator.onTurnStart('s-queue-timeout');
+    await vi.advanceTimersByTimeAsync(50);
+    await start;
+    release.resolve();
+    await blocker;
+
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-queue-timeout',
+        phase: 'turn-start',
+        stage: 'queue-wait',
+        queuedBehindActive: true,
+        queueWaitMs: expect.any(Number),
+        elapsedMs: expect.any(Number),
+      }),
+    );
+
+    expect(
+      JSON.stringify(
+        vi.mocked(deps.logger.warn).mock.calls.filter(([msg]) => msg === '[git-snapshot] onTurnStart failed (swallowed)'),
+      ),
+    ).not.toContain('/diag-repo');
+
+    const slowDeps = makeDeps({
+      snapshotTimeoutMs: 5_000,
+      slowSnapshotThresholdMs: 40,
+      detectRepoRoot: vi.fn().mockResolvedValue('/slow-repo'),
+      createShadowSavepoint: vi.fn().mockImplementation(async () => {
+        currentOperationBudget()?.recordGitCommand('status', 15, 'ok');
+        currentOperationBudget()?.recordGitCommand('write-tree', 45, 'ok');
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return savepointResult('slow-hash');
+      }),
+    });
+    const slowCoordinator = new GitSnapshotCoordinator(slowDeps);
+    const slowStart = slowCoordinator.onTurnStart('s-slow');
+    await vi.advanceTimersByTimeAsync(60);
+    await slowStart;
+
+    expect(slowDeps.logger.info).toHaveBeenCalledWith(
+      '[git-snapshot] slow snapshot diagnostic',
+      expect.objectContaining({
+        sessionId: 's-slow',
+        phase: 'turn-start',
+        stage: 'completed',
+        queueWaitMs: expect.any(Number),
+        savepointMs: expect.any(Number),
+        elapsedMs: expect.any(Number),
+        gitCommandCount: 2,
+        gitTotalMs: 60,
+        lastGitCommand: 'write-tree',
+        gitSubcommands: {
+          status: { count: 1, totalMs: 15 },
+          'write-tree': { count: 1, totalMs: 45 },
+        },
+      }),
+    );
+    expect(
+      JSON.stringify(
+        vi.mocked(slowDeps.logger.info).mock.calls.filter(([msg]) => msg === '[git-snapshot] slow snapshot diagnostic'),
+      ),
+    ).not.toContain('/slow-repo');
+
+    const savepointTimeoutDeps = makeDeps({
+      snapshotTimeoutMs: 50,
+      detectRepoRoot: vi.fn().mockResolvedValue('/savepoint-timeout-repo'),
+      createShadowSavepoint: vi.fn().mockImplementation(async () => {
+        currentOperationBudget()?.recordGitCommand('add', 45, 'timed-out');
+        await new Promise(() => {});
+        return savepointResult('never');
+      }),
+    });
+    const savepointTimeoutCoordinator = new GitSnapshotCoordinator(savepointTimeoutDeps);
+    const savepointTimeoutStart = savepointTimeoutCoordinator.onTurnStart('s-savepoint-timeout');
+    await vi.advanceTimersByTimeAsync(50);
+    await savepointTimeoutStart;
+
+    expect(savepointTimeoutDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] snapshot timed out; entering repo timeout backoff',
+      expect.objectContaining({
+        sessionId: 's-savepoint-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        queuedBehindActive: false,
+        queueWaitMs: 0,
+        lastGitCommand: 'add',
+        lastGitOutcome: 'timed-out',
+      }),
+    );
+    expect(savepointTimeoutDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-savepoint-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        queuedBehindActive: false,
+        queueWaitMs: 0,
+        savepointMs: expect.any(Number),
+        lastGitCommand: 'add',
+      }),
+    );
+
+    const codexTimeoutDeps = makeDeps({
+      snapshotTimeoutMs: 50,
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/codex-timeout-repo', agentKind: 'codex' }),
+      detectRepoRoot: vi.fn().mockResolvedValue('/codex-timeout-repo'),
+      createShadowSavepoint: vi.fn().mockImplementation(async () => {
+        currentOperationBudget()?.recordGitCommand('mktree', 45, 'timed-out');
+        await new Promise(() => {});
+        return savepointResult('never');
+      }),
+    });
+    const codexTimeoutCoordinator = new GitSnapshotCoordinator(codexTimeoutDeps);
+    const codexTimeoutStart = codexTimeoutCoordinator.onTurnStart('s-codex-timeout');
+    await vi.advanceTimersByTimeAsync(50);
+    await codexTimeoutStart;
+
+    expect(codexTimeoutDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] snapshot timed out; entering repo timeout backoff',
+      expect.objectContaining({
+        sessionId: 's-codex-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        lastGitCommand: 'mktree',
+      }),
+    );
+    expect(codexTimeoutDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-codex-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        savepointMs: expect.any(Number),
+        lastGitCommand: 'mktree',
+      }),
+    );
+
+    const codexErrorDeps = makeDeps({
+      snapshotTimeoutMs: 5_000,
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/codex-err-repo', agentKind: 'codex' }),
+      detectRepoRoot: vi.fn().mockResolvedValue('/codex-err-repo'),
+      createShadowSavepoint: vi.fn().mockRejectedValue(new Error('savepoint boom')),
+      createShadowMarker: vi.fn().mockResolvedValue('marker-hash'),
+    });
+    const codexErrorCoordinator = new GitSnapshotCoordinator(codexErrorDeps);
+    await codexErrorCoordinator.onTurnStart('s-codex-error');
+
+    expect(codexErrorDeps.createShadowMarker).toHaveBeenCalledOnce();
+    expect(codexErrorDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-codex-error',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        savepointMs: expect.any(Number),
+        markerMs: expect.any(Number),
+        error: 'savepoint boom',
+      }),
+    );
+
+    const codexMarkerFailDeps = makeDeps({
+      snapshotTimeoutMs: 5_000,
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/codex-marker-repo', agentKind: 'codex' }),
+      detectRepoRoot: vi.fn().mockResolvedValue('/codex-marker-repo'),
+      createShadowSavepoint: vi.fn().mockResolvedValue({ commit: null, skippedFingerprints: [] }),
+      createShadowMarker: vi.fn().mockRejectedValue(new Error('marker boom')),
+    });
+    const codexMarkerFailCoordinator = new GitSnapshotCoordinator(codexMarkerFailDeps);
+    await codexMarkerFailCoordinator.onTurnStart('s-codex-marker-fail');
+
+    expect(codexMarkerFailDeps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-codex-marker-fail',
+        phase: 'turn-start',
+        stage: 'rewind-marker',
+        markerMs: expect.any(Number),
+        error: 'marker boom',
+      }),
+    );
+  });
 });

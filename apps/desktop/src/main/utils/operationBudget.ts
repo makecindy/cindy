@@ -2,18 +2,112 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate } from 'node:timers/promises';
 import path from 'node:path';
 
+export interface GitDirectoryQuarantineToken {
+  confirmProcessTreeExited: () => Promise<boolean>;
+  verifyDirectoryReady?: (dir: string) => Promise<boolean>;
+}
+
+export interface OperationGitCommandSummary {
+  gitCommandCount: number;
+  gitTotalMs: number;
+  lastGitCommand?: string;
+  lastGitCommandMs?: number;
+  lastGitOutcome?: 'ok' | 'error' | 'timed-out' | 'aborted';
+  gitSubcommands: Record<string, { count: number; totalMs: number }>;
+}
+
+interface GitDirectoryQuarantineState {
+  permanent: boolean;
+  tokens: Set<GitDirectoryQuarantineToken>;
+  verifyDirectoryReady?: (dir: string) => Promise<boolean>;
+  revalidating?: Promise<boolean>;
+}
+
+const MAX_RECORDED_GIT_SUBCOMMANDS = 128;
 const current = new AsyncLocalStorage<OperationBudget>();
-const uncertainGitDirectories = new Set<string>();
+const uncertainGitDirectories = new Map<string, GitDirectoryQuarantineState>();
 const directoryKey = (dir: string) =>
   process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
 
-export function quarantineGitDirectory(dir: string): void {
-  uncertainGitDirectories.add(directoryKey(dir));
+export function quarantineGitDirectory(dir: string, token?: GitDirectoryQuarantineToken): void {
+  const key = directoryKey(dir);
+  let state = uncertainGitDirectories.get(key);
+  if (!state) {
+    state = { permanent: false, tokens: new Set() };
+    uncertainGitDirectories.set(key, state);
+  }
+  if (!token) {
+    state.permanent = true;
+    return;
+  }
+  state.tokens.add(token);
+  if (token.verifyDirectoryReady) {
+    state.verifyDirectoryReady = token.verifyDirectoryReady;
+  }
+}
+
+export function isGitDirectoryQuarantined(dir: string): boolean {
+  return uncertainGitDirectories.has(directoryKey(dir));
 }
 
 export function assertGitDirectoryReady(dir: string): void {
   if (uncertainGitDirectories.has(directoryKey(dir))) {
-    throw new Error('Git process cleanup unconfirmed; repository writes disabled until restart');
+    throw new Error('Git process cleanup unconfirmed; repository writes disabled until revalidation succeeds');
+  }
+}
+
+export async function revalidateGitDirectory(dir: string): Promise<boolean> {
+  const key = directoryKey(dir);
+  const state = uncertainGitDirectories.get(key);
+  if (!state) return true;
+  if (state.permanent) return false;
+  if (state.revalidating) return state.revalidating;
+
+  const probe = (async (): Promise<boolean> => {
+    for (const token of [...state.tokens]) {
+      let exited = false;
+      try {
+        exited = await token.confirmProcessTreeExited();
+      } catch {
+        exited = false;
+      }
+      if (exited) {
+        state.tokens.delete(token);
+      }
+    }
+    if (state.permanent || state.tokens.size > 0) {
+      return false;
+    }
+    if (state.verifyDirectoryReady) {
+      let ready = false;
+      try {
+        ready = await state.verifyDirectoryReady(dir);
+      } catch {
+        ready = false;
+      }
+      if (!ready) return false;
+    }
+    if (state.permanent || state.tokens.size > 0) {
+      return false;
+    }
+    if (uncertainGitDirectories.get(key) === state) {
+      uncertainGitDirectories.delete(key);
+    }
+    return true;
+  })().finally(() => {
+    if (state.revalidating === probe) {
+      state.revalidating = undefined;
+    }
+  });
+  state.revalidating = probe;
+  return probe;
+}
+
+export async function ensureGitDirectoryReady(dir: string): Promise<void> {
+  if (!uncertainGitDirectories.has(directoryKey(dir))) return;
+  const ready = await operationWait(revalidateGitDirectory(dir));
+  if (!ready) {
+    assertGitDirectoryReady(dir);
   }
 }
 
@@ -38,9 +132,53 @@ export class OperationBudget {
   readonly signal = this.controller.signal;
   readonly deadlineAtMs: number;
   private readonly children = new Set<Promise<unknown>>();
+  private gitCommandCount = 0;
+  private gitTotalMs = 0;
+  private lastGitCommand?: string;
+  private lastGitCommandMs?: number;
+  private lastGitOutcome?: 'ok' | 'error' | 'timed-out' | 'aborted';
+  private readonly gitSubcommands = new Map<string, { count: number; totalMs: number }>();
 
   constructor(readonly timeoutMs: number) {
     this.deadlineAtMs = performance.now() + timeoutMs;
+  }
+
+  recordGitCommand(
+    gitCommand: string,
+    durationMs: number,
+    outcome: 'ok' | 'error' | 'timed-out' | 'aborted',
+  ): void {
+    const boundedMs = Math.max(0, Math.round(durationMs));
+    this.gitCommandCount += 1;
+    this.gitTotalMs += boundedMs;
+    this.lastGitCommand = gitCommand;
+    this.lastGitCommandMs = boundedMs;
+    this.lastGitOutcome = outcome;
+    if (this.gitSubcommands.size < MAX_RECORDED_GIT_SUBCOMMANDS || this.gitSubcommands.has(gitCommand)) {
+      const existing = this.gitSubcommands.get(gitCommand);
+      if (existing) {
+        existing.count += 1;
+        existing.totalMs += boundedMs;
+      } else {
+        this.gitSubcommands.set(gitCommand, { count: 1, totalMs: boundedMs });
+      }
+    }
+  }
+
+  getGitCommandSummary(): OperationGitCommandSummary | undefined {
+    if (this.gitCommandCount === 0) return undefined;
+    const gitSubcommands: Record<string, { count: number; totalMs: number }> = {};
+    for (const [cmd, stats] of this.gitSubcommands) {
+      gitSubcommands[cmd] = { count: stats.count, totalMs: stats.totalMs };
+    }
+    return {
+      gitCommandCount: this.gitCommandCount,
+      gitTotalMs: this.gitTotalMs,
+      ...(this.lastGitCommand ? { lastGitCommand: this.lastGitCommand } : {}),
+      ...(this.lastGitCommandMs !== undefined ? { lastGitCommandMs: this.lastGitCommandMs } : {}),
+      ...(this.lastGitOutcome ? { lastGitOutcome: this.lastGitOutcome } : {}),
+      gitSubcommands,
+    };
   }
 
   cancel(reason: unknown = new Error('Snapshot cancelled')): void {

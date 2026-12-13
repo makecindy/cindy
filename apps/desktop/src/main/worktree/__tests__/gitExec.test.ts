@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { OperationBudget } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -290,6 +292,113 @@ describe('gitExec timeoutMs', () => {
     expect(write).not.toHaveBeenCalled();
     await enqueueGitRepoWrite('/independent-snapshot', write);
     expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('recovers a quarantined Windows repository once timed-out descendants exit and repo revalidation passes', async () => {
+    setPlatform('win32');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-win-quarantine-'));
+    fs.mkdirSync(path.join(repo, '.git'));
+    try {
+      const state = installExecFileMock();
+      state.psHangUntilTimeout = true;
+      mocks.killProcessTree.mockImplementation(
+        (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
+      );
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+        if (pid === 4242 && signal === 0) {
+          throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+        }
+        return true;
+      }) as typeof process.kill);
+
+      const budget = new OperationBudget(50);
+      const pending = budget.run(() => enqueueGitRepoWrite(repo, () => gitExec(['status'], repo)));
+      probe(pending);
+      await vi.advanceTimersByTimeAsync(1_050);
+      state.gitCb!(new Error('killed'), '', '');
+      await expect(pending).rejects.toThrow('deadline');
+
+      state.psHangUntilTimeout = false;
+      state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
+      const write = vi.fn(async () => 'recovered');
+      await expect(enqueueGitRepoWrite(repo, write)).rejects.toThrow('cleanup unconfirmed');
+      expect(write).not.toHaveBeenCalled();
+
+      state.psTable = [];
+      const indexLock = path.join(repo, '.git', 'index.lock');
+      fs.writeFileSync(indexLock, '');
+      let revParseCalls = 0;
+      const baseExecFile = mocks.execFile.getMockImplementation()!;
+      mocks.execFile.mockImplementation(
+        (file: string, args: string[], opts: unknown, cb?: ExecCb) => {
+          if (file === 'git' && args.includes('rev-parse')) {
+            revParseCalls += 1;
+            const probeChild = new EventEmitter() as FakeChild;
+            probeChild.stdout = new EventEmitter();
+            probeChild.stderr = new EventEmitter();
+            queueMicrotask(() => cb!(null, '.git\n.git\n', ''));
+            return probeChild;
+          }
+          return baseExecFile(file, args, opts, cb);
+        },
+      );
+      await expect(enqueueGitRepoWrite(repo, write)).rejects.toThrow('cleanup unconfirmed');
+      expect(revParseCalls).toBe(1);
+      expect(write).not.toHaveBeenCalled();
+
+      fs.rmSync(indexLock);
+      await expect(enqueueGitRepoWrite(repo, write)).resolves.toBe('recovered');
+      expect(revParseCalls).toBe(2);
+      expect(write).toHaveBeenCalledOnce();
+      killSpy.mockRestore();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers a quarantined POSIX repository after a watchdog-expired process group later exits', async () => {
+    setPlatform('linux');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-posix-quarantine-'));
+    fs.mkdirSync(path.join(repo, '.git'));
+    try {
+      const state = installExecFileMock();
+      const { group } = installProcessKillMock();
+      mocks.killProcessTree.mockImplementation(
+        (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
+      );
+      const budget = new OperationBudget(50);
+      const pending = budget.run(() => enqueueGitRepoWrite(repo, () => gitExec(['status'], repo)));
+      probe(pending);
+      await vi.advanceTimersByTimeAsync(3_050);
+      await expect(pending).rejects.toThrow('deadline');
+
+      const write = vi.fn(async () => 'recovered');
+      await expect(enqueueGitRepoWrite(repo, write)).rejects.toThrow('cleanup unconfirmed');
+      expect(write).not.toHaveBeenCalled();
+
+      group.alive = false;
+      state.child.emit('close', 137, 'SIGKILL');
+      let revParseCalls = 0;
+      const baseExecFile = mocks.execFile.getMockImplementation()!;
+      mocks.execFile.mockImplementation(
+        (file: string, args: string[], opts: unknown, cb?: ExecCb) => {
+          if (file === 'git' && args.includes('rev-parse')) {
+            revParseCalls += 1;
+            const probeChild = new EventEmitter() as FakeChild;
+            probeChild.stdout = new EventEmitter();
+            probeChild.stderr = new EventEmitter();
+            queueMicrotask(() => cb!(null, '.git\n.git\n', ''));
+            return probeChild;
+          }
+          return baseExecFile(file, args, opts, cb);
+        },
+      );
+      await expect(enqueueGitRepoWrite(repo, write)).resolves.toBe('recovered');
+      expect(revParseCalls).toBe(1);
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
   it('keeps advancing Git progress alive beyond the idle budget, but repeated progress still times out', async () => {
     setPlatform('win32');

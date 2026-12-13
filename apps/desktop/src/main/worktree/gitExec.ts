@@ -1,9 +1,15 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { statSync } from 'node:fs';
+import { statSync, type Dirent } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
+import {
+  currentOperationBudget,
+  ensureGitDirectoryReady,
+  type GitDirectoryQuarantineToken,
+  quarantineGitDirectory,
+} from '../utils/operationBudget';
 
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
@@ -73,6 +79,7 @@ export class GitExecError extends Error {
   readonly timedOut: boolean;
   readonly aborted: boolean;
   readonly cleanupUnconfirmed: boolean;
+  readonly quarantineToken?: GitDirectoryQuarantineToken;
 
   constructor(opts: {
     args: readonly string[];
@@ -83,6 +90,7 @@ export class GitExecError extends Error {
     timedOut?: boolean;
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
+    quarantineToken?: GitDirectoryQuarantineToken;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -98,6 +106,7 @@ export class GitExecError extends Error {
     this.timedOut = opts.timedOut ?? false;
     this.aborted = opts.aborted ?? false;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
+    this.quarantineToken = opts.quarantineToken;
   }
 }
 
@@ -138,6 +147,101 @@ export const KILL_CLEANUP_BUDGET_MS = 3_000;
 const WIN32_PS_QUERY_TIMEOUT_MS = 3_000;
 const WIN32_SNAPSHOT_TIMEOUT_MS = 1_000;
 const WIN32_DESCENDANT_POLL_INTERVAL_MS = 250;
+const QUARANTINE_REVALIDATE_TIMEOUT_MS = 2_000;
+const MAX_LOCK_SCAN_ENTRIES = 16_384;
+const MAX_LOCK_SCAN_DEPTH = 8;
+
+const ALLOWLISTED_GIT_SUBCOMMANDS = new Set([
+  '--version', 'add', 'branch', 'cat-file', 'check-ref-format', 'checkout', 'commit', 'commit-tree',
+  'config', 'diff', 'diff-index', 'fetch', 'for-each-ref', 'init', 'log', 'ls-files', 'ls-tree',
+  'merge-base', 'merge-tree', 'mktree', 'multi-pack-index', 'read-tree', 'rebase', 'remote',
+  'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'show', 'show-ref', 'sparse-checkout',
+  'stash', 'status', 'switch', 'symbolic-ref', 'update-index', 'update-ref', 'worktree', 'write-tree',
+]);
+
+function allowlistedGitSubcommand(args: readonly string[]): string {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i++];
+    if (arg === '-c' || arg === '-C') i++;
+    else if (arg === '--no-optional-locks' || arg === '--literal-pathspecs' || arg === '--no-pager') continue;
+    else return ALLOWLISTED_GIT_SUBCOMMANDS.has(arg) ? arg : 'other';
+  }
+  return 'other';
+}
+
+async function directoryContainsGitLockFile(
+  dirPath: string,
+  recursive: boolean,
+  depth = 0,
+  budget = { remaining: MAX_LOCK_SCAN_ENTRIES },
+): Promise<boolean> {
+  if (depth > MAX_LOCK_SCAN_DEPTH || budget.remaining <= 0) return true;
+  let entries: Dirent[];
+  try {
+    entries = await readdir(dirPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return recursive ? false : true;
+    return true;
+  }
+  for (const entry of entries) {
+    budget.remaining -= 1;
+    if (budget.remaining < 0) return true;
+    if (entry.name.endsWith('.lock')) return true;
+    if (recursive && entry.isDirectory()) {
+      if (await directoryContainsGitLockFile(path.join(dirPath, entry.name), true, depth + 1, budget)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export async function verifyGitDirectoryReady(dir: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileOnce(
+      [
+        '-c', 'gc.auto=0',
+        '-c', 'maintenance.auto=false',
+        '-c', 'core.fsmonitor=',
+        '-c', 'core.useBuiltinFSMonitor=false',
+        '--no-optional-locks',
+        'rev-parse', '--git-dir', '--git-common-dir',
+      ],
+      dir,
+      {
+        timeoutMs: QUARANTINE_REVALIDATE_TIMEOUT_MS,
+        extraEnv: {
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+      },
+      { trackInBudget: false },
+    );
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (lines.length < 2) return false;
+    const gitDirs = new Set([
+      path.resolve(dir, lines[0]),
+      path.resolve(dir, lines[1]),
+    ]);
+    for (const gitDir of gitDirs) {
+      if (await directoryContainsGitLockFile(gitDir, false)) return false;
+      if (await directoryContainsGitLockFile(path.join(gitDir, 'refs'), true)) return false;
+      if (await directoryContainsGitLockFile(path.join(gitDir, 'logs'), true)) return false;
+      if (await directoryContainsGitLockFile(path.join(gitDir, 'reftable'), true)) return false;
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+      quarantineGitDirectory(dir, err.quarantineToken);
+    }
+    return false;
+  }
+}
 
 interface Win32ProcRow {
   pid: number;
@@ -272,7 +376,10 @@ function execFileOnce(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
+  internal?: { trackInBudget?: boolean },
 ): Promise<GitExecResult> {
+  const trackInBudget = internal?.trackInBudget !== false;
+  const budget = trackInBudget ? currentOperationBudget() : undefined;
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
     opts?.assertBeforeSpawn?.();
@@ -280,6 +387,8 @@ function execFileOnce(
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
     const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const startedAtMs = performance.now();
+    const subcommand = allowlistedGitSubcommand(args);
     const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
@@ -312,6 +421,11 @@ function execFileOnce(
     };
     const rejectWithGitError = (error: GitExecError) =>
       settle(() => {
+        budget?.recordGitCommand(
+          subcommand,
+          performance.now() - startedAtMs,
+          error.timedOut ? 'timed-out' : error.aborted ? 'aborted' : 'error',
+        );
         if (error.exitCode === null) {
           const isSpawnEnoent =
             !error.timedOut &&
@@ -331,6 +445,7 @@ function execFileOnce(
       });
     const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
+        budget?.recordGitCommand(subcommand, performance.now() - startedAtMs, 'ok');
         recordGitProcessObserved();
         diagnostic.succeed();
         resolve(result);
@@ -386,9 +501,10 @@ function execFileOnce(
             const exitCode = typeof numericCode === 'number' ? numericCode : null;
             if (errno.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
               stdioReleased = process.platform === 'win32';
-              queueMicrotask(() => startTreeCleanup((treeConfirmedGone) => new GitExecError({
+              queueMicrotask(() => startTreeCleanup((treeConfirmedGone, quarantineToken) => new GitExecError({
                 args, exitCode, stderr: stderrStr, stdout: '', cause: errno,
                 cleanupUnconfirmed: !treeConfirmedGone,
+                quarantineToken,
               })));
               return;
             }
@@ -406,6 +522,10 @@ function execFileOnce(
           resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
         },
       );
+      child.once('close', () => {
+        stdioReleased = true;
+        onStdioReleased?.();
+      });
       if (child.pid !== undefined) {
         if (lowPriority) {
           try {
@@ -443,9 +563,10 @@ function execFileOnce(
         stdout: '',
         cause: cause as NodeJS.ErrnoException,
       });
-      startTreeCleanup((treeConfirmedGone) => new GitExecError({
+      startTreeCleanup((treeConfirmedGone, quarantineToken) => new GitExecError({
         args, exitCode: null, stderr: failure.stderr, stdout: failure.stdout,
         cause: failure.cause, cleanupUnconfirmed: !treeConfirmedGone,
+        quarantineToken,
       }));
     };
     child.once('error', handleChildProcessError);
@@ -460,12 +581,13 @@ function execFileOnce(
         if (settled || timedOut) return;
         if (idleTimer !== undefined) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-          startTreeCleanup((gone) => new GitExecError({
+          startTreeCleanup((gone, quarantineToken) => new GitExecError({
             args,
             exitCode: null,
             stdout: '',
             timedOut: true,
             cleanupUnconfirmed: !gone,
+            quarantineToken,
             stderr: `no Git progress for ${idleMs}ms; process tree ${gone ? 'terminated' : 'cleanup unconfirmed'}`,
           }));
         }, idleMs);
@@ -527,63 +649,109 @@ function execFileOnce(
     }
 
     function startTreeCleanup(
-      createFailure: (treeConfirmedGone: boolean) => GitExecError,
+      createFailure: (
+        treeConfirmedGone: boolean,
+        quarantineToken?: GitDirectoryQuarantineToken,
+      ) => GitExecError,
     ): void {
       if (timedOut || settled) return;
       timedOut = true;
+      const rootPid = child.pid;
+      let killSettled = false;
+      let win32RootCreated: string | undefined;
+      const win32TrackedKeys = new Set<string>();
+      const win32KnownPids = new Set<number>(rootPid != null ? [rootPid] : []);
+      const absorbWin32 = (t: Win32ProcRow[]) => {
+        if (rootPid != null) {
+          const rootRow = t.find((r) => r.pid === rootPid);
+          if (rootRow && (win32RootCreated === undefined || rootRow.created === win32RootCreated)) {
+            win32RootCreated = rootRow.created;
+            win32TrackedKeys.add(`${rootRow.pid}:${rootRow.created}`);
+          }
+        }
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const row of t) {
+            const key = `${row.pid}:${row.created}`;
+            if (win32KnownPids.has(row.ppid) && !win32TrackedKeys.has(key)) {
+              win32TrackedKeys.add(key);
+              win32KnownPids.add(row.pid);
+              grew = true;
+            }
+          }
+        }
+      };
+      const win32TreePresent = (t: Win32ProcRow[]): boolean => {
+        const present = new Set(t.map((r) => `${r.pid}:${r.created}`));
+        for (const key of win32TrackedKeys) if (present.has(key)) return true;
+        return false;
+      };
+      const groupEmpty = (): boolean => {
+        if (rootPid == null) return true;
+        try {
+          process.kill(-rootPid, 0);
+          return false;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ESRCH';
+        }
+      };
+      const buildQuarantineToken = (): GitDirectoryQuarantineToken | undefined => {
+        if (rootPid == null) return undefined;
+        if (process.platform === 'win32') {
+          return {
+            confirmProcessTreeExited: async () => {
+              if (!stdioReleased || !killSettled) return false;
+              if (win32RootCreated === undefined && pidMayBeAliveForGit(rootPid)) return false;
+              const table = await queryWin32ProcessTable();
+              if (table === null) return false;
+              absorbWin32(table);
+              return !win32TreePresent(table);
+            },
+            verifyDirectoryReady: verifyGitDirectoryReady,
+          };
+        }
+        return {
+          confirmProcessTreeExited: async () => {
+            if (!stdioReleased) return false;
+            return groupEmpty();
+          },
+          verifyDirectoryReady: verifyGitDirectoryReady,
+        };
+      };
       const finishCleanup = (treeConfirmedGone: boolean) =>
-        rejectWithGitError(createFailure(treeConfirmedGone));
+        rejectWithGitError(
+          createFailure(treeConfirmedGone, treeConfirmedGone ? undefined : buildQuarantineToken()),
+        );
       finishWatchdog = setTimeout(() => finishCleanup(false), KILL_CLEANUP_BUDGET_MS);
       finishWatchdog.unref?.();
       if (process.platform === 'win32') {
         void (async () => {
-          const rootPid = child.pid;
           const preKillTable =
             rootPid != null ? await queryWin32ProcessTable(WIN32_SNAPSHOT_TIMEOUT_MS) : null;
           if (preKillTable === null || rootPid == null) {
             killProcessTree(child.pid, child, () => {
+              killSettled = true;
               if (settled) return;
               if (stdioReleased) finishCleanup(false);
               else onStdioReleased = () => finishCleanup(false);
             });
             return;
           }
-          const trackedKeys = new Set<string>();
-          const knownPids = new Set<number>([rootPid]);
-          const absorb = (t: Win32ProcRow[]) => {
-            const rootRow = t.find((r) => r.pid === rootPid);
-            if (rootRow) trackedKeys.add(`${rootRow.pid}:${rootRow.created}`);
-            let grew = true;
-            while (grew) {
-              grew = false;
-              for (const row of t) {
-                const key = `${row.pid}:${row.created}`;
-                if (knownPids.has(row.ppid) && !trackedKeys.has(key)) {
-                  trackedKeys.add(key);
-                  knownPids.add(row.pid);
-                  grew = true;
-                }
-              }
-            }
-          };
-          const treePresent = (t: Win32ProcRow[]): boolean => {
-            const present = new Set(t.map((r) => `${r.pid}:${r.created}`));
-            for (const key of trackedKeys) if (present.has(key)) return true;
-            return false;
-          };
-          absorb(preKillTable);
+          absorbWin32(preKillTable);
           const settleWhenStdioAlsoReleased = () => {
             if (stdioReleased) finishCleanup(true);
             else onStdioReleased = () => finishCleanup(true);
           };
           killProcessTree(child.pid, child, () => {
+            killSettled = true;
             if (settled) return;
             const pollOnce = () => {
               void queryWin32ProcessTable().then((t) => {
                 if (settled) return;
                 if (t !== null) {
-                  absorb(t);
-                  if (!treePresent(t)) {
+                  absorbWin32(t);
+                  if (!win32TreePresent(t)) {
                     settleWhenStdioAlsoReleased();
                     return;
                   }
@@ -597,18 +765,9 @@ function execFileOnce(
         })();
         return;
       }
-      const groupEmpty = (): boolean => {
-        if (child.pid == null) return true;
-        try {
-          process.kill(-child.pid, 0);
-          return false;
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH';
-        }
-      };
       if (!groupEmpty()) {
         try {
-          process.kill(-child.pid!, 'SIGTERM');
+          process.kill(-rootPid!, 'SIGTERM');
         } catch {
           try {
             child.kill('SIGTERM');
@@ -626,16 +785,18 @@ function execFileOnce(
       groupPoll.unref?.();
       reaper = setTimeout(() => {
         killProcessTree(child.pid, child, () => {
+          killSettled = true;
           if (groupEmpty()) finishCleanup(true);
         });
       }, POSIX_KILL_GRACE_MS);
       reaper.unref?.();
     }
 
-    abortListener = () => startTreeCleanup((treeConfirmedGone) => new GitExecError({
+    abortListener = () => startTreeCleanup((treeConfirmedGone, quarantineToken) => new GitExecError({
       args, exitCode: null, stdout: '',
       stderr: treeConfirmedGone ? 'cancelled; process tree terminated' : 'cancelled; process tree cleanup unconfirmed',
       aborted: true, cleanupUnconfirmed: !treeConfirmedGone,
+      quarantineToken,
     }));
     if (!settled) {
       opts?.signal?.addEventListener('abort', abortListener, { once: true });
@@ -643,7 +804,7 @@ function execFileOnce(
     }
     if (!settled && timeoutMs !== undefined && timeoutMs > 0) {
       timer = setTimeout(() => {
-        startTreeCleanup((treeConfirmedGone) =>
+        startTreeCleanup((treeConfirmedGone, quarantineToken) =>
           new GitExecError({
             args,
             exitCode: null,
@@ -653,12 +814,13 @@ function execFileOnce(
             stdout: '',
             timedOut: true,
             cleanupUnconfirmed: !treeConfirmedGone,
+            quarantineToken,
           }),
         );
       }, timeoutMs);
     }
   });
-  return currentOperationBudget()?.track(pending) ?? pending;
+  return budget?.track(pending) ?? pending;
 }
 
 function extractDubiousPath(stderr: string): string | null {
@@ -736,7 +898,7 @@ export async function gitExec(
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {
-    if (cwd) assertGitDirectoryReady(cwd);
+    if (cwd) await ensureGitDirectoryReady(cwd);
     opts = {
       ...opts,
       signal: opts?.signal ? AbortSignal.any([opts.signal, operation.signal]) : operation.signal,
@@ -758,7 +920,9 @@ export async function gitExec(
     return await execute();
   } catch (err) {
     if (!(err instanceof GitExecError)) throw err;
-    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
+    if (operation && cwd && err.cleanupUnconfirmed) {
+      quarantineGitDirectory(cwd, err.quarantineToken);
+    }
     if (err.cause?.code === 'ENOENT') throw err;
 
     if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
@@ -770,7 +934,9 @@ export async function gitExec(
           });
           return await execute();
         } catch (cause) {
-          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
+          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) {
+            quarantineGitDirectory(cwd, cause.quarantineToken);
+          }
           log.warn(
             `gitExec auto safe.directory add failed for ${dubiousPath}:`,
             cause instanceof Error ? cause.message : String(cause),
