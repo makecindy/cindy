@@ -38,7 +38,7 @@ async function fixture(t: TestContext, legacy = false) {
   await fs.mkdir(temp);
   const state = {
     held: false, generation: 0, owner: 'A', epoch: 1, authorized: true, writer: true, boundary: false,
-    cutover: true, check() {}, transfer() {}, corrupt: false, requests: 0,
+    cutover: true, check() {}, transfer: (): void | Promise<void> => undefined, corrupt: false, requests: 0,
   };
   const occupied = await admitHostProfile(profile, root, {
     target: profile, importSource,
@@ -90,7 +90,7 @@ async function fixture(t: TestContext, legacy = false) {
         const bytes = await fs.readFile(new URL('../../../../desktop/src/renderer/assets/wallpapers/cindy-studio' + ext, import.meta.url));
         if (state.corrupt) bytes[0] ^= 1;
         gate!();
-        state.transfer();
+        await state.transfer();
         return { response: new Response(new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } }),
           release: async () => undefined };
       },
@@ -279,6 +279,95 @@ test('corrupt response bytes never become a wallpaper URL', async t => {
   f.state.corrupt = true;
   assert.equal(await f.capture().ensure(scene, 'image'), null);
   assert.ok(f.state.requests > 0 && f.state.requests <= 3);
+  assert.equal(existsSync(f.image), false);
+  assert.deepEqual(await fs.readdir(f.temp), []);
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function windowContext(f: Awaited<ReturnType<typeof fixture>>, document: string) {
+  const state = { authorized: true };
+  const abort = new AbortController();
+  const context: HostIpcHandlerContext = {
+    caller: 'local',
+    callerDocument: document,
+    owner: { dataOwnerId: f.state.owner, ownerGeneration: f.state.epoch },
+    signal: abort.signal,
+    assertCallerAuthorized() { assert.ok(state.authorized); },
+  };
+  return { state, abort, context };
+}
+
+test('overlapping requests share one download while keeping per-window progress and authorization', async t => {
+  const f = await fixture(t);
+  const started = deferred();
+  const release = deferred();
+  f.state.transfer = async () => { started.resolve(); await release.promise; };
+  const a = windowContext(f, 'document-A');
+  const b = windowContext(f, 'document-B');
+  const first = f.runtime.capture(a.context).ensure(scene, 'image');
+  await started.promise;
+  const second = f.runtime.capture(b.context).ensure(scene, 'image');
+  release.resolve();
+  const url = f.cache.blobUrl(studio.image.sha256, '.webp', 'client-wallpaper');
+  assert.deepEqual(await Promise.all([first, second]), [url, url]);
+  assert.equal(f.state.requests, 1);
+  assert.equal(f.events.filter(event => event.document === 'document-A').at(-1)?.loaded, studio.image.bytes);
+  assert.equal(f.events.filter(event => event.document === 'document-B').at(-1)?.loaded, studio.image.bytes);
+  assert.deepEqual(await fs.readdir(f.temp), []);
+});
+
+test('revoking or aborting one overlapping window preserves the shared download for the other', async t => {
+  for (const mode of ['revoke', 'abort'] as const) {
+    const f = await fixture(t);
+    const started = deferred();
+    const release = deferred();
+    f.state.transfer = async () => { started.resolve(); await release.promise; };
+    const a = windowContext(f, 'document-A');
+    const b = windowContext(f, 'document-B');
+    const first = f.runtime.capture(a.context).ensure(scene, 'image');
+    await started.promise;
+    const second = f.runtime.capture(b.context).ensure(scene, 'image');
+    const eventsBefore = f.events.filter(event => event.document === 'document-A').length;
+    if (mode === 'revoke') {
+      a.state.authorized = false;
+      release.resolve();
+    } else {
+      a.abort.abort(new Error('Window A closed'));
+      await assert.rejects(first);
+      release.resolve();
+    }
+    const url = f.cache.blobUrl(studio.image.sha256, '.webp', 'client-wallpaper');
+    if (mode === 'revoke') await assert.rejects(first);
+    assert.equal(await second, url);
+    assert.equal(f.state.requests, 1);
+    assert.equal(f.events.filter(event => event.document === 'document-A').length, eventsBefore);
+    assert.equal(f.events.filter(event => event.document === 'document-B').at(-1)?.loaded, studio.image.bytes);
+    assert.equal(existsSync(f.image), true);
+    assert.deepEqual(await fs.readdir(f.temp), []);
+  }
+});
+
+test('revoking all overlapping windows prevents cache publication and cleans staged files', async t => {
+  const f = await fixture(t);
+  const started = deferred();
+  const release = deferred();
+  f.state.transfer = async () => { started.resolve(); await release.promise; };
+  const a = windowContext(f, 'document-A');
+  const b = windowContext(f, 'document-B');
+  const first = f.runtime.capture(a.context).ensure(scene, 'image');
+  await started.promise;
+  const second = f.runtime.capture(b.context).ensure(scene, 'image');
+  a.state.authorized = false;
+  b.state.authorized = false;
+  release.resolve();
+  await assert.rejects(first);
+  await assert.rejects(second);
+  assert.equal(f.state.requests, 1);
   assert.equal(existsSync(f.image), false);
   assert.deepEqual(await fs.readdir(f.temp), []);
 });

@@ -7,4 +7,9 @@ import { createCustomWallpaperStore } from './wallpaperSettingsOwnerCore.js';
 export const {
   customWallpaperStore, configureAppearanceWallpaperReferences, readCustomWallpaperUrl,
   readReferencedClientWallpaperUrls,
-} = createCustomWallpaperStore(() => app.getPath('userData'), blobUrl, referencedPlaylistMedia, readReferencedCompanionWallpaperUrls);
+} = createCustomWallpaperStore(
+  () => app.getPath('userData'),
+  (hash, ext, scope) => blobUrl(hash, ext, scope),
+  () => referencedPlaylistMedia(),
+  () => readReferencedCompanionWallpaperUrls(),
+);

@@ -3,11 +3,13 @@ import path from 'node:path';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { WallpaperDownloadProgress } from '../../../../desktop/src/shared/appearanceSettings.js';
+import manifest from '../../../../desktop/src/shared/wallpaper-video-manifest.json';
 import { createBlobStore } from '../../../../desktop/src/main/cindy-media/blobStore.js';
 import { assertSameMediaDirectory } from '../../../../desktop/src/main/cindy-media/mediaDirectory.js';
 import { createProfileWallpaperLock } from '../../../../desktop/src/main/companionWallpaperCommandsCore.js';
 import { createDownloader } from '../../../../desktop/src/main/downloader/service.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createWallpaperAssets } from '../../../../desktop/src/main/wallpaperAssetCore.js';
 import {
@@ -52,6 +54,19 @@ function identity(directory: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
 }
 
+type OfficialWallpaper = keyof typeof manifest;
+
+function assetTarget(id: unknown, kind: Kind): { id: OfficialWallpaper; key: string } | null {
+  if (typeof id !== 'string' || !Object.hasOwn(manifest, id)) {
+    throwIpcError('INVALID_PARAMS', 'Unsupported wallpaper');
+  }
+  const official = id as OfficialWallpaper;
+  const entry = manifest[official];
+  if (entry.delivery !== 'cdn') return null;
+  const asset = kind === 'image' ? entry.image : 'sha256' in entry ? entry : null;
+  return asset ? { id: official, key: asset.sha256 + (kind === 'image' ? '.webp' : '.mp4') } : null;
+}
+
 function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>): Writer {
   const cache = createBlobStore({ getUserDataDir: () => profile, pinnedMaintenance: true });
   const settings = createWallpaperSettingsOwner(profile, source.appearance, cache.blobUrl);
@@ -60,15 +75,24 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
   const temp = realpathSync.native(source.temp);
   const original = identity(temp);
   const log = createLogger('host-wallpaper-assets');
+  type Participant = { id: OfficialWallpaper; request: Request };
+  type Transfer = {
+    promise: Promise<string | null>;
+    published: boolean;
+    last?: WallpaperDownloadProgress;
+    participants: Set<Participant>;
+    abort: AbortController;
+    checkDirectory: Check;
+  };
+  const transfers = new Map<string, Transfer>();
 
-  async function ensure(id: unknown, kind: Kind, { check, deliver, progress, signal }: Request) {
-    let published = false;
+  function startTransfer(key: string, initial: Participant, kind: Kind): Transfer {
+    const participants = new Set<Participant>([initial]);
+    const abort = new AbortController();
     let pinned: ReturnType<typeof pinDirectory> | undefined;
     let staging: ReturnType<typeof pinDirectory> | undefined;
     let parent: string | undefined;
-    const current = () => {
-      if (published) deliver();
-      else check();
+    const checkDirectory = () => {
       if (staging && identity(temp) !== original) changed();
       if (parent) {
         if (!pinned) {
@@ -79,13 +103,39 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
         if (realpathSync.native(parent) !== parent) changed();
       }
     };
+    const checkAny = () => {
+      let lastError: unknown;
+      for (const participant of participants) {
+        try { participant.request.check(); return; } catch (error) { lastError = error; }
+      }
+      throw lastError ?? changed();
+    };
+    const deliverAny = () => {
+      let lastError: unknown;
+      for (const participant of participants) {
+        try { participant.request.deliver(); return; } catch (error) { lastError = error; }
+      }
+      throw lastError ?? changed();
+    };
+    const transfer: Transfer = {
+      promise: Promise.resolve(null),
+      published: false,
+      participants,
+      abort,
+      checkDirectory,
+    };
+    const current = () => {
+      if (transfer.published) deliverAny();
+      else checkAny();
+      checkDirectory();
+    };
     const publish = createWallpaperPublisher(lock,
-      input => cache.writeBlob({ ...input, scope: 'client-wallpaper' }), undefined, deliver);
+      input => cache.writeBlob({ ...input, scope: 'client-wallpaper' }), undefined, deliverAny);
     const assets = createWallpaperAssets({
       log,
       cdn: () => source.cdn(),
       temp() {
-        check();
+        checkAny();
         if (identity(temp) !== original) changed();
         staging = pinDirectory(temp, temp, { allowChildChanges: true });
         return staging.path;
@@ -100,7 +150,7 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
       },
       download(options) {
         current();
-        return download({ ...options, signal, assertBeforeWrite: current });
+        return download({ ...options, signal: abort.signal, assertBeforeWrite: current });
       },
       request: (_id, _kind, target) => (url, init) => {
         current();
@@ -110,15 +160,88 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
       },
       async publish(bytes, assetKind, ext, guard) {
         const url = await publish(bytes, assetKind, ext, guard);
-        published = true;
+        transfer.published = true;
         return url;
       },
     });
-    try {
-      return await assets.ensureWallpaperAsset(id, kind, progress, current);
-    } finally {
+    const emit: Progress = event => {
+      transfer.last = event;
+      for (const participant of participants) {
+        try {
+          if (transfer.published) participant.request.deliver();
+          else participant.request.check();
+          checkDirectory();
+          participant.request.progress({ ...event, wallpaperId: participant.id });
+        } catch {}
+      }
+    };
+    transfer.promise = assets.ensureWallpaperAsset(initial.id, kind, emit, current).finally(() => {
+      if (transfers.get(key) === transfer) transfers.delete(key);
       staging?.close();
       pinned?.close();
+    });
+    transfers.set(key, transfer);
+    return transfer;
+  }
+
+  async function ensure(id: unknown, kind: Kind, request: Request) {
+    request.check();
+    const target = assetTarget(id, kind);
+    if (!target) return null;
+    const { key } = target;
+    const participant: Participant = { id: target.id, request };
+    let transfer = transfers.get(key);
+    if (transfer) {
+      transfer.participants.add(participant);
+      if (transfer.last) {
+        try {
+          if (transfer.published) request.deliver();
+          else request.check();
+          transfer.checkDirectory();
+          request.progress({ ...transfer.last, wallpaperId: participant.id });
+        } catch {}
+      }
+    } else {
+      transfer = startTransfer(key, participant, kind);
+    }
+    let settled = false;
+    let earlyReject: ((error: unknown) => void) | undefined;
+    const wait = new Promise<string | null>((resolve, reject) => {
+      earlyReject = reject;
+      transfer.promise.then(resolve, reject);
+    });
+    const onAbort = () => {
+      if (settled) return;
+      const othersAlive = [...transfer.participants].some(other => {
+        if (other === participant || other.request.signal.aborted) return false;
+        try {
+          if (transfer.published) other.request.deliver();
+          else other.request.check();
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (othersAlive) {
+        transfer.participants.delete(participant);
+        earlyReject?.(request.signal.reason ?? new Error('Aborted'));
+      } else {
+        transfer.abort.abort(request.signal.reason);
+      }
+    };
+    request.signal.addEventListener('abort', onAbort, { once: true });
+    if (request.signal.aborted) onAbort();
+    try {
+      const result = await wait;
+      settled = true;
+      if (transfer.published) request.deliver();
+      else request.check();
+      return result;
+    } finally {
+      settled = true;
+      request.signal.removeEventListener('abort', onAbort);
+      transfer.participants.delete(participant);
+      if (transfer.participants.size === 0) transfer.abort.abort();
     }
   }
   return { ...settings, ensure };

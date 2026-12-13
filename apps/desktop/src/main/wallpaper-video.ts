@@ -55,7 +55,7 @@ const assets = createWallpaperAssets({
       throw error;
     }
   },
-  publish: createWallpaperPublisher(withClientWallpaperLock, input => ingestClientWallpaper(input),
+  publish: createWallpaperPublisher((action, check) => withClientWallpaperLock(action, check), input => ingestClientWallpaper(input),
     (ext, check) => recycleClientWallpapers(readReferencedClientWallpaperUrls(), ext, check)),
 });
 
