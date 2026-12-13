@@ -282,20 +282,31 @@ export function WorkerTeamView({
       : favorites.failure === 'invalid-input' ? 'orca.teamView.favorites.invalid'
         : favorites.failure === 'conflict' ? 'orca.teamView.favorites.conflict' : 'orca.teamView.favorites.writeFailed')
     : undefined;
-  const footerWarning = favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
-    : invalidMember && total <= limits.hardLimit ? t('orca.teamView.invalidMember')
-      : hardLimitWarning ? hardLimitWarning
-        : aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
+  const noNewMembersAtLimit = full && count === 0;
+  const exceedsLimit = limits !== null && count > 0 && total > limits.hardLimit;
+  const showLimitSettings = noNewMembersAtLimit || exceedsLimit;
+  const reachesLimit = full && count > 0 && total === limits.hardLimit;
+  const footerWarning = exceedsLimit ? t('orca.teamView.overHardLimit', {
+    available: Math.max(0, limits.hardLimit - limits.activeCount),
+    excess: total - limits.hardLimit,
+  }) : noNewMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', { count: limits.hardLimit })
+    : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
+      : invalidMember ? t('orca.teamView.invalidMember')
+        : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
+  const footerHint = reachesLimit ? t('orca.teamView.reachesHardLimit', { count: limits.hardLimit }) : submitHint;
   const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const blockedDeviceId = draft.members.find(({ values: { executionDeviceId } }) => {
     if (executionDeviceId === null) return false;
     const device = deviceById.get(executionDeviceId);
     return !device?.online || !device.supported;
   })?.values.executionDeviceId;
+  const blockedDevice = blockedDeviceId ? deviceById.get(blockedDeviceId) : undefined;
   const submitBlockedReason = canSubmit ? undefined
-    : full && (!count || total > limits.hardLimit) ? hardLimitWarning
-      : blockedDeviceId ? deviceBlockedReason(deviceById.get(blockedDeviceId)) : undefined;
+    : showLimitSettings ? hardLimitWarning
+      : blockedDeviceId ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
+        name: blockedDevice?.name || t('orca.rolePill.unknownDevice'),
+      }) : undefined;
   const submitText = submitLabel ?? (existingMembers ? t('orca.teamView.appendMembers', { count })
     : count > 0 ? t('orca.teamView.start', { count }) : t('orca.createWorker.enableCollabSubmit'));
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
@@ -1058,16 +1069,13 @@ export function WorkerTeamView({
             </div>
             <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-default)] px-4 py-3">
               {progress ? progress.actions : <>
-                <p role={footerWarning ? 'status' : undefined} className={cn('mr-auto flex min-w-0 items-center gap-1.5 text-12',
-                  footerWarning ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]')}>
-                  {footerWarning ? <TriangleAlert size={14} className="shrink-0" aria-hidden />
-                    : !submitHint && <Clock3 size={13} className="shrink-0" aria-hidden />}
-                  <span>
-                    {footerWarning ?? submitHint ?? t('orca.teamView.waitForLead')}
-                    {hardLimitWarning && footerWarning === hardLimitWarning && <> {t('orca.teamView.hardLimitResolution')}</>}
-                  </span>
+                <p role={footerWarning || reachesLimit ? 'status' : undefined}
+                  className="mr-auto flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+                  {footerWarning ? <TriangleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
+                    : !footerHint && <Clock3 size={13} className="shrink-0" aria-hidden />}
+                  <span>{footerWarning ?? footerHint ?? t('orca.teamView.waitForLead')}</span>
                 </p>
-                {hardLimitWarning && footerWarning === hardLimitWarning && onOpenLimitSettings && (
+                {showLimitSettings && onOpenLimitSettings && (
                   <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => {
                     void afterVoiceSettles(() => onOpenLimitSettings());
                   }}>{t('orca.rolePill.settingsCollaboration')}</Button>

@@ -44,8 +44,11 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal)
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, options?: { count?: number }) =>
-    options?.count === undefined ? key : `${key} ${options.count}` }),
+  useTranslation: () => ({ t: (key: string, options?: { count?: number; available?: number; excess?: number; name?: string }) => {
+    if (key === 'orca.teamView.overHardLimit') return `${key} ${options?.available} ${options?.excess}`;
+    if (key === 'orca.teamView.submitDeviceOffline' || key === 'orca.teamView.submitDeviceNeedsUpdate') return `${key} ${options?.name}`;
+    return options?.count === undefined ? key : `${key} ${options.count}`;
+  } }),
 }));
 
 vi.mock('@/voice-input/useFieldVoiceInput', async () => {
@@ -194,16 +197,62 @@ it('explains the hard limit on both disabled team actions and offers collaborati
   await user.tab();
   expect(document.activeElement).toBe(submit.parentElement);
   expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
-  expect(screen.getByRole('status').textContent).toContain('orca.teamView.hardLimitResolution');
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('orca.teamView.overHardLimit 1 1');
+  expect(status.classList.contains('text-[var(--text-secondary)]')).toBe(true);
+  expect(status.querySelector('svg')?.classList.contains('text-[var(--warning-fg)]')).toBe(true);
   await user.click(settings);
   expect(onOpenLimitSettings).toHaveBeenCalledOnce();
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
+it('allows submission at the exact limit and shows the add tile reason on Tab', async () => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn();
+  render(<Planner onSubmit={onSubmit} onOpenLimitSettings={vi.fn()}
+    limits={{ activeCount: 6, softLimit: 5, hardLimit: 8 }} existingMembers={[]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('orca.teamView.reachesHardLimit 8');
+  expect(status.querySelector('svg')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeNull();
+
+  const grid = within(screen.getByTestId('worker-team-local-grid'));
+  const add = grid.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+  expect(add.disabled).toBe(true);
+  grid.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }).focus();
+  await user.tab();
+  expect(document.activeElement).toBe(add.parentElement);
+  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.hardLimit 8');
+
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  expect(submit.disabled).toBe(false);
+  await user.click(submit);
+  expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it.each([8, 9])('offers a resolution when %i active members already fill the team and the draft is empty', async (activeCount) => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} onOpenLimitSettings={vi.fn()} initiallyEmpty existingMembers={[]}
+    limits={{ activeCount, softLimit: 5, hardLimit: 8 }} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  expect(screen.getByRole('status').textContent).toBe('orca.teamView.hardLimitWithResolution 8');
+  expect(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 0' }).disabled).toBe(true);
+});
+
+it('reports zero available places when the active members already exceed the hard limit', () => {
+  render(<Planner onSubmit={vi.fn()} existingMembers={[]}
+    limits={{ activeCount: 9, softLimit: 5, hardLimit: 8 }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  expect(screen.getByRole('status').textContent).toBe('orca.teamView.overHardLimit 0 3');
+});
+
 it.each([
-  [false, 'ccAgent.sidebar.deviceGroup.offline'],
-  [true, 'orca.createWorker.deviceNeedsUpdate'],
-])('describes why the remote add and append actions are disabled (online: %s)', async (online, reason) => {
+  [false, 'ccAgent.sidebar.deviceGroup.offline', 'orca.teamView.submitDeviceOffline'],
+  [true, 'orca.createWorker.deviceNeedsUpdate', 'orca.teamView.submitDeviceNeedsUpdate'],
+])('describes why the remote add and append actions are disabled (online: %s)', async (online, addReason, submitReason) => {
   const user = userEvent.setup();
   render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[]}
     firstMemberValues={{ executionDeviceId: 'remote' }}
@@ -212,8 +261,9 @@ it.each([
   const remote = within(screen.getByRole('region', { name: 'Remote' }));
   const add = remote.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
-  for (const button of [add, submit]) {
+  for (const [button, reason] of [[add, addReason], [submit, `${submitReason} Remote`]] as const) {
     expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-description')).toBe(reason);
     await user.hover(button.parentElement!);
     expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
     fireEvent.pointerLeave(button.parentElement!);
@@ -658,7 +708,8 @@ describe('team planner device layout', () => {
       const grid = screen.getByTestId('worker-team-local-grid');
       expect(grid.firstElementChild?.textContent).toContain('Existing member');
       expect(within(grid).getByText('orca.teamView.alreadyOnTeam')).toBeTruthy();
-      expect(grid.lastElementChild).toBe(within(grid).getByRole('button', { name: 'orca.teamView.addMember' }));
+      const add = within(grid).getByRole('button', { name: 'orca.teamView.addMember' });
+      expect(grid.lastElementChild?.contains(add)).toBe(true);
     }
   });
 
