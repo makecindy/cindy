@@ -20,16 +20,50 @@ import type { draftModelMemoryFor } from "./draftModelMemory";
 
 type HiddenModelText = (key: string, options: { model: string }) => string;
 
+export interface ReconcileNewSessionCatalogOptions {
+  rowsAgentKind?: NewSessionDraft["agentKind"];
+  explicitModel?: string | null;
+  catalogLoading?: boolean;
+}
+
 export function reconcileNewSessionCatalogDraft(
   current: NewSessionDraft,
   modelRows: readonly ProviderModelRow[],
   deviceProviders: DeviceProvidersPayload,
+  options?: ReconcileNewSessionCatalogOptions,
 ): NewSessionDraft {
   if (
     !current.providerId &&
     !(current.agentKind === "pi" && isCindyAutoModelId(current.model))
   )
     return current;
+  if (
+    options?.rowsAgentKind !== undefined &&
+    options.rowsAgentKind !== current.agentKind
+  )
+    return current;
+  if (options?.catalogLoading === true && modelRows.length === 0)
+    return current;
+  if (
+    options?.explicitModel &&
+    options.explicitModel === current.model &&
+    !modelNeedsReselection(
+      deviceProviders.modelVisibilityOverrides,
+      current.agentKind,
+      current.model,
+      current.providerId,
+    )
+  ) {
+    const exactOffered = current.providerId
+      ? validateModelProviderId(
+          modelRows,
+          current.providerId,
+          current.model,
+          true,
+        ) !== null
+      : modelRows.some((row) => row.model.id === current.model);
+    if (!exactOffered) return current;
+  }
   const resolved = resolveRecentModelAndProvider(
     modelRows,
     { model: current.model, providerId: current.providerId },

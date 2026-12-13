@@ -235,7 +235,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   useEffect(() => {
     if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
   }, [creditsDemo]);
-  const persistedSources = persisted?.autoSources?.[route.id];
+  const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
     ...route, sources: [
       { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring ? { off: true } : {}) },
@@ -247,7 +247,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
     creditsRoute = {
       ...config.routes[0],
       candidates: config.routes[0].candidates.map((candidate, index) => ({
-        ...candidate, allowCredits: (persistedSources ?? config.autoSources?.[route.id] ?? route.sources)[index]?.allowCredits,
+        ...candidate, allowCredits: (persistedSources ?? route.sources)[index]?.allowCredits,
       })),
     };
   }

@@ -4,14 +4,27 @@ import {
   SSH_ACCESS_ANNOUNCE_CHANNEL,
   SSH_ACCESS_CHANNEL,
   SSH_ACCESS_EXAMPLES,
+  SSH_TUNNEL_CHANNEL,
+  SSH_TUNNEL_EXAMPLES,
+  SSH_TUNNEL_MAX_CHUNK_BYTES,
+  SSH_TUNNEL_READ_WAIT_MS,
+  bypassInvokeScheduling,
+  invokeIntendedHoldMs,
+  isPeerResetRetryableInvoke,
   isSshAccessHost,
   isUnlinkedPushChannel,
   parseSshAccessAnnounce,
   parseSshAccessRequest,
   parseSshAccessStatus,
   parseSshEd25519PublicKey,
+  parseSshTunnelOpenReply,
+  parseSshTunnelReadReply,
+  parseSshTunnelRequest,
+  parseSshTunnelWriteReply,
   resolveInvokePriority,
   sshAccessErrorCode,
+  sshTunnelChunkBytes,
+  sshTunnelErrorCode,
 } from '../index.js';
 
 describe('SSH access wire protocol', () => {
@@ -46,5 +59,49 @@ describe('SSH access wire protocol', () => {
     expect(resolveInvokePriority(SSH_ACCESS_CHANNEL, undefined, [{ action: 'enroll' }])).toBe('background');
     expect(isUnlinkedPushChannel(SSH_ACCESS_ANNOUNCE_CHANNEL)).toBe(true);
     expect(isUnlinkedPushChannel(SSH_ACCESS_CHANNEL)).toBe(false);
+  });
+});
+
+describe('SSH tunnel wire protocol', () => {
+  const ID = 'tunnel_0123456789abcdef';
+
+  it('parses every shared tunnel example to its expected value and rejects every invalid one', () => {
+    for (const row of SSH_TUNNEL_EXAMPLES.request.valid) expect(parseSshTunnelRequest(row.input)).toEqual(row.expected);
+    for (const input of SSH_TUNNEL_EXAMPLES.request.invalid) expect(parseSshTunnelRequest(input), JSON.stringify(input)?.slice(0, 120)).toBeNull();
+    for (const row of SSH_TUNNEL_EXAMPLES.readReply.valid) expect(parseSshTunnelReadReply(row.input, row.offset)).toEqual(row.expected);
+    for (const row of SSH_TUNNEL_EXAMPLES.readReply.invalid) expect(parseSshTunnelReadReply(row.input, row.offset)).toBeNull();
+  });
+
+  it('bounds a chunk to 32 KiB of strict base64 and answers only the open and write it asked for', () => {
+    expect(sshTunnelChunkBytes('')).toBe(0);
+    expect(sshTunnelChunkBytes('AAAA')).toBe(3);
+    expect(sshTunnelChunkBytes('AA==')).toBe(1);
+    expect(sshTunnelChunkBytes('A'.repeat(Math.ceil(SSH_TUNNEL_MAX_CHUNK_BYTES / 3) * 4))).toBeNull();
+    expect(sshTunnelChunkBytes('AA-_')).toBeNull();
+    expect(parseSshTunnelOpenReply({ tunnelId: ID }, ID)).toEqual({ tunnelId: ID });
+    expect(parseSshTunnelOpenReply({ tunnelId: `${ID}x` }, ID)).toBeNull();
+    expect(parseSshTunnelWriteReply({ seq: 3 }, 3)).toEqual({ seq: 3 });
+    expect(parseSshTunnelWriteReply({ seq: 2 }, 3)).toBeNull();
+  });
+
+  it('reads only the defined tunnel error codes out of an IPC error message', () => {
+    expect(sshTunnelErrorCode('[SSH_TUNNEL_LIMIT] too many tunnels')).toBe('SSH_TUNNEL_LIMIT');
+    expect(sshTunnelErrorCode('[SSH_TUNNEL_SOMETHING_NEW] x')).toBeNull();
+    expect(sshTunnelErrorCode('[SSH_ACCESS_INVALID] x')).toBeNull();
+    expect(sshTunnelErrorCode(null)).toBeNull();
+  });
+
+  it('allowlists the tunnel on the normal lane, holds a read like a long poll and keeps reads off the slot queue', () => {
+    const read = { channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'read', tunnelId: ID, offset: 0 }] };
+    const write = { channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'write', tunnelId: ID, seq: 0, data: 'AA==' }] };
+    expect(REMOTE_INVOKE_ALLOWLIST.has(SSH_TUNNEL_CHANNEL)).toBe(true);
+    for (const payload of [read, write]) expect(resolveInvokePriority(payload.channel, undefined, payload.args)).toBe('foreground');
+    expect(bypassInvokeScheduling(read)).toBe(true);
+    expect(bypassInvokeScheduling({ channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'close', tunnelId: ID }] })).toBe(true);
+    expect(bypassInvokeScheduling(write)).toBe(false);
+    expect(invokeIntendedHoldMs(read.channel, read.args)).toBe(SSH_TUNNEL_READ_WAIT_MS);
+    expect(invokeIntendedHoldMs(write.channel, write.args)).toBe(0);
+    expect(isPeerResetRetryableInvoke(read.channel, read.args)).toBe(true);
+    expect(isPeerResetRetryableInvoke(write.channel, write.args)).toBe(false);
   });
 });

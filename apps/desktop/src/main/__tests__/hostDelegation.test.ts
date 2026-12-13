@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -179,6 +180,37 @@ describe('host proxies', () => {
 });
 
 describe('host proxy round trip', () => {
+  it('keeps the Host response window open for repository imports only and refuses redirects', async () => {
+    const timeouts: Array<number | undefined> = [];
+    const trace = channel('undici:request:create');
+    const observe = (event: unknown) => {
+      const { request } = event as { request: { path: string; headersTimeout?: number } };
+      if (request.path === '/api/project-info/desktop-set') timeouts.push(request.headersTimeout);
+    };
+    const server = http.createServer((req, res) => {
+      req.resume();
+      if (req.url === '/api/project-info/desktop-set') res.writeHead(307, { location: '/unexpected' });
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    trace.subscribe(observe);
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing Host port');
+      const client = createHostClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: 'fixture' });
+      for (const input of [{ create: true }, { create: true, repositoryUrl: 'https://example.com/repo.git' }]) {
+        await expect(client.request('/api/project-info/desktop-set', { requestId: 'test', input })).rejects.toThrow();
+      }
+      expect(timeouts).toHaveLength(2);
+      expect(timeouts[0] ?? 300_000).toBe(300_000);
+      expect(timeouts[1]).toBe(61 * 60_000);
+    } finally {
+      trace.unsubscribe(observe);
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it('reaches a real loopback server with the bearer and maps the reply', async () => {
     const seen: Array<{ url?: string; auth?: string; body?: string }> = [];
     const server = http.createServer((request, response) => {

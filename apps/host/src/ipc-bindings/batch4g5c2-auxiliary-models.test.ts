@@ -851,6 +851,7 @@ test('Host alignment rejects a stale owner plan and never projects another owner
     configureHostOwner({ userDataDir: h.profileDir, ownerId: otherOwner });
     setCurrentDbClient(otherDb, otherOwner);
     assert.deepEqual(await runtime.pending(ROUTE_ID), []);
+    await assert.rejects(runtime.plan(ROUTE_ID), { code: 'PRECONDITION_FAILED' });
     h.groups.handlers.set(config);
     await insertAlignmentTasks('same-ids', 6, alignmentA);
     const current = await runtime.plan(ROUTE_ID);

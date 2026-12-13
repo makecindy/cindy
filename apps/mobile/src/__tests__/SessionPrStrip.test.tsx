@@ -222,6 +222,8 @@ vi.mock('@/session/sessionDurationFormat', () => ({ formatLocalizedSeconds: (n: 
 vi.mock('lucide-react-native', () => ({
   Check: () => el('i', { 'data-glyph': 'check' }),
   ChevronUp: () => el('i', { 'data-glyph': 'chevron-up' }),
+  ChevronRight: () => el('i', { 'data-glyph': 'chevron-right' }),
+  X: ({ color }: { color: string }) => el('i', { 'data-glyph': 'cross', 'data-color': color }),
   CircleX: () => el('i', { 'data-glyph': 'failed' }),
   Clock: () => el('i', { 'data-glyph': 'pending' }),
   GitMerge: () => el('i', { 'data-icon': 'merged' }),
@@ -284,6 +286,7 @@ vi.mock('@/theme', async () => {
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { __testing, clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
+import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
@@ -421,6 +424,43 @@ function cardIds(): string[] {
 function card(id: string): HTMLElement {
   return node.querySelector(`[data-testid="session.prStrip.card.${id}"]`) as HTMLElement;
 }
+
+describe('ComposerPrButton', () => {
+  it('keeps the failure in the ring, with details in the accessible label and sheet', async () => {
+    const rows = [
+      { ref: ref(1), status: makeOkStatus(1, { status: 'merged' }) },
+      { ref: ref(2), status: makeOkStatus(2, { checks: { total: 4, passed: 2, skipped: 0, failed: 1, pending: 1 } }) },
+    ];
+    await act(async () => root.render(el(ComposerPrButton, { deviceId: 'dev-1', rows, summary: prCapsuleSummary(rows)! })));
+    const button = node.querySelector<HTMLElement>('[data-testid="session.composerPr"]')!;
+    expect(beadIds()).toEqual(['pr-2', 'pr-1']);
+    expect(button.textContent).toBe('');
+    expect(button.getAttribute('aria-label')).toContain('#2 session.githubPrs.capsule.short.failed');
+    const bead = button.querySelector('[data-testid="session.prStrip.bead.pr-2"]')!;
+    expect(bead.querySelector('[data-glyph="cross"]')?.getAttribute('data-color')).toBe(lightColors.statusError);
+    expect(bead.querySelectorAll('circle[data-dasharray]')).toHaveLength(3);
+    expect(button.querySelectorAll('[data-glyph="cross"]')).toHaveLength(1);
+    await act(async () => button.click());
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(cardIds()).toEqual(['pr-2', 'pr-1']);
+    expect(card('pr-2').textContent).toContain('o/r #2');
+    expect(card('pr-2').textContent).toContain('session.githubPrs.capsule.short.failed');
+  });
+
+  it('replaces a resolved failure with the regular icon and limits the group to three rings', async () => {
+    const rows = [1, 2, 3, 4].map(id => ({ ref: ref(id), status: makeOkStatus(id) }));
+    const render = () => act(async () => root.render(el(ComposerPrButton, { deviceId: 'dev-1', rows, summary: prCapsuleSummary(rows)! })));
+    rows[3]!.status = makeOkStatus(4, { checks: { total: 1, failed: 1, passed: 0, skipped: 0, pending: 0 } });
+    await render();
+    expect(beadIds()).toEqual(['pr-4', 'pr-1', 'pr-2']);
+    expect(node.querySelector('[data-glyph="cross"]')).not.toBeNull();
+    rows[3] = { ref: ref(4), status: makeOkStatus(4, { checks: { total: 1, failed: 0, passed: 1, skipped: 0, pending: 0 } }) };
+    await render();
+    expect(beadIds()).toEqual(['pr-4', 'pr-1', 'pr-2']);
+    expect(node.querySelector('[data-glyph="cross"]')).toBeNull();
+    expect(node.querySelector('[data-testid="session.composerPr"]')?.textContent).toBe('+1');
+  });
+});
 
 describe('SessionPrStrip', () => {
   it('renders nothing and asks for no statuses when the task has no linked PR', async () => {
