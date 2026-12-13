@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -458,6 +459,13 @@ function canSwitchRunPluginEngine() {
   )`.mapWith(Boolean);
 }
 
+type CommittedScheduleRead = (read: (db: SchedulerDrizzleDb) => Promise<Schedule | null>) => Promise<Schedule | null>;
+const projectInsertRead = new AsyncLocalStorage<CommittedScheduleRead>();
+
+export function withCommittedProjectScheduleRead<T>(read: CommittedScheduleRead, work: () => T): T {
+  return projectInsertRead.run(read, work);
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -574,7 +582,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    const db = this.getDb();
+    return this.readSchedule(this.getDb(), id);
+  }
+
+  private async readSchedule(db: SchedulerDrizzleDb, id: string): Promise<Schedule | null> {
     const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
       targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
       .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
@@ -620,7 +631,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     assertTemplateDelivery();
     await commitReplyOrigin?.();
     assertTemplateDelivery();
-    const inserted = await this.get(s.id);
+    const read = s.source === 'project' ? projectInsertRead.getStore() : undefined;
+    const inserted = read ? await read(db => this.readSchedule(db, s.id)) : await this.get(s.id);
     assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
