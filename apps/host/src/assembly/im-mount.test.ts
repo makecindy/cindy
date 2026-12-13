@@ -29,8 +29,10 @@ test('mounted IM keeps queued writes with the original native document, generati
   } };
   const session = createSessionControlAdmission(admission, stamp, () => () => {});
   const effects: string[] = [];
+  let afterCommit = () => {};
   const transport = {
-    profileDir, ownerRoot: profileDir, ownerId: owner.dataOwnerId, isCurrent: () => true, assertWritable() {},
+    profileDir, ownerRoot: profileDir, ownerId: owner.dataOwnerId, isCurrent: () => true,
+    assertWritable() { assert.ok(!held, 'profile held'); },
     credentials: { encrypt: (s: string) => s, decrypt: (s: string) => s },
     attach: () => ({ async drain() {}, unregister() {} }), media: {} as never, files: {} as never,
   };
@@ -38,8 +40,8 @@ test('mounted IM keeps queued writes with the original native document, generati
     makeRequest: async () => { throw Error('Unexpected Discord request'); } });
   const feishu = createHostFeishu({ ...transport, createIm: () => ({
     async init() {}, async pause() {}, async dispose() {}, getStatus: () => ({ kind: 'idle' }), getOwnerOpenId: () => null,
-    async saveCredentials(_creds: unknown, check: () => void) { check(); effects.push('save'); return { verdict: 'pending' }; },
-    async reconnect(check: () => void) { check(); effects.push('reconnect'); return { verdict: 'connected' }; },
+    async saveCredentials(_creds: unknown, check: () => void) { check(); effects.push('save'); afterCommit(); return { verdict: 'pending' }; },
+    async reconnect(check: () => void) { check(); effects.push('reconnect'); afterCommit(); return { verdict: 'connected' }; },
   }) as never });
   t.after(async () => {
     try { await Promise.all([discord.close(), feishu.close()]); }
@@ -68,8 +70,11 @@ test('mounted IM keeps queued writes with the original native document, generati
   held = true;
   await assert.rejects(run(set, [access]), /profile held/);
   held = false;
-  const result = await run(set, [access], callerWithReply);
-  held = true;
+  const result = await run(set, [{ get channels() {
+    queueMicrotask(() => { held = true; });
+    return access.channels;
+  } }], callerWithReply);
+  assert.equal(held, true);
   assert.equal(replies.length, 1);
   assert.equal(replies[0](), true);
   held = false;
@@ -78,8 +83,18 @@ test('mounted IM keeps queued writes with the original native document, generati
   const file = path.join(profileDir, 'discord-channel-access.json');
   const bytes = await readFile(file);
   assert.deepEqual(JSON.parse(bytes.toString()).channels, access.channels);
-  assert.deepEqual(await run(save, creds), { verdict: 'pending' });
-  assert.deepEqual(await run('feishuBot:reconnect'), { verdict: 'connected' });
+  afterCommit = () => { held = true; hold++; };
+  assert.deepEqual(await run(save, creds, callerWithReply), { verdict: 'pending' });
+  assert.equal(replies[1](), true);
+  await assert.rejects(run(save, creds), /profile held/);
+  held = false;
+  assert.deepEqual(await run('feishuBot:reconnect', [], callerWithReply), { verdict: 'connected' });
+  assert.equal(replies[2](), true);
+  held = false;
+  const retiredDocument = new AbortController();
+  afterCommit = () => retiredDocument.abort();
+  await assert.rejects(run('feishuBot:reconnect', [], { ...ctx, signal: retiredDocument.signal }), { name: 'AbortError' });
+  afterCommit = () => {};
   const entry = findHostIpcEntry(save)!;
   const proxy = createHostIpcProxy({
     instanceId: 'fixture', baseUrl: 'http://127.0.0.1', token: 'fixture',
@@ -93,7 +108,7 @@ test('mounted IM keeps queued writes with the original native document, generati
     },
   });
   await assert.rejects(proxy.invoke(entry, creds, { id: 'settings', signal: ctx.signal }), { code: 'RESULT_UNKNOWN' });
-  assert.deepEqual(effects, ['save', 'reconnect', 'save']);
+  assert.deepEqual(effects, ['save', 'reconnect', 'reconnect', 'save']);
   for (const cause of ['document', 'owner', 'hold', 'lease'] as const) {
     const abort = new AbortController();
     const caller = { ...ctx, owner: stamp(), signal: abort.signal };
@@ -106,6 +121,6 @@ test('mounted IM keeps queued writes with the original native document, generati
     await Promise.all([assert.rejects(Promise.resolve(write)), assert.rejects(Promise.resolve(connect))]);
     assert.deepEqual(await readFile(file), bytes);
   }
-  assert.deepEqual(effects, ['save', 'reconnect', 'save']);
+  assert.deepEqual(effects, ['save', 'reconnect', 'reconnect', 'save']);
   await assert.rejects(run(set, [access], { ...ctx, callerDocument: undefined }), { code: 'PERMISSION_DENIED' });
 });

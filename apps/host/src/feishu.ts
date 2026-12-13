@@ -84,14 +84,19 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     stopConnection: () => im.pause(),
     onStartError: () => log.warn('Feishu connection could not start'),
   });
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
-  const mutate = <T>(action: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: () => void) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await action();
-    assertCurrent();
+    assertOwner();
+    if (assertDelivery) assertDelivery();
+    else ports.assertWritable();
     return result;
   });
   const project = (nativeClient = false) => {
@@ -155,7 +160,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      });
+      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
     },
   };
 }

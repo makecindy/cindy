@@ -153,6 +153,12 @@ describe('linked SSH resources', () => {
     expect(publish).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'fixture-login');
     publish.mockClear(); restart.mockClear();
     if (topology === 'symlink') {
+      const beforeRemoval = await selectDesktopCodexAuth(managed, system, check, publish);
+      await rm(system);
+      expect(() => beforeRemoval!.current()).toThrow();
+      expect((await actions.check()).localExists).toBe(false);
+      await expect(actions.sync()).rejects.toThrow('SSH_AGENT_NOT_INSTALLED');
+      await writeFile(system, 'fixture-login');
       const original = await selectDesktopCodexAuth(managed, system, check, publish);
       await rename(managed, managed + '.old');
       await symlink(system, managed, 'file');

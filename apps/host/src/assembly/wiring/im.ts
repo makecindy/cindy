@@ -21,11 +21,15 @@ export function wireIm(ports: ImServices) {
       const assertRuntime = () => {
         if (runtime !== ports.telegram) throwIpcError('OWNER_CHANGED', 'Personal IM runtime changed');
       };
-      const scope = { nativeClient: true, assertWritable() { caller.assertCurrent(); assertRuntime(); } };
+      const scope = {
+        nativeClient: true,
+        assertWritable() { caller.assertCurrent(); assertRuntime(); },
+        assertDelivery() { caller.assertDelivery(); assertRuntime(); },
+      };
       return {
         discord: (input: Record<string, unknown>) => runtime.discordControl(input, scope),
         feishu: (input: Record<string, unknown>) => runtime.feishuControl(input, scope),
-        assertDelivery() { caller.assertDelivery(); assertRuntime(); },
+        assertDelivery: scope.assertDelivery,
       };
     },
     imBindings: {
