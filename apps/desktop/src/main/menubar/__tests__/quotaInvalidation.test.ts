@@ -927,6 +927,7 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
   }
 });
 
@@ -1156,9 +1157,9 @@ it('collects, refreshes and launches plugin engine quota sources through the ove
   expect(mocks.pluginEngineListeners.size).toBe(0);
 });
 
-it('does not publish an already-read Bailian quota after local authorization changes', async () => {
+it('retires cached and in-flight browser quotas when a local connection is disconnected', async () => {
   const now = Date.now();
-  const first = Promise.withResolvers<ReturnType<typeof emptyMenubarInputs>>();
+  const inFlight = Promise.withResolvers<ReturnType<typeof emptyMenubarInputs>>();
   const collected = emptyMenubarInputs(now, 'Fixture');
   const oldSource = {
     kind: 'subscription' as const, id: 'personal-a', providerId: 'personal-a', family: 'bailian-personal' as const,
@@ -1166,21 +1167,33 @@ it('does not publish an already-read Bailian quota after local authorization cha
     prepaidUsd: null, updatedAtMs: now,
     windows: [{ kind: 'period' as const, label: 'monthly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 0 }],
   };
-  const other = { ...oldSource, id: 'personal-b', providerId: 'personal-b' };
-  mocks.collect.mockReturnValueOnce(first.promise).mockResolvedValue({ ...collected, sources: [other] });
+  const other = { ...oldSource, id: 'personal-b', providerId: 'personal-b', family: 'qianfan-personal' as const, brand: 'Qianfan' };
+  const before = { ...collected, sources: [oldSource, other], localSubscriptions: [oldSource, other] };
+  const after = { ...collected, sources: [other], localSubscriptions: [other] };
+  mocks.collect.mockResolvedValueOnce(before).mockReturnValueOnce(inFlight.promise).mockResolvedValue(after);
+  const service = getQuotaOverviewService();
   const seen: string[][] = [];
-  const off = overview.subscribe(build => { seen.push(build.view.sources.map(source => source.id)); });
-  const release = overview.acquire();
+  const off = service.subscribe(build => { seen.push(build.view.sources.map(source => source.id)); });
+  const release = service.acquire();
   try {
     await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.collect).toHaveBeenCalledTimes(1);
-    overview.rebuildLocalQuotaView();
-    first.resolve({ ...collected, sources: [oldSource, other] });
+    expect((await readLocalProviderAccountUsage('personal-a')).status).toBe('available');
+    service.rebuildSoon();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(2);
+    service.rebuildLocalQuotaView();
+    const pending = readLocalProviderAccountUsage('personal-a');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await pending).toMatchObject({ status: 'unavailable', accounts: [] });
+    inFlight.resolve(before);
     await vi.advanceTimersByTimeAsync(500);
-    expect(seen).toEqual([['personal-b']]);
+    expect(seen).toEqual([['personal-a', 'personal-b'], ['personal-b']]);
+    expect((await readLocalProviderAccountUsage()).accounts.map(row => row.providerId)).toEqual(['personal-b']);
   } finally {
+    inFlight.resolve(before);
     off();
     release();
+    await vi.advanceTimersByTimeAsync(60_000);
   }
 });
 

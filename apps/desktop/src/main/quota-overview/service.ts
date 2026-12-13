@@ -345,6 +345,7 @@ export class QuotaOverviewService {
 
   rebuildLocalQuotaView(): void {
     this.accountsRevision += 1;
+    this.lastBuild = null;
     this.scheduleRebuild(0);
   }
 
@@ -390,11 +391,7 @@ export class QuotaOverviewService {
     this.started = true;
     this.currentSettings = readMenubarSettings();
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
-    const accountsChanged = () => {
-      this.accountsRevision += 1;
-      this.lastBuild = null;
-      this.scheduleRebuild(0);
-    };
+    const accountsChanged = () => this.rebuildLocalQuotaView();
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
       onProviderPresentationChanged(accountsChanged),
