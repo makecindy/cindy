@@ -1,9 +1,11 @@
+import { chatWorkdirKey, MissingChatWorkdirs, type ChatFileStatResult } from '../../shared/chatFileStat';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
 
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { createFileTransferToast } from './fileTransferProgress';
@@ -134,16 +136,17 @@ export async function downloadRemoteChatEntry(
   }
 }
 
-export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
+export type RemotePathVerdict = ChatFileStatResult['verdict'];
 export type RemoteModifiedWindow = { startMs: number; endMs: number | null };
 
 const VERDICT_CACHE_CAP = 1000;
 const UNKNOWN_TTL_MS = 30_000;
-const UNKNOWN_CACHE_CAP = 1000;
+const TEMPORARY_CACHE_CAP = 1000;
 export const MAX_CONCURRENT_REMOTE_STATS = 4;
 const verdictCache = new Map<string, RemotePathVerdict>();
 const verdictInflight = new Map<string, Promise<RemotePathVerdict>>();
-const unknownUntil = new Map<string, number>();
+const temporaryVerdicts = new Map<string, { verdict: RemotePathVerdict; until: number }>();
+const missingWorkdirs = new MissingChatWorkdirs();
 const statQueues = new Map<string, { active: number; waiting: Array<() => void> }>();
 
 function statQueueKey(origin: RemoteFileOrigin): string {
@@ -186,6 +189,7 @@ function capMapSize(map: Map<string, unknown>, cap: number): void {
 }
 
 const changeListeners = new Set<(key: string) => void>();
+let staleDeadline = 0;
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function subscribeRemotePathVerdictChange(listener: (key: string) => void): () => void {
@@ -199,23 +203,27 @@ function notifyVerdictChange(key: string): void {
   for (const listener of [...changeListeners]) listener(key);
 }
 
-function scheduleStaleSweep(delayMs: number): void {
-  if (staleTimer !== null) return;
+function scheduleStaleSweep(deadline: number): void {
+  if (staleTimer !== null) {
+    if (staleDeadline <= deadline) return;
+    clearTimeout(staleTimer);
+  }
+  staleDeadline = deadline;
   staleTimer = setTimeout(
     () => {
       staleTimer = null;
       const now = Date.now();
       let earliest = Number.POSITIVE_INFINITY;
       const expired: string[] = [];
-      for (const [key, until] of unknownUntil) {
+      for (const [key, { until }] of temporaryVerdicts) {
         if (until <= now) expired.push(key);
         else if (until < earliest) earliest = until;
       }
-      for (const key of expired) unknownUntil.delete(key);
-      if (earliest !== Number.POSITIVE_INFINITY) scheduleStaleSweep(earliest - now);
+      for (const key of expired) temporaryVerdicts.delete(key);
+      if (earliest !== Number.POSITIVE_INFINITY) scheduleStaleSweep(earliest);
       for (const key of expired) notifyVerdictChange(key);
     },
-    Math.max(1, delayMs),
+    Math.max(1, deadline - Date.now()),
   );
 }
 
@@ -259,8 +267,8 @@ export function peekRemotePathVerdictForRender(
   const key = verdictKey(origin, workdir, absPath);
   const definitive = verdictCache.get(key);
   if (definitive) return definitive;
-  const until = unknownUntil.get(key);
-  return until !== undefined && until > Date.now() ? 'unknown' : undefined;
+  const temporary = temporaryVerdicts.get(key);
+  return temporary && temporary.until > Date.now() ? temporary.verdict : undefined;
 }
 
 export function verifyRemotePathCached(
@@ -274,27 +282,36 @@ export function verifyRemotePathCached(
   if (hit) return Promise.resolve(hit);
   const pending = verdictInflight.get(key);
   if (pending) return pending;
-  const negativeUntil = unknownUntil.get(key);
-  if (negativeUntil !== undefined) {
-    if (negativeUntil > Date.now()) return Promise.resolve('unknown');
-    unknownUntil.delete(key);
-  }
-  const wireOrigin = toWireOrigin(origin);
-  const p = enqueueStat(statQueueKey(origin), () =>
-    window.electronAPI.fileBrowser.chatStat({
-      origin: wireOrigin,
+  const temporary = temporaryVerdicts.get(key);
+  if (temporary && temporary.until > Date.now()) return Promise.resolve(temporary.verdict);
+  temporaryVerdicts.delete(key);
+  const owner = getDataOwnerGeneration();
+  const root = chatWorkdirKey(origin, workdir, absPath);
+  const cached = missingWorkdirs.get(root);
+  const run = async (): Promise<ChatFileStatResult> => {
+    if (owner !== getDataOwnerGeneration()) return { verdict: 'unknown' };
+    const missing = missingWorkdirs.get(root);
+    if (missing) return missing;
+    const result = await window.electronAPI.fileBrowser.chatStat({
+      origin: toWireOrigin(origin),
       workdir,
       absPath,
       ...(modifiedWindow ? { modifiedWindow } : {}),
-    }),
-  )
-    .then((res) => res.verdict)
-    .catch(() => 'unknown' as const)
-    .then((verdict) => {
-      if (verdict === 'unknown') {
-        capMapSize(unknownUntil, UNKNOWN_CACHE_CAP);
-        unknownUntil.set(key, Date.now() + UNKNOWN_TTL_MS);
-        scheduleStaleSweep(UNKNOWN_TTL_MS);
+    });
+    if (owner === getDataOwnerGeneration() && root && result.workdirMissingUntil !== undefined) {
+      missingWorkdirs.remember(root, result.workdirMissingUntil);
+    }
+    return result;
+  };
+  const p = (cached ? Promise.resolve(cached) : enqueueStat(statQueueKey(origin), run))
+    .catch((): ChatFileStatResult => ({ verdict: 'unknown' }))
+    .then(({ verdict, workdirMissingUntil }) => {
+      if (owner !== getDataOwnerGeneration()) return 'unknown' as const;
+      if (verdict === 'unknown' || workdirMissingUntil !== undefined) {
+        const until = workdirMissingUntil ?? Date.now() + UNKNOWN_TTL_MS;
+        capMapSize(temporaryVerdicts, TEMPORARY_CACHE_CAP);
+        temporaryVerdicts.set(key, { verdict, until });
+        scheduleStaleSweep(until);
       } else {
         capMapSize(verdictCache, VERDICT_CACHE_CAP);
         verdictCache.set(key, verdict);
@@ -309,15 +326,22 @@ export function verifyRemotePathCached(
   return p;
 }
 
-export function _clearRemotePathVerdictCache(): void {
+function clearRemotePathVerdicts(): void {
   verdictCache.clear();
   verdictInflight.clear();
-  unknownUntil.clear();
+  temporaryVerdicts.clear();
+  missingWorkdirs.clear();
   statQueues.clear();
   if (staleTimer !== null) {
     clearTimeout(staleTimer);
     staleTimer = null;
   }
+}
+
+subscribeDataOwnerGeneration(clearRemotePathVerdicts);
+
+export function _clearRemotePathVerdictCache(): void {
+  clearRemotePathVerdicts();
   changeListeners.clear();
 }
 
