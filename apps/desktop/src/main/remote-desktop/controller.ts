@@ -300,6 +300,7 @@ export class RemoteDesktopController {
     }
   }
   private revokeControl(preserveSafety = false): Promise<void> {
+    if (!preserveSafety) this.settleInputRecovery();
     if (this.active) this.active.controlling = false;
     this.controlGeneration++;
     this.clipboardTransfer.reset();
@@ -313,11 +314,23 @@ export class RemoteDesktopController {
     this.deps.changed();
     return restoring;
   }
+  private settleInputRecovery(): void {
+    const recovery = this.inputRecovery;
+    if (!recovery) return;
+    this.inputRecovery = null;
+    recovery.settle();
+  }
   private clipboardTransfer = new ClipboardTransfer();
   private lastFrame = -Infinity;
   private controlGeneration = 0;
+  private startGeneration = 0;
   private inputStarting = false;
   private inputRecoveryUsed = false;
+  private inputRecovery: {
+    active: NonNullable<RemoteDesktopController['active']>;
+    promise: Promise<void>;
+    settle: () => void;
+  } | null = null;
   private userStopped = new Map<string, string>();
   private coveredExits = new Map<string, string>();
   private lastEnded: { peer: string; lease: string } | null = null;
@@ -450,6 +463,19 @@ export class RemoteDesktopController {
       if (this.startingPeer === peer) this.startingPeer = null;
       return Promise.resolve();
     }
+    const cancelsStarting =
+      reason !== 'takeover' &&
+      reason !== 'resume-replaced' &&
+      (peer
+        ? this.startingPeer === peer
+        : reason === 'host-stop' ||
+          reason === 'user-stop' ||
+          reason === 'shutdown' ||
+          reason === 'signaling-lost');
+    if (cancelsStarting) {
+      this.startGeneration++;
+      if (peer && this.startingPeer === peer) this.startingPeer = null;
+    }
     if (this.stopping) return this.stopping;
     const active = this.active;
     if (active && !active.diagnostics.stopReason) {
@@ -486,6 +512,7 @@ export class RemoteDesktopController {
       this.lockAbort = cancellation;
       active.controlling = false;
       this.controlGeneration++;
+      this.settleInputRecovery();
       this.deps.stopInput();
       const pending = Promise.resolve()
         .then(() =>
@@ -520,6 +547,7 @@ export class RemoteDesktopController {
     if (this.active) this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
     this.clipboardTransfer.reset();
     this.controlGeneration++;
+    this.settleInputRecovery();
     const restoring = this.clearSafety().catch(() =>
       log.warn('Safety restoration failed after stop'),
     );
@@ -714,7 +742,16 @@ export class RemoteDesktopController {
       !this.starting &&
       !this.displayChanging &&
       !active.backgroundViewing;
-    if (recover) this.inputRecoveryUsed = true;
+    let recovery: NonNullable<RemoteDesktopController['inputRecovery']> | null = null;
+    if (recover) {
+      this.inputRecoveryUsed = true;
+      let settle!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      recovery = { active, promise, settle };
+      this.inputRecovery = recovery;
+    }
     try {
       const restoring = this.revokeControl(recover);
       const generation = this.controlGeneration;
@@ -739,6 +776,11 @@ export class RemoteDesktopController {
       }
     } catch (error) {
       if (recover) log.debug('Input recovery deferred', error);
+    } finally {
+      if (recovery) {
+        if (this.inputRecovery === recovery) this.inputRecovery = null;
+        recovery.settle();
+      }
     }
   }
   private async takeControl(
@@ -966,14 +1008,14 @@ export class RemoteDesktopController {
     const lastInputAt = resumesActive ? this.active!.lastInputAt : this.idleNow();
     this.starting = true;
     this.startingPeer = peer;
-    const generation = this.controlGeneration;
+    const generation = this.startGeneration;
     try {
       if (!this.active && (this.viewerDisplay || this.originalResolution))
         await this.restoreStoppedDisplay();
       if (!this.active && this.deps.prepare) {
         const current = () =>
           this.startingPeer === peer &&
-          generation === this.controlGeneration &&
+          generation === this.startGeneration &&
           this.deps.authorized(peer) &&
           this.authenticationCurrent(peer, authenticationSession);
         if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -996,26 +1038,37 @@ export class RemoteDesktopController {
       if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
       if (
         this.startingPeer !== peer ||
-        generation !== this.controlGeneration ||
+        generation !== this.startGeneration ||
         !this.deps.authorized(peer)
       )
         throw new Error('DESKTOP_DISABLED');
+      if (this.locking) throw new Error('DESKTOP_BUSY');
       if (caps.permissions && !desktopPermissionReady(caps.permissions.screenRecording))
         throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
       if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
         throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
       if (request.takeover && this.active) {
         this.userStopped.set(this.active.peer, this.active.lease);
-        void this.stop(this.active.peer, false, 'takeover');
+        await this.stop(this.active.peer, false, 'takeover');
+      } else if (resumesActive && this.active) {
+        await this.stop(peer, false, 'resume-replaced');
       }
-      else if (resumesActive) this.stop(peer, false, 'resume-replaced');
+      if (
+        this.startingPeer !== peer ||
+        generation !== this.startGeneration ||
+        !this.deps.authorized(peer)
+      )
+        throw new Error('DESKTOP_DISABLED');
+      if (!this.authenticationCurrent(peer, authenticationSession))
+        throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
+      if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
       if (this.viewerDisplay || this.originalResolution) {
-        const restorationGeneration = this.controlGeneration;
+        const restorationGeneration = this.startGeneration;
         await this.restoreStoppedDisplay();
         const restored = await this.deps.capabilities();
         if (
           this.startingPeer !== peer ||
-          restorationGeneration !== this.controlGeneration ||
+          restorationGeneration !== this.startGeneration ||
           !this.deps.authorized(peer) ||
           !this.authenticationCurrent(peer, authenticationSession)
         )
@@ -1086,23 +1139,25 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_BUSY');
     this.starting = true;
     this.startingPeer = peer;
-    let generation = this.controlGeneration;
+    const generation = this.startGeneration;
     const current = () =>
       this.startingPeer === peer &&
-      generation === this.controlGeneration &&
+      generation === this.startGeneration &&
       this.deps.authorized(peer) &&
       this.authenticationCurrent(peer, authenticationSession);
     try {
       if (!this.active && (this.viewerDisplay || this.originalResolution))
         await this.restoreStoppedDisplay();
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (this.locking) throw new Error('DESKTOP_BUSY');
       if (request.takeover && this.active) {
         this.userStopped.set(this.active.peer, this.active.lease);
         await this.stop(this.active.peer, false, 'takeover');
-      } else if (resumesActive) await this.stop(peer, false, 'resume-replaced');
-      if (this.startingPeer !== peer) throw new Error('DESKTOP_LEASE_EXPIRED');
-      generation = this.controlGeneration;
+      } else if (resumesActive && this.active) {
+        await this.stop(peer, false, 'resume-replaced');
+      }
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
       const leaseId = randomUUID();
       const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
         if (this.active?.lease === leaseId) void this.stop(undefined, false, 'screen-ended');
@@ -1386,6 +1441,11 @@ export class RemoteDesktopController {
         if (request.lockOnExit !== undefined && !active.handoff && !active.screen)
           active.lockOnExit = request.lockOnExit;
         active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
+        if (this.inputRecovery?.active === active) {
+          await this.inputRecovery.promise;
+          this.require(peer, request.lease);
+          active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
+        }
         active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'request-accepted' });
         {
           const shape = active.screen ? this.liveShape?.() : null;
@@ -1408,6 +1468,10 @@ export class RemoteDesktopController {
           if (this.locking) throw new Error('DESKTOP_BUSY');
           await this.revokeControl();
           return { controlling: active.controlling };
+        }
+        if (this.inputRecovery?.active === active) {
+          await this.inputRecovery.promise;
+          this.require(peer, request.lease);
         }
         await this.takeControl(peer, active);
         return { controlling: active.controlling };

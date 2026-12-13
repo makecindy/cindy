@@ -2370,3 +2370,123 @@ describe('host-enforced idle lock', () => {
     expect(h.deps.lockScreen).toHaveBeenCalledOnce();
   });
 });
+
+describe('multi-device takeover and input recovery races', () => {
+  it('allows takeover to complete when the evicted peer drops control or stops mid-capabilities', async () => {
+    for (const evictedAction of ['control', 'release', 'stop'] as const) {
+      const h = harness();
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      const originalCaps = h.deps.capabilities;
+      const baseCaps = await originalCaps();
+      let resolveCaps!: (value: typeof baseCaps) => void;
+      h.deps.capabilities = vi.fn(
+        () =>
+          new Promise<typeof baseCaps>((resolve) => {
+            resolveCaps = resolve;
+          }),
+      );
+      const takeover = h.controller.request('other', {
+        op: 'start',
+        displayId: '1',
+        takeover: true,
+      }) as Promise<{ lease: string }>;
+      await Promise.resolve();
+      if (evictedAction === 'control') {
+        await h.controller.request('phone', {
+          op: 'control',
+          lease: first.lease,
+          enabled: false,
+        });
+      } else if (evictedAction === 'release') {
+        await h.controller.releaseControl();
+      } else {
+        await h.controller.request('phone', { op: 'stop', lease: first.lease });
+      }
+      h.deps.capabilities = originalCaps;
+      resolveCaps(baseCaps);
+      const next = await takeover;
+      expect(next.lease).not.toBe(first.lease);
+      expect(h.controller.state).toEqual({ peer: 'other', controlling: false });
+      await h.controller.request('other', { op: 'control', lease: next.lease, enabled: true });
+      expect(h.controller.state).toEqual({ peer: 'other', controlling: true });
+    }
+  });
+  it('waits for evicted safety cleanup before activating a takeover lease', async () => {
+    const h = harness();
+    let finishMuteRestore!: () => void;
+    h.deps.stopHostMute = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishMuteRestore = resolve;
+        }),
+    );
+    const first = await h.start();
+    await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+    let resolved = false;
+    const takeover = (
+      h.controller.request('other', { op: 'start', displayId: '1', takeover: true }) as Promise<{
+        lease: string;
+      }>
+    ).then((lease) => {
+      resolved = true;
+      return lease;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
+    expect(resolved).toBe(false);
+    expect(h.controller.state).toBeNull();
+    finishMuteRestore();
+    const next = await takeover;
+    expect(resolved).toBe(true);
+    expect(h.controller.state).toEqual({ peer: 'other', controlling: false });
+    expect(h.controller.hasLease(next.lease)).toBe(true);
+  });
+  it.each([true, false])(
+    'coalesces concurrent heartbeat and control requests with in-flight input recovery (succeeds=%s)',
+    async (succeeds) => {
+      const h = harness();
+      const { lease } = await h.start();
+      await h.controller.request('phone', { op: 'control', lease, enabled: true });
+      let resolveStart!: () => void;
+      let rejectStart!: (error: Error) => void;
+      vi.mocked(h.deps.startInput).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            resolveStart = resolve;
+            rejectStart = reject;
+          }),
+      );
+      const recovery = h.controller.releaseControl(true);
+      await Promise.resolve();
+      const heartbeat = h.controller.request('phone', { op: 'heartbeat', lease });
+      const reclaim = h.controller.request('phone', { op: 'control', lease, enabled: true });
+      if (succeeds) {
+        resolveStart();
+        await recovery;
+        await expect(heartbeat).resolves.toEqual({ controlling: true });
+        await expect(reclaim).resolves.toEqual({ controlling: true });
+        expect(h.deps.startInput).toHaveBeenCalledTimes(2);
+      } else {
+        rejectStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        await recovery;
+        await expect(heartbeat).resolves.toEqual({ controlling: false });
+        await expect(reclaim).resolves.toEqual({ controlling: true });
+        expect(h.deps.startInput).toHaveBeenCalledTimes(3);
+      }
+    },
+  );
+  it('unblocks heartbeat waiting on input recovery when the session stops', async () => {
+    const h = harness();
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    vi.mocked(h.deps.startInput).mockImplementationOnce(() => new Promise<void>(() => {}));
+    const recovery = h.controller.releaseControl(true);
+    await Promise.resolve();
+    const heartbeat = h.controller.request('phone', { op: 'heartbeat', lease });
+    h.controller.stopByUser();
+    await expect(heartbeat).rejects.toThrow('DESKTOP_STOPPED');
+    void recovery;
+  });
+});
