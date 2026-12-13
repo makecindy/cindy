@@ -177,12 +177,13 @@ export function prepareSessionEvent(
   if (typeof event.turnAttemptToken === 'number') {
     deps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
   }
-  const pluginTargetInputIds = event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => id.startsWith('plugin-target:')) : [];
-  const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => taskResultClientIdForInput(id) !== null) : [];
+  const terminalInputIds = event.turnScope !== 'background'
+    && (event.type === 'done' || (event.type === 'error' && isTerminalTurnErrorEvent(event)))
+    ? deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration)
+    : undefined;
+  const pluginTargetInputIds = terminalInputIds?.filter(id => id.startsWith('plugin-target:')) ?? [];
+  const botTaskResultInputIds = event.type === 'done'
+    ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);

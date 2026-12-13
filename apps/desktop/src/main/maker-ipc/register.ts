@@ -1124,8 +1124,8 @@ import {
 import { handleCloseSessionRequest } from './closeSessionRequest.js';
 import {
   createOrcaIdleReleaseWatcher,
+  createOrcaIdleReleaseWorkerStore,
   createOrcaIdleRuntimeClose,
-  ORCA_IDLE_RELEASE_STATUSES,
   type OrcaIdleReleaseWatcher,
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
@@ -19805,13 +19805,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent, verifyNotice) => {
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
-      if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
-      if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
-      else inputCoordinator.enqueue(sessionId, item);
+      const noticeVerified = verifyNotice ? await verifyNotice() : true;
+      if (!noticeVerified || !current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
+      if (item.orcaReportDelivery || item.durableDelivery) {
+        await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned,
+          verifyNotice ? { inputIsCurrent: isNoticeCurrent } : undefined);
+      } else {
+        inputCoordinator.enqueue(sessionId, item);
+      }
     },
     reserveNextQueuedMessage: async (sessionId, item, onReserved, beforeReserve) => {
       await inputCoordinator.ensureQueueRestored(sessionId);
@@ -20774,52 +20779,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentResourceSettingsIpc.reset(e),
   );
 
+  const isIdleReleaseHostBusy = (id: string) => isSessionTurnPendingCompletion(id)
+    || hasPendingAgentInteractionForSession(id)
+    || Boolean(getClaudeSessionBackgroundActivity(id))
+    || hasIdleReleaseQueuedWork(inputCoordinator, id)
+    || pendingCredentialSwitchHolder?.has(id) === true;
   idleReleaseWatcher?.stop();
   idleReleaseWatcher = createOrcaIdleReleaseWatcher({
     readIdleReleaseMinutes: () => readCollaborationSettings().workerIdleReleaseMinutes,
-    listCandidates: async (updatedBefore) => {
-      const db = getDbClient().drizzle;
-      return db
-        .select({
-          id: orcaWorkers.id,
-          sessionId: orcaWorkers.sessionId,
-          leadSessionId: orcaTeams.leadSessionId,
-          status: orcaWorkers.status,
-          idleSince: orcaWorkers.idleSince,
-          updatedAt: orcaWorkers.updatedAt,
-        })
-        .from(orcaWorkers)
-        .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
-        .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
-        .where(
-          and(
-            isNull(orcaWorkers.idleSince),
-            inArray(orcaWorkers.status, ORCA_IDLE_RELEASE_STATUSES),
-            sql`${orcaWorkers.updatedAt} < ${updatedBefore}`,
-            eq(orcaTeams.status, 'active'),
-            eq(sessions.status, 'active'),
-          ),
-        );
-    },
+    ...createOrcaIdleReleaseWorkerStore(getDbClient),
     getSession: (sessionId) => maker.getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,
     hasPendingInput: hasPendingIdleReleaseInput,
-    markReleased: async (candidate, releasedAt) => {
-      const result = await getDbClient().exec(
-        `UPDATE orca_workers
-         SET status = 'idle', idle_since = ?, updated_at = ?
-         WHERE id = ? AND status = ? AND idle_since IS NULL AND updated_at = ?`,
-        [releasedAt, releasedAt, candidate.id, candidate.status, candidate.updatedAt],
-      );
-      return result.changes === 1;
-    },
-    touchWorker: async (workerId, updatedAt) => {
-      await getDbClient()
-        .drizzle.update(orcaWorkers)
-        .set({ updatedAt })
-        .where(eq(orcaWorkers.id, workerId));
-    },
-    closeSession: createOrcaIdleRuntimeClose(maker),
+    isHostBusy: (id) => isIdleReleaseHostBusy(id) || orcaTeamService.hasPendingWorkerReport(id),
+    closeSession: createOrcaIdleRuntimeClose(maker, withRehydrateCloseSuppressed),
     broadcastWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
     },
@@ -20855,11 +20828,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readMinutes: readClaudeIdleMinutes,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
     hasPendingInput: hasPendingIdleReleaseInput,
-    isHostBusy: (id) => isSessionTurnPendingCompletion(id)
-      || hasPendingAgentInteractionForSession(id)
-      || Boolean(getClaudeSessionBackgroundActivity(id))
-      || hasIdleReleaseQueuedWork(inputCoordinator, id)
-      || pendingCredentialSwitchHolder?.has(id) === true,
+    isHostBusy: isIdleReleaseHostBusy,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,
@@ -25851,6 +25820,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
       delete origin.autoBridgeBatchCount;
+      delete origin.followUpEvent;
       const sanitizedAnchor = sanitizeSourceMessageClientId(origin.senderMessageClientId);
       if (sanitizedAnchor) origin.senderMessageClientId = sanitizedAnchor;
       else delete origin.senderMessageClientId;

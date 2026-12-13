@@ -8,7 +8,7 @@ import { captureImContext } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
 import fs from 'node:fs';
 import type { BlueBubblesIM } from '@cindy/im';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { createImOrchestrator } from '../shared/orchestrator';
 import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';

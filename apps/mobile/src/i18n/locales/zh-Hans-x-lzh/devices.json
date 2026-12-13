@@ -294,9 +294,12 @@
         "never": "未尝上线",
         "unknown": "前次上线之时未明",
         "justNow": "方才上线",
-        "minutesAgo": "{{count}} 分前上线",
-        "hoursAgo": "{{count}} 时前上线",
-        "daysAgo": "{{count}} 日前上线",
+        "minutesAgo_one": "{{count}} 分前上线",
+        "minutesAgo_other": "{{count}} 分前上线",
+        "hoursAgo_one": "{{count}} 时前上线",
+        "hoursAgo_other": "{{count}} 时前上线",
+        "daysAgo_one": "{{count}} 日前上线",
+        "daysAgo_other": "{{count}} 日前上线",
         "onDate": "前次上线 {{date}}"
       }
     },
