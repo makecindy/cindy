@@ -16,6 +16,7 @@ import {
   type TurnReplyCandidate,
   type TurnReplyItemKind,
 } from '@cindy/maker-shared/turn-top-anchor';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
@@ -661,11 +662,12 @@ function estimateMobileItemLead(
         ? Math.max(0, item.attachmentCount)
         : 0;
     const extraAttachments = Math.max(0, reportedAttachmentCount - thumbCount - fileBadgeCount);
-    const imageCount = mdImageCount + thumbCount + extraAttachments;
-    const hasAttachments = imageCount > 0 || fileBadgeCount > 0;
+    const attachmentPhotoCount = thumbCount + extraAttachments;
+    const attachmentRowHeight = attachmentPhotoCount > 0 ? userImageTileHeight(attachmentPhotoCount) : 0;
+    const hasAttachments = mdImageCount > 0 || attachmentPhotoCount > 0 || fileBadgeCount > 0;
     const effectiveLines = lines > 0 ? lines : (hasAttachments ? 0 : 1);
     return {
-      heightPx: effectiveLines * 26 + imageCount * 113 + fileBadgeCount * 40 + (isQuestion ? 32 : 24),
+      heightPx: effectiveLines * 26 + mdImageCount * 113 + attachmentRowHeight + fileBadgeCount * 40 + (isQuestion ? 32 : 24),
       reliable: true,
     };
   }
@@ -676,15 +678,16 @@ function estimateMobileItemLead(
     const lines = estimateWrappedLinesFromText(visibleText);
     const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
     const imgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    const mdImageCount = imgMatches ? imgMatches.length : 0;
     const anyItem = item as any;
-    const attachmentCount =
+    const attachmentPhotoCount =
       (Array.isArray(anyItem.message?.attachments) ? anyItem.message.attachments.length : 0)
       + (Array.isArray(anyItem.message?.images) ? anyItem.message.images.length : 0)
       + (Array.isArray(anyItem.attachments) ? anyItem.attachments.length : 0);
-    const imageCount = (imgMatches ? imgMatches.length : 0) + attachmentCount;
-    const effectiveLines = lines > 0 ? lines : (imageCount > 0 ? 0 : 1);
+    const attachmentRowHeight = attachmentPhotoCount > 0 ? userImageTileHeight(attachmentPhotoCount) : 0;
+    const effectiveLines = lines > 0 ? lines : (mdImageCount + attachmentPhotoCount > 0 ? 0 : 1);
     return {
-      heightPx: effectiveLines * 26 + imageCount * 113 + (isQuestion ? 32 : 24),
+      heightPx: effectiveLines * 26 + mdImageCount * 113 + attachmentRowHeight + (isQuestion ? 32 : 24),
       reliable: true,
     };
   }

@@ -1447,7 +1447,8 @@ function productionHarness(options: {
       const lead = findMobileTurnQuestionLead([imageQuestion, makeMessageItem('a1', 'assistant', 'Answer')], 1);
       expect(lead?.questionKey).toBe('u-img');
       expect(lead?.questionIndex).toBe(0);
-      expect(lead!.leadHeightPx).toBeGreaterThan(450);
+      expect(lead!.leadHeightPx).toBeGreaterThan(140);
+      expect(lead!.leadHeightPx).toBeLessThan(260);
     });
 
     it('estimates pending_send text and thumbs/files accurately and falls back to reply top when tall', () => {
@@ -1479,7 +1480,20 @@ function productionHarness(options: {
 
       const thumbsPending = makePendingSend('ps-thumbs', 'Look at these images', 4, 2);
       const thumbsLead = findMobileTurnQuestionLead([thumbsPending, makeMessageItem('a1', 'assistant', longBody)], 1);
-      expect(thumbsLead!.leadHeightPx).toBeGreaterThan(550);
+      expect(thumbsLead!.leadHeightPx).toBeGreaterThan(220);
+      expect(thumbsLead!.leadHeightPx).toBeLessThan(320);
+
+      const thumbsH = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      thumbsH.listDataRef.current = [thumbsPending, makeMessageItem('a1', 'assistant', longBody)];
+      thumbsH.scrollMetricsRef.current.contentHeight = 900;
+      thumbsH.scrollMetricsRef.current.offsetY = 100;
+      thumbsH.callbacks.handleContentSize(400, 1800);
+      expect(thumbsH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
 
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
       h.listDataRef.current = [tallPending, makeMessageItem('a1', 'assistant', longBody)];
