@@ -150,6 +150,30 @@ describe('categorize', () => {
     expect(categorize('openai/gpt-image-2.5-flare')).toBe('image');
   });
 
+  it('nano-banana 生图家族归 image 且默认不可聊天，同时保留显式用户覆盖与普通 Gemini 聊天模型(#18002)', () => {
+    for (const id of [
+      'gemini-nano-banana-3',
+      'google/gemini-nano-banana-3',
+      'gateway/google/gemini-nano-banana-3',
+      'GEMINI-NANO-BANANA-3',
+      'gemini-nano-banana-2.1',
+      'nano-banana',
+      'nano-banana-pro',
+      'google/nano-banana-3',
+    ]) {
+      expect(categorize(id), id).toBe('image');
+      expect(isChatEligible({ id }), id).toBe(false);
+    }
+    expect(categorize('gemini-nano')).toBe('google');
+    expect(categorize('gemini-4-neon')).toBe('google');
+    expect(isChatEligible({ id: 'gemini-nano' })).toBe(true);
+    expect(isChatEligible({ id: 'gemini-nano-banana-3', mode: 'chat' })).toBe(true);
+    expect(
+      isAgentSelectableModel({ id: 'gemini-nano-banana-3', mode: 'chat' }, { userProvider: true }),
+    ).toBe(true);
+    expect(classifyModel({ id: 'gemini-nano-banana-3', group: 'google', mode: 'chat' })).toBe('google');
+  });
+
   it('id 里不含类型关键词的知名非聊天模型家族(dall-e / sora / veo)也不误判为可聊天(2026-07 review:走 {id,name} 极简发现的自定义 OAuth 供应商没有 mode/group 兜底,全靠这份正则)', () => {
     expect(categorize('dall-e-3')).toBe('image');
     expect(categorize('dall-e-2')).toBe('image');

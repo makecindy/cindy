@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-12T01:19:59.000Z",
+  "updatedAt": "2026-12-12T01:19:59.001Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -24634,6 +24634,27 @@
         },
         "officialDocs": "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
         "name": "Gemini Nano Banana 2.1",
+        "group": "google"
+      }
+    },
+    {
+      "id": "google/gemini-nano-banana-3",
+      "aliases": [
+        "gemini-nano-banana-3"
+      ],
+      "defaults": {
+        "mode": "image_generation",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "image"
+          ]
+        },
+        "officialDocs": "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+        "name": "Gemini Nano Banana 3",
         "group": "google"
       }
     },

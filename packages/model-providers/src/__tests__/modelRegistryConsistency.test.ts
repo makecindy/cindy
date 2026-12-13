@@ -1,8 +1,18 @@
 import {
   expandedRegistryEntries,
+  findBaseModel,
+  mergeDiscoveredRuntimeModels,
   referencePricesForRoute,
   resolveModelMetadata,
 } from "../modelMetadataLayers.js";
+import { parseModelRegistry } from "../modelAccessValidator.js";
+import { parseModelsListResponse } from "../modelDiscovery.js";
+import { buildUserProvider } from "../user-provider.js";
+import {
+  isAgentSelectableModel,
+  isChatEligible,
+  isModelSelectableForNewRoute,
+} from "../classification.js";
 import { describe, expect, it } from "vitest";
 
 import modelRegistryJson from "../../catalog/model-registry.json" with { type: "json" };
@@ -47,6 +57,124 @@ function bandGroups(
 }
 
 describe("model registry data consistency", () => {
+  it("declares google/gemini-nano-banana-3 image_generation defaults for Google Gemini API discovery (#18002)", () => {
+    expect(parseModelRegistry(rawRegistry)).toMatchObject({ ok: true });
+    for (const identity of ["google/gemini-nano-banana-3", "gemini-nano-banana-3"]) {
+      expect(findBaseModel(rawRegistry, identity), identity).toMatchObject({
+        id: "google/gemini-nano-banana-3",
+        aliases: ["gemini-nano-banana-3"],
+        defaults: {
+          mode: "image_generation",
+          modalities: {
+            input: ["text", "image"],
+            output: ["image"],
+          },
+          name: "Gemini Nano Banana 3",
+          group: "google",
+        },
+      });
+      expect(
+        resolveModelMetadata(rawRegistry, "google-gemini-custom", identity),
+        identity,
+      ).toMatchObject({
+        mode: "image_generation",
+        modalities: {
+          input: ["text", "image"],
+          output: ["image"],
+        },
+        name: "Gemini Nano Banana 3",
+        group: "google",
+      });
+    }
+
+    const discovered = mergeDiscoveredRuntimeModels(
+      [],
+      parseModelsListResponse(
+        {
+          models: [
+            {
+              name: "models/gemini-nano-banana-3",
+              displayName: "Nano Banana 3",
+              inputTokenLimit: 131072,
+              outputTokenLimit: 32768,
+              supportedGenerationMethods: ["generateContent", "countTokens"],
+            },
+          ],
+        },
+        "https://generativelanguage.googleapis.com/v1beta/models",
+      )!,
+    );
+    const provider = buildUserProvider(
+      {
+        id: "google-gemini-custom",
+        name: "Google Gemini API",
+        auth: { method: "apiKey" },
+        runtimes: {
+          pi: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            wireProtocol: "google-generative-ai",
+            catalogPresetId: "google-gemini-api",
+            models: discovered,
+          },
+        },
+      },
+      { modelRegistry: rawRegistry },
+    );
+    const model = provider.models.pi?.find((item) => item.id === "gemini-nano-banana-3");
+    expect(model).toMatchObject({
+      id: "gemini-nano-banana-3",
+      mode: "image_generation",
+      modalities: {
+        input: ["text", "image"],
+        output: ["image"],
+      },
+    });
+    expect(provider.imageModels).toEqual([
+      expect.objectContaining({
+        id: "gemini-nano-banana-3",
+        mode: "image_generation",
+        modalities: {
+          input: ["text", "image"],
+          output: ["image"],
+        },
+      }),
+    ]);
+    expect(isChatEligible(model!)).toBe(false);
+    expect(isAgentSelectableModel(model!, { userProvider: true })).toBe(false);
+    expect(isModelSelectableForNewRoute(model!, { userProvider: true })).toBe(false);
+
+    const overridden = buildUserProvider(
+      {
+        id: "google-gemini-override",
+        name: "Google Gemini Override",
+        auth: { method: "apiKey" },
+        runtimes: {
+          pi: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            wireProtocol: "google-generative-ai",
+            catalogPresetId: "google-gemini-api",
+            models: [
+              {
+                ...discovered[0]!,
+                mode: "chat",
+                modalities: { input: ["text"], output: ["text"] },
+              },
+            ],
+          },
+        },
+      },
+      { modelRegistry: rawRegistry },
+    );
+    const overriddenModel = overridden.models.pi![0]!;
+    expect(overriddenModel).toMatchObject({
+      id: "gemini-nano-banana-3",
+      mode: "chat",
+      modalities: { input: ["text"], output: ["text"] },
+    });
+    expect(overridden.imageModels).toBeUndefined();
+    expect(isChatEligible(overriddenModel)).toBe(true);
+  });
+
   it("keeps the Hy4 family on its only supported thinking effort", () => {
     for (const id of ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview"]) {
       expect(resolveModelMetadata(rawRegistry, "xd", id), id).toMatchObject({

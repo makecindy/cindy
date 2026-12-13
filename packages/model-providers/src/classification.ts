@@ -137,7 +137,12 @@ export function categorize(rawId: string): ModelCategory {
     stripNamespace(id).startsWith('embed-')
   )
     return 'embedding';
-  if (/image/.test(id) || id.startsWith('dall-e') || stripNamespace(id).startsWith('dall-e'))
+  if (
+    /image/.test(id) ||
+    /(?:^|[/-])nano-banana(?:$|-)/.test(id) ||
+    id.startsWith('dall-e') ||
+    stripNamespace(id).startsWith('dall-e')
+  )
     return 'image';
   if (
     /seedance|happyhorse|-t2v|-i2v|-r2v/.test(id) ||
