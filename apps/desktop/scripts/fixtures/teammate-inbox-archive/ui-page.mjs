@@ -50,7 +50,7 @@ export default {
     await undo.waitFor();
     await ui.capture('archived-with-undo');
     await undo.click();
-    await panel.getByTestId('bot-glance-section-inbox').locator('[data-session-id="panel-archive"]').waitFor();
+    await panel.getByTestId('bot-glance-section-active').locator('[data-session-id="panel-archive"]').waitFor();
     assert.equal(await processed.locator('[data-session-id="panel-archive"]').count(), 0);
   },
 };
