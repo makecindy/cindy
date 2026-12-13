@@ -72,8 +72,9 @@ export async function recoverOptimisticControlPatch(args: {
   recover?: 'rollback' | 'refetch';
   maker: SessionModelSwitchMakerPort;
   store: Pick<SessionModelSwitchStorePort, 'applySessionPatch'>;
+  isCurrent?: () => boolean;
 }): Promise<void> {
-  const { deviceId, sessionId, optimisticPatch, rollbackPatch, recover, maker, store } = args;
+  const { deviceId, sessionId, optimisticPatch, rollbackPatch, recover, maker, store, isCurrent } = args;
   let recovered = false;
   if (recover === 'refetch') {
     const readsAgentSwitchIntent = Object.prototype.hasOwnProperty.call(
@@ -86,6 +87,7 @@ export async function recoverOptimisticControlPatch(args: {
         ? maker.getSessionAgentSwitchIntent(sessionId)
         : Promise.resolve(undefined),
     ]);
+    if (isCurrent && !isCurrent()) return;
     const fresh = freshResult.status === 'fulfilled' && freshResult.value ? freshResult.value : null;
     const hasFreshIntent = readsAgentSwitchIntent && freshIntentResult.status === 'fulfilled';
     if (fresh || hasFreshIntent) {
@@ -113,7 +115,7 @@ export async function recoverOptimisticControlPatch(args: {
       recovered = true;
     }
   }
-  if (!recovered) {
+  if (!recovered && (!isCurrent || isCurrent())) {
     store.applySessionPatch(deviceId, sessionId, rollbackPatch);
   }
 }

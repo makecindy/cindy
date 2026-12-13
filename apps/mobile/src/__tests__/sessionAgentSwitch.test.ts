@@ -590,6 +590,24 @@ describe('session model switch reconciliation and superseded guards', () => {
       pluginEngineSwitchIntent: previousPluginIntent,
       modelGroupBinding: null,
     }]);
+
+    const supersededApplied: Array<Partial<RemoteSession>> = [];
+    await recoverOptimisticControlPatch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      optimisticPatch: { model: 'acp-new', modelGroupBinding: null },
+      rollbackPatch: { model: 'old-model', modelGroupBinding: hostBinding },
+      recover: 'refetch',
+      maker: {
+        getSession: async () => unboundSession,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { supersededApplied.push(patch); },
+      },
+      isCurrent: () => false,
+    });
+    expect(supersededApplied).toEqual([]);
   });
 
   it('reconciles failed switch with authoritative session fields and falls back when RPC fails', async () => {

@@ -699,3 +699,102 @@ it.each(['detach', 'push', 'fresh'] as const)('guards a deferred effort binding 
     remoteSessionStore.clear();
   }
 });
+
+it('drops stale immediate switch reconciliation from an unmounted instance after a remounted screen selects a newer model', async () => {
+  const deviceId = 'dev-remount-switch';
+  const sessionId = 's-remount-switch';
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
+
+  const firstGetSession = createDeferred<RemoteSession>();
+  const firstGetIntent = createDeferred<unknown>();
+  const firstEnv = {
+    deviceId,
+    sessionId,
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    isSharedTaskPeer: () => false,
+    agentSwitchWriteSeqRef: { current: 0 },
+    remoteSessionStore,
+    normalizeSessionAgentSwitchIntent,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    sessionMetaWriteGuard,
+    SESSION_MODEL_SELECTION_FIELDS,
+    sessionPendingWrites,
+    maker: {
+      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+      getSession: vi.fn(() => firstGetSession.promise),
+      getSessionAgentSwitchIntent: vi.fn(() => firstGetIntent.promise),
+    },
+    requestPostSettleModelSync: vi.fn(),
+    isAgentSwitchSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  const remountedEnv = {
+    ...firstEnv,
+    agentSwitchWriteSeqRef: { current: 0 },
+    maker: {
+      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+      getSession: vi.fn(async () => makeRemoteSession(sessionId, {
+        agentKind: 'pi',
+        model: 'model-c',
+        providerId: 'openai',
+        effort: 'max',
+        modelGroupBinding: null,
+      })),
+      getSessionAgentSwitchIntent: vi.fn(async () => null),
+    },
+  };
+
+  try {
+    const firstWrite = new Function(...Object.keys(firstEnv), writeSwitchJs)(...Object.values(firstEnv));
+    const remountedWrite = new Function(...Object.keys(remountedEnv), writeSwitchJs)(...Object.values(remountedEnv));
+
+    const staleCall = firstWrite({
+      targetAgentKind: 'codex',
+      model: 'model-b',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+    await Promise.resolve();
+
+    expect(await remountedWrite({
+      targetAgentKind: 'pi',
+      model: 'model-c',
+      providerId: 'openai',
+      effort: 'max',
+      fastMode: false,
+    })).toBe(true);
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      agentKind: 'pi',
+      model: 'model-c',
+      effort: 'max',
+    });
+
+    firstGetSession.resolve(makeRemoteSession(sessionId, {
+      agentKind: 'codex',
+      model: 'model-b',
+      providerId: 'openai',
+      effort: 'high',
+      modelGroupBinding: null,
+    }));
+    firstGetIntent.resolve(null);
+    expect(await staleCall).toBe(true);
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      agentKind: 'pi',
+      model: 'model-c',
+      effort: 'max',
+    });
+  } finally {
+    remoteSessionStore.clear();
+  }
+});

@@ -9227,6 +9227,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           recover: opts?.recover,
           maker,
           store: remoteSessionStore,
+          isCurrent: () => !writeGuard || writeGuard.isLatest(),
         });
       }
       if (
@@ -9249,6 +9250,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           recover: opts?.recover,
           maker,
           store: remoteSessionStore,
+          isCurrent: () => !writeGuard || writeGuard.isLatest(),
         });
       }
       if (
@@ -9304,6 +9306,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setControlBusy(true);
     if (!outboxConnectionDispatchBlocked) setError(null);
     const writeGuard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+    const isCurrentWrite = () => agentSwitchWriteSeqRef.current === seq && writeGuard.isLatest();
     remoteSessionStore.noteLocalSessionMutation(deviceId);
     const releasePending = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
     let needsPostSettleReseed = false;
@@ -9324,7 +9327,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ? { agentDeviceId: nextIntent.agentDeviceId }
           : undefined,
       );
-      if (agentSwitchWriteSeqRef.current !== seq) return true;
+      if (!isCurrentWrite()) return true;
       if (isAgentSwitchSuperseded(result)) {
         await reconcileFailedAgentSwitch({
           deviceId,
@@ -9332,7 +9335,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           fallbackPatch,
           maker,
           store: remoteSessionStore,
-          isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+          isCurrent: isCurrentWrite,
         });
         showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
         return false;
@@ -9346,22 +9349,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           deferReseed: true,
           maker,
           store: remoteSessionStore,
-          isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+          isCurrent: isCurrentWrite,
         });
         if (reconciled.needsReseed) needsPostSettleReseed = true;
       }
       return true;
     } catch (err) {
-      if (agentSwitchWriteSeqRef.current === seq) {
+      if (isCurrentWrite()) {
         await reconcileFailedAgentSwitch({
           deviceId,
           sessionId,
           fallbackPatch,
           maker,
           store: remoteSessionStore,
-          isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+          isCurrent: isCurrentWrite,
         });
-        if (agentSwitchWriteSeqRef.current === seq) {
+        if (isCurrentWrite()) {
           setError(formatRemoteError(err));
         }
       }
@@ -9942,6 +9945,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const sendAgentDeviceId = targetDeviceId !== null || currentPluginEngineIsRemote || !!currentSession.agentDeviceId;
       setControlBusy(true);
       const writeGuard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      const isCurrentWrite = () => agentSwitchWriteSeqRef.current === seq && writeGuard.isLatest();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       const releasePending = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
       let needsPostSettleReseed = false;
@@ -9959,7 +9963,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const result = await maker.switchSessionAgent(
           sessionId, 'acp', selection.modelId, selection.providerId, selection.effort ?? '', false,
           sendAgentDeviceId ? { agentDeviceId: targetDeviceId } : undefined);
-        if (agentSwitchWriteSeqRef.current !== seq) return true;
+        if (!isCurrentWrite()) return true;
         if (isAgentSwitchSuperseded(result)) {
           await reconcileFailedAgentSwitch({
             deviceId,
@@ -9967,7 +9971,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             fallbackPatch: previous,
             maker,
             store: remoteSessionStore,
-            isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+            isCurrent: isCurrentWrite,
           });
           showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
           return false;
@@ -9988,23 +9992,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             deferReseed: true,
             maker,
             store: remoteSessionStore,
-            isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+            isCurrent: isCurrentWrite,
           });
           if (reconciled.needsReseed) needsPostSettleReseed = true;
         }
         noteSafetyRefusalModelSwitched(selection.modelId);
         return true;
       } catch (err) {
-        if (agentSwitchWriteSeqRef.current === seq) {
+        if (isCurrentWrite()) {
           await reconcileFailedAgentSwitch({
             deviceId,
             sessionId,
             fallbackPatch: previous,
             maker,
             store: remoteSessionStore,
-            isCurrent: () => agentSwitchWriteSeqRef.current === seq,
+            isCurrent: isCurrentWrite,
           });
-          if (agentSwitchWriteSeqRef.current === seq) {
+          if (isCurrentWrite()) {
             setError(formatRemoteError(err));
           }
         }
@@ -10200,6 +10204,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     try {
       const res = await maker.unbindModelGroupSession(sessionId);
       if (res.unbound) {
+        if (!writeGuard.isLatest()) return true;
         remoteSessionStore.applySessionPatch(deviceId, sessionId, { modelGroupBinding: null });
         clearStagedSafetyRefusalModelSwitch();
         showTransientNotice(t('models.modelGroups.picker.detached'));
