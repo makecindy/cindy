@@ -16,7 +16,11 @@ import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/bot
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { createHostMaintenanceLeafCommands } from './m3-electron-decoupled-sources.js';
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, overrides: {
+  inspectModel?: Parameters<typeof createHostMaintenanceLeafCommands>[0]['inspectModel'];
+  readSubscriptionPoolModelAvailability?: (providerId: string, model: string) => Promise<boolean | null> | boolean | null;
+  onCreateSession?: (opts: { agentKind?: string; providerId?: string | null; model?: string }) => void;
+} = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-sources-'));
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', 'A', true);
@@ -43,7 +47,19 @@ function fixture(t: test.TestContext) {
   });
   const state = path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE);
   const policy = path.join(profile, 'worktree-cleanup-policy.json');
-  const activity = { writable: true, authorized: true, starts: 0, sends: 0, notifications: 0, prompt: '', onWrite() {}, onPolicy() {}, beforeRoute() {}, beforeSend() {} };
+  const activity = {
+    writable: true,
+    authorized: true,
+    starts: 0,
+    sends: 0,
+    notifications: 0,
+    prompt: '',
+    startedRoutes: [] as Array<{ agentKind?: string; providerId?: string | null; model?: string }>,
+    onWrite() {},
+    onPolicy() {},
+    beforeRoute() {},
+    beforeSend() {},
+  };
   const grant = {
     assertAuthorized() { if (!activity.authorized) throw Error('lease lost'); },
     assertWritable() { activity.onWrite(); if (!activity.writable) throw Error('held'); },
@@ -54,6 +70,8 @@ function fixture(t: test.TestContext) {
       async createSession(opts, _context, admission) {
         await admission?.assertStartCurrent?.();
         activity.starts++;
+        activity.startedRoutes.push({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
+        overrides.onCreateSession?.({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
         sql.prepare("INSERT INTO sessions(id,status) VALUES(?,'active')").run(opts.id);
         let emit: Parameters<Session['onEvent']>[0];
         return {
@@ -72,11 +90,14 @@ function fixture(t: test.TestContext) {
       },
       async closeSession() {},
     }),
-    async inspectModel() { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; },
+    inspectModel: overrides.inspectModel ?? (async () => { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; }),
+    ...(overrides.readSubscriptionPoolModelAvailability
+      ? { readSubscriptionPoolModelAvailability: overrides.readSubscriptionPoolModelAvailability }
+      : {}),
     demotedBotIds: () => ['demoted'],
     policyChanged() { activity.notifications++; activity.onPolicy(); },
     sessionPatched() {}, log: { info() {}, warn() {} },
-  });
+  } as Parameters<typeof createHostMaintenanceLeafCommands>[0]);
   const workspace = teammateWorkspaceDir(root, 'bot');
   function seedBot() {
     fs.mkdirSync(workspace, { recursive: true });
@@ -258,4 +279,80 @@ test('revocation while opening the cadence file closes it before any bytes are w
   assert.equal(opened, 1);
   assert.equal(bytes, 0n);
   assert.deepEqual(fs.readdirSync(root), files);
+});
+
+test('Host tidy skips a pre-known limited subscription pool and falls back across stale-cache pool limits', async t => {
+  const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+  const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+  const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+  const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+  const inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
+
+  const prefiltered = fixture(t, {
+    inspectModel: async () => inspected,
+    readSubscriptionPoolModelAvailability: async (providerId) => providerId === 'anthropic' ? false : providerId === 'openai' ? true : null,
+  });
+  prefiltered.seedBot();
+  const firstRun = await prefiltered.commands['maker:memory:tidy-run'](prefiltered.grant);
+  assert.equal(firstRun.outcome, 'updated');
+  assert.deepEqual(prefiltered.activity.startedRoutes, [
+    { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+  ]);
+
+  const fallback = fixture(t, {
+    inspectModel: async () => inspected,
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${Date.now() + 7_200_000}`);
+      }
+    },
+  });
+  fallback.seedBot();
+  const secondRun = await fallback.commands['maker:memory:tidy-run'](fallback.grant);
+  assert.equal(secondRun.outcome, 'updated');
+  assert.deepEqual(fallback.activity.startedRoutes, [
+    { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+  ]);
+
+  const now = Date.now();
+  const earlierReset = now + 1_800_000;
+  const allLimited = fixture(t, {
+    inspectModel: async () => ({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${now + 7_200_000}`);
+      }
+      throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}`);
+    },
+  });
+  allLimited.seedBot();
+  const exhausted = await allLimited.commands['maker:memory:tidy-run'](allLimited.grant);
+  assert.equal(exhausted.outcome, 'error');
+  assert.equal(
+    exhausted.summary,
+    `[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}\nproviderId=openai\nmodel=gpt-5.4`,
+  );
+  const persisted = JSON.parse(fs.readFileSync(allLimited.state, 'utf8')) as { lastErrorAt: number; lastSummary: string };
+  assert.ok(persisted.lastErrorAt > 0);
+  assert.equal(persisted.lastSummary, exhausted.summary);
+
+  let holdOnFirstFailure = false;
+  const heldBetweenCandidates = fixture(t, {
+    inspectModel: async () => ({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        holdOnFirstFailure = true;
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}`);
+      }
+    },
+  });
+  heldBetweenCandidates.activity.onWrite = () => {
+    if (holdOnFirstFailure) heldBetweenCandidates.activity.writable = false;
+  };
+  heldBetweenCandidates.seedBot();
+  await assert.rejects(heldBetweenCandidates.commands['maker:memory:tidy-run'](heldBetweenCandidates.grant), /held/);
+  assert.deepEqual(heldBetweenCandidates.activity.startedRoutes, [
+    { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+  ]);
 });
