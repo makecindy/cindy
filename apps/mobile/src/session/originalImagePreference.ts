@@ -12,7 +12,9 @@ export interface SendOriginalImagesPreference {
 const initial: SendOriginalImagesPreference = { ready: false, enabled: DEFAULT_ENABLED };
 let state: SendOriginalImagesPreference = initial;
 let persistedEnabled = DEFAULT_ENABLED;
+let persistedKnown = false;
 let hasPersistedWrite = false;
+let initialLoad: Promise<void> | undefined;
 let loaded: Promise<boolean> | undefined;
 let revision = 0;
 let writes = Promise.resolve();
@@ -20,6 +22,24 @@ const listeners = new Set<() => void>();
 
 function notify(): void {
   listeners.forEach((listener) => listener());
+}
+
+function ensurePersistedKnown(): Promise<void> {
+  if (persistedKnown) return Promise.resolve();
+  if (!initialLoad) {
+    initialLoad = AsyncStorage.getItem(STORAGE_KEY)
+      .then((raw) => {
+        if (!hasPersistedWrite) {
+          persistedEnabled = raw === '1';
+          persistedKnown = true;
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        initialLoad = undefined;
+      });
+  }
+  return initialLoad;
 }
 
 export function subscribeSendOriginalImagesPreference(listener: () => void): () => void {
@@ -44,25 +64,20 @@ export function getSendOriginalImagesPreferenceSnapshot(): SendOriginalImagesPre
 export function loadSendOriginalImagesPreference(): Promise<boolean> {
   if (!loaded) {
     const startedAt = revision;
-    loaded = AsyncStorage.getItem(STORAGE_KEY)
-      .then((raw) => {
-        const diskEnabled = raw === '1';
-        if (!hasPersistedWrite) persistedEnabled = diskEnabled;
-        if (startedAt !== revision) return state.enabled;
-        state = { ready: true, enabled: diskEnabled };
+    loaded = ensurePersistedKnown().then(() => {
+      if (startedAt !== revision) return loaded ?? state.enabled;
+      if (persistedKnown) {
+        state = { ready: true, enabled: persistedEnabled };
         notify();
         return state.enabled;
-      })
-      .catch(() => {
-        if (startedAt === revision) {
-          loaded = undefined;
-          if (!state.ready) {
-            state = { ready: true, enabled: state.enabled };
-            notify();
-          }
-        }
-        return state.enabled;
-      });
+      }
+      loaded = undefined;
+      if (!state.ready) {
+        state = { ready: true, enabled: state.enabled };
+        notify();
+      }
+      return state.enabled;
+    });
   }
   return loaded;
 }
@@ -78,13 +93,27 @@ export function saveSendOriginalImagesPreference(enabled: boolean): Promise<void
     .then(async () => {
       await AsyncStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
       persistedEnabled = enabled;
+      persistedKnown = true;
       hasPersistedWrite = true;
     })
-    .catch((error) => {
+    .catch(async (error) => {
       if (writeRevision === revision) {
-        state = { ready: true, enabled: persistedEnabled };
-        loaded = Promise.resolve(persistedEnabled);
-        notify();
+        if (!persistedKnown) {
+          const recovery = ensurePersistedKnown().then(() => {
+            if (writeRevision === revision) {
+              state = { ready: true, enabled: persistedEnabled };
+              loaded = persistedKnown ? Promise.resolve(persistedEnabled) : undefined;
+              notify();
+            }
+            return state.enabled;
+          });
+          loaded = recovery;
+          await recovery;
+        } else {
+          state = { ready: true, enabled: persistedEnabled };
+          loaded = Promise.resolve(persistedEnabled);
+          notify();
+        }
       }
       throw error;
     });
@@ -114,7 +143,9 @@ export function useSendOriginalImagesPreference(): {
 export function resetSendOriginalImagesPreferenceForTests(): void {
   state = initial;
   persistedEnabled = DEFAULT_ENABLED;
+  persistedKnown = false;
   hasPersistedWrite = false;
+  initialLoad = undefined;
   loaded = undefined;
   revision = 0;
   writes = Promise.resolve();

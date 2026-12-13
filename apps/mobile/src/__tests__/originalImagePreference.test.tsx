@@ -215,6 +215,46 @@ describe('originalImagePreference store', () => {
     expect(getSendOriginalImagesPreference()).toBe(false);
     expect(storage.map.get('cindy.mobile.send-original-images.v1')).toBe('0');
   });
+
+  it('waits for pending initial load before rolling back a failed cold-start write and preserves newer saves', async () => {
+    let resolveRead!: (value: string | null) => void;
+    storage.getItem.mockReturnValueOnce(new Promise((resolve) => { resolveRead = resolve; }));
+    storage.setItem.mockRejectedValueOnce(new Error('cold-start write failed'));
+
+    const initialLoad = loadSendOriginalImagesPreference();
+    const failedWrite = saveSendOriginalImagesPreference(true);
+    let settled = false;
+    const observedFailure = failedWrite.catch((err) => {
+      settled = true;
+      return err;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    resolveRead('1');
+    const err = await observedFailure;
+    expect((err as Error).message).toBe('cold-start write failed');
+    await expect(initialLoad).resolves.toBe(true);
+    expect(getSendOriginalImagesPreference()).toBe(true);
+    await expect(loadSendOriginalImagesPreference()).resolves.toBe(true);
+
+    resetSendOriginalImagesPreferenceForTests();
+    let resolveSecondRead!: (value: string | null) => void;
+    storage.getItem.mockReturnValueOnce(new Promise((resolve) => { resolveSecondRead = resolve; }));
+    storage.setItem.mockRejectedValueOnce(new Error('first write failed'));
+
+    const secondLoad = loadSendOriginalImagesPreference();
+    const firstColdWrite = saveSendOriginalImagesPreference(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newerWrite = saveSendOriginalImagesPreference(false);
+    resolveSecondRead('1');
+
+    await expect(firstColdWrite).rejects.toThrow('first write failed');
+    await expect(newerWrite).resolves.toBeUndefined();
+    await secondLoad;
+    expect(getSendOriginalImagesPreference()).toBe(false);
+    expect(storage.map.get('cindy.mobile.send-original-images.v1')).toBe('0');
+  });
 });
 
 describe('OriginalImageToggleRow & ContextSheetToggleRow (Light & Dark)', () => {
