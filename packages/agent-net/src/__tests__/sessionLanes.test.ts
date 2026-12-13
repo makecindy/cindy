@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { agentNetRequestLane } from '../session/sessionLinks.js';
+import { AgentNetSessionLinks, agentNetRequestLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -423,6 +423,35 @@ it('v2: lets a large result take as long as its bytes keep coming, and gives up 
   const echo = caller.request('test:echo', [], { timeoutMs: 1_000 });
   callee.respond(requests[2], { ok: true, result: 'echo' });
   await expect(echo).resolves.toEqual({ ok: true, result: 'echo' });
+});
+
+it('v2: hands a progressing read over to the body timer once, even across a worker', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle } = bodyPeers();
+  const main = new WorkerSessions(message => worker(message), () => {});
+  let starts = 0;
+  const worker = serveWorkerSessions({ useSessions() {}, session: () => caller, onSession() {} }, message => {
+    if ((message as { type: string }).type === 'session-result-started') starts++;
+    main.receive(message);
+  });
+  main.use({ laneFor: () => 'normal', handlers: () => ({}) });
+  main.receive({ type: 'session-up', peer: 'peer', device: 'peer' });
+  const stalled = vi.fn();
+  const links = new AgentNetSessionLinks({
+    session: id => main.session(id), connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'direct', rttMs: () => 220, onDirectStall: stalled,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const pending = ['maker:model-catalog:read', 'local-db:messages:view']
+    .map(channel => links.invoke('peer', { channel, args: [] }, 30_000));
+  const listing = { ok: true, result: 'i'.repeat(190_000) };
+  callee.respond(requests[0], { ok: true, result: listing });
+  await trickle([...bodies.keys()][0], 20, 1_000, true);
+  callee.respond(requests[1], { ok: true, result: { ok: true, result: 'ok' } });
+  await expect(Promise.all(pending)).resolves.toEqual([listing, { ok: true, result: 'ok' }]);
+  expect(stalled).not.toHaveBeenCalled();
+  expect(starts).toBe(1);
+  links.stop();
 });
 
 it('v2: delivers ready independent results without head-of-line blocking behind a larger body still arriving', async () => {

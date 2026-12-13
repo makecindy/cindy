@@ -49,6 +49,7 @@ export interface SessionRequestOptions {
   id?: string;
   unordered?: boolean;
   onSettled?(result: SessionResult): void;
+  onResultStarted?(): void;
 }
 export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
@@ -59,6 +60,7 @@ interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
   sentAt: number;
   progressAt?: number;
+  onResultStarted?(): void;
   complete?: boolean;
 }
 
@@ -135,7 +137,7 @@ export class SessionPeer {
     return new Promise<SessionResult>((done) => {
       const now = performance.now();
       const resolve = (result: SessionResult) => { options.onSettled?.(result); done(result); };
-      const entry: Pending = { resolve, timer: null, written: false, sentAt: now };
+      const entry: Pending = { resolve, timer: null, written: false, sentAt: now, onResultStarted: options.onResultStarted };
       const timeoutMs = options.timeoutMs;
       if (timeoutMs !== undefined) {
         entry.timer = setTimeout(() => this.expire(id, entry, `no result within ${timeoutMs}ms`), timeoutMs);
@@ -184,6 +186,7 @@ export class SessionPeer {
     const first = entry.progressAt === undefined;
     entry.progressAt = performance.now();
     entry.complete ||= complete;
+    if (first && !complete) entry.onResultStarted?.();
     if (!first || !entry.timer) return;
     clearTimeout(entry.timer);
     const check = () => {
