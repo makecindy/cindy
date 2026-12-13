@@ -8,6 +8,7 @@ import {
   resolveRemoteSessionGitDir,
   type RemoteGitHost,
 } from '../git-context/remoteSessionDirResolver';
+import { readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore';
 
 function makeHost(stdout: string, opts?: { status?: string; reject?: boolean }) {
   const exec = opts?.reject
@@ -147,6 +148,51 @@ describe('readSshDraftGitHead', () => {
     deps.isCurrentOwner.mockReturnValue(false);
     reply.resolve({ stdout: 'branch:previous-account\n' });
     await expect(result).resolves.toBeNull();
+  });
+
+  it('reads a restored saved project draft without prior browsing and survives host reconnection', async () => {
+    let epoch = 1;
+    let status = 'ready';
+    let docAlive = true;
+    const document = { source: 'local' as const, current: () => docAlive };
+    const exec = vi.fn().mockResolvedValue({ stdout: 'branch:restored\n' });
+    const host: RemoteGitHost = { getStatus: () => status, exec };
+    const ports = {
+      isCurrentOwner: () => true,
+      findProjects: vi.fn(async (_hostId: string, dir: string) =>
+        dir === '/srv/project' ? [project] : []),
+      getHost: (id: string) => (id === 'ssh-1' ? host : null),
+      captureReady: async () => {
+        const captured = epoch;
+        return () => {
+          if (epoch !== captured) throw new Error('reconnected');
+        };
+      },
+    };
+
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toEqual({
+      kind: 'branch',
+      branch: 'restored',
+      shortSha: null,
+    });
+    await expect(
+      readDocumentSshDraft(document, { remoteHostId: 'ssh-1', workingDir: '/srv/unsaved' }, () => true, ports),
+    ).resolves.toBeNull();
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    status = 'disconnected';
+    epoch = 2;
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toBeNull();
+    status = 'ready';
+    exec.mockResolvedValueOnce({ stdout: 'branch:reconnected\n' });
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toEqual({
+      kind: 'branch',
+      branch: 'reconnected',
+      shortSha: null,
+    });
+
+    docAlive = false;
+    await expect(readDocumentSshDraft(document, project, () => true, ports)).resolves.toBeNull();
   });
 });
 

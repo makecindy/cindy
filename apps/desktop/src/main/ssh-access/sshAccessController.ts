@@ -204,10 +204,20 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return loaded;
   }
 
-  async function mutate(captured: Captured, apply: (current: SshDeviceAccessRecord) => SshDeviceAccessRecord | null): Promise<SshDeviceAccessRecord> {
+  async function mutate(
+    captured: Captured,
+    apply: (current: SshDeviceAccessRecord) => SshDeviceAccessRecord | null,
+    check?: () => void,
+    scopeCheck?: () => void,
+  ): Promise<SshDeviceAccessRecord> {
     const file = ports.recordPath();
     if (!file) throw new AccountChangedError();
-    const next = await updateSshDeviceAccessRecord(file, apply, () => assertCurrent(captured));
+    const next = await updateSshDeviceAccessRecord(file, apply, () => {
+      check?.();
+      scopeCheck?.();
+      assertCurrent(captured);
+    });
+    scopeCheck?.();
     assertCurrent(captured);
     record = next;
     changed();
@@ -219,6 +229,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     deviceId: string,
     patch: (current: SshDeviceTargetRecord) => Partial<SshDeviceTargetRecord> | null,
     create = false,
+    check?: () => void,
+    scopeCheck?: () => void,
   ): Promise<SshDeviceAccessRecord> {
     return mutate(captured, (current) => {
       const existing = current.targets[deviceId];
@@ -227,7 +239,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       const change = patch(base);
       if (!change && existing) return null;
       return { ...current, targets: { ...current.targets, [deviceId]: { ...base, ...change, updatedAt: now() } } };
-    });
+    }, check, scopeCheck);
   }
 
   function ensureKey(captured: Captured, forDevice: string): Promise<DedicatedKey> {
@@ -721,16 +733,25 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         if (entry) await patchTarget(captured, entry[0], () => ({ userDeleted: true, hostAdded: false }));
       });
     },
-    async restoreHost(deviceId: string): Promise<SshDeviceHostView[]> {
+    async restoreHost(deviceId: string, check?: () => void, scopeCheck?: () => void): Promise<SshDeviceHostView[]> {
+      check?.();
+      scopeCheck?.();
       const captured = capture();
       if (!captured) return [];
+      const scopeGuard = () => { scopeCheck?.(); assertCurrent(captured); };
+      const current = () => { check?.(); scopeGuard(); };
       const loaded = await loadRecord(captured);
+      current();
       if (loaded?.targets[deviceId]?.userDeleted) {
-        await patchTarget(captured, deviceId, () => ({ userDeleted: false, hostAdded: false, revision: null }));
+        await patchTarget(captured, deviceId, () => ({ userDeleted: false, hostAdded: false, revision: null }), false, current, scopeGuard);
+        scopeGuard();
         resetRetries(deviceId);
         schedule(deviceId, { kind: 'refresh' });
       }
-      return readState();
+      current();
+      const result = await readState();
+      current();
+      return result;
     },
     readState,
     deviceHostFor(hostId: string): { deviceId: string; available: boolean } | null {
